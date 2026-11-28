@@ -44,7 +44,10 @@ UNSUPPORTED = ("Browser connection supports Zen, Firefox, Chromium, Google Chrom
 def default_profile(desktop, home, config):
     if sys.platform == "darwin":
         return macos_profile(desktop, home / "Library/Application Support")
-    if desktop in ("zen.desktop", "zen-browser.desktop", "app.zen_browser.zen.desktop"):
+    if (
+        desktop in ("zen.desktop", "zen-browser.desktop", "app.zen_browser.zen.desktop")
+        or is_generated_aur_zen_launcher(desktop, home)
+    ):
         return firefox_profile("Zen", (config / "zen", home / ".zen"))
     if desktop in ("firefox.desktop", "org.mozilla.firefox.desktop"):
         return firefox_profile("Firefox", (home / ".mozilla/firefox",))
@@ -52,6 +55,28 @@ def default_profile(desktop, home, config):
         if desktop in desktops:
             return chromium_profile(browser, config / directory)
     raise ValueError(UNSUPPORTED)
+
+
+def is_generated_aur_zen_launcher(desktop: str, home: Path) -> bool:
+    # GIO can register the browser executable under a generated userapp-* ID.
+    if not desktop.startswith("userapp-") or not desktop.endswith(".desktop") or "/" in desktop:
+        return False
+    data = Path(os.environ.get("XDG_DATA_HOME", ""))
+    if not data.is_absolute():
+        data = home / ".local/share"
+    launcher = data / "applications" / desktop
+    if not launcher.is_file():
+        return False
+    entry = configparser.ConfigParser(interpolation=None, delimiters=("=",), default_section=None)
+    entry.optionxform = str
+    try:
+        entry.read(launcher, encoding="utf-8")
+    except (configparser.Error, UnicodeError):
+        return False
+    if entry.get("Desktop Entry", "Type", fallback=None) != "Application":
+        return False
+    command = entry.get("Desktop Entry", "Exec", fallback=None)
+    return command in ("/opt/zen-browser-bin/zen-bin %u", "/usr/lib/zen-browser/zen %u")
 
 
 def macos_profile(bundle, support):
