@@ -13,6 +13,43 @@ exec(compile(sys.stdin.read(), "browser_session.py", "exec"), helper)
 
 
 class BrowserSessionTests(unittest.TestCase):
+    def test_generated_default_launcher_resolves_aur_zen(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary).resolve()
+            config = home / ".config"
+            root = config / "zen"
+            profile = root / "fixture.Default (release)"
+            profile.mkdir(parents=True)
+            (root / "profiles.ini").write_text(
+                "[Profile0]\nName=Default (release)\nIsRelative=1\nPath=fixture.Default (release)\n"
+                "[Install0123456789ABCDEF]\nDefault=fixture.Default (release)\nLocked=1\n"
+            )
+            launchers = home / "data/applications"
+            launchers.mkdir(parents=True)
+            expected = {"browser": "Zen", "name": "Default (release)", "path": str(profile)}
+            with unittest.mock.patch.object(sys, "platform", "linux"), unittest.mock.patch.dict(
+                "os.environ", {"XDG_DATA_HOME": str(launchers.parent)}
+            ):
+                for name, command in (
+                    ("Zen", "/opt/zen-browser-bin/zen-bin"),
+                    ("Firefox", "/usr/lib/zen-browser/zen"),
+                ):
+                    desktop = f"userapp-{name}-TEST01.desktop"
+                    with self.subTest(desktop=desktop):
+                        (launchers / desktop).write_text(
+                            f"[Desktop Entry]\nType=Application\nName={name}\nNoDisplay=true\nExec={command} %u\n"
+                        )
+                        self.assertEqual(helper["default_profile"](desktop, home, config), expected)
+
+                desktop = "userapp-Zen-TEST01.desktop"
+                for command in ("/usr/bin/firefox %u", "/opt/zen-browser-bin/zen-bin -P other %u"):
+                    with self.subTest(command=command):
+                        (launchers / desktop).write_text(
+                            f"[Desktop Entry]\nType=Application\nName=Zen\nExec={command}\n"
+                        )
+                        with self.assertRaisesRegex(ValueError, "Your default browser is not supported"):
+                            helper["default_profile"](desktop, home, config)
+
     @unittest.skipIf(sys.platform == "darwin", "Linux browser layout and keyring")
     def test_install_default_wins_over_legacy_profile_default(self):
         with tempfile.TemporaryDirectory() as temporary:
