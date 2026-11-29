@@ -96,7 +96,7 @@ overrides:
       - libvulkan.so.1()(64bit)
       - python3 >= 3.11
       - (python3-gobject-base or python3-gobject)
-      - /usr/lib64/girepository-1.0/Gio-2.0.typelib
+      - (glib2(x86-64) or typelib-1_0-Gio-2_0)
       - /usr/bin/secret-tool
       - /usr/bin/xdg-open
 
