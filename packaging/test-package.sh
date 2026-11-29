@@ -26,6 +26,12 @@ fi
 printf 'Installed:\n%s\n' "$files"
 
 if ldd /usr/bin/yt-music-gpui | grep 'not found'; then exit 1; fi
+/usr/bin/python3 -I -B -c 'import gi
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio
+if not hasattr(Gio, "DesktopAppInfo"):
+    gi.require_version("GioUnix", "2.0")
+    from gi.repository.GioUnix import DesktopAppInfo'
 
 # The package's dependencies must bring a libmpv that accepts the player's
 # startup options and per-file load options.

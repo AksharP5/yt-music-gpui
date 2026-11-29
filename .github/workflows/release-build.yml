@@ -228,9 +228,9 @@ jobs:
           docker run --rm -v "$PWD/dist:/dist:ro" "$DISTRO" sh -ec '
             if command -v apt-get >/dev/null; then
               apt-get update -qq
-              apt-get install -y --no-install-recommends ca-certificates curl python3 libmpv2 libegl1 libgles2 libwayland-egl1 libxkbcommon-x11-0 libsecret-tools xdg-utils libvulkan1
+              apt-get install -y --no-install-recommends ca-certificates curl python3 python3-gi gir1.2-glib-2.0 libmpv2 libegl1 libgles2 libwayland-egl1 libxkbcommon-x11-0 libsecret-tools xdg-utils libvulkan1
             else
-              dnf install -y shadow-utils util-linux ca-certificates curl python3 mpv-libs libglvnd-egl libglvnd-gles libwayland-client libwayland-egl libxkbcommon-x11 libsecret xdg-utils vulkan-loader
+              dnf install -y shadow-utils util-linux ca-certificates curl python3 python3-gobject-base glib2 mpv-libs libglvnd-egl libglvnd-gles libwayland-client libwayland-egl libxkbcommon-x11 libsecret xdg-utils vulkan-loader
             fi
             if sh /dist/install.sh --check-deps; then echo "Root must be refused"; exit 1; fi
             useradd -m music

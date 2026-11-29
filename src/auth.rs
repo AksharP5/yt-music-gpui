@@ -1055,6 +1055,9 @@ fn page_config(page: impl Read) -> Result<Value> {
     Ok(config)
 }
 
+#[cfg(target_os = "linux")]
+const FIREFOX_DESKTOPS: [&str; 2] = ["firefox.desktop", "org.mozilla.firefox.desktop"];
+
 impl BrowserProfile {
     /// Opens the configured profile for an explicit sign-in request.
     /// That request authorizes reading its session when the user returns.
@@ -1066,6 +1069,19 @@ impl BrowserProfile {
             "Account connection requires the desktop OS keyring"
         );
         let desktop = default_browser(operation)?;
+        #[cfg(target_os = "linux")]
+        if FIREFOX_DESKTOPS.contains(&desktop.as_str()) {
+            // The same desktop entry must determine the profile and open the URI.
+            let profile = browser_helper(
+                "open-firefox",
+                &[desktop.as_ref(), ORIGIN.as_ref()],
+                None,
+                operation,
+            )?;
+            ensure!(!operation.is_cancelled(), "Account connection cancelled");
+            return serde_json::from_slice(&profile)
+                .context("Could not identify the default Firefox profile");
+        }
         let profile = serde_json::from_slice(&browser_helper(
             "profile",
             &[desktop.as_ref()],
@@ -1428,6 +1444,11 @@ mod tests {
             desktop != "omarchy-browser.desktop",
             "Launcher was not resolved"
         );
+        #[cfg(target_os = "linux")]
+        if FIREFOX_DESKTOPS.contains(&desktop.as_str()) {
+            // Firefox profile lookup requires a browser handoff.
+            return Ok(());
+        }
         let _: BrowserProfile = serde_json::from_slice(&browser_helper(
             "profile",
             &[desktop.as_ref()],

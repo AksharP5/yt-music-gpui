@@ -23,6 +23,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup
+      - name: Check Firefox desktop entry resolution and URI handoff
+        run: |
+          sudo apt-get install -y --no-install-recommends python3-gi gir1.2-glib-2.0
+          /usr/bin/python3 -I -B src/browser_session_gio_test.py
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: bin/test

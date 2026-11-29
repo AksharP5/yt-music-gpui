@@ -70,6 +70,8 @@ overrides:
       - libfreetype6
       - libvulkan1
       - python3 (>= 3.11)
+      - python3-gi
+      - gir1.2-glib-2.0
       - libsecret-tools
       - xdg-utils
     recommends:
@@ -93,6 +95,8 @@ overrides:
       - libfreetype.so.6()(64bit)
       - libvulkan.so.1()(64bit)
       - python3 >= 3.11
+      - (python3-gobject-base or python3-gobject)
+      - (glib2(x86-64) or typelib-1_0-Gio-2_0)
       - /usr/bin/secret-tool
       - /usr/bin/xdg-open
 
