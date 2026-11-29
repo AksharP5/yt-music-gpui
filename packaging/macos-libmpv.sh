@@ -138,8 +138,10 @@ sed -i '' 's/layer as? MetalLayer {/layer as? CAMetalLayer {/' "$work/mpv/video/
 echo '  Changed: video/out/mac/view.swift casts the layer to CAMetalLayer, not MetalLayer.' >> "$listing"
 # The app renders through libmpv's OpenGL API, with VideoToolbox frames shared
 # through IOSurface (videotoolbox-gl, which needs cocoa and its Swift layer).
+# mpv's Swift rule passes the SDK and needs an explicit deployment target.
 meson_install mpv shared -Dgpl=false -Dlibmpv=true -Dcplayer=false -Dauto_features=disabled \
     -Dcocoa=enabled -Dswift-build=enabled -Dgl=enabled -Dgl-cocoa=enabled -Dplain-gl=enabled \
+    -Dswift-flags="-target $(uname -m)-apple-macosx${MACOSX_DEPLOYMENT_TARGET}" \
     -Dvideotoolbox-gl=enabled -Dcoreaudio=enabled -Dzlib=enabled -Diconv=enabled \
     -Dmacos-10-15-4-features=enabled -Dmacos-11-features=enabled \
     -Dmacos-11-3-features=enabled -Dmacos-12-features=enabled

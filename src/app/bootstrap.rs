@@ -440,7 +440,7 @@ impl Music {
             measured_duration: None,
             buffered: None,
             player_page: PlayerPage::start(window, cx),
-            overlay: (startup == Startup::Connect).then_some(Overlay::SignIn),
+            overlay: (startup == Startup::Connect).then_some(Overlay::SignIn { error: None }),
             settings_section: SettingsSection::General,
             settings_menu: None,
             overlay_anchor: None,

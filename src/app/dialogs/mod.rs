@@ -17,7 +17,9 @@ use share::Share;
 pub(in crate::app) enum Overlay {
     Help,
     Settings,
-    SignIn,
+    SignIn {
+        error: Option<String>,
+    },
     Account,
     CountryPicker(Entity<CountryPicker>),
     Description {
@@ -461,7 +463,7 @@ impl Music {
         let Some(overlay) = self.overlay.take() else {
             return;
         };
-        if matches!(overlay, Overlay::SignIn) {
+        if matches!(overlay, Overlay::SignIn { .. }) {
             self.cancel_connection(cx);
         }
         self.song_text.cancel();
@@ -610,7 +612,7 @@ impl Music {
         match kind {
             // The window renders the account popup itself, with its artwork.
             Overlay::Account => return div().into_any_element(),
-            Overlay::SignIn => return self.sign_in_dialog(cx),
+            Overlay::SignIn { error } => return self.sign_in_dialog(error.as_deref(), cx),
             Overlay::Settings => return self.settings_dialog(window, cx),
             Overlay::PlaylistPicker { .. } => {
                 return self.playlist_picker_dialog(window, cx);
@@ -705,7 +707,7 @@ impl Music {
                                 Overlay::Help
                                 | Overlay::Settings
                                 | Overlay::Account
-                                | Overlay::SignIn
+                                | Overlay::SignIn { .. }
                                 | Overlay::PlaylistPicker { .. }
                                 | Overlay::Share(_)
                                 | Overlay::SongText { .. } => {

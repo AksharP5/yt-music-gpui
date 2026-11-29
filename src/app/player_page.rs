@@ -393,7 +393,7 @@ impl Music {
             .child(self.media_toggle(cx))
             .when_some(
                 self.error.clone().filter(|error| {
-                    !matches!(self.overlay, Some(Overlay::SignIn))
+                    !matches!(self.overlay, Some(Overlay::SignIn { .. }))
                         && !(self.player_page.tab == PlayerTab::UpNext
                             && self.account_operation.is_none()
                             && self.queue_source.error() == Some(error.as_str()))
