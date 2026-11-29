@@ -1880,17 +1880,27 @@ pub(crate) fn track_details(row: &Value, runs: &[&Value], video_id: &str) -> Tra
         .into_iter()
         .flatten()
     {
-        let link = item
-            .pointer("/menuNavigationItemRenderer/navigationEndpoint/browseEndpoint/browseId")
-            .and_then(Value::as_str);
-        if let Some(id) = link.filter(|id| id.starts_with("MPTC")) {
+        let navigation = &item["menuNavigationItemRenderer"];
+        let endpoint = &navigation["navigationEndpoint"]["browseEndpoint"];
+        let menu_browse_id = endpoint["browseId"].as_str();
+        if let Some(id) = menu_browse_id.filter(|id| id.starts_with("MPTC")) {
             details.credits_id = Some(id.to_owned());
         }
         // Search rows name the album only in their menu's Go to album.
         if details.album_id.is_none()
-            && let Some(id) = link.filter(|id| id.starts_with("MPRE"))
+            && let Some(id) = menu_browse_id.filter(|id| id.starts_with("MPRE"))
         {
             details.album_id = Some(id.to_owned());
+        }
+        if details.artist_id.is_none()
+            && navigation["icon"]["iconType"] == "ARTIST"
+            && let Some(artist) = BrowseLink::from_endpoint(endpoint, text(&navigation["text"]))
+            && artist
+                .id
+                .strip_prefix("UC")
+                .is_some_and(|id| !id.is_empty())
+        {
+            details.artist_id = Some(artist.id);
         }
         let Some(menu) = item
             .get("toggleMenuServiceItemRenderer")
@@ -5555,6 +5565,52 @@ mod tests {
         ]}}});
         let details = track_details(&row, &[], "kTJczUoc26U");
         assert_eq!(details.album_id.as_deref(), Some("MPREb_stay"));
+    }
+
+    #[test]
+    fn a_search_rows_artist_comes_from_the_artist_action_when_the_byline_has_no_link() {
+        let artist_id = "UCRr1xG_2WIDs18a6cIiCxeA";
+        let parse_track = |icon: &str, browse_id: &str, byline: Value| {
+            let row = json!({"musicResponsiveListItemRenderer":{
+                "playlistItemData":{"videoId":"OWiVJMgms9E"},
+                "flexColumns":[
+                    {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Voyager"}]}}},
+                    {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":byline}}}
+                ],
+                "menu":{"menuRenderer":{"items":[{"menuNavigationItemRenderer":{
+                    "text":{"runs":[{"text":"Go to artist"}]},
+                    "icon":{"iconType":icon},
+                    "navigationEndpoint":{"browseEndpoint":{"browseId":browse_id}}
+                }}]}}
+            }});
+            let Some(Item::Track(track)) = parse_item(&row) else {
+                panic!("expected a search result track");
+            };
+            track
+        };
+        let byline = || json!([{"text":"Song"},{"text":" • "},{"text":"3:48"}]);
+        let track = parse_track("ARTIST", artist_id, byline());
+        assert_eq!(track.details.artist_id.as_deref(), Some(artist_id));
+        assert!(track.details.links.is_empty());
+
+        for (icon, id) in [
+            ("SHARE", artist_id),
+            ("ARTIST", "UC/invalid"),
+            ("ARTIST", "MPREalbum"),
+        ] {
+            assert!(parse_track(icon, id, byline()).details.artist_id.is_none());
+        }
+
+        let linked_byline = json!([
+            {"text":"Linked artist","navigationEndpoint":{"browseEndpoint":{"browseId":"UCbyline"}}}
+        ]);
+        assert_eq!(
+            parse_track("ARTIST", artist_id, linked_byline)
+                .details
+                .artist_id
+                .as_deref(),
+            Some("UCbyline")
+        );
     }
 
     #[test]
