@@ -478,7 +478,7 @@ fn native_recovery_preserves_intent_and_revokes_cancelled_activation() -> Result
                 assert_eq!(serde_json::to_value(requested).unwrap(), serde_json::to_value(&profile).unwrap());
                 view.read_browser_account(cx);
                 assert!(commands.is_empty(), "Repeated activation must not duplicate an in-flight read");
-                view.overlay = Some(Overlay::SignIn);
+                view.overlay = Some(Overlay::SignIn { error: None });
                 view.close_overlay(window, cx);
                 assert!(view.overlay.is_none());
                 assert!(cancelled.is_cancelled());
@@ -1246,7 +1246,7 @@ fn guest_startup(startup: Startup) -> Result<()> {
                     let account::Command::Connect(operation) = commands.try_recv().unwrap() else {
                         panic!("Connect must open sign-in without restoring saved credentials")
                     };
-                    assert!(matches!(view.overlay, Some(Overlay::SignIn)));
+                    assert!(matches!(view.overlay, Some(Overlay::SignIn { .. })));
                     operation
                 } else {
                     assert!(commands.is_empty(), "Guest must not read saved credentials");
@@ -1559,6 +1559,58 @@ fn missing_keyring_offers_to_save_the_session_in_a_file() -> Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn browser_open_failure_stays_in_its_sign_in_dialog() -> Result<()> {
+    use super::render::{key, wait_for_presented_frame};
+
+    startup_window(Startup::Guest, async |window, commands, cx| {
+        const PAGE_ERROR: &str = "Could not save preferences";
+        const SIGN_IN_ERROR: &str = "Could not identify one browser profile directory";
+        window
+            .update(cx, |view, window, cx| {
+                view.error = Some(PAGE_ERROR.into());
+                view.connect_account(window, cx);
+            })
+            .unwrap();
+
+        for dismiss in [false, true] {
+            let account::Command::Connect(operation) = commands.try_recv().unwrap() else {
+                panic!("Expected to start a browser handoff");
+            };
+            window
+                .update(cx, |view, window, cx| {
+                    view.account_event(
+                        account::Event::BrowserReady {
+                            operation,
+                            result: Err(SIGN_IN_ERROR.into()),
+                        },
+                        window,
+                        cx,
+                    );
+                    assert!(view.account_operation.is_none());
+                    assert!(matches!(&view.overlay, Some(Overlay::SignIn { error }) if error.as_deref() == Some(SIGN_IN_ERROR)));
+                })
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+            if dismiss {
+                key(window, cx, "escape").await;
+            } else {
+                for press in ["tab", "tab", "enter"] {
+                    key(window, cx, press).await;
+                }
+            }
+        }
+
+        window
+            .update(cx, |view, _, _| {
+                assert!(view.overlay.is_none());
+                assert_eq!(view.error.as_deref(), Some(PAGE_ERROR));
+            })
+            .unwrap();
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn browser_sign_in_can_be_checked_without_refocusing_the_app() -> Result<()> {
     use super::render::key;
     use super::render::wait_for_presented_frame;
@@ -1593,7 +1645,7 @@ fn browser_sign_in_can_be_checked_without_refocusing_the_app() -> Result<()> {
         };
         window
             .update(cx, |view, window, cx| {
-                assert!(matches!(view.overlay, Some(Overlay::SignIn)));
+                assert!(matches!(view.overlay, Some(Overlay::SignIn { .. })));
                 let profile: BrowserProfile = serde_json::from_value(json!({
                     "browser":"Synthetic browser", "name":"Synthetic profile", "path":"/synthetic/profile"
                 })).unwrap();

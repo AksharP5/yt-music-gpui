@@ -188,22 +188,30 @@ impl Music {
             .into_any_element()
     }
 
-    pub(in crate::app) fn sign_in_dialog(&self, cx: &Context<Self>) -> AnyElement {
-        let checking = matches!(
-            self.account_operation,
-            Some(AccountOperation::Connecting(
-                _,
-                BrowserConnection::Reading(_)
-            ))
-        );
-        let ready = matches!(
-            self.account_operation,
-            Some(AccountOperation::Connecting(_, BrowserConnection::Ready(_)))
-        );
-        let title = if checking {
-            "Signing in…"
-        } else {
-            "Sign in to YouTube Music"
+    pub(in crate::app) fn sign_in_dialog(
+        &self,
+        error: Option<&str>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let (title, description, action) = match &self.account_operation {
+            Some(AccountOperation::Connecting(_, BrowserConnection::Opening { .. })) => (
+                "Sign in to YouTube Music",
+                Some("Opening your browser…"),
+                None,
+            ),
+            Some(AccountOperation::Connecting(_, BrowserConnection::Ready(_))) => (
+                "Sign in to YouTube Music",
+                Some("Finish signing in in your browser, then return to Music."),
+                Some(if error.is_some() {
+                    "Try again"
+                } else {
+                    "Check sign-in"
+                }),
+            ),
+            Some(AccountOperation::Connecting(_, BrowserConnection::Reading(_))) => {
+                ("Signing in…", Some("Checking your account."), None)
+            }
+            _ => ("Sign in to YouTube Music", None, error.map(|_| "Try again")),
         };
         let body = div()
             .w(px(480.))
@@ -225,55 +233,46 @@ impl Music {
                         cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
                     )),
             )
-            .child(
-                div()
-                    .mt(px(20.))
-                    .text_size(px(14.))
-                    .line_height(px(20.))
-                    .text_color(self.theme.muted)
-                    .child(if checking {
-                        "Checking your account."
-                    } else {
-                        "Finish signing in in your browser, then return to Music."
-                    }),
-            )
-            .when_some(self.error.as_ref(), |body, error| {
+            .when_some(description, |body, description| {
+                body.child(
+                    div()
+                        .mt(px(20.))
+                        .text_size(px(14.))
+                        .line_height(px(20.))
+                        .text_color(self.theme.muted)
+                        .child(description),
+                )
+            })
+            .when_some(error, |body, error| {
                 body.child(
                     div()
                         .mt(px(16.))
                         .text_size(px(14.))
                         .text_color(rgb(0xf1a6ae))
-                        .child(error.clone()),
+                        .child(error.to_owned()),
                 )
             })
-            .when(
-                ready || (self.account_operation.is_none() && self.error.is_some()),
-                |body| {
-                    body.child(
-                        div().mt(px(24.)).flex().justify_end().child(
-                            div()
-                                .id("check-sign-in")
-                                .keyboard_control(self.theme)
-                                .px(px(16.))
-                                .h(px(36.))
-                                .flex()
-                                .items_center()
-                                .rounded_full()
-                                .bg(self.theme.text)
-                                .text_color(self.theme.bg)
-                                .cursor_pointer()
-                                .child(if self.error.is_some() {
-                                    "Try again"
-                                } else {
-                                    "Check sign-in"
-                                })
-                                .on_click(cx.listener(|view, _, window, cx| {
-                                    view.connect_account(window, cx)
-                                })),
-                        ),
-                    )
-                },
-            );
+            .when_some(action, |body, action| {
+                body.child(
+                    div().mt(px(24.)).flex().justify_end().child(
+                        div()
+                            .id("check-sign-in")
+                            .keyboard_control(self.theme)
+                            .px(px(16.))
+                            .h(px(36.))
+                            .flex()
+                            .items_center()
+                            .rounded_full()
+                            .bg(self.theme.text)
+                            .text_color(self.theme.bg)
+                            .cursor_pointer()
+                            .child(action)
+                            .on_click(
+                                cx.listener(|view, _, window, cx| view.connect_account(window, cx)),
+                            ),
+                    ),
+                )
+            });
         self.backdrop(body.into_any_element(), cx)
     }
 }
