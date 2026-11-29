@@ -543,7 +543,7 @@ impl Music {
             content = self.search_filters(content, inset, cx);
         }
         content = self.library_filters(content, inset, cx);
-        if !matches!(self.overlay, Some(Overlay::SignIn))
+        if !matches!(self.overlay, Some(Overlay::SignIn { .. }))
             && let Some(error) = self.error.as_ref().or(self.sync.page_error.as_ref())
         {
             let detail = SharedString::from(error.clone());

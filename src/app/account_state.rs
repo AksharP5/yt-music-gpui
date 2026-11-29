@@ -367,10 +367,12 @@ impl Music {
                     operation,
                     BrowserConnection::Reading(profile),
                 ));
-                self.error = None;
+                self.set_sign_in_error(None);
                 self.notice = None;
             }
-            Err(_) => self.error = Some("Could not check your sign-in. Try again.".into()),
+            Err(_) => {
+                self.set_sign_in_error(Some("Could not check your sign-in. Try again.".into()))
+            }
         }
         cx.notify();
     }
@@ -397,24 +399,32 @@ impl Music {
         if self.account_operation.is_some() {
             return;
         }
+        if !matches!(self.overlay, Some(Overlay::SignIn { .. })) {
+            self.open_overlay(Overlay::SignIn { error: None }, window, cx);
+        }
         let operation = Operation::default();
         match self
             .account_commands
             .try_send(account::Command::Connect(operation.clone()))
         {
             Ok(()) => {
-                self.open_overlay(Overlay::SignIn, window, cx);
                 self.account_operation = Some(AccountOperation::Connecting(
                     operation,
                     BrowserConnection::Opening { left_app: false },
                 ));
-                self.error = None;
+                self.set_sign_in_error(None);
                 self.notice = None;
             }
-            Err(_) => self.error = Some("Could not start sign-in. Try again.".into()),
+            Err(_) => self.set_sign_in_error(Some("Could not start sign-in. Try again.".into())),
         }
         self.publish_desktop();
         cx.notify();
+    }
+
+    fn set_sign_in_error(&mut self, error: Option<String>) {
+        if let Some(Overlay::SignIn { error: current }) = &mut self.overlay {
+            *current = error;
+        }
     }
 
     pub(in crate::app) fn cancel_connection(&mut self, cx: &mut Context<Self>) {
@@ -430,6 +440,12 @@ impl Music {
         else {
             return;
         };
+        if !matches!(
+            self.account_operation,
+            Some(AccountOperation::Connecting(..))
+        ) {
+            self.error = None;
+        }
         operation.cancel();
         self.catalog_requests.discard_restore();
         if let Ok(mut session) = self.session.write() {
@@ -438,7 +454,6 @@ impl Music {
         self.account_operation =
             refreshing.then_some(AccountOperation::RefreshFailed { resume: None });
         self.notice = None;
-        self.error = None;
         self.load_guest_home(cx);
         self.publish_desktop();
         cx.notify();
@@ -643,7 +658,7 @@ impl Music {
                     }
                     Err(error) => {
                         self.account_operation = None;
-                        self.error = Some(error);
+                        self.set_sign_in_error(Some(error));
                     }
                 }
             }
@@ -660,7 +675,6 @@ impl Music {
                 self.notice = None;
                 match result {
                     Ok(connection) => {
-                        self.error = None;
                         self.drop_overlay(cx);
                         self.account_event(
                             account::Event::Connected {
@@ -673,7 +687,7 @@ impl Music {
                         );
                     }
                     Err(error) => {
-                        self.error = Some(error);
+                        self.set_sign_in_error(Some(error));
                         self.account_operation = Some(AccountOperation::Connecting(
                             operation,
                             BrowserConnection::Ready(profile),
