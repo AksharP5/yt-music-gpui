@@ -1,5 +1,7 @@
 """Read the explicitly confirmed browser profile's YouTube session only."""
 
+from __future__ import annotations
+
 import configparser
 from contextlib import closing, contextmanager
 import ctypes
@@ -8,6 +10,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -39,6 +43,18 @@ UNDECRYPTABLE = "Could not decrypt the browser's YouTube session. " + (
     else "Unlock your desktop keyring and retry.")
 UNSUPPORTED = ("Browser connection supports Zen, Firefox, Chromium, Google Chrome, Brave, Helium and, on macOS, Ardia. "
                "Your default browser is not supported.")
+FIREFOX_APP = "org.mozilla.firefox"
+NATIVE_FIREFOX = ("/usr/bin/firefox", "/usr/lib/firefox/firefox", "/usr/lib64/firefox/firefox")
+FLATPAK = "/usr/bin/flatpak"
+FIREFOX_PROFILE_OVERRIDES = {"XRE_PROFILE_PATH", "XUL_APP_FILE", "SELECTABLE_PROFILE_RESET_PATH"}
+UNSUPPORTED_FIREFOX = (
+    "Firefox sign-in needs a stock native or Mozilla Flatpak launcher. "
+    "Set one as your default browser and retry."
+)
+UNSUPPORTED_FIREFOX_FLATPAK = (
+    "Could not verify the Mozilla Firefox Flatpak profile location. "
+    "Check its filesystem and environment permissions and retry."
+)
 
 
 def default_profile(desktop, home, config):
@@ -52,12 +68,179 @@ def default_profile(desktop, home, config):
         or is_generated_aur_zen_launcher(desktop, home)
     ):
         return firefox_profile("Zen", (config / "zen", home / ".zen"))
-    if desktop in ("firefox.desktop", "org.mozilla.firefox.desktop"):
-        return firefox_profile("Firefox", (home / ".mozilla/firefox",))
     for browser, (desktops, directory, _) in CHROMIUM.items():
         if desktop in desktops:
             return chromium_profile(browser, config / directory)
     raise ValueError(UNSUPPORTED)
+
+
+def open_linux_firefox(desktop: str, uri: str, home: Path, config: Path) -> dict:
+    """Open the URI with the resolved Firefox entry, then read its default profile."""
+    if desktop not in ("firefox.desktop", f"{FIREFOX_APP}.desktop"):
+        raise ValueError(UNSUPPORTED_FIREFOX)
+    try:
+        import gi
+
+        gi.require_version("Gio", "2.0")
+        from gi.repository import Gio, GLib
+
+        # Newer GLib versions expose desktop entries in GioUnix.
+        if hasattr(Gio, "DesktopAppInfo"):
+            desktop_info = Gio.DesktopAppInfo
+        else:
+            gi.require_version("GioUnix", "2.0")
+            from gi.repository import GioUnix
+
+            desktop_info = GioUnix.DesktopAppInfo
+    except (ImportError, ValueError, AttributeError) as error:
+        raise ValueError(
+            "Firefox sign-in requires the system Python GObject bindings (PyGObject) and GIO."
+        ) from error
+
+    app = desktop_info.new(desktop)
+    if app is None or app.get_is_hidden():
+        raise ValueError("The default Firefox launcher is missing or hidden. Set it again and retry.")
+    context = Gio.AppLaunchContext()
+    flatpak = firefox_launcher(app, desktop)
+    if not os.environ.get("HOME") or not home.is_absolute() or any(
+        os.environ.get(key)
+        for key in FIREFOX_PROFILE_OVERRIDES | {"GIO_LAUNCH_DESKTOP"}
+    ):
+        raise ValueError("Firefox sign-in cannot use a custom profile environment.")
+    if flatpak:
+        if os.environ.get("FLATPAK_BWRAP"):
+            raise ValueError(UNSUPPORTED_FIREFOX_FLATPAK)
+        # Flatpak supplies its own XDG_CONFIG_HOME, but otherwise inherits
+        # MOZ_LEGACY_HOME. Do not apply a native Firefox setting to the sandbox.
+        context.unsetenv("MOZ_LEGACY_HOME")
+        downloads = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD)
+        root = firefox_flatpak_root(flatpak, home, config, downloads)
+        if any((root / name).is_symlink() for name in ("profiles.ini", "installs.ini")):
+            raise ValueError(UNSUPPORTED_FIREFOX_FLATPAK)
+    else:
+        root = native_firefox_root(home, config)
+
+    # Keep the browser's output out of the account helper's JSON response.
+    flags = GLib.SpawnFlags.STDOUT_TO_DEV_NULL | GLib.SpawnFlags.STDERR_TO_DEV_NULL
+    try:
+        launched = app.launch_uris_as_manager([uri], context, flags, None, None, None, None)
+    except GLib.Error as error:
+        raise ValueError(f"Could not open Firefox: {error.message}") from error
+    if not launched:
+        raise ValueError("Could not open Firefox.")
+
+    profile = firefox_profile("Firefox", (root,))
+    if flatpak and not Path(profile["path"]).is_relative_to(root.resolve()):
+        raise ValueError(UNSUPPORTED_FIREFOX_FLATPAK)
+    return profile
+
+
+def firefox_launcher(app, desktop: str) -> str | None:
+    """Return the architecture for a stock Flatpak export, or None for native."""
+    # D-Bus activation bypasses Exec. The supported stock entries use Exec.
+    if (
+        app.get_boolean("DBusActivatable")
+        or app.get_boolean("Terminal")
+        or app.get_string("Path")
+    ):
+        raise ValueError(UNSUPPORTED_FIREFOX)
+    command = app.get_string("Exec") or ""
+    marker = app.get_string("X-Flatpak")
+    if marker is None and not app.has_key("X-Flatpak"):
+        for executable in ("firefox", *NATIVE_FIREFOX):
+            if command in (f"{executable} %u", f"{executable} %U"):
+                installed = shutil.which(executable)
+                if installed and str(Path(installed).resolve()) in NATIVE_FIREFOX:
+                    return None
+    if marker == FIREFOX_APP and desktop == f"{FIREFOX_APP}.desktop":
+        match = re.fullmatch(
+            rf"{re.escape(FLATPAK)} run --branch=stable --arch=(x86_64|aarch64)"
+            rf" --command=firefox --file-forwarding {re.escape(FIREFOX_APP)} @@u %u @@",
+            command,
+        )
+        if match:
+            return match[1]
+    raise ValueError(UNSUPPORTED_FIREFOX)
+
+
+def native_firefox_root(home: Path, config: Path) -> Path:
+    """Mirror the stock Firefox 161 legacy checks before using XDG_CONFIG_HOME."""
+    legacy = home / ".mozilla/firefox"
+    # Firefox checks for the path itself, including empty directories. The
+    # MOZ_USER_DIR fallback is a marker, and still selects .mozilla/firefox.
+    if (
+        legacy.exists()
+        or (home / "mozilla").exists()
+        or os.environ.get("MOZ_LEGACY_HOME", "").startswith("1")
+    ):
+        return legacy
+    return config / "mozilla/firefox"
+
+
+def firefox_flatpak_root(arch: str, home: Path, config: Path, downloads: str | None) -> Path:
+    """Verify effective Flatpak mounts and map its profile root to the host."""
+    try:
+        output = subprocess.run(
+            [FLATPAK, "info", "--show-permissions", f"app/{FIREFOX_APP}/{arch}/stable"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        ).stdout
+        permissions = configparser.ConfigParser(interpolation=None)
+        permissions.optionxform = str
+        permissions.read_string(output)
+    except (OSError, subprocess.SubprocessError, UnicodeError, configparser.Error) as error:
+        raise ValueError(UNSUPPORTED_FIREFOX_FLATPAK) from error
+
+    def context_values(key: str) -> set[str]:
+        return set(permissions.get("Context", key, fallback="").split(";")) - {""}
+
+    # Flatpak reports merged app and user/system overrides. Additional mounts
+    # can expose host home or replace sandbox directories; accept stock mounts.
+    filesystems = context_values("filesystems")
+    stock_filesystems = {
+        "xdg-config/gtk-3.0:ro",
+        "xdg-download",
+        "xdg-download:rw",
+        "/run/.heim_org.h5l.kcm-socket",
+        "/run/udev:ro",
+        "xdg-run/speech-dispatcher:ro",
+    }
+    profile_env = FIREFOX_PROFILE_OVERRIDES | {"HOME", "XDG_CONFIG_HOME", "MOZ_LEGACY_HOME"}
+    if (
+        context_values("persistent") != {".mozilla"}
+        or filesystems - stock_filesystems
+        or profile_env.intersection(permissions["Environment"] if "Environment" in permissions else ())
+        or profile_env.intersection(context_values("unset-environment"))
+    ):
+        raise ValueError(UNSUPPORTED_FIREFOX_FLATPAK)
+
+    # The stock download/GTK paths can be redirected to unusual host locations.
+    shared = []
+    if downloads and {"xdg-download", "xdg-download:rw"} & filesystems:
+        shared.append(Path(downloads))
+    if "xdg-config/gtk-3.0:ro" in filesystems:
+        shared.append(config / "gtk-3.0")
+    real_home = home.resolve()
+    app_home = real_home / ".var/app" / FIREFOX_APP
+    profile_mounts = (Path("mozilla"), Path(".mozilla"), app_home.relative_to(real_home))
+    for path in shared:
+        if path in (home, real_home):  # Flatpak skips disabled XDG user directories.
+            continue
+        for base, shared_path in ((home, path), (real_home, path.resolve())):
+            for mount in profile_mounts:
+                private = base / mount
+                if shared_path.is_relative_to(private) or private.is_relative_to(shared_path):
+                    raise ValueError(UNSUPPORTED_FIREFOX_FLATPAK)
+
+    legacy = app_home / ".mozilla/firefox"
+    modern = app_home / "config/mozilla/firefox"
+    # Flatpak mounts .mozilla and the app's config directory independently.
+    # A symlink can have a different target on the host and inside the sandbox.
+    if any(path.resolve() != path for path in (legacy, modern)):
+        raise ValueError(UNSUPPORTED_FIREFOX_FLATPAK)
+    return legacy if legacy.exists() else modern
 
 
 def is_generated_aur_zen_launcher(desktop: str, home: Path) -> bool:
@@ -380,6 +563,9 @@ def main():
         if mode == "profile":
             home = Path.home()
             result = default_profile(*arguments, home, config_home(home))
+        elif mode == "open-firefox" and sys.platform == "linux":
+            home = Path.home()
+            result = open_linux_firefox(*arguments, home, config_home(home))
         elif mode == "cookies":
             result = youtube_cookies(*arguments)
         else:

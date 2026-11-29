@@ -27,6 +27,10 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: bin/test
       - run: bin/test-install
+      - name: Check Firefox desktop entry resolution and URI handoff
+        run: |
+          sudo apt-get install -y --no-install-recommends python3-gi gir1.2-glib-2.0
+          /usr/bin/python3 -I -B src/browser_session_gio_test.py
       # Ubuntu 24.04 ships the oldest libmpv the packages accept (0.37).
       - name: Play through the distro libmpv
         run: |

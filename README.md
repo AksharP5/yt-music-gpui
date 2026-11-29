@@ -78,6 +78,8 @@ Sign-in needs a supported default browser: Zen, Firefox, Chromium, Google Chrome
 
 The app copies your browser's YouTube session, so the browser can stay closed afterwards. It has the same access to YouTube as that browser session. Private windows and browser containers aren't supported. Start with `--guest` to skip the saved account.
 
+On Linux, Firefox sign-in supports the standard native Firefox launcher and the official Mozilla Flatpak with its standard profile mounts. If you build the app manually, install your distribution's PyGObject and GIO introspection packages for system Python to use Firefox sign-in.
+
 ## Keyboard shortcuts
 
 Press ? for this list in the app. Escape also closes a dialog, fullscreen or search.

@@ -375,10 +375,19 @@ PY
     else
         runtime_zip="$private_dir/yt-dlp"
     fi
+    has_gio() {
+        /usr/bin/python3 -I -B -c 'import gi
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio
+if not hasattr(Gio, "DesktopAppInfo"):
+    gi.require_version("GioUnix", "2.0")
+    from gi.repository.GioUnix import DesktopAppInfo' 2>/dev/null
+    }
     helper libraries > "$work/missing"
     for tool in xdg-open secret-tool; do
         command -v "$tool" >/dev/null 2>&1 || printf '%s\n' "$tool" >> "$work/missing"
     done
+    has_gio || printf '%s\n' gio >> "$work/missing"
     set --
     while IFS= read -r dep; do
         case "$manager:$dep" in
@@ -400,6 +409,11 @@ PY
             pacman:vulkan) pkg=vulkan-icd-loader ;; apt-get:vulkan|zypper:vulkan) pkg=libvulkan1 ;; dnf:vulkan) pkg=vulkan-loader ;;
             *:xdg-open) pkg=xdg-utils ;;
             pacman:secret-tool) pkg=libsecret ;; apt-get:secret-tool) pkg=libsecret-tools ;; dnf:secret-tool) pkg=libsecret ;; zypper:secret-tool) pkg=secret-tool ;;
+            apt-get:gio) set -- "$@" python3-gi gir1.2-glib-2.0; continue ;;
+            dnf:gio) set -- "$@" python3-gobject-base glib2; continue ;;
+            zypper:gio) set -- "$@" python3-gobject typelib-1_0-Gio-2_0; continue ;;
+            pacman:gio) set -- "$@" python-gobject glib2; continue ;;
+            *:gio) printf '%s\n' 'Install PyGObject and the GIO introspection packages for /usr/bin/python3.' >&2; exit 1 ;;
             *) printf 'Missing runtime library: %s\n' "$dep" >&2; exit 1 ;;
         esac
         case " $* " in *" $pkg "*) ;; *) set -- "$@" "$pkg" ;; esac
@@ -407,7 +421,7 @@ PY
     if [ "$#" -gt 0 ]; then
         packages "$@" || exit 1
         helper libraries > "$work/missing"
-        [ ! -s "$work/missing" ] && command -v xdg-open >/dev/null && command -v secret-tool >/dev/null || exit 1
+        [ ! -s "$work/missing" ] && command -v xdg-open >/dev/null && command -v secret-tool >/dev/null && has_gio || exit 1
     fi
     if ! helper runtime "$runtime_zip" "${deno_version:-}"; then
         if [ "$action" = check ]; then
