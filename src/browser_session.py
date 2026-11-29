@@ -104,7 +104,11 @@ def open_linux_firefox(desktop: str, uri: str, home: Path, config: Path) -> dict
             "Firefox sign-in requires the system Python GObject bindings (PyGObject) and GIO."
         ) from error
 
-    app = desktop_info.new(desktop)
+    try:
+        app = desktop_info.new(desktop)
+    except TypeError:
+        # PyGObject can raise instead of returning None for a missing entry.
+        app = None
     if app is None or app.get_is_hidden():
         raise ValueError("The default Firefox launcher is missing or hidden. Set it again and retry.")
     flatpak = firefox_launcher(app, desktop)
