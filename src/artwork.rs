@@ -1,4 +1,3 @@
-use anyhow::Context;
 use gpui::{Pixels, RenderImage, Size};
 use sha1::{Digest, Sha1};
 use std::{
@@ -17,6 +16,7 @@ const DOWNLOAD_BYTES: u64 = 4 * 1024 * 1024;
 const DISK_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const CACHE_BYTES: usize = 40 * 1024 * 1024;
 const WORKERS: usize = 3;
+const REPLAY_TIMEOUT: Duration = Duration::from_secs(3);
 /// Device-pixel sizes that downloads and decodes step up to. GPUI samples
 /// textures without mipmaps, so an image drawn at under half its pixel size
 /// aliases; the steps keep that ratio under 1.5 while a window resize reuses
@@ -137,7 +137,6 @@ impl Artwork {
                                         ))
                                     }),
                                 )
-                                .ok()
                             })
                             .map(Arc::new);
                         if results
@@ -290,13 +289,32 @@ fn load(
     client: &reqwest::blocking::Client,
     request: &ArtworkRequest,
     disk: &Mutex<DiskCache>,
-) -> anyhow::Result<RenderImage> {
-    let sources = sources(&request.url, request.resolution);
-    let (listed, better) = sources.split_last().context("Artwork has no source")?;
-    better
+) -> Option<RenderImage> {
+    let urls = sources(&request.url, request.resolution);
+    let sources = urls
         .iter()
-        .find_map(|source| load_source(client, source, request.resolution, disk).ok())
-        .map_or_else(|| load_source(client, listed, request.resolution, disk), Ok)
+        .filter_map(|url| artwork_url(url).ok().map(|parsed| (url.as_str(), parsed)));
+    load_sources(client, request.resolution, disk, sources)
+}
+
+fn load_sources<'a>(
+    client: &reqwest::blocking::Client,
+    resolution: Resolution,
+    disk: &Mutex<DiskCache>,
+    sources: impl IntoIterator<Item = (&'a str, reqwest::Url)>,
+) -> Option<RenderImage> {
+    let mut replay = None;
+    for (url, parsed) in sources {
+        match load_source(client, url, &parsed, resolution, disk, None) {
+            Ok(image) => return Some(image),
+            Err(error) if replay.is_none() && retryable(&error) => replay = Some((url, parsed)),
+            Err(_) => {}
+        }
+    }
+    // A successful fallback wins. Otherwise give the first transient failure
+    // one short attempt before the worker reports a final result.
+    let (url, parsed) = replay?;
+    load_source(client, url, &parsed, resolution, disk, Some(REPLAY_TIMEOUT)).ok()
 }
 
 /// The URLs to try for `url` at `resolution`, best first. Google's image
@@ -402,10 +420,11 @@ fn artwork_url(url: &str) -> anyhow::Result<reqwest::Url> {
 fn load_source(
     client: &reqwest::blocking::Client,
     url: &str,
+    parsed: &reqwest::Url,
     resolution: Resolution,
     disk: &Mutex<DiskCache>,
+    timeout: Option<Duration>,
 ) -> anyhow::Result<RenderImage> {
-    let parsed = artwork_url(url)?;
     let still = parsed.host_str() == Some("i.ytimg.com");
     let key = format!("{:x}", Sha1::digest(url.as_bytes()));
     let cached = disk
@@ -420,7 +439,12 @@ fn load_source(
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&key);
     }
-    let bytes = download(client, parsed)?;
+    let request = client.get(parsed.clone());
+    let request = match timeout {
+        Some(timeout) => request.timeout(timeout),
+        None => request,
+    };
+    let bytes = download(request)?;
     let image = decode(bytes.clone(), resolution, still)?;
     disk.lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -428,10 +452,31 @@ fn load_source(
     Ok(image)
 }
 
-fn download(client: &reqwest::blocking::Client, url: reqwest::Url) -> anyhow::Result<Vec<u8>> {
+fn retryable(error: &anyhow::Error) -> bool {
+    let http = error.downcast_ref::<reqwest::Error>().or_else(|| {
+        // Reading a blocking response wraps its reqwest error in an IO error.
+        error
+            .downcast_ref::<std::io::Error>()?
+            .get_ref()?
+            .downcast_ref()
+    });
+    http.is_some_and(|http| {
+        http.is_connect()
+            || http.is_timeout()
+            || http.is_body()
+            || http.status().is_some_and(|status| status.is_server_error())
+            || error.chain().any(|cause| {
+                use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset};
+                cause.downcast_ref::<std::io::Error>().is_some_and(|io| {
+                    matches!(io.kind(), BrokenPipe | ConnectionAborted | ConnectionReset)
+                })
+            })
+    })
+}
+
+fn download(request: reqwest::blocking::RequestBuilder) -> anyhow::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    client
-        .get(url)
+    request
         .send()?
         .error_for_status()?
         .take(DOWNLOAD_BYTES + 1)
@@ -459,7 +504,7 @@ pub(crate) fn download_square(
             height: side,
         },
     ) {
-        match artwork_url(&source).and_then(|url| download(client, url)) {
+        match artwork_url(&source).and_then(|url| download(client.get(url))) {
             Ok(bytes) => return Ok(bytes),
             Err(error) => failure = error,
         }
@@ -724,7 +769,7 @@ mod tests {
         // A corrupt entry must be discarded, allowing a subsequent online retry.
         let key = format!("{:x}", Sha1::digest(requests[0].url.as_bytes()));
         fs::write(directory.path().join(&key), b"broken image").unwrap();
-        assert!(load(&offline, &requests[0], &disk).is_err());
+        assert!(load(&offline, &requests[0], &disk).is_none());
         load(&online, &requests[0], &disk).unwrap();
     }
 
@@ -940,6 +985,140 @@ mod tests {
         .write_to(&mut bytes, image::ImageFormat::Png)
         .unwrap();
         bytes.into_inner()
+    }
+
+    fn load_from_local_server(
+        request: &ArtworkRequest,
+        responses: Vec<(&'static str, Vec<u8>)>,
+    ) -> (Option<RenderImage>, Vec<String>) {
+        use std::{
+            io::{BufRead, BufReader},
+            net::{TcpListener, TcpStream},
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let mut responses = responses.into_iter();
+            let mut paths = Vec::new();
+            loop {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut headers = BufReader::new(&stream).lines();
+                let Some(first) = headers.next() else {
+                    return paths;
+                };
+                paths.push(first.unwrap().split_whitespace().nth(1).unwrap().to_owned());
+                for header in headers {
+                    if header.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                let (status, bytes) = responses.next().unwrap_or(("404 Not Found", Vec::new()));
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    bytes.len()
+                )
+                .unwrap();
+                stream.write_all(&bytes).unwrap();
+            }
+        });
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let disk = Mutex::new(DiskCache::new(None));
+        let urls = sources(&request.url, request.resolution);
+        // Serve the selected paths over loopback without changing the production allowlist.
+        let local = reqwest::Url::parse(&format!("http://{address}")).unwrap();
+        let sources = urls.iter().map(|url| {
+            let parsed = artwork_url(url).unwrap();
+            (url.as_str(), local.join(parsed.path()).unwrap())
+        });
+        let image = load_sources(&client, request.resolution, &disk, sources);
+        drop(TcpStream::connect(address).unwrap());
+        (image, server.join().unwrap())
+    }
+
+    #[test]
+    fn pending_banner_load_recovers_from_a_transient_response() {
+        let (mut artwork, queued) = fixture();
+        let url = "https://lh3.googleusercontent.com/banner=w2048-h1152-l90-rj";
+        assert!(artwork.get(url, size(px(2048.), px(1000.))).is_none());
+        let request = queued.try_recv().unwrap();
+        let (image, paths) = load_from_local_server(
+            &request,
+            vec![
+                ("503 Service Unavailable", vec![]),
+                ("200 OK", png(2048, 1152)),
+            ],
+        );
+        assert_eq!(
+            paths,
+            ["/banner=w2048-h1152-l90-rj", "/banner=w2048-h1152-l90-rj"]
+        );
+        let image = image.unwrap();
+        let size = image.size(0);
+        assert_eq!((size.width.0, size.height.0), (2048, 1152));
+        assert!(artwork.pending.contains(&request));
+        artwork.insert(LoadedArtwork {
+            request,
+            image: Some(Arc::new(image)),
+        });
+        assert!(artwork.pending.is_empty());
+        assert!(queued.is_empty());
+    }
+
+    #[test]
+    fn replay_waits_for_fallbacks_and_is_limited_to_the_first_transient_failure() {
+        let request = request("https://i.ytimg.com/vi/test/hqdefault.jpg", HERO);
+        let (image, paths) = load_from_local_server(
+            &request,
+            vec![("503 Service Unavailable", vec![]), ("200 OK", png(96, 54))],
+        );
+        assert!(image.is_some());
+        assert_eq!(
+            paths,
+            ["/vi/test/maxresdefault.jpg", "/vi/test/sddefault.jpg"]
+        );
+
+        let (image, paths) = load_from_local_server(
+            &request,
+            vec![
+                ("503 Service Unavailable", vec![]),
+                ("502 Bad Gateway", vec![]),
+                ("404 Not Found", vec![]),
+                ("503 Service Unavailable", vec![]),
+            ],
+        );
+        assert!(image.is_none());
+        assert_eq!(
+            paths,
+            [
+                "/vi/test/maxresdefault.jpg",
+                "/vi/test/sddefault.jpg",
+                "/vi/test/hqdefault.jpg",
+                "/vi/test/maxresdefault.jpg",
+            ]
+        );
+    }
+
+    #[test]
+    fn permanent_artwork_failures_are_attempted_once() {
+        let request = request("https://lh3.googleusercontent.com/art", ROW);
+        for response in [
+            ("404 Not Found", vec![]),
+            ("200 OK", b"not an image".to_vec()),
+            ("200 OK", vec![0; DOWNLOAD_BYTES as usize + 1]),
+        ] {
+            let (image, paths) = load_from_local_server(&request, vec![response]);
+            assert!(image.is_none());
+            assert_eq!(paths, ["/art"]);
+        }
     }
 
     #[test]
