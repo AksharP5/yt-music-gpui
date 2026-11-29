@@ -13,6 +13,43 @@ exec(compile(sys.stdin.read(), "browser_session.py", "exec"), helper)
 
 
 class BrowserSessionTests(unittest.TestCase):
+    def test_flatpak_zen_resolves_only_its_own_profile_root(self) -> None:
+        desktop = "app.zen_browser.zen.desktop"
+        for has_flatpak, has_native in ((True, False), (True, True), (False, True)):
+            with (
+                self.subTest(flatpak=has_flatpak, native=has_native),
+                tempfile.TemporaryDirectory() as temporary,
+                unittest.mock.patch.object(sys, "platform", "linux"),
+            ):
+                home = Path(temporary).resolve()
+                config = home / ".config"
+                flatpak = home / ".var/app/app.zen_browser.zen/.zen"
+                native = config / "zen"
+                for root, name, exists in (
+                    (flatpak, "Flatpak", has_flatpak),
+                    (native, "Native", has_native),
+                ):
+                    if exists:
+                        (root / "release").mkdir(parents=True)
+                        (root / "profiles.ini").write_text(
+                            f"[Profile0]\nName={name}\nPath=release\nIsRelative=1\nDefault=1\n"
+                        )
+
+                if has_native:
+                    for launcher in ("zen.desktop", "zen-browser.desktop"):
+                        self.assertEqual(
+                            helper["default_profile"](launcher, home, config),
+                            {"browser": "Zen", "name": "Native", "path": str(native / "release")},
+                        )
+                if has_flatpak:
+                    self.assertEqual(
+                        helper["default_profile"](desktop, home, config),
+                        {"browser": "Zen", "name": "Flatpak", "path": str(flatpak / "release")},
+                    )
+                else:
+                    with self.assertRaisesRegex(ValueError, "Open your browser once"):
+                        helper["default_profile"](desktop, home, config)
+
     def test_generated_default_launcher_resolves_aur_zen(self):
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary).resolve()

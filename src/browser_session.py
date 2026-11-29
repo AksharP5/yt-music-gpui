@@ -44,8 +44,11 @@ UNSUPPORTED = ("Browser connection supports Zen, Firefox, Chromium, Google Chrom
 def default_profile(desktop, home, config):
     if sys.platform == "darwin":
         return macos_profile(desktop, home / "Library/Application Support")
+    if desktop == "app.zen_browser.zen.desktop":
+        # Flatpak's --persist=.zen maps the profile root into the app's data directory.
+        return firefox_profile("Zen", (home / ".var/app/app.zen_browser.zen/.zen",))
     if (
-        desktop in ("zen.desktop", "zen-browser.desktop", "app.zen_browser.zen.desktop")
+        desktop in ("zen.desktop", "zen-browser.desktop")
         or is_generated_aur_zen_launcher(desktop, home)
     ):
         return firefox_profile("Zen", (config / "zen", home / ".zen"))
