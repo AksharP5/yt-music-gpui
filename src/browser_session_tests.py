@@ -29,7 +29,28 @@ class LinuxFirefoxTests(unittest.TestCase):
 
     def setUp(self):
         self.home = Path(self.enter_fixture(tempfile.TemporaryDirectory())).resolve()
-        self.enter_fixture(unittest.mock.patch.dict(os.environ, {"HOME": str(self.home)}, clear=True))
+        self.native = self.executable("usr/bin/firefox")
+        self.tarball = self.executable("opt/firefox/firefox")
+        self.tarball_link = self.home / "usr/local/bin/firefox"
+        self.tarball_link.parent.mkdir(parents=True)
+        self.tarball_link.symlink_to(self.tarball)
+        self.enter_fixture(
+            unittest.mock.patch.dict(
+                helper, {
+                    "NATIVE_FIREFOX": tuple(
+                        str(self.home / path.lstrip("/")) for path in helper["NATIVE_FIREFOX"]
+                    ),
+                    "FIREFOX_TARBALL_LINK": str(
+                        self.home / helper["FIREFOX_TARBALL_LINK"].lstrip("/")
+                    ),
+                }
+            )
+        )
+        self.enter_fixture(
+            unittest.mock.patch.dict(
+                os.environ, {"HOME": str(self.home), "PATH": str(self.native.parent)}, clear=True
+            )
+        )
         self.config = self.home / ".config"
         self.native_legacy = self.home / ".mozilla/firefox"
         self.native_xdg = self.config / "mozilla/firefox"
@@ -55,9 +76,6 @@ class LinuxFirefoxTests(unittest.TestCase):
                 sys.modules, {"gi": gi, "gi.repository": SimpleNamespace(Gio=gio, GLib=glib)}
             )
         )
-        self.which = self.enter_fixture(
-            unittest.mock.patch("shutil.which", return_value="/usr/bin/firefox")
-        )
         self.flatpak_info = self.enter_fixture(
             unittest.mock.patch("subprocess.run", return_value=SimpleNamespace(stdout=self.permissions))
         )
@@ -78,6 +96,13 @@ class LinuxFirefoxTests(unittest.TestCase):
         self.resolve.return_value = app
         return app
 
+    def executable(self, name):
+        path = self.home / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/false\n")
+        path.chmod(0o700)
+        return path
+
     def profile(self, root, name):
         (root / "release").mkdir(parents=True)
         (root / "profiles.ini").write_text(
@@ -94,19 +119,18 @@ class LinuxFirefoxTests(unittest.TestCase):
     def test_selected_package_owns_the_profile_with_both_installed(self):
         native = self.profile(self.native_xdg, "Native")
         flatpak = self.profile(self.flatpak_xdg, "Flatpak")
-        for order in ((native, flatpak), (flatpak, native)):
-            for expected in order:
-                with self.subTest(order=[profile["name"] for profile in order], expected=expected):
-                    if expected is native:
-                        app = self.launcher(self.native_exec)
-                    else:
-                        app = self.launcher(self.flatpak_exec, "org.mozilla.firefox")
-                    self.resolve.reset_mock()
-                    self.assertEqual(self.open(), expected)
-                    self.resolve.assert_called_once_with(self.desktop)
-                    app.launch_uris_as_manager.assert_called_once_with(
-                        [self.uri], self.context, 3, None, None, None, None
-                    )
+        for command, marker, expected in (
+            (self.native_exec, None, native),
+            (self.flatpak_exec, "org.mozilla.firefox", flatpak),
+        ):
+            with self.subTest(package=expected["name"]):
+                app = self.launcher(command, marker)
+                self.resolve.reset_mock()
+                self.assertEqual(self.open(), expected)
+                self.resolve.assert_called_once_with(self.desktop)
+                app.launch_uris_as_manager.assert_called_once_with(
+                    [self.uri], self.context, 3, None, None, None, None
+                )
 
     def test_native_legacy_markers_and_xdg_paths(self):
         native = self.profile(self.native_xdg, "Native XDG")
@@ -136,28 +160,58 @@ class LinuxFirefoxTests(unittest.TestCase):
             legacy = self.profile(self.native_legacy, "Native legacy")
             self.assertEqual(self.open(), legacy)
 
-    def test_flatpak_ignores_native_markers_and_uses_its_own_legacy_profile(self):
+    def test_mozilla_tarball_launcher_resolves_to_the_trusted_executable(self):
+        profile = self.profile(self.native_xdg, "Mozilla tarball")
+        with unittest.mock.patch.dict(os.environ, {"PATH": str(self.tarball_link.parent)}):
+            for executable in ("firefox", self.tarball_link, self.tarball):
+                with self.subTest(executable=executable):
+                    app = self.launcher(f"{executable} %u")
+                    self.assertEqual(self.open("firefox.desktop"), profile)
+                    app.launch_uris_as_manager.assert_called_once()
+
+        # A lookalike on PATH still fails, even if its name is firefox.
+        self.tarball_link.unlink()
+        self.tarball_link.symlink_to(self.executable("untrusted/firefox"))
+        app = self.launcher(f"{self.tarball_link} %u")
+        with self.assertRaisesRegex(ValueError, "stock native or Mozilla Flatpak launcher"):
+            self.open("firefox.desktop")
+        app.launch_uris_as_manager.assert_not_called()
+
+    def test_flatpak_uses_its_own_mounts_and_inherits_the_legacy_flag(self):
         self.profile(self.native_legacy, "Native legacy")
         (self.home / "mozilla").mkdir()
         flatpak = self.profile(self.flatpak_xdg, "Flatpak XDG")
-        self.launcher(self.flatpak_exec, "org.mozilla.firefox")
+        app = self.launcher(self.flatpak_exec, "org.mozilla.firefox")
         with unittest.mock.patch.dict(
-            os.environ, {"MOZ_LEGACY_HOME": "1", "XDG_CONFIG_HOME": str(self.home / "custom")}
+            os.environ, {"MOZ_LEGACY_HOME": "01", "XDG_CONFIG_HOME": str(self.home / "custom")}
         ):
             self.assertEqual(self.open(), flatpak)
-            self.context.unsetenv.assert_called_once_with("MOZ_LEGACY_HOME")
-            self.flatpak_info.assert_called_once()
-            self.assertEqual(
-                self.flatpak_info.call_args.args[0],
+            self.flatpak_info.assert_called_once_with(
                 ["/usr/bin/flatpak", "info", "--show-permissions", "app/org.mozilla.firefox/x86_64/stable"],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=5,
             )
-            self.flatpak_legacy.mkdir(parents=True)
-            with self.assertRaisesRegex(ValueError, "Open your browser once"):
-                self.open()
-            legacy = self.profile(self.flatpak_legacy, "Flatpak legacy")
+            app.launch_uris_as_manager.reset_mock()
+            with unittest.mock.patch.dict(os.environ, {"MOZ_LEGACY_HOME": "10"}):
+                with self.assertRaisesRegex(ValueError, "Open your browser once"):
+                    self.open()
+                app.launch_uris_as_manager.assert_not_called()
+                legacy = self.profile(self.flatpak_legacy, "Flatpak legacy")
+                self.assertEqual(self.open(), legacy)
             self.assertEqual(self.open(), legacy)
+        self.assertEqual(self.context.mock_calls, [])
 
-    def test_failed_resolution_or_launch_never_reads_profile(self):
+    def test_flatpak_existing_empty_legacy_directory_takes_precedence(self):
+        self.profile(self.flatpak_xdg, "Flatpak XDG")
+        app = self.launcher(self.flatpak_exec, "org.mozilla.firefox")
+        self.flatpak_legacy.mkdir(parents=True)
+        with self.assertRaisesRegex(ValueError, "Open your browser once"):
+            self.open()
+        app.launch_uris_as_manager.assert_not_called()
+
+    def test_failed_launcher_resolution_never_reads_profile_or_launches(self):
         with unittest.mock.patch.dict(helper, {"firefox_profile": unittest.mock.Mock()}):
             self.resolve.return_value = None
             with self.assertRaisesRegex(ValueError, "missing or hidden"):
@@ -186,18 +240,44 @@ class LinuxFirefoxTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "custom profile environment"):
                     self.open()
             app.launch_uris_as_manager.assert_not_called()
-            self.which.return_value = str(self.home / "bin/firefox")
-            with self.assertRaisesRegex(ValueError, "stock native or Mozilla Flatpak launcher"):
-                self.open()
-            app.launch_uris_as_manager.assert_not_called()
-            self.which.return_value = "/usr/bin/firefox"
-            app.launch_uris_as_manager.return_value = False
-            with self.assertRaisesRegex(ValueError, "Could not open Firefox"):
-                self.open()
-            app.launch_uris_as_manager.side_effect = self.glib.Error()
-            with self.assertRaisesRegex(ValueError, "synthetic failure"):
-                self.open()
             helper["firefox_profile"].assert_not_called()
+
+    def test_native_rejects_nonempty_moz_app_data_before_launch(self):
+        profile = self.profile(self.native_xdg, "Native")
+        app = self.launcher(self.native_exec)
+        for value in ("/other/location", " "):
+            with self.subTest(value=value), unittest.mock.patch.dict(os.environ, {"MOZ_APP_DATA": value}):
+                with self.assertRaisesRegex(ValueError, "custom profile environment"):
+                    self.open()
+        app.launch_uris_as_manager.assert_not_called()
+        with unittest.mock.patch.dict(os.environ, {"MOZ_APP_DATA": ""}):
+            self.assertEqual(self.open(), profile)
+
+    def test_flatpak_rejects_nonempty_effective_moz_app_data_before_launch(self):
+        profile = self.profile(self.flatpak_xdg, "Flatpak")
+        app = self.launcher(self.flatpak_exec, "org.mozilla.firefox")
+        for inherited, packaged in (
+            ("/other/location", ""),
+            ("", "MOZ_APP_DATA=/sandbox/location\n"),
+        ):
+            with self.subTest(inherited=inherited, packaged=packaged):
+                self.flatpak_info.return_value.stdout = self.permissions + packaged
+                with unittest.mock.patch.dict(os.environ, {"MOZ_APP_DATA": inherited}):
+                    with self.assertRaisesRegex(ValueError, "custom profile environment"):
+                        self.open()
+        app.launch_uris_as_manager.assert_not_called()
+
+        for permissions in (
+            self.permissions + "MOZ_APP_DATA=\n",
+            self.permissions.replace(
+                "[Environment]", "unset-environment=MOZ_APP_DATA;\n[Environment]"
+            ),
+        ):
+            with self.subTest(permissions=permissions):
+                self.flatpak_info.return_value.stdout = permissions
+                with unittest.mock.patch.dict(os.environ, {"MOZ_APP_DATA": "/other/location"}):
+                    self.assertEqual(self.open(), profile)
+        self.assertEqual(self.context.mock_calls, [])
 
     def test_flatpak_profile_overrides_fail_before_open(self):
         app = self.launcher(self.flatpak_exec, "org.mozilla.firefox")
@@ -206,6 +286,10 @@ class LinuxFirefoxTests(unittest.TestCase):
             self.permissions.replace("persistent=.mozilla;", "persistent=mozilla;"),
             self.permissions.replace("[Environment]", "unset-environment=HOME;\n[Environment]"),
             self.permissions + "XDG_CONFIG_HOME=/other/location\n",
+            self.permissions + "MOZ_LEGACY_HOME=1\n",
+            self.permissions.replace(
+                "[Environment]", "unset-environment=MOZ_LEGACY_HOME;\n[Environment]"
+            ),
         ):
             with self.subTest(output=output):
                 self.flatpak_info.return_value.stdout = output
@@ -216,15 +300,52 @@ class LinuxFirefoxTests(unittest.TestCase):
             self.open()
         app.launch_uris_as_manager.assert_not_called()
 
-    def test_profile_is_read_after_handoff(self):
+    def test_missing_ambiguous_or_unavailable_profile_never_launches(self):
+        for command, marker, root in (
+            (self.native_exec, None, self.native_xdg),
+            (self.flatpak_exec, "org.mozilla.firefox", self.flatpak_xdg),
+        ):
+            with self.subTest(marker=marker):
+                app = self.launcher(command, marker)
+                with self.assertRaisesRegex(ValueError, "Open your browser once"):
+                    self.open()
+                root.mkdir(parents=True)
+                (root / "profiles.ini").write_text("[Profile0]\nPath=missing\nIsRelative=1\nDefault=1\n")
+                with self.assertRaisesRegex(ValueError, "profile is unavailable"):
+                    self.open()
+                (root / "installs.ini").write_text("[A]\nDefault=first\n[B]\nDefault=second\n")
+                with self.assertRaisesRegex(ValueError, "no unambiguous default profile"):
+                    self.open()
+                app.launch_uris_as_manager.assert_not_called()
+
+    def test_flatpak_profile_and_metadata_cannot_escape_the_mount(self):
+        app = self.launcher(self.flatpak_exec, "org.mozilla.firefox")
+        native = self.profile(self.native_xdg, "Native")
+        self.flatpak_xdg.mkdir(parents=True)
+        metadata = self.flatpak_xdg / "profiles.ini"
+        metadata.symlink_to(self.native_xdg / "profiles.ini")
+        with self.assertRaisesRegex(ValueError, "verify the Mozilla Firefox Flatpak profile location"):
+            self.open()
+        metadata.unlink()
+        metadata.write_text("[Profile0]\nPath=release\nIsRelative=1\nDefault=1\n")
+        (self.flatpak_xdg / "release").symlink_to(native["path"], target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "verify the Mozilla Firefox Flatpak profile location"):
+            self.open()
+        app.launch_uris_as_manager.assert_not_called()
+
+    def test_validated_profile_is_returned_only_after_launch_succeeds(self):
+        profile = self.profile(self.native_xdg, "Native")
         app = self.launcher(self.native_exec)
-
-        def launch(*_):
-            self.profile(self.native_xdg, "Created during handoff")
-            return True
-
-        app.launch_uris_as_manager.side_effect = launch
-        self.assertEqual(self.open()["name"], "Created during handoff")
+        app.launch_uris_as_manager.return_value = False
+        with self.assertRaisesRegex(ValueError, "Could not open Firefox"):
+            self.open()
+        app.launch_uris_as_manager.assert_called_once()
+        app.launch_uris_as_manager.side_effect = self.glib.Error()
+        with self.assertRaisesRegex(ValueError, "synthetic failure"):
+            self.open()
+        app.launch_uris_as_manager.side_effect = None
+        app.launch_uris_as_manager.return_value = True
+        self.assertEqual(self.open(), profile)
 
     def test_gio_is_required_only_for_firefox_handoff(self):
         with unittest.mock.patch.dict(sys.modules, {"gi": None}):

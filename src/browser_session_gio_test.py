@@ -39,6 +39,7 @@ else:
         "package": Path(sys.argv[0]).name,
         "desktop": os.environ["GIO_LAUNCHED_DESKTOP_FILE"],
         "arguments": sys.argv[1:],
+        "legacy_home": os.environ.get("MOZ_LEGACY_HOME"),
     }))
     print("A browser can write to stdout without contaminating the helper response.")
     temporary.rename(record)
@@ -49,11 +50,12 @@ class FirefoxGioTest(unittest.TestCase):
     def test_real_gio_opens_the_entry_that_owns_the_returned_profile(self):
         for first in ("native", "flatpak", "hidden"):
             with self.subTest(first=first), tempfile.TemporaryDirectory() as directory:
-                home = Path(directory)
+                home = Path(directory).resolve()
                 record = home / "record.json"
+                legacy_home = "10" if first == "flatpak" else "01"
                 roots = {
                     "native": home / ".config/mozilla/firefox",
-                    "flatpak": home / ".var/app/org.mozilla.firefox/config/mozilla/firefox",
+                    "flatpak": home / ".var/app/org.mozilla.firefox/.mozilla/firefox",
                 }
                 paths = {package: home / package for package in roots}
                 for package, root in roots.items():
@@ -100,6 +102,7 @@ class FirefoxGioTest(unittest.TestCase):
                             str(app_dirs[package]) for package in roots if package != first
                         ),
                         "RECORD": str(record),
+                        "MOZ_LEGACY_HOME": legacy_home,
                     },
                 )
                 if first == "hidden":
@@ -123,6 +126,7 @@ class FirefoxGioTest(unittest.TestCase):
                         "package": first,
                         "desktop": str(app_dirs[first] / "applications" / DESKTOP),
                         "arguments": flatpak_args if first == "flatpak" else [URI],
+                        "legacy_home": legacy_home,
                     },
                 )
 
