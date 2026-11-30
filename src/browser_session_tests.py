@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from contextlib import closing
 import json
 import os
@@ -14,7 +15,7 @@ helper = {"__name__": "browser_session"}
 exec(compile(sys.stdin.read(), "browser_session.py", "exec"), helper)
 
 
-class LinuxFirefoxTests(unittest.TestCase):
+class LinuxLauncherTests(unittest.TestCase):
     desktop = "org.mozilla.firefox.desktop"
     uri = "https://example.invalid/sign-in"
     native_exec = "firefox %u"
@@ -52,10 +53,8 @@ class LinuxFirefoxTests(unittest.TestCase):
             )
         )
         self.config = self.home / ".config"
-        self.native_legacy = self.home / ".mozilla/firefox"
         self.native_xdg = self.config / "mozilla/firefox"
         app_home = self.home / ".var/app/org.mozilla.firefox"
-        self.flatpak_legacy = app_home / ".mozilla/firefox"
         self.flatpak_xdg = app_home / "config/mozilla/firefox"
         self.resolve = unittest.mock.Mock()
         self.context = unittest.mock.Mock()
@@ -111,54 +110,114 @@ class LinuxFirefoxTests(unittest.TestCase):
         )
         return {"browser": "Firefox", "name": name, "path": str(root / "release")}
 
-    def open(self, desktop=None):
+    def open(self, desktop=None, *, home=None):
+        home = self.home if home is None else home
         return helper["open_linux_firefox"](
-            desktop or self.desktop, self.uri, self.home, helper["config_home"](self.home)
+            desktop or self.desktop, self.uri, home, helper["config_home"](home)
         )
 
-    def test_selected_package_owns_the_profile_with_both_installed(self):
-        native = self.profile(self.native_xdg, "Native")
-        flatpak = self.profile(self.flatpak_xdg, "Flatpak")
-        for command, marker, expected in (
-            (self.native_exec, None, native),
-            (self.flatpak_exec, "org.mozilla.firefox", flatpak),
+    def _check_profile_states(
+        self, root: Path, browser: str, select: Callable[[], dict[str, str]], *, launches=None
+    ) -> None:
+        def reject(error: str) -> None:
+            with self.subTest(profile=error):
+                if launches is not None:
+                    launches.reset_mock()
+                with self.assertRaisesRegex(ValueError, error):
+                    select()
+                if launches is not None:
+                    self.assertEqual(launches.mock_calls, [])
+
+        reject("Open your browser once")
+        release = root / "fixture.Default (release)"
+        (root / "old").mkdir(parents=True)
+        (root / "profiles.ini").write_text(
+            "[Profile0]\nName=Music\nPath=old\nIsRelative=1\nDefault=1\n"
+            f"[Profile1]\nName=Music\nPath={release.name}\nIsRelative=1\n"
+            f"[InstallA]\nDefault={release.name}\n"
+        )
+        reject("profile is unavailable")
+        release.mkdir()
+        installs = root / "installs.ini"
+        installs.write_text("[B]\nDefault=old\n")
+        reject("no unambiguous default profile")
+        installs.write_text(f"[B]\nDefault={release.name}\n")
+        if launches is not None:
+            launches.reset_mock()
+        self.assertEqual(select(), {"browser": browser, "name": "Music", "path": str(release)})
+        if launches is not None:
+            self.assertEqual(
+                launches.mock_calls,
+                [unittest.mock.call.selected([self.uri], self.context, 3, None, None, None, None)],
+            )
+
+    def test_firefox_launcher_and_profile_belong_to_the_selected_installation(self) -> None:
+        native_legacy = ".mozilla/firefox"
+        native_xdg = "custom-config/mozilla/firefox"
+        flatpak_legacy = ".var/app/org.mozilla.firefox/.mozilla/firefox"
+        flatpak_xdg = ".var/app/org.mozilla.firefox/config/mozilla/firefox"
+        # Each row gives the expected root, the selected desktop entry and its inputs.
+        for root, desktop, command, legacy, arch in (
+            (native_xdg, self.desktop, self.native_exec, "01", None),
+            (native_legacy, "firefox.desktop", self.native_exec, "directory", None),
+            (native_legacy, "firefox.desktop", self.native_exec, "marker", None),
+            (native_legacy, self.desktop, self.native_exec, "10", None),
+            (flatpak_xdg, self.desktop, self.flatpak_exec, "01", "x86_64"),
+            (flatpak_legacy, self.desktop, self.flatpak_exec, "directory", "x86_64"),
+            (
+                flatpak_legacy, self.desktop,
+                self.flatpak_exec.replace("x86_64", "aarch64"), "10", "aarch64",
+            ),
         ):
-            with self.subTest(package=expected["name"]):
-                app = self.launcher(command, marker)
-                self.resolve.reset_mock()
-                self.assertEqual(self.open(), expected)
-                self.resolve.assert_called_once_with(self.desktop)
-                app.launch_uris_as_manager.assert_called_once_with(
-                    [self.uri], self.context, 3, None, None, None, None
-                )
+            with (
+                self.subTest(root=root, desktop=desktop, legacy=legacy, arch=arch),
+                tempfile.TemporaryDirectory(dir=self.home) as directory,
+                unittest.mock.patch.dict(os.environ),
+            ):
+                home = Path(directory)
+                os.environ.update(HOME=str(home), XDG_CONFIG_HOME=str(home / "custom-config"))
+                if legacy == "directory":
+                    (home / root).mkdir(parents=True)
+                elif legacy == "marker":
+                    (home / "mozilla").touch()
+                else:
+                    os.environ["MOZ_LEGACY_HOME"] = legacy
 
-    def test_native_legacy_markers_and_xdg_paths(self):
-        native = self.profile(self.native_xdg, "Native XDG")
-        custom_config = self.home / "custom-config"
-        custom = self.profile(custom_config / "mozilla/firefox", "Custom XDG")
-        self.launcher(self.native_exec)
-        for xdg in ("", "relative-config"):
-            with unittest.mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": xdg}):
-                self.assertEqual(self.open("firefox.desktop"), native)
-        with unittest.mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(custom_config)}):
-            self.assertEqual(self.open(), custom)
+                for decoy in (native_xdg, flatpak_xdg):
+                    if decoy != root:
+                        self.profile(home / decoy, "Music")
+                if arch:
+                    self.profile(home / native_legacy, "Music")
+                    (home / "mozilla").mkdir()
 
-            # The fallback marker or a leading 1 forces legacy even before profiles.ini exists.
-            for environment, marker in (({}, True), ({"MOZ_LEGACY_HOME": "10"}, False)):
-                with self.subTest(environment=environment, marker=marker):
-                    fallback = self.home / "mozilla"
-                    if marker:
-                        fallback.touch()
-                    with unittest.mock.patch.dict(os.environ, environment):
-                        with self.assertRaisesRegex(ValueError, "Open your browser once"):
-                            self.open()
-                    if marker:
-                        fallback.unlink()
-            self.native_legacy.mkdir(parents=True)
-            with self.assertRaisesRegex(ValueError, "Open your browser once"):
-                self.open()
-            legacy = self.profile(self.native_legacy, "Native legacy")
-            self.assertEqual(self.open(), legacy)
+                selected = self.launcher(command, "org.mozilla.firefox" if arch else None)
+                if desktop == self.desktop:
+                    other_id, other = "firefox.desktop", self.launcher(self.native_exec)
+                else:
+                    other_id, other = self.desktop, self.launcher(self.flatpak_exec, "org.mozilla.firefox")
+                self.resolve.side_effect = {desktop: selected, other_id: other}.get
+                launches = unittest.mock.Mock()
+                launches.attach_mock(selected.launch_uris_as_manager, "selected")
+                launches.attach_mock(other.launch_uris_as_manager, "other")
+
+                def select() -> dict[str, str]:
+                    self.resolve.reset_mock()
+                    self.flatpak_info.reset_mock()
+                    try:
+                        return self.open(desktop, home=home)
+                    finally:
+                        self.resolve.assert_called_once_with(desktop)
+                        if arch:
+                            self.flatpak_info.assert_called_once_with(
+                                ["/usr/bin/flatpak", "info", "--show-permissions",
+                                 f"app/org.mozilla.firefox/{arch}/stable"],
+                                check=True, capture_output=True, text=True, timeout=5,
+                            )
+                        else:
+                            self.flatpak_info.assert_not_called()
+
+                self._check_profile_states(home / root, "Firefox", select, launches=launches)
+                self.assertEqual(self.context.mock_calls, [])
 
     def test_mozilla_tarball_launcher_resolves_to_the_trusted_executable(self):
         profile = self.profile(self.native_xdg, "Mozilla tarball")
@@ -177,45 +236,14 @@ class LinuxFirefoxTests(unittest.TestCase):
             self.open("firefox.desktop")
         app.launch_uris_as_manager.assert_not_called()
 
-    def test_flatpak_uses_its_own_mounts_and_inherits_the_legacy_flag(self):
-        self.profile(self.native_legacy, "Native legacy")
-        (self.home / "mozilla").mkdir()
-        flatpak = self.profile(self.flatpak_xdg, "Flatpak XDG")
-        app = self.launcher(self.flatpak_exec, "org.mozilla.firefox")
-        with unittest.mock.patch.dict(
-            os.environ, {"MOZ_LEGACY_HOME": "01", "XDG_CONFIG_HOME": str(self.home / "custom")}
-        ):
-            self.assertEqual(self.open(), flatpak)
-            self.flatpak_info.assert_called_once_with(
-                ["/usr/bin/flatpak", "info", "--show-permissions", "app/org.mozilla.firefox/x86_64/stable"],
-                check=True,
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            app.launch_uris_as_manager.reset_mock()
-            with unittest.mock.patch.dict(os.environ, {"MOZ_LEGACY_HOME": "10"}):
-                with self.assertRaisesRegex(ValueError, "Open your browser once"):
-                    self.open()
-                app.launch_uris_as_manager.assert_not_called()
-                legacy = self.profile(self.flatpak_legacy, "Flatpak legacy")
-                self.assertEqual(self.open(), legacy)
-            self.assertEqual(self.open(), legacy)
-        self.assertEqual(self.context.mock_calls, [])
-
-    def test_flatpak_existing_empty_legacy_directory_takes_precedence(self):
-        self.profile(self.flatpak_xdg, "Flatpak XDG")
-        app = self.launcher(self.flatpak_exec, "org.mozilla.firefox")
-        self.flatpak_legacy.mkdir(parents=True)
-        with self.assertRaisesRegex(ValueError, "Open your browser once"):
-            self.open()
-        app.launch_uris_as_manager.assert_not_called()
-
     def test_failed_launcher_resolution_never_reads_profile_or_launches(self):
         with unittest.mock.patch.dict(helper, {"firefox_profile": unittest.mock.Mock()}):
-            self.resolve.return_value = None
+            other = self.launcher(self.native_exec)
+            self.resolve.side_effect = {"firefox.desktop": other}.get
             with self.assertRaisesRegex(ValueError, "missing or hidden"):
                 self.open()
+            other.launch_uris_as_manager.assert_not_called()
+            self.resolve.side_effect = None
             app = self.launcher(self.native_exec, hidden=True)
             with self.assertRaisesRegex(ValueError, "missing or hidden"):
                 self.open()
@@ -300,24 +328,6 @@ class LinuxFirefoxTests(unittest.TestCase):
             self.open()
         app.launch_uris_as_manager.assert_not_called()
 
-    def test_missing_ambiguous_or_unavailable_profile_never_launches(self):
-        for command, marker, root in (
-            (self.native_exec, None, self.native_xdg),
-            (self.flatpak_exec, "org.mozilla.firefox", self.flatpak_xdg),
-        ):
-            with self.subTest(marker=marker):
-                app = self.launcher(command, marker)
-                with self.assertRaisesRegex(ValueError, "Open your browser once"):
-                    self.open()
-                root.mkdir(parents=True)
-                (root / "profiles.ini").write_text("[Profile0]\nPath=missing\nIsRelative=1\nDefault=1\n")
-                with self.assertRaisesRegex(ValueError, "profile is unavailable"):
-                    self.open()
-                (root / "installs.ini").write_text("[A]\nDefault=first\n[B]\nDefault=second\n")
-                with self.assertRaisesRegex(ValueError, "no unambiguous default profile"):
-                    self.open()
-                app.launch_uris_as_manager.assert_not_called()
-
     def test_flatpak_profile_and_metadata_cannot_escape_the_mount(self):
         app = self.launcher(self.flatpak_exec, "org.mozilla.firefox")
         native = self.profile(self.native_xdg, "Native")
@@ -362,109 +372,59 @@ class LinuxFirefoxTests(unittest.TestCase):
                     str(root / "Default"),
                 )
 
-
-class BrowserSessionTests(unittest.TestCase):
-    def test_flatpak_zen_resolves_only_its_own_profile_root(self) -> None:
-        desktop = "app.zen_browser.zen.desktop"
-        for has_flatpak, has_native in ((True, False), (True, True), (False, True)):
+    def test_zen_profile_belongs_to_the_selected_installation(self) -> None:
+        native_xdg = ".config/zen"
+        native_legacy = ".zen"
+        flatpak = ".var/app/app.zen_browser.zen/.zen"
+        launchers = self.home / "data/applications"
+        launchers.mkdir(parents=True)
+        for desktop, root, command in (
+            ("zen.desktop", native_xdg, None),
+            ("zen-browser.desktop", native_legacy, None),
+            ("userapp-Zen-TEST01.desktop", native_xdg, "/opt/zen-browser-bin/zen-bin %u"),
+            ("userapp-Firefox-TEST01.desktop", native_legacy, "/usr/lib/zen-browser/zen %u"),
+            ("app.zen_browser.zen.desktop", flatpak, None),
+        ):
             with (
-                self.subTest(flatpak=has_flatpak, native=has_native),
-                tempfile.TemporaryDirectory() as temporary,
+                self.subTest(desktop=desktop, root=root),
+                tempfile.TemporaryDirectory(dir=self.home) as directory,
                 unittest.mock.patch.object(sys, "platform", "linux"),
+                unittest.mock.patch.dict(os.environ, {"XDG_DATA_HOME": str(launchers.parent)}),
             ):
-                home = Path(temporary).resolve()
-                config = home / ".config"
-                flatpak = home / ".var/app/app.zen_browser.zen/.zen"
-                native = config / "zen"
-                for root, name, exists in (
-                    (flatpak, "Flatpak", has_flatpak),
-                    (native, "Native", has_native),
-                ):
-                    if exists:
-                        (root / "release").mkdir(parents=True)
-                        (root / "profiles.ini").write_text(
-                            f"[Profile0]\nName={name}\nPath=release\nIsRelative=1\nDefault=1\n"
-                        )
-
-                if has_native:
-                    for launcher in ("zen.desktop", "zen-browser.desktop"):
-                        self.assertEqual(
-                            helper["default_profile"](launcher, home, config),
-                            {"browser": "Zen", "name": "Native", "path": str(native / "release")},
-                        )
-                if has_flatpak:
-                    self.assertEqual(
-                        helper["default_profile"](desktop, home, config),
-                        {"browser": "Zen", "name": "Flatpak", "path": str(flatpak / "release")},
+                home = Path(directory)
+                if command:
+                    (launchers / desktop).write_text(
+                        "[Desktop Entry]\nType=Application\nName=Firefox\n"
+                        f"NoDisplay=true\nExec={command}\n"
                     )
-                else:
+                self.profile(home / (native_xdg if root == flatpak else flatpak), "Music")
+
+                def select() -> dict[str, str]:
+                    return helper["default_profile"](desktop, home, home / ".config")
+
+                self._check_profile_states(home / root, "Zen", select)
+                if root == native_xdg:
+                    self.profile(home / native_legacy, "Music")
                     with self.assertRaisesRegex(ValueError, "Open your browser once"):
-                        helper["default_profile"](desktop, home, config)
+                        select()
 
-    def test_generated_default_launcher_resolves_aur_zen(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            home = Path(temporary).resolve()
-            config = home / ".config"
-            root = config / "zen"
-            profile = root / "fixture.Default (release)"
-            profile.mkdir(parents=True)
-            (root / "profiles.ini").write_text(
-                "[Profile0]\nName=Default (release)\nIsRelative=1\nPath=fixture.Default (release)\n"
-                "[Install0123456789ABCDEF]\nDefault=fixture.Default (release)\nLocked=1\n"
-            )
-            launchers = home / "data/applications"
-            launchers.mkdir(parents=True)
-            expected = {"browser": "Zen", "name": "Default (release)", "path": str(profile)}
-            with unittest.mock.patch.object(sys, "platform", "linux"), unittest.mock.patch.dict(
-                "os.environ", {"XDG_DATA_HOME": str(launchers.parent)}
-            ):
-                for name, command in (
-                    ("Zen", "/opt/zen-browser-bin/zen-bin"),
-                    ("Firefox", "/usr/lib/zen-browser/zen"),
-                ):
-                    desktop = f"userapp-{name}-TEST01.desktop"
-                    with self.subTest(desktop=desktop):
-                        (launchers / desktop).write_text(
-                            f"[Desktop Entry]\nType=Application\nName={name}\nNoDisplay=true\nExec={command} %u\n"
-                        )
-                        self.assertEqual(helper["default_profile"](desktop, home, config), expected)
-
-                desktop = "userapp-Zen-TEST01.desktop"
-                for command in ("/usr/bin/firefox %u", "/opt/zen-browser-bin/zen-bin -P other %u"):
-                    with self.subTest(command=command):
+    def test_generated_zen_entry_requires_a_recognized_command(self) -> None:
+        desktop = "userapp-Zen-TEST01.desktop"
+        launchers = self.home / ".local/share/applications"
+        launchers.mkdir(parents=True)
+        self.profile(self.config / "zen", "Music")
+        with unittest.mock.patch.object(sys, "platform", "linux"):
+            for command in (None, "/usr/bin/firefox %u", "/opt/zen-browser-bin/zen-bin -P other %u"):
+                with self.subTest(command=command):
+                    if command:
                         (launchers / desktop).write_text(
                             f"[Desktop Entry]\nType=Application\nName=Zen\nExec={command}\n"
                         )
-                        with self.assertRaisesRegex(ValueError, "Your default browser is not supported"):
-                            helper["default_profile"](desktop, home, config)
+                    with self.assertRaisesRegex(ValueError, "Your default browser is not supported"):
+                        helper["default_profile"](desktop, self.home, self.config)
 
-    @unittest.skipIf(sys.platform == "darwin", "Linux browser layout and keyring")
-    def test_install_default_wins_over_legacy_profile_default(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            home = Path(temporary)
-            root = home / ".config/zen"
-            (root / "legacy").mkdir(parents=True)
-            (root / "release").mkdir()
-            (root / "profiles.ini").write_text("""
-[Profile0]
-Name=Legacy
-Path=legacy
-IsRelative=1
-Default=1
-[Profile1]
-Name=Release profile
-Path=release
-IsRelative=1
-[Install123]
-Default=release
-""")
-            (root / "installs.ini").write_text("[123]\nDefault=release\n")
-            profile = helper["default_profile"]("zen.desktop", home, home / ".config")
-            self.assertEqual(profile, {"browser": "Zen", "name": "Release profile", "path": str(root / "release")})
-            (root / "installs.ini").write_text("[123]\nDefault=release\n[456]\nDefault=legacy\n")
-            with self.assertRaisesRegex(ValueError, "unambiguous"):
-                helper["default_profile"]("zen.desktop", home, home / ".config")
 
+class BrowserSessionTests(unittest.TestCase):
     def test_empty_or_relative_config_home_falls_back_to_home(self):
         home = Path("/home/listener")
         for value in ("", "relative"):
