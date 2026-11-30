@@ -91,6 +91,20 @@ impl UpNextLayout {
     }
 }
 
+/// Wrapped queue headers and errors can change height as the window resizes.
+fn measure_height(measured: Rc<Cell<Pixels>>) -> impl IntoElement {
+    canvas(
+        move |rect, window, _| {
+            if measured.replace(rect.size.height) != rect.size.height {
+                window.on_next_frame(|window, _| window.refresh());
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
 impl Music {
     pub(in crate::app) fn up_next_layout(&self) -> UpNextLayout {
         UpNextLayout {
@@ -172,14 +186,14 @@ impl Music {
                     ),
             )
             .when_some(
-                self.queue_source
-                    .error()
-                    .filter(|_| self.account_operation.is_none())
-                    .map(str::to_owned),
+                self.visible_queue_error().map(str::to_owned),
                 |panel, error| {
+                    let message = StyledText::new(pages::error_summary(&error));
+                    let row = div();
+                    #[cfg(all(test, unix))]
+                    let row = native_tests::layout::observe_queue_error(row, &message);
                     panel.child(
-                        div()
-                            .px(px(8.))
+                        row.px(px(8.))
                             .py(px(12.))
                             .flex_shrink_0()
                             .flex()
@@ -187,13 +201,9 @@ impl Music {
                             .gap(px(12.))
                             .text_size(px(14.))
                             .text_color(theme.muted)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .whitespace_normal()
-                                    .child(pages::error_summary(&error)),
-                            )
+                            .relative()
+                            .child(measure_height(self.player_page.queue_error_height.clone()))
+                            .child(div().flex_1().min_w_0().whitespace_normal().child(message))
                             .child(
                                 div()
                                     .id("retry-queue")
@@ -249,25 +259,11 @@ impl Music {
 
     fn up_next_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        let measured = self.player_page.queue_header.clone();
         div()
             .relative()
             .flex()
             .flex_col()
-            .child(
-                // The subtitle wraps in narrow panels; a new height lays the rows out again.
-                canvas(
-                    move |rect, window, _| {
-                        if measured.replace(rect.size.height) != rect.size.height {
-                            // A refresh while drawing is dropped, so ask for the next frame.
-                            window.on_next_frame(|window, _| window.refresh());
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            )
+            .child(measure_height(self.player_page.queue_header.clone()))
             .child(
                 div()
                     .pt(px(16.))
