@@ -798,7 +798,7 @@ fn same_session(expected: Option<&Arc<Session>>, current: Option<&Arc<Session>>)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         catalog::{Item, Shelf},
@@ -1096,7 +1096,7 @@ mod tests {
         }
     }
 
-    fn watch(ids: &[&str], token: Option<&str>, session: Option<Arc<Session>>) -> Watch {
+    pub(crate) fn watch(ids: &[&str], token: Option<&str>, session: Option<Arc<Session>>) -> Watch {
         let mut panel = json!({
             "contents": ids.iter().enumerate().map(|(index, id)| json!({
                 "playlistPanelVideoRenderer": {

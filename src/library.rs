@@ -983,6 +983,79 @@ mod tests {
     }
 
     #[test]
+    fn page_boundaries_do_not_change_the_sequence_of_playable_occurrences() {
+        // Distinguish occurrences of the same song even though ratings follow its ID.
+        let songs: Vec<_> = ["a", "b", "a", "c", "b", "d"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| Track {
+                title: format!("row {i}"),
+                ..track(id)
+            })
+            .collect();
+
+        for cuts in 0..8 {
+            for dislikes in 0..16 {
+                for autoplay in [false, true] {
+                    for natural in [false, true] {
+                        check_page_order(&songs, cuts, dislikes, autoplay, natural);
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_page_order(songs: &[Track], cuts: u8, dislikes: u8, autoplay: bool, natural: bool) {
+        let case = (cuts, dislikes, autoplay, natural);
+        let disliked = |t: &Track| dislikes & (1 << (t.id.as_bytes()[0] - b'a')) != 0;
+        let mut queue = Queue::default();
+        let mut radio = VecDeque::from(songs[4..].to_vec());
+        let mut start = 0;
+
+        // Every partition of four explicit rows into ordered pages.
+        for end in (1..=4).filter(|&end| end == 4 || cuts & (1 << (end - 1)) != 0) {
+            if start == 0 {
+                queue.replace(songs[..end].to_vec(), 0);
+            } else {
+                queue.append_source(songs[start..end].to_vec());
+            }
+            queue.incomplete = end < 4;
+            let repeat = if queue.incomplete {
+                Repeat::All
+            } else {
+                Repeat::Off
+            };
+
+            // Read the itinerary from the fixture independently of the queue cursor.
+            // Radio rows become available only after the last explicit page arrives.
+            let use_radio = end == 4 && autoplay;
+            let limit = if use_radio { songs.len() } else { end };
+            for expected in songs[start.max(1)..limit].iter().filter(|t| !disliked(t)) {
+                let current = queue.index;
+                assert!(
+                    queue.advance_with_autoplay(Repeat::One, true, autoplay, &mut radio, disliked),
+                    "{case:?}"
+                );
+                assert_eq!(queue.index, current, "{case:?}");
+                assert!(
+                    queue.advance_with_autoplay(repeat, natural, autoplay, &mut radio, disliked),
+                    "{case:?}"
+                );
+                assert_eq!(queue.current(), Some(expected), "{case:?} end={end}");
+            }
+            let current = queue.index;
+            assert!(
+                !queue.advance_with_autoplay(repeat, natural, autoplay, &mut radio, disliked),
+                "{case:?}"
+            );
+            assert_eq!(queue.index, current, "{case:?}");
+            let pending = if use_radio { &[][..] } else { &songs[4..] };
+            assert!(radio.iter().eq(pending), "{case:?}");
+            start = end;
+        }
+    }
+
+    #[test]
     fn moving_tracks_preserves_the_selected_duplicate_occurrence() {
         let tracks: Vec<_> = (0..4)
             .map(|n| {

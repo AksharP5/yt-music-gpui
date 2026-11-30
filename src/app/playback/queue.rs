@@ -140,7 +140,11 @@ impl Music {
         let Some(index) = self.library.queue.index else {
             return;
         };
-        if self.library.queue.tracks.len().saturating_sub(index + 1) > 3 {
+        // Once Next or a track end has exhausted the playable queue, even a
+        // long tail of disliked rows needs its first recommendation now.
+        if self.autoplay_waiting.is_none()
+            && self.library.queue.tracks.len().saturating_sub(index + 1) > 3
+        {
             return;
         }
         if let Some(continuation) = self.radio.clone() {
@@ -170,13 +174,6 @@ impl Music {
                 watch.queue.iter().skip(current + 1).cloned(),
             );
             self.radio = watch.continuation.clone();
-        }
-        if self.autoplay_waiting.is_some()
-            && self.autoplay_tracks.is_empty()
-            && self.library.queue.index == Some(self.library.queue.tracks.len().saturating_sub(1))
-            && let Some(continuation) = self.radio.clone()
-        {
-            self.playback_request(PlaybackQuery::More(continuation), cx);
         }
     }
 
