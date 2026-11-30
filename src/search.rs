@@ -45,12 +45,6 @@ impl SearchFilter {
         Self::Podcasts,
     ];
 
-    fn from_label(label: &str) -> Option<Self> {
-        Self::CATALOG
-            .into_iter()
-            .find(|filter| filter.label() == label)
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Self::All => "All",
@@ -338,8 +332,13 @@ fn parse_search_page(response: &Value, search: &Search) -> Result<Page> {
     page.search_filters = entries(&list["header"]["chipCloudRenderer"]["chips"])
         .filter_map(|chip| {
             let chip = &chip["chipCloudChipRenderer"];
+            let label = crate::catalog::text(&chip["text"]);
+            let &filter = scope
+                .supported_filters()
+                .iter()
+                .find(|filter| filter.label() == label)?;
             Some(FilterChip {
-                filter: SearchFilter::from_label(&crate::catalog::text(&chip["text"]))?,
+                filter,
                 params: chip
                     .pointer("/navigationEndpoint/searchEndpoint/params")
                     .and_then(Value::as_str)
@@ -514,38 +513,43 @@ mod tests {
     }
 
     #[test]
-    fn catalog_categories_keep_the_services_order_and_skip_the_clear_chip() {
-        let chip =
-            |label: &str| json!({"chipCloudChipRenderer":{"text":{"runs":[{"text":label}]}}});
-        let response = json!({"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{
-            "tabIdentifier":"music_search_catalog",
-            "content":{"sectionListRenderer":{
-                "header":{"chipCloudRenderer":{"chips":[
-                    {"chipCloudChipRenderer":{"icon":{"iconType":"CLOSE"}}},
-                    chip("Videos"), chip("Community playlists"), chip("Songs"), chip("Profiles")
-                ]}},
-                "contents":[]
-            }}
-        }}]}}});
-        let page = parse_search_page(
-            &response,
-            "a song",
-            SearchFilter::Videos,
-            SearchScope::Catalog,
-        )
-        .unwrap();
-        assert_eq!(
-            page.search_filters
-                .iter()
-                .map(|chip| chip.filter)
-                .collect::<Vec<_>>(),
-            [
-                SearchFilter::Videos,
-                SearchFilter::CommunityPlaylists,
-                SearchFilter::Songs,
-                SearchFilter::Profiles
-            ]
-        );
+    fn search_chips_keep_the_categories_and_order_of_the_selected_scope() {
+        use SearchFilter::{CommunityPlaylists, Episodes, Playlists, Profiles, Songs, Videos};
+        for (scope, categories) in [
+            (
+                SearchScope::Catalog,
+                [Videos, CommunityPlaylists, Songs, Profiles],
+            ),
+            (SearchScope::Library, [Songs, Playlists, Videos, Episodes]),
+        ] {
+            for selected in categories {
+                let mut chips =
+                    vec![json!({"chipCloudChipRenderer":{"icon":{"iconType":"CLOSE"}}})];
+                chips.extend(categories.map(|filter| {
+                    json!({"chipCloudChipRenderer":{
+                        "text":{"simpleText":filter.label()}, "isSelected":filter == selected,
+                        "navigationEndpoint":{"searchEndpoint":{"params":filter.label()}}
+                    }})
+                }));
+                let response = json!({"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{
+                    "tabIdentifier":scope.tab_id(), "selected":true,
+                    "content":{"sectionListRenderer":{"header":{"chipCloudRenderer":{"chips":chips}},"contents":[]}}
+                }}]}}});
+                let page = parse_search_page(&response, "a song", selected, scope).unwrap();
+                let actual: Vec<_> = page
+                    .search_filters
+                    .iter()
+                    .map(|chip| (chip.filter, chip.params.as_deref()))
+                    .collect();
+                assert_eq!(
+                    actual,
+                    categories.map(|filter| (
+                        filter,
+                        (scope == SearchScope::Catalog).then(|| filter.label())
+                    ))
+                );
+            }
+        }
         assert_eq!(
             search_request("a song", SearchFilter::Profiles, SearchScope::Catalog, None).unwrap()["params"],
             "EgWKAQJYAWoMEA4QChADEAQQCRAF"
