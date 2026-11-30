@@ -1852,6 +1852,111 @@ os.kill(os.getpid(), signal.SIGSTOP)
         );
     }
 
+    fn silent_mpv(directory: &Path) -> Result<(MpvCore, IpcStream)> {
+        let path = ipc_path(directory)?;
+        let options = PlayerOptions {
+            volume: 0.,
+            audio_output: Some("null".into()),
+            ..Default::default()
+        };
+        let core = MpvCore::new(&options, &path)?;
+        let socket = core.connect(&path)?;
+        Ok((core, socket))
+    }
+
+    #[test]
+    #[ignore = "requires libmpv with a PNG encoder; offline with null video and audio outputs"]
+    fn high_resolution_video_shows_captions_only_during_the_cue() -> Result<()> {
+        use super::mpv::{PlaybackState, request};
+
+        let dir = tempfile::tempdir()?;
+        let (_core, mut socket) = silent_mpv(dir.path())?;
+        let mut pending = Vec::new();
+        for (name, value) in [("vo", "null"), ("vid", "auto")] {
+            request(
+                &mut socket,
+                &mut pending,
+                json!(["set_property", name, value]),
+                |_| {},
+            )?;
+        }
+        // Read the first frame after a load or exact seek. A command reply alone
+        // can arrive before the requested frame is ready to capture.
+        let mut present = |socket: &mut IpcStream, command, capture: Option<&Path>| -> Result<()> {
+            write_command(socket, command, None)?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while read_message(socket, &mut pending, deadline)?["event"] != "playback-restart" {}
+            if let Some(path) = capture {
+                request(
+                    socket,
+                    &mut pending,
+                    json!(["screenshot-to-file", path, "subtitles"]),
+                    |_| {},
+                )?;
+            }
+            Ok(())
+        };
+        let captions = dir.path().join("english.vtt");
+        fs::write(
+            &captions,
+            "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHIGH RESOLUTION\n",
+        )?;
+        let image = dir.path().join("frame.png");
+        for height in [720, 1080, 1440] {
+            let width = height * 16 / 9;
+            let video = dir.path().join(format!("clip-{height}.y4m"));
+            let mut file = File::create(&video)?;
+            writeln!(file, "YUV4MPEG2 W{width} H{height} F1:1 Ip A1:1 C420jpeg")?;
+            for luma in [40, 72, 104] {
+                file.write_all(b"FRAME\n")?;
+                file.write_all(&vec![luma; width * height])?;
+                file.write_all(&vec![128; width * height / 2])?;
+            }
+            drop(file);
+            let options = PlayOptions {
+                paused: true,
+                ..Default::default()
+            };
+            let load = load_command(video.to_str().unwrap(), "Cue test", 0., options);
+            present(&mut socket, load, None)?;
+            let mut state = PlaybackState {
+                loaded: true,
+                current: Some(1),
+                captions: [(1, captions.to_str().unwrap().to_owned())].into(),
+                ..Default::default()
+            };
+            for (second, enabled) in [(0, true), (1, false), (1, true), (1, false), (2, true)] {
+                state.captions_enabled = enabled;
+                state.apply_captions(&mut socket)?;
+                present(
+                    &mut socket,
+                    json!(["seek", second, "absolute+exact"]),
+                    Some(&image),
+                )?;
+                let pixels = image::open(&image)?.to_rgb8();
+                assert_eq!(pixels.dimensions(), (width as u32, height as u32));
+                // Three grey frames, with white lettering only on the middle frame.
+                let grey = [28i16, 65, 102][second];
+                assert!((i16::from(pixels.get_pixel(4, 4)[0]) - grey).abs() <= 4);
+                let letters = pixels
+                    .rows()
+                    .skip(height * 3 / 4)
+                    .flatten()
+                    .filter(|p| p[0] > 200)
+                    .count();
+                if enabled && second == 1 {
+                    assert!(
+                        letters > 100,
+                        "{height}p cue is missing ({letters} white pixels)"
+                    );
+                } else {
+                    assert_eq!(letters, 0, "{height}p unexpected caption at {second}s");
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     #[ignore = "requires libmpv; uses local silent audio, null audio and no network"]
     fn plays_with_the_installed_libmpv() {
@@ -1863,32 +1968,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
         let path = silent_audio(directory.path(), 5)
             .to_string_lossy()
             .into_owned();
-        let socket_path = ipc_path(directory.path()).unwrap();
-        let _core = MpvCore::new(
-            &PlayerOptions {
-                volume: 0.,
-                audio_output: Some("null".into()),
-                ..Default::default()
-            },
-            &socket_path,
-        )
-        .unwrap();
-        // mpv creates its IPC socket on a thread of its own.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut socket = loop {
-            match IpcStream::connect(&socket_path) {
-                Ok(socket) => break socket,
-                Err(error) if Instant::now() < deadline => {
-                    use std::io::ErrorKind::{ConnectionRefused, NotFound};
-                    assert!(
-                        matches!(error.kind(), NotFound | ConnectionRefused),
-                        "{error}"
-                    );
-                    thread::sleep(Duration::from_millis(10));
-                }
-                Err(error) => panic!("{error}"),
-            }
-        };
+        let (_core, mut socket) = silent_mpv(directory.path()).unwrap();
         let mut pending = Vec::new();
         let mut next_id = 0;
         let mut request = |command: Value| {
