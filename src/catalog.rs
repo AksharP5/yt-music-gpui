@@ -2721,7 +2721,7 @@ pub(crate) fn playlist_order_visible(page: &Page, order: &Page) -> Option<bool> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn responsive_song(video_id: &str, title: &str) -> Value {
@@ -3643,13 +3643,17 @@ mod tests {
         assert!(Account::from_response(&json!({})).is_err());
     }
 
-    fn episode_row() -> Value {
+    pub(crate) fn episode_row() -> Value {
+        episode("abcdefghijk", "An episode")
+    }
+
+    pub(crate) fn episode(id: &str, title: &str) -> Value {
         json!({"musicMultiRowListItemRenderer":{
-            "title":{"runs":[{"text":"An episode","navigationEndpoint":{
-                "browseEndpoint":{"browseId":"MPEDabcdefghijk"}
+            "title":{"runs":[{"text":title,"navigationEndpoint":{
+                "browseEndpoint":{"browseId":format!("MPED{id}")}
             }}]},
             "onTap":{"watchEndpoint":{
-                "videoId":"abcdefghijk","params":"issued-params%3D",
+                "videoId":id,"params":"issued-params%3D",
                 "watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":PODCAST_EPISODE}}
             }},
             "subtitle":{"runs":[{"text":"42K views"},{"text":" • "},{"text":"2d ago"}]},
@@ -3947,29 +3951,24 @@ mod tests {
                 Some(&first),
             )
             .unwrap();
-        let tracks = continued.tracks();
-        assert_eq!(tracks.len(), 2);
-        assert_eq!(tracks[0].artist, "The show");
+        let shows = |page: &Page| {
+            page.tracks()
+                .into_iter()
+                .map(|track| {
+                    (
+                        track.artist,
+                        track.details.episode.unwrap().show_id.unwrap(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let inherited = ("The show".to_owned(), "MPSPPLshow".to_owned());
         assert_eq!(
-            tracks[0]
-                .details
-                .episode
-                .as_ref()
-                .unwrap()
-                .show_id
-                .as_deref(),
-            Some("MPSPPLshow")
-        );
-        assert_eq!(tracks[1].artist, "A linked show");
-        assert_eq!(
-            tracks[1]
-                .details
-                .episode
-                .as_ref()
-                .unwrap()
-                .show_id
-                .as_deref(),
-            Some("MPSPPLother")
+            shows(&continued),
+            [
+                inherited.clone(),
+                ("A linked show".into(), "MPSPPLother".into())
+            ]
         );
         let next = continued.continuation.unwrap();
         assert_eq!(next.show, first.show);
@@ -3985,17 +3984,7 @@ mod tests {
             )
             .unwrap();
         assert!(final_page.continuation.is_none());
-        assert_eq!(final_page.tracks()[0].artist, "The show");
-        assert_eq!(
-            final_page.tracks()[0]
-                .details
-                .episode
-                .as_ref()
-                .unwrap()
-                .show_id
-                .as_deref(),
-            Some("MPSPPLshow")
-        );
+        assert_eq!(shows(&final_page), [inherited]);
     }
 
     fn continued_page(visitor: Value, token: &str) -> Value {
@@ -4426,7 +4415,7 @@ mod tests {
     }
 
     /// A library page shaped like the web's: chips and a sort menu above a grid.
-    fn library_page(selected: Option<&str>) -> Value {
+    pub(crate) fn library_page(categories: &[(&str, &str)], selected: Option<&str>) -> Value {
         let browse = |id: &str| {
             json!({"commandExecutorCommand":{"commands":[
                 {"browseEndpoint":{"browseId":id}},
@@ -4441,10 +4430,7 @@ mod tests {
                 "onDeselectedCommand":browse("FEmusic_library_landing")
             }}));
         }
-        for (label, id) in [
-            ("Playlists", "FEmusic_liked_playlists"),
-            ("Songs", "FEmusic_liked_videos"),
-        ] {
+        for &(label, id) in categories {
             if selected.is_some_and(|selected| selected != label) {
                 continue;
             }
@@ -4541,7 +4527,11 @@ mod tests {
             .unwrap(),
         );
         let catalog = Catalog::with_session(Some(session)).unwrap();
-        let response = library_page(None);
+        let categories = [
+            ("Playlists", "FEmusic_liked_playlists"),
+            ("Songs", "FEmusic_liked_videos"),
+        ];
+        let response = library_page(&categories, None);
         let page = catalog
             .bind_page(parse_page(&response, "Library").unwrap(), &response, None)
             .unwrap();
@@ -4592,7 +4582,7 @@ mod tests {
                 .is_err()
         );
 
-        let filters = parse_page(&library_page(Some("Songs")), "Songs")
+        let filters = parse_page(&library_page(&categories, Some("Songs")), "Songs")
             .unwrap()
             .library
             .unwrap();
