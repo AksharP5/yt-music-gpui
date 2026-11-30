@@ -825,28 +825,72 @@ fn playlist_reload_supersedes_older_readback_failures() -> Result<()> {
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_reload_cannot_settle_an_edit_acknowledged_after_it_started() -> Result<()> {
-    check_cache_window(async |window, cx| {
-        window.update(cx, |view, window, cx| {
-            view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
-            reply(view, playlist(3, false, "3 tracks"), cx);
-            view.reload_current_page(cx);
-            let jobs:Vec<_> = std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok()).collect();
-            let mut older_page = None;
-            for job in jobs {
-                if job.query.target() == CatalogTarget::Page { older_page = Some(job); }
-                else { deliver(view, job, Ok(page(0, false)), cx); }
+    use crate::catalog::Item;
+
+    fn row_ids(items: &[Item]) -> Vec<(&str, &str)> {
+        items
+            .iter()
+            .map(|item| {
+                let Item::Track(track) = item else {
+                    panic!("Expected a playlist track")
+                };
+                (
+                    track.details.set_video_id.as_deref().unwrap(),
+                    track.id.as_str(),
+                )
+            })
+            .collect()
+    }
+
+    check_playlist(|view, window, cx| {
+        for (a, b) in [(0, 1), (1, 0)] {
+            for shared_recording in [false, true] {
+                for new_rows in 0..=2 {
+                    let id = format!("reload-{a}-{shared_recording}-{new_rows}");
+                    view.navigate(Route::Browse(BrowseLink::new(format!("VL{id}"), &id)), cx);
+                    let fixture = |count| {
+                        let mut page = playlist(count, false, &format!("{count} tracks"));
+                        for (item, occurrence) in page.shelves[0].items.iter_mut().zip([a, b]) {
+                            let Item::Track(track) = item else {
+                                panic!("Expected a playlist track")
+                            };
+                            track.details.set_video_id = Some(format!("occurrence-{occurrence}"));
+                            if shared_recording {
+                                track.id = "00000000000".into();
+                            }
+                        }
+                        page
+                    };
+                    reply(view, fixture(2), cx);
+                    let (page_read, guide_read) = reload_jobs(view, cx);
+                    deliver(view, guide_read, Ok(page(0, false)), cx);
+                    confirm(view, window, move_before(&id, b, a), cx);
+                    let metadata = view.catalog_requests.pending.try_recv().unwrap();
+                    assert!(metadata.query.target() == CatalogTarget::PlaylistMetadata);
+
+                    let server = fixture(2 + new_rows);
+                    let mut fresh = server.clone();
+                    fresh.shelves[0].items.swap(0, 1);
+                    deliver(view, page_read, Ok(server), cx);
+                    assert_eq!(
+                        row_ids(&view.rows),
+                        row_ids(&fresh.shelves[0].items),
+                        "Reload lost the confirmed order or a server row in {id}"
+                    );
+                    assert!(
+                        view.catalog_requests
+                            .is_loading(CatalogTarget::PlaylistMetadata),
+                        "A pre-edit Reload cannot cancel the post-edit readback"
+                    );
+                    fresh.header.as_mut().unwrap().thumbnail = Some("synthetic-new-cover".into());
+                    deliver(view, metadata, Ok(fresh), cx);
+                    assert_eq!(
+                        view.page.header.as_ref().unwrap().thumbnail.as_deref(),
+                        Some("synthetic-new-cover")
+                    );
+                }
             }
-            confirm(view, window, move_before("alpha", 2, 0), cx);
-            let metadata = view.catalog_requests.pending.try_recv().unwrap();
-            assert!(metadata.query.target() == CatalogTarget::PlaylistMetadata);
-            deliver(view, older_page.unwrap(), Ok(playlist(3, false, "3 tracks")), cx);
-            assert!(view.catalog_requests.is_loading(CatalogTarget::PlaylistMetadata), "A pre-edit Reload cannot cancel the post-edit readback, even when the edit has no occurrence checks");
-            let mut fresh = playlist(3, false, "3 tracks");
-            fresh.header.as_mut().unwrap().thumbnail = Some("synthetic-new-cover".into());
-            fresh.shelves[0].items.rotate_right(1);
-            deliver(view, metadata, Ok(fresh), cx);
-            assert_eq!(view.page.header.as_ref().unwrap().thumbnail.as_deref(), Some("synthetic-new-cover"));
-        }).unwrap();
+        }
     })
 }
 
