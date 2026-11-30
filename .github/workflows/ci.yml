@@ -30,6 +30,8 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: bin/test
+      - name: Check CLI output with open and closed pipes
+        run: cargo build --locked && bin/test-cli target/debug/yt-music-gpui
       - run: bin/test-install
       # Ubuntu 24.04 ships the oldest libmpv the packages accept (0.37).
       - name: Play through the distro libmpv
