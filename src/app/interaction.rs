@@ -216,21 +216,14 @@ impl Music {
         if let Some(overlay) = &self.overlay
             && key != "escape"
         {
-            let menu = self.settings_menu.is_some() || overlay.is_menu();
+            let menu = overlay.is_menu();
             if !modifiers.control
                 && !modifiers.alt
                 && !modifiers.platform
                 && (key == "tab" || (menu && matches!(key, "up" | "down" | "home" | "end")))
             {
                 if matches!(key, "home" | "end") {
-                    window.focus(
-                        if self.settings_menu.is_some() {
-                            &self.settings_focus
-                        } else {
-                            &self.overlay_focus
-                        },
-                        cx,
-                    );
+                    window.focus(self.focus_scope(), cx);
                 }
                 self.move_overlay_focus(modifiers.shift || matches!(key, "up" | "end"), window, cx);
                 cx.stop_propagation();
@@ -352,7 +345,7 @@ impl Music {
                     cx.notify();
                     return;
                 }
-                if self.settings_menu.is_some() {
+                if matches!(self.overlay, Some(Overlay::SettingChoices(..))) {
                     self.close_settings_menu(window, cx);
                     return;
                 }
