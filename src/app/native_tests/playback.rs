@@ -113,24 +113,43 @@ fn now_playing_keeps_artist_links_missing_from_watch_details() -> Result<()> {
                     BrowseLink::new("UCsecond", "Second Artist"),
                 ];
                 let album = BrowseLink::new("MPREalbum", "Album");
-                let mut queued = continuation_page(0..1, None).tracks().remove(0);
-                queued.artist = "First Artist & Second Artist".into();
-                queued.details.artist_id = Some(artists[0].id.clone());
-                queued.details.links = artists.to_vec();
+                use crate::app::playback::queue::artist_links::{run, search, watch};
+                use serde_json::json;
+                let queued = search(&[
+                    run("First Artist", "UCfirst", "catalog"),
+                    json!({"text":" & "}),
+                    run("Second Artist", "UCsecond", "catalog"),
+                ]);
                 for known in [&artists[..0], &artists[..1], &artists[1..]] {
                     let mut expected = artists.to_vec();
-                    let mut issued = queued.clone();
-                    issued.details.artist_id = known.first().map(|artist| artist.id.clone());
-                    issued.details.links = known.to_vec();
-                    if let Some(explicit) = issued.details.links.first_mut() {
-                        explicit.params = Some("from-watch".into());
-                        let position = usize::from(explicit.id == artists[1].id);
-                        expected[position] = explicit.clone();
+                    let issued_artist = |artist: &BrowseLink| {
+                        if known.contains(artist) {
+                            run(&artist.title, &artist.id, "from-watch")
+                        } else {
+                            json!({"text":artist.title})
+                        }
+                    };
+                    let issued = watch(&[
+                        issued_artist(&artists[0]),
+                        json!({"text":" & "}),
+                        issued_artist(&artists[1]),
+                        json!({"text":" • "}),
+                        run("Album", "MPREalbum", "album"),
+                        json!({"text":" • 2024"}),
+                    ]);
+                    for link in &mut expected {
+                        link.params = Some(
+                            if known.contains(link) {
+                                "from-watch"
+                            } else {
+                                "catalog"
+                            }
+                            .into(),
+                        );
                     }
-                    issued.details.links.push(album.clone());
-                    expected.push(album.clone());
-                    issued.details.byline =
-                        Some("First Artist & Second Artist • Album • 2024".into());
+                    let mut album = album.clone();
+                    album.params = Some("album".into());
+                    expected.push(album);
                     view.library.queue.replace(vec![queued.clone()], 0);
                     view.playback_result(
                         PlaybackResult::Watch {
@@ -156,12 +175,26 @@ fn now_playing_keeps_artist_links_missing_from_watch_details() -> Result<()> {
                         },
                         cx,
                     );
-                    let issued = view.current_watch().unwrap().current.as_ref().unwrap();
-                    assert_eq!(issued.details.links, expected);
-                    assert_eq!(
-                        view.library.queue.current().unwrap().details.links,
-                        expected
+                    let scratch = tempfile::tempdir().unwrap();
+                    let file = scratch.path().join("library.json");
+                    let (store, _) = crate::library::Store::open(file.clone()).unwrap();
+                    store.save(&view.library).unwrap();
+                    let (_, restored) = crate::library::Store::open(file).unwrap();
+                    let restored = restored.queue.current().unwrap();
+                    assert_eq!(restored.album.as_deref(), Some("Album"));
+                    let saved = crate::catalog::CreditRun::join(
+                        restored.artist_runs(),
+                        [Some(restored.album_run("Album"))],
                     );
+                    let issued = view.current_watch().unwrap().current.as_ref().unwrap();
+                    for runs in [issued.visible_runs(), saved] {
+                        assert_eq!(
+                            runs.into_iter()
+                                .filter_map(|r| r.link().cloned())
+                                .collect::<Vec<_>>(),
+                            expected
+                        );
+                    }
                 }
             })
             .unwrap();
