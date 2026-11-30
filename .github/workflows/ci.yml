@@ -31,6 +31,7 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: bin/test
       - run: bin/test-install
+      - run: bin/test-dmg-tools
       # Ubuntu 24.04 ships the oldest libmpv the packages accept (0.37).
       - name: Play through the distro libmpv
         run: |
