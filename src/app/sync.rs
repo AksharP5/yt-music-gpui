@@ -686,7 +686,7 @@ impl Music {
                             RowAnchor::Shelf(shelf.title.clone(), shelf.layout)
                         },
                     ),
-                    ListRow::Featured(index)
+                    ListRow::Featured { shelf: index, .. }
                     | ListRow::Shelf(index)
                     | ListRow::Heading(index)
                     | ListRow::More(index) => {
@@ -790,7 +790,7 @@ impl Music {
                     }
                     (
                         RowAnchor::Shelf(title, layout),
-                        ListRow::Featured(index)
+                        ListRow::Featured { shelf: index, .. }
                         | ListRow::Shelf(index)
                         | ListRow::Heading(index)
                         | ListRow::More(index),

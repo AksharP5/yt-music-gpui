@@ -689,7 +689,13 @@ impl Music {
                             | ShelfLayout::Grid
                     );
             if featured {
-                self.list_rows.push(ListRow::Featured(index));
+                if shelf.items.is_empty() {
+                    continue;
+                }
+                self.list_rows.push(ListRow::Featured {
+                    shelf: index,
+                    first: self.rows.len(),
+                });
             } else if carousel {
                 self.list_rows.push(ListRow::Shelf(index));
             } else if !shelf.title.is_empty() {

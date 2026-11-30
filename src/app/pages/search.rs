@@ -53,15 +53,12 @@ impl Music {
     pub(in crate::app) fn featured_result(
         &mut self,
         shelf: usize,
+        index: usize,
         inset: f32,
-        width: f32,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let index = self.page.shelves[..shelf]
-            .iter()
-            .map(|shelf| shelf.items.len())
-            .sum::<usize>();
-        let stacked = width < 800.;
+        let stacked = self.page_layout(window).search_width() < 800.;
         let item = self.rows[index].clone();
         let artist =
             matches!(&item, Item::Collection(collection) if collection.id.starts_with("UC"));
