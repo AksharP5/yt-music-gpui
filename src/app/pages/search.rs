@@ -71,105 +71,44 @@ impl Music {
                 true,
                 "featured-result",
             ),
-            _ => self.art(
-                item.thumbnail(),
-                100.,
-                if artist {
-                    ArtworkShape::Circle
-                } else {
-                    ArtworkShape::Square
-                },
-            ),
+            _ => self.art(item.thumbnail(), 100., item.artwork_shape()),
         };
         let title = item.title().to_owned();
-        let subtitle = match &item {
-            Item::Track(track) => track
-                .details
-                .byline
-                .clone()
-                .unwrap_or_else(|| track.artist.clone()),
-            _ => item.subtitle().to_owned(),
-        };
+        let subtitle = item.card_subtitle().to_owned();
         let heading = self.page.shelves[shelf].title.clone();
         let mut related = Vec::new();
         for offset in 1..self.page.shelves[shelf].items.len().min(4) {
             let id = index + offset;
             let item = self.rows[id].clone();
-            let (byline, explicit, wide) = match &item {
-                Item::Track(track) => (
-                    self.linked_text(
-                        track
-                            .details
-                            .byline
-                            .clone()
-                            .unwrap_or_else(|| track.artist.clone()),
-                        &track.details.links,
-                        cx,
-                    ),
-                    track.details.explicit,
-                    track.details.wide_thumbnail,
-                ),
-                _ => (item.subtitle().to_owned().into_any_element(), false, false),
-            };
+            let track = item.track();
             let art = self.row_thumbnail(
                 item.thumbnail(),
                 56.,
                 ArtworkShape::Square,
-                wide,
+                track.is_some_and(|track| track.details.wide_thumbnail),
                 "featured-row",
             );
+            let text = self.compact_title(
+                &item,
+                14.,
+                track.is_some_and(|track| track.details.explicit),
+                cx,
+            );
+            // The menu floats past the end padding so the title can use the full row.
+            let menu = self
+                .item_row_menu("featured-menu", id, "featured-row", cx)
+                .absolute()
+                .top(px(18.))
+                .right(px(-18.));
             related.push(
-                div()
-                    .id(("featured-related", id))
-                    .keyboard_control(self.theme)
-                    .group("featured-row")
+                self.item_row(div().id(("featured-related", id)), "featured-row", id, cx)
                     .relative()
                     .w_full()
                     .h(px(72.))
-                    .flex()
-                    .items_center()
-                    .gap(px(16.))
-                    .cursor_pointer()
                     .hover(|style| style.bg(gpui::white().opacity(0.1)))
                     .child(art)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .mr(px(14.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(14.))
-                                    .line_height(relative(1.2))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(item.title().to_owned()),
-                            )
-                            .child(self.byline(explicit, byline, 14.)),
-                    )
-                    .child(
-                        self.menu_button(("featured-menu", id), cx, move |view, window, cx| {
-                            view.open_item_menu(id, window, cx);
-                        })
-                        // The web floats the menu over the row's end, past the
-                        // padding, so titles run to 16px from the row's edge.
-                        .absolute()
-                        .top(px(18.))
-                        .right(px(-18.))
-                        .opacity(0.)
-                        .group_hover("featured-row", |style| style.opacity(1.))
-                        .keyboard_focus_style(self.theme, |style| style.opacity(1.)),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |view, _, window, cx| {
-                            cx.stop_propagation();
-                            view.open_item_menu(id, window, cx);
-                        }),
-                    )
+                    .child(text.mr(px(14.)))
+                    .child(menu)
                     .on_click(cx.listener(move |view, _, _, cx| view.play_item(id, cx))),
             );
         }
@@ -292,26 +231,18 @@ impl Music {
                 view.open_item_menu(index, window, cx);
             })
         };
-        let card = div()
-            .id(("featured-result", shelf))
-            .keyboard_control(self.theme)
-            .group("featured-result")
+        let card = self
+            .item_row(
+                div().id(("featured-result", shelf)),
+                "featured-result",
+                index,
+                cx,
+            )
             .relative()
             .flex_1()
             .min_w(px(280.))
             .pl(px(15.))
-            .flex()
-            .items_center()
-            .gap(px(16.))
-            .cursor_pointer()
             .child(art)
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |view, _, window, cx| {
-                    cx.stop_propagation();
-                    view.open_item_menu(index, window, cx);
-                }),
-            )
             .on_click(cx.listener(move |view, _, _, cx| view.play_item(index, cx)));
         let card = if compact {
             // The menu matches the buttons' height, 8px past the last one.
