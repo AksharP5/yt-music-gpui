@@ -17,6 +17,8 @@ use share::Share;
 pub(in crate::app) enum Overlay {
     Help,
     Settings,
+    /// The choices for a settings field and the field to focus when they close.
+    SettingChoices(SettingMenu, Option<FocusHandle>),
     SignIn {
         error: Option<String>,
     },
@@ -87,6 +89,7 @@ impl Overlay {
             Self::Track { .. }
                 | Self::Collection(_)
                 | Self::Selection
+                | Self::SettingChoices(..)
                 | Self::Account
                 | Self::LibrarySort
                 | Self::PlaylistSort
@@ -324,6 +327,14 @@ impl Music {
         self.menu_scroll = ScrollHandle::new();
     }
 
+    pub(in crate::app) fn focus_scope(&self) -> &FocusHandle {
+        match self.overlay {
+            Some(Overlay::SettingChoices(..)) => &self.settings_focus,
+            Some(_) => &self.overlay_focus,
+            None => &self.focus,
+        }
+    }
+
     pub(in crate::app) fn move_overlay_focus(
         &mut self,
         backward: bool,
@@ -343,11 +354,7 @@ impl Music {
         {
             return;
         }
-        let root = if self.settings_menu.is_some() {
-            &self.settings_focus
-        } else {
-            &self.overlay_focus
-        };
+        let root = self.focus_scope();
         let current = window.focused(cx);
         // Only tab stops inside the dialog participate. Keep this derived from the
         // rendered controls so conditional menu actions cannot leave stale indices.
@@ -421,7 +428,7 @@ impl Music {
         true
     }
 
-    /// Every dialog, menu and popover opens here. It takes keyboard focus, Tab stays inside
+    /// Each top-level dialog, menu and popover opens here. It takes keyboard focus, Tab stays inside
     /// it (`move_overlay_focus`), and `close_overlay` or `drop_overlay` returns focus to the
     /// control focused now, or to the page when that control has gone.
     pub(in crate::app) fn open_overlay(
@@ -468,7 +475,6 @@ impl Music {
         }
         self.song_text.cancel();
         self.catalog_requests.cancel(CatalogTarget::PlaylistChoices);
-        self.settings_menu = None;
         self.overlay_anchor = None;
         self.overlay_button = None;
         self.overlay_subscription = None;
@@ -613,7 +619,9 @@ impl Music {
             // The window renders the account popup itself, with its artwork.
             Overlay::Account => return div().into_any_element(),
             Overlay::SignIn { error } => return self.sign_in_dialog(error.as_deref(), cx),
-            Overlay::Settings => return self.settings_dialog(window, cx),
+            Overlay::Settings | Overlay::SettingChoices(..) => {
+                return self.settings_dialog(window, cx);
+            }
             Overlay::PlaylistPicker { .. } => {
                 return self.playlist_picker_dialog(window, cx);
             }
@@ -706,6 +714,7 @@ impl Music {
                             .child(match kind {
                                 Overlay::Help
                                 | Overlay::Settings
+                                | Overlay::SettingChoices(..)
                                 | Overlay::Account
                                 | Overlay::SignIn { .. }
                                 | Overlay::PlaylistPicker { .. }
