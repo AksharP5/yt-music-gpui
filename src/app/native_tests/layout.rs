@@ -384,3 +384,69 @@ fn card_and_transport_play_controls_remain_visible_on_hover() -> anyhow::Result<
         }
     })
 }
+
+#[test]
+#[ignore = "requires X11 pixel capture and isolated guest data"]
+fn popular_episodes_open_the_matching_row_across_columns() -> anyhow::Result<()> {
+    use serde_json::json;
+    check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
+        let rows: Vec<_> = (0..6)
+            .map(|i| {
+                crate::catalog::tests::episode(&format!("episode{i:04}"), &format!("Episode {i}"))
+            })
+            .collect();
+        let response = json!({"contents":[{"musicCarouselShelfRenderer":{
+            "header":{"musicCarouselShelfBasicHeaderRenderer":{"title":{"simpleText":"Popular episodes"}}},
+            "contents":rows
+        }}]});
+        ui.update(|view, win, cx| {
+            win.resize(size(px(1280.), px(800.)));
+            view.sidebar_collapsed = true;
+            view.theme.raised = gpui::rgb(0x00ff00).into();
+            view.page = crate::catalog::parse_page(&response, "Explore").unwrap();
+            view.rebuild_rows();
+            cx.notify();
+        });
+        ui.frame().await;
+        let bounds = ui.update(|view, _, _| view.shelf_scroll[&0].bounds_for_item(0).unwrap());
+        ui.hover(point(px(2.), px(2.))).await;
+        ui.update(|_, win, _| {
+            let image = region(
+                win,
+                "episode-frame",
+                bounds.left(),
+                bounds.top(),
+                px(150.),
+                px(120.),
+            );
+            let green = |p: &image::Rgba<u8>| p[1].saturating_sub(p[0].max(p[2])) > 80;
+            let width = (0..image.width())
+                .filter(|&x| green(image.get_pixel(x, image.height() / 2)))
+                .count();
+            let height = (0..image.height())
+                .filter(|&y| green(image.get_pixel(image.width() / 2, y)))
+                .count();
+            let logical = |n: usize| (n as f32 / win.scale_factor()).round() as i32;
+            assert_eq!((logical(width), logical(height)), (120, 68));
+        });
+        // Six episodes fill two columns, read from top to bottom.
+        for col in 0..2 {
+            for row in 0..3 {
+                let position = point(
+                    bounds.left() + bounds.size.width * (col as f32 + 0.5) / 2.,
+                    bounds.top() + bounds.size.height * (row as f32 + 0.5) / 3.,
+                );
+                ui.click(position, MouseButton::Right);
+                ui.update(|view, win, cx| {
+                    let Some(Overlay::Track { track, .. }) = &view.overlay else {
+                        panic!("expected an episode menu at {position:?}")
+                    };
+                    assert_eq!(track.id, format!("episode{:04}", 3 * col + row));
+                    view.close_overlay(win, cx);
+                });
+                ui.frame().await;
+            }
+        }
+    })
+}
