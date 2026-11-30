@@ -52,7 +52,12 @@ pins = {
 
 
 def run(*args, **kwargs):
-    return subprocess.run(args, check=True, text=True, capture_output=True, **kwargs).stdout
+    try:
+        return subprocess.run(args, check=True, text=True, capture_output=True, **kwargs).stdout
+    except subprocess.CalledProcessError as error:
+        if error.stderr:
+            print(error.stderr, file=sys.stderr, end="", flush=True)
+        raise
 
 
 def download(url, sha256):
