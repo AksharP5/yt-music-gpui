@@ -329,16 +329,7 @@ impl Store {
 
     pub(crate) fn open(path: PathBuf) -> Result<(Self, Library)> {
         let store = Self { path };
-        let mut library: Library = match fs::read(&store.path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| {
-                format!(
-                    "Could not read {}. The original file has been preserved.",
-                    store.path.display()
-                )
-            })?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Library::new(),
-            Err(e) => return Err(e).context("Could not read your saved music"),
-        };
+        let mut library = store.read()?;
         if !library.volume.is_finite() {
             library.volume = 60.;
         }
@@ -349,6 +340,19 @@ impl Store {
         library.recent.truncate(100);
         library.video &= crate::video::SUPPORTED;
         Ok((store, library))
+    }
+
+    fn read(&self) -> Result<Library> {
+        match fs::read(&self.path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| {
+                format!(
+                    "Could not read {}. The original file has been preserved.",
+                    self.path.display()
+                )
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Library::new()),
+            Err(e) => Err(e).context("Could not read your saved music"),
+        }
     }
 
     pub fn save(&self, library: &Library) -> Result<()> {
@@ -368,27 +372,13 @@ impl Store {
     }
 }
 
-enum SaveRequest {
-    Snapshot(Box<Library>),
-    Update(LibraryUpdate),
-}
-
+/// A full save replaces everything queued before it. Later partial saves replace
+/// just their fields, whether the base is this snapshot, worker memory, or disk.
 #[derive(Default)]
-struct LibraryUpdate {
+struct SaveRequest {
+    snapshot: Option<Box<Library>>,
     preferences: Option<Preferences>,
     positions: Option<(crate::listening::ResumePositions, Option<LastPosition>)>,
-}
-
-impl LibraryUpdate {
-    fn apply(self, library: &mut Library) {
-        if let Some(preferences) = self.preferences {
-            preferences.apply(library);
-        }
-        if let Some((positions, last_position)) = self.positions {
-            library.positions = positions;
-            library.last_position = last_position;
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -489,36 +479,27 @@ impl LibraryWriter {
                         };
                         request
                     };
-                    match request {
-                        SaveRequest::Snapshot(library) => current = Some(*library),
-                        SaveRequest::Update(update) => {
-                            if current.is_none() {
-                                let restored = match fs::read(&store.path) {
-                                    Ok(bytes) => serde_json::from_slice::<Library>(&bytes)
-                                        .map_err(anyhow::Error::from),
-                                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                                        Ok(Library::new())
-                                    }
-                                    Err(error) => Err(error.into()),
-                                };
-                                match restored {
-                                    Ok(library) => current = Some(library),
-                                    Err(error) => {
-                                        let _ = errors.send_blocking(format!(
-                                            "Could not read your saved music: {error}"
-                                        ));
-                                        continue;
-                                    }
-                                }
-                            }
-                            if let Some(library) = current.as_mut() {
-                                update.apply(library);
-                            }
-                        }
+                    if let Some(snapshot) = request.snapshot {
+                        current = Some(*snapshot);
                     }
-                    if let Some(library) = &current
-                        && let Err(error) = save(&store, library)
-                    {
+                    let library = match &mut current {
+                        Some(library) => library,
+                        None => match store.read() {
+                            Ok(library) => current.insert(library),
+                            Err(error) => {
+                                let _ = errors.send_blocking(format!("{error:#}"));
+                                continue;
+                            }
+                        },
+                    };
+                    if let Some(preferences) = request.preferences {
+                        preferences.apply(library);
+                    }
+                    if let Some((positions, last_position)) = request.positions {
+                        library.positions = positions;
+                        library.last_position = last_position;
+                    }
+                    if let Err(error) = save(&store, library) {
                         let _ = errors.send_blocking(format!("{error:#}"));
                     }
                 }
@@ -535,48 +516,32 @@ impl LibraryWriter {
 
     pub fn save(&self, library: &Library) {
         let snapshot = Box::new(library.clone());
-        let mut pending = self
-            .queue
-            .pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        pending.request = Some(SaveRequest::Snapshot(snapshot));
-        self.queue.ready.notify_one();
+        self.enqueue(|request| {
+            *request = SaveRequest {
+                snapshot: Some(snapshot),
+                ..Default::default()
+            };
+        });
     }
 
     /// Save settings without cloning queue or library collections on the UI thread.
     pub fn save_preferences(&self, library: &Library) {
-        self.update(LibraryUpdate {
-            preferences: Some(Preferences::from(library)),
-            ..Default::default()
-        });
+        let preferences = Preferences::from(library);
+        self.enqueue(|request| request.preferences = Some(preferences));
     }
 
     pub fn save_positions(&self, library: &Library) {
-        self.update(LibraryUpdate {
-            positions: Some((library.positions.clone(), library.last_position.clone())),
-            ..Default::default()
-        });
+        let positions = (library.positions.clone(), library.last_position.clone());
+        self.enqueue(|request| request.positions = Some(positions));
     }
 
-    fn update(&self, update: LibraryUpdate) {
-        // Merge and dequeue use the same lock; the worker never holds it during I/O.
+    fn enqueue(&self, update: impl FnOnce(&mut SaveRequest)) {
         let mut pending = self
             .queue
             .pending
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        pending.request = Some(match pending.request.take() {
-            Some(SaveRequest::Snapshot(mut snapshot)) => {
-                update.apply(&mut snapshot);
-                SaveRequest::Snapshot(snapshot)
-            }
-            Some(SaveRequest::Update(previous)) => SaveRequest::Update(LibraryUpdate {
-                preferences: update.preferences.or(previous.preferences),
-                positions: update.positions.or(previous.positions),
-            }),
-            None => SaveRequest::Update(update),
-        });
+        update(pending.request.get_or_insert_with(SaveRequest::default));
         self.queue.ready.notify_one();
     }
 }
@@ -656,9 +621,15 @@ mod tests {
         library
             .queue
             .replace(vec![track("first"), track("second")], 1);
+        let source =
+            serde_json::json!({"target": {"Browse": "VLtest"}, "loaded": ["first", "second"]});
+        library.queue.incomplete = true;
+        library.queue.source = Some(serde_json::from_value(source.clone()).unwrap());
         let store = Store { path: path.clone() };
         store.save(&library).unwrap();
         let (writer, errors) = LibraryWriter::new(store);
+        let saved_queue = library.queue.clone();
+        library.queue.replace(vec![track("unsaved")], 0);
         library.volume = 17.;
         library.muted = true;
         writer.save_preferences(&library);
@@ -668,7 +639,10 @@ mod tests {
         assert_eq!(saved.volume, 17.);
         assert!(saved.muted);
         assert_eq!(saved.effective_volume(), 0.);
-        assert_eq!(saved.queue.tracks, library.queue.tracks);
+        assert_eq!(saved.queue.tracks, saved_queue.tracks);
+        assert_eq!(saved.queue.index, saved_queue.index);
+        assert!(saved.queue.incomplete);
+        assert_eq!(serde_json::to_value(saved.queue.source).unwrap(), source);
         let (writer, errors) = LibraryWriter::new(Store { path: path.clone() });
         library.queue.tracks_mut().push(track("new-tail"));
         writer.save(&library);
@@ -823,16 +797,32 @@ mod tests {
     }
 
     #[test]
-    fn writing_a_snapshot_preserves_the_queue_as_it_was_submitted() {
+    fn a_snapshot_supersedes_pending_updates_and_preserves_its_submitted_queue() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("library.json");
+        let (started, writing) = std::sync::mpsc::channel();
         let (release, wait) = std::sync::mpsc::channel();
         let (writer, errors) =
             LibraryWriter::with_save(Store { path: path.clone() }, move |store, library| {
-                wait.recv()?;
+                if library.queue.tracks.is_empty() {
+                    started.send(())?;
+                    wait.recv_timeout(std::time::Duration::from_secs(10))?;
+                }
                 store.save(library)
             });
         let mut library = Library::new();
+        writer.save(&library);
+        writing
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        writer.save_preferences(&library);
+        library.last_position = Some(LastPosition {
+            track_id: "old".into(),
+            seconds: 7.,
+        });
+        writer.save_positions(&library);
+        library.volume = 17.;
+        library.last_position = None;
         library
             .queue
             .replace(vec![track("first"), track("second")], 1);
@@ -847,6 +837,8 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(&saved).unwrap();
         assert!(json["queue"]["tracks"].is_array());
         let restored: Library = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(restored.volume, 17.);
+        assert!(restored.last_position.is_none());
         assert_eq!(restored.queue.tracks[0].id, "first");
         assert_eq!(restored.queue.index, Some(1));
         assert_eq!(restored.queue.current().unwrap().title, "second");
