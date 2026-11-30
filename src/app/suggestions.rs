@@ -273,14 +273,14 @@ impl Music {
         let track = suggestion.track.clone();
         let play_focus = suggestion.controls[0].clone();
         let add_focus = suggestion.controls[1].clone().tab_stop(enabled);
-        let subtitle = track
-            .details
-            .byline
-            .clone()
-            .unwrap_or_else(|| match &track.album {
-                Some(album) => format!("{} • {album}", track.artist),
-                None => track.artist.clone(),
-            });
+        let subtitle = if track.details.byline.is_some() {
+            track.visible_runs()
+        } else {
+            crate::catalog::CreditRun::join(
+                track.artist_runs(),
+                [track.album.as_deref().map(|a| track.album_run(a))],
+            )
+        };
         let play = track.clone();
         let play_row = track.clone();
         let add = track.clone();
@@ -333,7 +333,7 @@ impl Music {
                     )
                     .child(self.byline(
                         track.details.explicit,
-                        self.linked_text(subtitle, &track.details.links, cx),
+                        self.linked_text(subtitle, cx),
                         14.,
                     )),
             )
