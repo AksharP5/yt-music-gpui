@@ -19,11 +19,15 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 pub(super) fn session(value: &str) -> Arc<Session> {
+    session_for(value, "synthetic-user||")
+}
+
+fn session_for(value: &str, identity: &str) -> Arc<Session> {
     let fields = json!({
         "cookie":format!("SAPISID={value}"),
         "playback_cookie":"# Netscape HTTP Cookie File\n",
         "authuser":"0", "delegated_session_id":null,
-        "data_sync_id":"synthetic-user||", "client_version":"test"
+        "data_sync_id":identity, "client_version":"test"
     });
     Arc::new(serde_json::from_value(fields).unwrap())
 }
@@ -363,7 +367,7 @@ fn renewed_session_preserves_loaded_rows_and_can_continue_them() -> Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated XDG runtime/data; set YT_MUSIC_NATIVE_TESTS=1"]
-fn native_recovery_preserves_intent_and_revokes_cancelled_activation() -> Result<()> {
+fn native_recovery_preserves_playback_intent() -> Result<()> {
     super::run_window_test(
         "Account recovery",
         Some(Duration::from_secs(25)),
@@ -629,7 +633,7 @@ fn native_recovery_preserves_intent_and_revokes_cancelled_activation() -> Result
                 assert_eq!(view.playback, Playback::Loaded { paused: false, buffering: false });
                 assert!(commands.is_empty(), "Pause on the existing stream must not restart recovery");
             }).unwrap();
-            for (case, value) in ["stopped", "restart", "selection", "radio", "video", "signout"].into_iter().zip(["second", "third", "fourth", "fifth", "sixth", "seventh"]) {
+            for (case, value) in ["stopped", "restart", "selection", "radio", "video"].into_iter().zip(["second", "third", "fourth", "fifth", "sixth"]) {
                 let replacement = session(value);
                 window.update(cx, |view, window, cx| {
                     view.stop_playback(cx);
@@ -645,17 +649,7 @@ fn native_recovery_preserves_intent_and_revokes_cancelled_activation() -> Result
                         fetched_at: Instant::now(),
                         coverage: Default::default(),
                     });
-                    if case == "signout" {
-                        let operation = Operation::default();
-                        let profile: BrowserProfile = serde_json::from_value(json!({
-                            "browser":"Synthetic browser", "name":"Confirmed profile", "path":"/synthetic/profile"
-                        })).unwrap();
-                        view.account_operation = Some(AccountOperation::Connecting(operation.clone(), BrowserConnection::Reading(profile)));
-                        view.account_event(account::Event::AccountPreview { operation, result: Ok(connection(replacement.clone())) }, window, cx);
-                        assert!(matches!(view.account_operation, Some(AccountOperation::Activating { .. })));
-                    } else {
-                        renew(view, replacement.clone(), &commands, window, cx);
-                    }
+                    renew(view, replacement.clone(), &commands, window, cx);
                     match case {
                         "stopped" => view.stop_playback(cx),
                         "restart" => view.play_current_at(0., false, WatchMode::Details, cx),
@@ -676,15 +670,9 @@ fn native_recovery_preserves_intent_and_revokes_cancelled_activation() -> Result
                             view.media_pair = Some(Box::new(MediaPair { song: view.library.queue.current().unwrap().clone(), video: track("invalid-video") }));
                             view.set_video_mode(true, cx);
                         }
-                        "signout" => view.disconnect_account(cx),
                         _ => panic!(),
                     }
                 }).unwrap();
-                if case == "signout" {
-                    let account::Command::Disconnect { playback, .. } = commands.try_recv().unwrap() else { panic!("Expected sign-out cleanup"); };
-                    if let Some(response) = playback.unwrap() { assert!(response.recv().await.unwrap().is_ok()); }
-                    cx.background_executor().timer(Duration::from_millis(10)).await;
-                }
                 let deadline = Instant::now() + Duration::from_secs(5);
                 loop {
                     cx.background_executor().timer(Duration::from_millis(10)).await;
@@ -695,13 +683,7 @@ fn native_recovery_preserves_intent_and_revokes_cancelled_activation() -> Result
                 window.update(cx, |view, _, _| {
                     assert_eq!(view.library.queue.tracks.len(), 2);
                     assert!(view.active_id.is_none());
-                    assert!(view.page_cache.is_empty(), "Credential renewal and sign-out must discard pages bound to the old session");
-                    if case == "signout" {
-                        assert!(view.account.is_none());
-                        assert!(view.session.read().unwrap().is_none());
-                        assert!(commands.is_empty(), "Cancelled activation must not persist");
-                        return;
-                    }
+                    assert!(view.page_cache.is_empty(), "Credential renewal must discard pages bound to the old session");
                     assert!(Arc::ptr_eq(&view.account.as_ref().unwrap().session, &replacement));
                     assert!(matches!(&view.route, Route::Browse(link) if link.id == "synthetic-route"));
                     match commands.try_recv().unwrap() {
@@ -784,6 +766,226 @@ fn startup_window(
             check(window, commands, cx).await;
             super::render::wait_for_presented_frame(window, cx).await;
         })
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn account_handoff_discards_earlier_pages_and_playback_lookups() -> Result<()> {
+    use super::navigation::{deliver_page, take_page_request};
+    use super::render::wait_for_presented_frame;
+    use crate::app::playback::PlaybackJob;
+
+    startup_window(Startup::Guest, async |window, commands, cx| {
+        let a = session_for("account-a", "synthetic-a||");
+        let b = session_for("account-b", "synthetic-b||");
+        assert!(a.require_same_account(&b).is_err());
+        let page = |title: &str, rows| {
+            let mut page = crate::app::sync::tests::page(rows, false);
+            page.title = title.into();
+            page
+        };
+        let radio = |id| PlaybackQuery::Watch {
+            track: Box::new(track(id)),
+            mode: WatchMode::Radio,
+        };
+        let watch_reply = |job: PlaybackJob| {
+            let PlaybackQuery::Watch {
+                track,
+                mode: WatchMode::Radio,
+            } = job.query
+            else {
+                panic!("Expected a radio lookup");
+            };
+            PlaybackResult::Watch {
+                collection: None,
+                id: job.id,
+                account_revision: job.account_revision,
+                update: QueueUpdate::Replace,
+                result: Ok(Box::new(Watch {
+                    current: Some((*track).clone()),
+                    queue: vec![*track],
+                    current_index: Some(0),
+                    source: None,
+                    lyrics: None,
+                    related: None,
+                    comments: None,
+                    alternatives: None,
+                    continuation: None,
+                    source_target: None,
+                    shuffle: None,
+                    chips: Vec::new(),
+                })),
+                session_rejected: false,
+            }
+        };
+
+        // Each old reply can land before B is verified, while its playback
+        // activation is pending, or after the handoff. Ties deliver page first.
+        for (page_at, watch_at, sign_out) in
+            (0..3).flat_map(|p| (0..3).flat_map(move |w| [false, true].map(|out| (p, w, out))))
+        {
+            let history = (page_at, watch_at, sign_out);
+            eprintln!("Handoff {history:?}");
+            window
+                .update(cx, |view, _, cx| {
+                    view.stop_playback(cx);
+                    *view.session.write().unwrap() = Some(a.clone());
+                    let mut current = connection(a.clone());
+                    current.account.name = "Account A".into();
+                    view.account = Some(current);
+                    view.clear_account_state(cx);
+                    view.library
+                        .queue
+                        .replace(vec![track("local"), track("local-tail")], 0);
+
+                    view.navigate(
+                        Route::Browse(BrowseLink::new("VLprivate-a", "A private")),
+                        cx,
+                    );
+                    let private = take_page_request(view);
+                    assert!(Arc::ptr_eq(private.session.as_ref().unwrap(), &a));
+                    deliver_page(view, private, page("A private", 1), cx);
+                    assert_eq!(view.rows.len(), 1);
+                })
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+
+            let (mut old_page, mut old_watch, operation) = window
+                .update(cx, |view, window, cx| {
+                    view.navigate(Route::Browse(BrowseLink::new("VLpending-a", "A loading")), cx);
+                    assert!(!view.page_cache.is_empty(), "A has a cache entry to discard");
+                    let old_page = take_page_request(view);
+                    assert!(Arc::ptr_eq(old_page.session.as_ref().unwrap(), &a));
+                    view.start_queue(radio("selected-a"), cx);
+                    let old_watch = view.pending_playback_jobs.try_recv().unwrap();
+                    assert!(Arc::ptr_eq(old_watch.session.as_ref().unwrap(), &a));
+
+                    view.connect_account(window, cx);
+                    let account::Command::Connect(operation) = commands.try_recv().unwrap() else {
+                        panic!("Expected sign-in");
+                    };
+                    let profile = serde_json::from_value(json!({
+                        "browser":"Synthetic", "name":"Test", "path":"/synthetic/profile"
+                    })).unwrap();
+                    view.account_event(account::Event::BrowserReady {
+                        operation: operation.clone(),
+                        result: Ok(profile),
+                    }, window, cx);
+                    view.read_browser_account(cx);
+                    assert!(matches!(commands.try_recv().unwrap(), account::Command::ReadBrowser { operation: pending, .. } if pending.matches(&operation)));
+                    (Some(old_page), Some(watch_reply(old_watch)), operation)
+                })
+                .unwrap();
+
+            let mut selected = "local";
+            let mut displayed = ("A loading", 0);
+            for phase in 0..3 {
+                let disconnect = window.update(cx, |view, window, cx| {
+                    if phase == 1 {
+                        let mut replacement = connection(b.clone());
+                        replacement.account.name = "Account B".into();
+                        view.account_event(account::Event::AccountPreview {
+                            operation: operation.clone(),
+                            result: Ok(replacement),
+                        }, window, cx);
+                        assert!(matches!(view.account_operation, Some(AccountOperation::Activating { .. })), "{:?}", view.error);
+                        assert_eq!(view.account.as_ref().unwrap().account.name, "Account A");
+                        assert!(Arc::ptr_eq(view.session.read().unwrap().as_ref().unwrap(), &a));
+                        assert!(commands.is_empty(), "Credentials must be acknowledged before persistence");
+                    }
+                    if phase == 2 {
+                        // The first Back can close Now Playing. The next must stay on Home.
+                        view.go_back(cx);
+                        view.go_back(cx);
+                        assert!(matches!(view.route, Route::Home), "{history:?}: Back displayed {}", view.page.title);
+                        let home = take_page_request(view);
+                        displayed = if sign_out {
+                            assert!(view.account.is_none() && view.session.read().unwrap().is_none());
+                            assert!(home.session.is_none());
+                            assert!(view.pending_playback_jobs.is_empty());
+                            ("Guest Home", 3)
+                        } else {
+                            assert_eq!(view.account.as_ref().unwrap().account.name, "Account B");
+                            assert!(Arc::ptr_eq(home.session.as_ref().unwrap(), &b));
+                            assert!(Arc::ptr_eq(view.session.read().unwrap().as_ref().unwrap(), &b));
+                            let account::Command::Persist(saved) = commands.try_recv().unwrap() else {
+                                panic!("Expected persistence after activation");
+                            };
+                            assert!(Arc::ptr_eq(&saved, &b));
+                            let job = view.pending_playback_jobs.try_recv().expect("B's deferred lookup must resume");
+                            assert!(matches!(&job.query, PlaybackQuery::Watch { track, .. } if track.id == "selected-b"));
+                            assert!(Arc::ptr_eq(job.session.as_ref().unwrap(), &b));
+                            view.playback_result(watch_reply(job), cx);
+                            selected = "selected-b";
+                            ("B Home", 4)
+                        };
+                        assert!(matches!(home.query, Query::Home));
+                        deliver_page(view, home, page(displayed.0, displayed.1), cx);
+                    }
+                    if phase == page_at {
+                        deliver_page(view, old_page.take().unwrap(), page("A delayed reply", 2), cx);
+                        if phase < 2 {
+                            displayed = ("A delayed reply", 2);
+                        }
+                    }
+                    if phase == watch_at {
+                        view.playback_result(old_watch.take().unwrap(), cx);
+                        if phase == 0 {
+                            selected = "selected-a";
+                        }
+                    }
+                    assert_eq!((view.page.title.as_str(), view.rows.len()), displayed, "{history:?}, phase {phase}");
+                    assert_eq!(view.library.queue.current().unwrap().id, selected, "{history:?}, phase {phase}");
+                    assert!(view.active_id.is_none(), "Synthetic track IDs cannot load media");
+                    if phase == 2 {
+                        assert_eq!(view.playback, Playback::Stopped);
+                        assert!(view.page_cache.is_empty());
+                        assert_eq!(view.library.queue.tracks.len(), if selected == "local" { 2 } else { 1 });
+                        assert_eq!(
+                            view.now_playing.as_ref().and_then(|watch| watch.current.as_ref()).map(|track| track.id.as_str()),
+                            (!sign_out).then_some("selected-b"),
+                        );
+                        assert!(commands.is_empty(), "Late replies must not restart account work");
+                    }
+                    if phase != 1 {
+                        return None;
+                    }
+                    view.start_queue(radio("selected-b"), cx);
+                    assert!(view.pending_playback_jobs.is_empty(), "Playback must wait for B's credentials");
+                    if !sign_out {
+                        return None;
+                    }
+                    view.disconnect_account(cx);
+                    assert!(operation.is_cancelled());
+                    let account::Command::Disconnect { operation, playback } = commands.try_recv().unwrap() else {
+                        panic!("Expected sign-out to cancel activation");
+                    };
+                    Some((operation, playback.unwrap().unwrap()))
+                }).unwrap();
+
+                if let Some((operation, playback)) = disconnect {
+                    assert!(playback.recv().await.unwrap().is_ok());
+                    window
+                        .update(cx, |view, window, cx| {
+                            view.account_event(
+                                account::Event::Disconnected {
+                                    operation,
+                                    result: Ok(()),
+                                },
+                                window,
+                                cx,
+                            );
+                        })
+                        .unwrap();
+                }
+                if phase == 1 {
+                    wait_for_startup_activation(window, cx).await;
+                } else {
+                    wait_for_presented_frame(window, cx).await;
+                }
+            }
+        }
     })
 }
 
