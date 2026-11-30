@@ -65,7 +65,10 @@ fn settings_dropdown_arrows_start_at_the_selected_option() -> anyhow::Result<()>
                 }
                 window
                     .update(cx, |view, _, _| {
-                        assert!(view.settings_menu.is_some(), "{label} menu is open");
+                        assert!(
+                            matches!(view.overlay, Some(Overlay::SettingChoices(..))),
+                            "{label} menu is open"
+                        );
                         assert_eq!(current(view), before, "{label} before Enter");
                     })
                     .unwrap();
@@ -73,7 +76,10 @@ fn settings_dropdown_arrows_start_at_the_selected_option() -> anyhow::Result<()>
                 window
                     .update(cx, |view, window, _| {
                         assert_eq!(current(view), after, "{label} after {keys:?} and Enter");
-                        assert!(view.settings_menu.is_none(), "{label} menu closed");
+                        assert!(
+                            matches!(view.overlay, Some(Overlay::Settings)),
+                            "{label} menu closed"
+                        );
                         assert!(opener.is_focused(window), "{label} focus returned");
                     })
                     .unwrap();
@@ -407,7 +413,7 @@ mod focus_return {
                 },
                 tabs: 5,
                 open: Input::Keys(&["enter"]),
-                opened: |view| view.settings_menu.is_some(),
+                opened: |view| matches!(view.overlay, Some(Overlay::SettingChoices(..))),
                 close: ESCAPE,
                 back: Back::Opener,
             },
