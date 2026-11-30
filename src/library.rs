@@ -324,9 +324,11 @@ pub struct Store {
 impl Store {
     pub fn load() -> Result<(Self, Library)> {
         let directory = crate::dirs::data().context("Could not find your user data directory")?;
-        let store = Self {
-            path: directory.join("library.json"),
-        };
+        Self::open(directory.join("library.json"))
+    }
+
+    pub(crate) fn open(path: PathBuf) -> Result<(Self, Library)> {
+        let store = Self { path };
         let mut library: Library = match fs::read(&store.path) {
             Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| {
                 format!(

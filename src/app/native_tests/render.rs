@@ -679,6 +679,9 @@ async fn inline_links_follow_row_order(window: WindowHandle<Music>, cx: &mut Asy
                     let Item::Track(track) = item else { panic!() };
                     track.artist = "First artist & Second artist".into();
                     track.album = Some("Album".into());
+                    let run = |link: &BrowseLink| serde_json::json!({"text":link.title,"navigationEndpoint":{"browseEndpoint":{"browseId":link.id}}});
+                    let row = crate::app::playback::queue::artist_links::search(&[run(&links[0]),serde_json::json!({"text":" & "}),run(&links[1])]);
+                    track.details.credits = row.details.credits;
                     track.details.links = links.to_vec();
                     track.duration = Some(719);
                 }
