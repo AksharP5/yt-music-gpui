@@ -27,6 +27,8 @@ use actor::run;
 use mpv::SeekRequest;
 use stream::{PreparedTarget, ResolverLane, StreamKey};
 #[cfg(all(test, unix))]
+pub(crate) use tests::{record_mpv_commands, record_play_requests};
+#[cfg(all(test, unix))]
 pub(crate) use ytdlp::TEST_YTDLP;
 #[cfg(target_os = "macos")]
 pub(crate) use ytdlp::app_python;
@@ -801,18 +803,47 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    #[test]
-    fn prepared_occurrences_keep_their_reserved_identity_only_for_matching_plays() {
+    fn player_command_queue(first_id: u64) -> (Player, Receiver<PlayerCommand>) {
         let (commands, received) = command_channel().unwrap();
         let (_, events) = async_channel::unbounded();
         let player = Player {
             commands,
             events,
-            next_id: AtomicU64::new(1),
+            next_id: AtomicU64::new(first_id),
             next: Mutex::new(None),
             lookup: None,
             worker: None,
         };
+        (player, received)
+    }
+
+    #[cfg(unix)]
+    fn record_requests<T>(select: fn(PlayerCommand) -> Option<T>) -> (Player, impl Fn() -> Vec<T>) {
+        let (player, received) = player_command_queue(1);
+        (player, move || {
+            received.try_iter().filter_map(select).collect()
+        })
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn record_play_requests() -> (Player, impl Fn() -> Vec<(f64, bool)>) {
+        record_requests(|command| match command {
+            PlayerCommand::Play { options, .. } => Some((options.start, options.paused)),
+            _ => None,
+        })
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn record_mpv_commands() -> (Player, impl Fn() -> Vec<Value>) {
+        record_requests(|command| match command {
+            PlayerCommand::Json(command) => Some(command),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn prepared_occurrences_keep_their_reserved_identity_only_for_matching_plays() {
+        let (player, received) = player_command_queue(1);
         player
             .prepare_next(Some("abcdefghijk"), PlayOptions::default())
             .unwrap();
@@ -1009,16 +1040,7 @@ mod tests {
 
     #[test]
     fn seek_has_a_validated_track_bound_revision() {
-        let (commands, received) = command_channel().unwrap();
-        let (_, events) = async_channel::unbounded();
-        let player = Player {
-            commands,
-            events,
-            next_id: AtomicU64::new(2),
-            next: Mutex::new(None),
-            lookup: None,
-            worker: None,
-        };
+        let (player, received) = player_command_queue(2);
         for seconds in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert!(player.seek(1, seconds).is_err());
         }
@@ -1037,16 +1059,7 @@ mod tests {
 
     #[test]
     fn every_play_has_its_own_validated_options_and_track_id() {
-        let (commands, received) = command_channel().unwrap();
-        let (_, events) = async_channel::unbounded();
-        let player = Player {
-            commands,
-            events,
-            next_id: AtomicU64::new(1),
-            next: Mutex::new(None),
-            lookup: None,
-            worker: None,
-        };
+        let (player, received) = player_command_queue(1);
         for start in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.] {
             assert!(
                 player
@@ -1180,16 +1193,7 @@ assert all(choose(s, [progressive[1]]) is None for s in video_selectors)
 
     #[test]
     fn credential_responses_close_if_the_worker_cannot_handle_them() {
-        let (commands, received) = command_channel().unwrap();
-        let (_, events) = async_channel::unbounded();
-        let player = Player {
-            commands,
-            events,
-            next_id: AtomicU64::new(1),
-            next: Mutex::new(None),
-            lookup: None,
-            worker: None,
-        };
+        let (player, received) = player_command_queue(1);
         let cleared = player.clear_credentials().unwrap();
         let installed = player
             .set_credentials(synthetic_credentials("INVENTED_UNHANDLED"))

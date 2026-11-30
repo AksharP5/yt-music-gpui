@@ -205,6 +205,81 @@ fn restored_song_preparation_preserves_the_player_startup_error() -> Result<()> 
     })
 }
 
+/// The UI may already display the requested position before the actor gets the load.
+#[test]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn play_requests_use_the_latest_listening_position() -> Result<()> {
+    use crate::{
+        library::LastPosition,
+        player::{AudioQuality, PlayerEvent, record_play_requests},
+    };
+
+    super::navigation::check_cache_window(async |window, cx| {
+        window
+            .update(cx, |view, _, cx| {
+                super::isolate_playback(view);
+                view.account = None;
+                view.account_operation = None;
+                let (player, requests) = record_play_requests();
+                view.player = Some(player);
+                let ids = ["aaaaaaaaaaa", "bbbbbbbbbbb"];
+                let mut songs = crate::queue_source::tests::watch(&ids, None, None).queue;
+                let episode = &mut songs[1];
+                episode.details.episode = Some(Default::default());
+                episode.duration = Some(100);
+                view.library
+                    .positions
+                    .set("guest", episode, 24., 100., false);
+                view.library.queue.replace(songs, 0);
+
+                for seek in [None, Some(0.), Some(13.)] {
+                    for stop in [false, true] {
+                        view.stop_playback(cx);
+                        let checkpoint = LastPosition {
+                            track_id: ids[0].into(),
+                            seconds: 7.,
+                        };
+                        view.position = checkpoint.seconds;
+                        view.listening.restored = Some(checkpoint.clone());
+                        view.library.last_position = Some(checkpoint);
+                        if let Some(seconds) = seek {
+                            view.seek_current(seconds, cx);
+                        }
+                        if stop {
+                            view.stop_playback(cx);
+                        }
+                        view.toggle_play(cx);
+                        let start = if stop { 0. } else { seek.unwrap_or(7.) };
+                        assert_eq!(requests(), [(start, false)], "seek={seek:?}, stop={stop}");
+                    }
+                }
+
+                view.desktop_event(crate::media_controls::Event::Pause, cx);
+                view.skip_next(cx);
+                assert_eq!(requests(), [(24., false)]);
+
+                view.player_event(
+                    PlayerEvent::Started {
+                        track_id: view.active_id.unwrap(),
+                        paused: false,
+                        captions: false,
+                    },
+                    cx,
+                );
+                view.desktop_event(crate::media_controls::Event::Pause, cx);
+                view.seek_current(32., cx);
+                view.set_audio_quality(AudioQuality::Low, cx);
+                assert_eq!(requests(), [(32., true)]);
+
+                // An episode has its own checkpoint. A song checkpoint would take
+                // precedence over fresher episode progress at the next launch.
+                view.finish_listening(false);
+                assert!(view.library.last_position.is_none());
+            })
+            .unwrap();
+    })
+}
+
 fn collection_source() -> CollectionPlayback {
     let details = crate::catalog::parse_page(&serde_json::json!({
         "header":{"musicResponsiveHeaderRenderer":{"title":{"simpleText":"Synthetic playlist"},"buttons":[
