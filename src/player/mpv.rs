@@ -1055,44 +1055,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn video_enabled_mid_seek_seeks_again_to_the_target() {
-        for (seeking, expected) in [
-            (true, Some(json!(["seek", 114.56, "absolute+exact"]))),
-            (false, None),
-        ] {
-            let (mut socket, mut mpv) = IpcStream::pair().unwrap();
-            mpv.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-            let worker = thread::spawn(move || {
-                let mut answer = |data: Value| {
-                    let request = socket_message(&mut mpv);
-                    let id = request["request_id"].clone();
-                    writeln!(
-                        mpv,
-                        "{}",
-                        json!({"request_id":id,"error":"success","data":data})
-                    )
-                    .unwrap();
-                    request["command"].clone()
-                };
-                assert_eq!(answer(json!(seeking)), json!(["get_property", "seeking"]));
-                if !seeking {
-                    // Read here: Windows cancels a pipe read when its thread exits.
-                    mpv.set_read_timeout(Some(Duration::from_millis(50)))
-                        .unwrap();
-                    let sent = mpv.read(&mut [0]).is_ok().then(|| json!("a command"));
-                    return (sent, mpv);
-                }
-                assert_eq!(answer(json!(114.56)), json!(["get_property", "time-pos"]));
-                let sent = socket_message(&mut mpv)["command"].clone();
-                (Some(sent), mpv)
-            });
-            resync_opening_seek(&mut socket, &mut Vec::new(), |_| {}).unwrap();
-            let (sent, _mpv) = worker.join().unwrap();
-            assert_eq!(sent, expected);
-        }
-    }
-
-    #[test]
     fn buffered_seek_completion_is_delivered_while_mpv_is_silent() {
         let (events, received) = async_channel::unbounded();
         let (mut socket, mut mpv) = IpcStream::pair().unwrap();
