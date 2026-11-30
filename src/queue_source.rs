@@ -274,16 +274,7 @@ impl SourceContinuation {
 
 fn load_page(catalog: &Catalog, continuation: &SourceContinuation) -> Result<QueuePage> {
     match continuation {
-        SourceContinuation::Restore(saved) => {
-            let first = saved.target.load(catalog)?;
-            if saved.target.is_generated() {
-                // Mixes regenerate under the current session. The append boundary
-                // deduplicates them instead of requiring a static playlist prefix.
-                Ok(first)
-            } else {
-                resume_prefix(saved, first, |next| load_page(catalog, next))
-            }
-        }
+        SourceContinuation::Restore(saved) => saved.target.load(catalog),
         SourceContinuation::Page { page, continuation } => {
             let response = match page {
                 PageRequest::Browse | PageRequest::Collection(_) => catalog.more(continuation),
@@ -320,10 +311,10 @@ fn load_page(catalog: &Catalog, continuation: &SourceContinuation) -> Result<Que
 fn resume_prefix(
     saved: &SavedSource,
     mut page: QueuePage,
+    seen: &mut HashSet<String>,
     mut more: impl FnMut(&SourceContinuation) -> Result<QueuePage>,
 ) -> Result<QueuePage> {
     let mut consumed = 0;
-    let mut seen = HashSet::new();
     loop {
         let skip = page.tracks.len().min(saved.loaded.len() - consumed);
         ensure!(
@@ -359,12 +350,30 @@ struct QueuePage {
 
 struct Request {
     id: u64,
+    /// Cursors fetched while replaying the prefix under this request's session.
+    prefix_tokens: HashSet<String>,
     continuation: SourceContinuation,
     session: Option<Arc<Session>>,
 }
 
+impl Request {
+    fn read(
+        &mut self,
+        mut fetch: impl FnMut(&SourceContinuation) -> Result<QueuePage>,
+    ) -> Result<QueuePage> {
+        let page = fetch(&self.continuation)?;
+        match &self.continuation {
+            SourceContinuation::Restore(saved) if !saved.target.is_generated() => {
+                resume_prefix(saved, page, &mut self.prefix_tokens, fetch)
+            }
+            _ => Ok(page),
+        }
+    }
+}
+
 pub struct Event {
     id: u64,
+    prefix_tokens: HashSet<String>,
     result: Result<QueuePage, String>,
     session_rejected: bool,
     retryable: bool,
@@ -418,7 +427,7 @@ impl Worker {
                 .as_ref()
                 .map_err(|error| anyhow::anyhow!("{error:#}"))?
                 .for_session(request.session.clone());
-            load_page(&catalog, &request.continuation)
+            request.read(|next| load_page(&catalog, next))
         })
     }
 
@@ -427,7 +436,7 @@ impl Worker {
         reason = "the app cannot run without this worker, and spawning one fails only when the OS is out of threads"
     )]
     fn spawn(
-        mut load: impl FnMut(&Request) -> Result<QueuePage> + Send + 'static,
+        mut load: impl FnMut(&mut Request) -> Result<QueuePage> + Send + 'static,
     ) -> (Self, async_channel::Receiver<Event>) {
         let (requests, pending) = async_channel::bounded::<Request>(1);
         let (events, completed) = async_channel::bounded(1);
@@ -437,11 +446,11 @@ impl Worker {
         thread::Builder::new()
             .name("queue-source".into())
             .spawn(move || {
-                while let Ok(request) = jobs.recv_blocking() {
+                while let Ok(mut request) = jobs.recv_blocking() {
                     if request.id != current.load(Ordering::Acquire) {
                         continue;
                     }
-                    let result = load(&request);
+                    let result = load(&mut request);
                     let session_rejected = result.as_ref().is_err_and(auth::session_was_rejected);
                     let retryable =
                         !session_rejected && result.as_ref().is_err_and(transient_read_failure);
@@ -450,6 +459,7 @@ impl Worker {
                         && events
                             .force_send(Event {
                                 id: request.id,
+                                prefix_tokens: request.prefix_tokens,
                                 result,
                                 session_rejected,
                                 retryable,
@@ -600,6 +610,7 @@ impl Worker {
         let id = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         let request = Request {
             id,
+            prefix_tokens: HashSet::new(),
             continuation: source.continuation.clone(),
             session: source.session.clone(),
         };
@@ -660,6 +671,9 @@ impl Worker {
                 return Err(error);
             }
         };
+        if matches!(source.continuation, SourceContinuation::Restore(_)) {
+            source.seen = event.prefix_tokens;
+        }
         if let Some(next) = &page.continuation
             && !source.seen.insert(next.token().to_owned())
         {
@@ -2042,6 +2056,7 @@ pub(crate) mod tests {
                             return resume_prefix(
                                 saved,
                                 next_page(&first, Some("fresh-token")),
+                                &mut request.prefix_tokens,
                                 |_| Ok(next_page(&rest, None)),
                             );
                         }
@@ -2083,6 +2098,79 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn restored_static_queue_rejects_back_edges_before_appending() {
+        // Four pages of two occurrences. Vary where the saved prefix ends and
+        // whether the final page ends the playlist or points back to any cursor.
+        let rows = ["a", "b", "a", "c", "c", "b", "a", "d"];
+        let cursors = ["A", "B", "C"];
+        for prefix in 1..=rows.len() {
+            for back_edge in [None, Some("A"), Some("B"), Some("C")] {
+                let mut queue = Queue::default();
+                let (mut worker, _) = Worker::spawn(|_| panic!());
+                worker.replace_queue(
+                    &mut queue,
+                    &page(&rows[..prefix], Some("previous-session")),
+                    prefix - 1,
+                    PageRequest::Collection("VLPLtest".into()),
+                    None,
+                );
+                let mut queue =
+                    serde_json::from_value(serde_json::to_value(queue).unwrap()).unwrap();
+                let (sent, calls) = std::sync::mpsc::channel();
+                let (mut worker, events) = Worker::spawn(move |request| {
+                    request.read(|next| {
+                        if matches!(next, SourceContinuation::Restore(_)) {
+                            return Ok(next_page(&rows[..2], Some("A")));
+                        }
+                        let token = next.token();
+                        sent.send(token.to_owned()).unwrap();
+                        let page = cursors.iter().position(|cursor| *cursor == token).unwrap() + 1;
+                        Ok(next_page(
+                            &rows[2 * page..2 * page + 2],
+                            cursors.get(page).copied().or(back_edge),
+                        ))
+                    })
+                });
+                worker.restore(&mut queue, None);
+                let mut error = None;
+                for _ in 0..=cursors.len() {
+                    if !worker.load(None, false).unwrap() {
+                        break;
+                    }
+                    if let Err(reason) =
+                        worker.apply(events.recv_blocking().unwrap(), &mut queue, None)
+                    {
+                        error = Some(reason);
+                        break;
+                    }
+                }
+
+                // The oracle reads the original occurrence list directly. A back
+                // edge rejects the final page as a unit, including its new rows.
+                let end = if back_edge.is_some() {
+                    prefix.max(6)
+                } else {
+                    rows.len()
+                };
+                assert_eq!(
+                    ids(&queue),
+                    rows[..end],
+                    "prefix={prefix}, edge={back_edge:?}"
+                );
+                assert_eq!(queue.index, Some(prefix - 1));
+                assert_eq!(calls.try_iter().collect::<Vec<_>>(), cursors);
+                assert_eq!(
+                    error
+                        .as_deref()
+                        .is_some_and(|s| s.contains("repeated a queue page")),
+                    back_edge.is_some()
+                );
+                assert_eq!(queue.incomplete, back_edge.is_some());
+            }
+        }
+    }
+
+    #[test]
     fn changed_collection_or_account_keeps_the_cached_queue_and_blocks_autoplay() {
         for changed in [true, false] {
             let saved = SavedSource {
@@ -2110,6 +2198,7 @@ pub(crate) mod tests {
                         },
                         None,
                     ),
+                    &mut request.prefix_tokens,
                     |_| panic!(),
                 )
             });
