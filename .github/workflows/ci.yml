@@ -74,6 +74,13 @@ jobs:
       - name: Play through the app's libmpv
         run: bin/test -- --ignored --exact player::tests::plays_with_the_installed_libmpv
 
+      - name: Play with a TMPDIR too long for a macOS socket
+        env:
+          TMPDIR: ${{ runner.temp }}/yt-music-gpui/playback-tests/TemporaryItems/session-with-a-long-private-directory-for-restored-playback
+        run: |
+          mkdir -p -m 700 "$TMPDIR"
+          bin/test -- --ignored --exact player::tests::idle_player_plays_the_restored_song_from_its_preparation
+
   # Builds and plays audio on Windows. Sign-in and video are not supported there yet.
   windows:
     runs-on: windows-2025
