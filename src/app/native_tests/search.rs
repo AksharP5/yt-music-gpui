@@ -82,6 +82,18 @@ fn searched(window: WindowHandle<Music>, cx: &mut AsyncApp) -> String {
 }
 
 #[test]
+#[ignore = "requires an isolated native window"]
+fn composition_selects_within_the_marked_text() -> anyhow::Result<()> {
+    check_cache_window(async |window, cx| {
+        window
+            .update(cx, |_, window, cx| {
+                crate::input::check_composition(window, cx)
+            })
+            .unwrap();
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn letter_shortcuts_work_outside_search_and_type_inside_it() -> anyhow::Result<()> {
     check_cache_window(async |window, cx| {
