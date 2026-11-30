@@ -1254,6 +1254,84 @@ fn refresh_after_back_supersedes_the_forward_cache_entry() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn library_selections_request_their_own_sections_and_open_the_saved_show() -> Result<()> {
+    use crate::catalog::{
+        Item, parse_page,
+        tests::{episode_row, library_page},
+    };
+    use serde_json::json;
+
+    check_cache(|view, _, cx| {
+        let categories = [
+            ("Podcasts", "FEmusic_library_non_music_audio_list"),
+            ("Channels", "FEmusic_library_non_music_audio_channels_list"),
+        ];
+        let landing = parse_page(&library_page(&categories, None), "Library").unwrap();
+        let chips = landing.library.unwrap().chips;
+        let collection = |id, title| {
+            json!({"musicTwoRowItemRenderer":{
+                "title":{"simpleText":title}, "navigationEndpoint":{"browseEndpoint":{"browseId":id}}
+            }})
+        };
+        for (section, row, item_id) in [
+            (
+                Section::Podcasts,
+                collection("MPSPPLshow", "Saved show"),
+                "MPSPPLshow",
+            ),
+            (Section::Episodes, episode_row(), "abcdefghijk"),
+            (
+                Section::Channels,
+                collection("UCchannel", "Channel"),
+                "UCchannel",
+            ),
+        ] {
+            let (route, id, params) = match section {
+                Section::Podcasts => (
+                    Route::library_chip(chips[0].target.clone()),
+                    categories[0].1,
+                    None,
+                ),
+                Section::Channels => (
+                    Route::library_chip(chips[1].target.clone()),
+                    categories[1].1,
+                    Some("ggMCCAQ%3D"),
+                ),
+                _ => (Route::Library(Section::Episodes), "VLSE", None),
+            };
+            view.navigate(route, cx);
+            let data = json!({"contents":[{"gridRenderer":{"items":[row]}}]});
+            let Query::Library(requested) =
+                reply(view, parse_page(&data, section.title()).unwrap(), cx)
+            else {
+                panic!("expected a library request for {section:?}");
+            };
+            assert_eq!(requested, section);
+            let link = requested.link();
+            assert_eq!((link.id.as_str(), link.params.as_deref()), (id, params));
+            assert_eq!(view.rows[0].id(), item_id);
+        }
+        // A fresh cached visit in the opposite order must restore that section's rows.
+        for (section, item) in [
+            (Section::Episodes, "abcdefghijk"),
+            (Section::Podcasts, "MPSPPLshow"),
+        ] {
+            view.navigate(Route::Library(section), cx);
+            assert_eq!(view.rows[0].id(), item);
+        }
+        let Item::Collection(show) = &view.rows[0] else {
+            panic!("expected a saved show")
+        };
+        assert!(view.is_saved(show));
+        view.play_item(0, cx);
+        assert!(
+            matches!(reply(view, page("Saved show", "next"), cx), Query::Browse(link) if link.id == "MPSPPLshow" && link.title == "Saved show")
+        );
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn library_refresh_keeps_the_selected_order_and_its_continuation() -> Result<()> {
     check_cache(|view, _, cx| {
