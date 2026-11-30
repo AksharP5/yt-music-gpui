@@ -1,16 +1,11 @@
 use crate::app::{CatalogTarget, Music, Overlay, Playback, Startup, player_page::PlayerTab};
 use crate::player::PlayerEvent;
-use anyhow::{Result, ensure};
-use gpui::{
-    App, AppContext, AsyncApp, Bounds, Focusable, TitlebarOptions, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions, point, px, size,
-};
+use anyhow::Result;
+use gpui::{App, AppContext, AsyncApp, Focusable, WindowHandle, point, px, size};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::sync::atomic::AtomicBool;
 use std::{
     cell::Cell,
     rc::Rc,
-    sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -84,6 +79,47 @@ pub(super) async fn key(window: WindowHandle<Music>, cx: &mut AsyncApp, key: &st
     wait_for_presented_frame(window, cx).await;
 }
 
+fn send_position(window: WindowHandle<Music>, cx: &mut AsyncApp, seconds: i32) {
+    window
+        .update(cx, |music, _, cx| {
+            music.player_event(
+                PlayerEvent::Position {
+                    track_id: 42,
+                    seconds: f64::from(seconds),
+                },
+                cx,
+            );
+        })
+        .unwrap();
+}
+
+async fn scroll_wheel(
+    window: WindowHandle<Music>,
+    cx: &mut AsyncApp,
+    ticks: usize,
+    x_fraction: f32,
+    y: gpui::Pixels,
+    delta: gpui::Point<gpui::Pixels>,
+) {
+    for _ in 0..ticks {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+                    position: point(window.viewport_size().width * x_fraction, y),
+                    delta: gpui::ScrollDelta::Pixels(delta),
+                    modifiers: Default::default(),
+                    touch_phase: gpui::TouchPhase::Moved,
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.background_executor()
+            .timer(Duration::from_millis(40))
+            .await;
+    }
+}
+
 fn assert_row_visible(scroll: &gpui::UniformListScrollHandle, row: usize, count: usize) {
     let state = scroll.0.borrow();
     let size = state.last_item_size.unwrap();
@@ -97,6 +133,30 @@ fn assert_row_visible(scroll: &gpui::UniformListScrollHandle, row: usize, count:
         height * (row + 1) as f32 <= top + size.item.height + px(1.),
         "Focused row {row} is clipped below"
     );
+}
+
+/// Each of the 30 queue and 3 autoplay tracks has two tab stops. The
+/// autoplay heading adds a visible row but no additional tab stop.
+fn assert_queue_slot(window: WindowHandle<Music>, cx: &mut AsyncApp, slot: usize) {
+    window
+        .update(cx, |music, window, cx| {
+            let scroll = &music.player_page.queue_scroll;
+            assert_eq!(
+                music.queue_focus.focused(window),
+                Some(slot),
+                "width={:?} queued={} autoplay={} root={} restores={} raw={:?} scroll={:?}",
+                window.viewport_size().width,
+                music.library.queue.tracks.len(),
+                music.autoplay_tracks.len(),
+                music.focus.is_focused(window),
+                music.focus_restores,
+                window.focused(cx),
+                scroll.0.borrow().base_handle.offset()
+            );
+            let row = slot / 2;
+            assert_row_visible(scroll, row + usize::from(row >= 30), 34);
+        })
+        .unwrap();
 }
 
 async fn keyboard_survives_replacement_and_scrolls_lists(
@@ -232,17 +292,7 @@ async fn keyboard_survives_replacement_and_scrolls_lists(
         .update(cx, |music, _, _| music.focus_restores)
         .unwrap();
     for slot in 0..66 {
-        window
-            .update(cx, |music, window, _| {
-                assert_eq!(music.queue_focus.focused(window), Some(slot));
-                let row = slot / 2;
-                assert_row_visible(
-                    &music.player_page.queue_scroll,
-                    row + usize::from(row >= 30),
-                    34,
-                );
-            })
-            .unwrap();
+        assert_queue_slot(window, cx, slot);
         if slot == 49 {
             // Force a frame between focusing an undrawn row and revealing it. This
             // reproduced the app's focus-lost fallback stealing the queue target.
@@ -269,11 +319,7 @@ async fn keyboard_survives_replacement_and_scrolls_lists(
             key(window, cx, "tab").await;
         }
     }
-    window
-        .update(cx, |_, window, _| {
-            capture(window, "queue-keyboard-tail");
-        })
-        .unwrap();
+    capture_frame(window, cx, "queue-keyboard-tail");
     key(window, cx, "tab").await;
     window
         .update(cx, |music, window, _| {
@@ -296,17 +342,7 @@ async fn keyboard_survives_replacement_and_scrolls_lists(
     wait_for_presented_frame(window, cx).await;
     key(window, cx, "shift-tab").await;
     for slot in (0..66).rev() {
-        window
-            .update(cx, |music, window, _| {
-                assert_eq!(music.queue_focus.focused(window), Some(slot));
-                let row = slot / 2;
-                assert_row_visible(
-                    &music.player_page.queue_scroll,
-                    row + usize::from(row >= 30),
-                    34,
-                );
-            })
-            .unwrap();
+        assert_queue_slot(window, cx, slot);
         if slot > 0 {
             key(window, cx, "shift-tab").await;
         }
@@ -364,11 +400,7 @@ async fn keyboard_survives_replacement_and_scrolls_lists(
             key(window, cx, "tab").await;
         }
     }
-    window
-        .update(cx, |_, window, _| {
-            capture(window, "sidebar-keyboard-tail");
-        })
-        .unwrap();
+    capture_frame(window, cx, "sidebar-keyboard-tail");
     key(window, cx, "tab").await;
     window
         .update(cx, |music, window, cx| {
@@ -523,11 +555,7 @@ async fn library_sort_and_compact_layouts(window: WindowHandle<Music>, cx: &mut 
             .unwrap();
         wait_for_presented_frame(window, cx).await;
         key(window, cx, "tab").await;
-        window
-            .update(cx, |_, window, _| {
-                capture(window, &format!("library-card-{width}"));
-            })
-            .unwrap();
+        capture_frame(window, cx, &format!("library-card-{width}"));
         window
             .update(cx, |music, window, cx| {
                 music.account = None;
@@ -557,11 +585,7 @@ async fn library_sort_and_compact_layouts(window: WindowHandle<Music>, cx: &mut 
             })
             .unwrap();
         wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |_, window, _| {
-                capture(window, &format!("queue-hover-{width}"));
-            })
-            .unwrap();
+        capture_frame(window, cx, &format!("queue-hover-{width}"));
         // Reach the filled Save pill with actual Tab input and capture its ring.
         for _ in 0..30 {
             key(window, cx, "tab").await;
@@ -581,34 +605,16 @@ async fn library_sort_and_compact_layouts(window: WindowHandle<Music>, cx: &mut 
             .unwrap();
         key(window, cx, "shift-tab").await;
         key(window, cx, "shift-tab").await;
-        window
-            .update(cx, |_, window, _| {
-                capture(window, &format!("queue-save-focused-{width}"));
-            })
-            .unwrap();
+        capture_frame(window, cx, &format!("queue-save-focused-{width}"));
         key(window, cx, "tab").await;
         key(window, cx, "tab").await;
         for slot in 0..66 {
-            window
-                .update(cx, |music, window, cx| {
-                    assert_eq!(music.queue_focus.focused(window), Some(slot), "width={width} queued={} autoplay={} root={} restores={} raw={:?} scroll={:?}",music.library.queue.tracks.len(),music.autoplay_tracks.len(),music.focus.is_focused(window),music.focus_restores,window.focused(cx),music.player_page.queue_scroll.0.borrow().base_handle.offset());
-                    let row = slot / 2;
-                    assert_row_visible(
-                        &music.player_page.queue_scroll,
-                        row + usize::from(row >= 30),
-                        34,
-                    );
-                })
-                .unwrap();
+            assert_queue_slot(window, cx, slot);
             if slot < 65 {
                 key(window, cx, "tab").await;
             }
         }
-        window
-            .update(cx, |_, window, _| {
-                capture(window, &format!("queue-tail-{width}"));
-            })
-            .unwrap();
+        capture_frame(window, cx, &format!("queue-tail-{width}"));
         key(window, cx, "tab").await;
         window
             .update(cx, |music, window, _| {
@@ -687,11 +693,8 @@ async fn inline_links_follow_row_order(window: WindowHandle<Music>, cx: &mut Asy
                 (music.library.queue.current().unwrap().id.clone(), music.active_id)
             }).unwrap();
             wait_for_presented_frame(window, cx).await;
-            let idle = (!reverse && index == 0).then(|| {
-                window
-                    .update(cx, |_, window, _| capture(window, "track-controls-idle"))
-                    .unwrap()
-            });
+            let idle =
+                (!reverse && index == 0).then(|| capture_frame(window, cx, "track-controls-idle"));
             if idle.is_some() {
                 for (name, position) in [
                     ("track-controls-hover", point(px(500.), px(330.))),
@@ -708,9 +711,7 @@ async fn inline_links_follow_row_order(window: WindowHandle<Music>, cx: &mut Asy
                     })
                     .unwrap();
                     wait_for_presented_frame(window, cx).await;
-                    window
-                        .update(cx, |_, window, _| capture(window, name))
-                        .unwrap();
+                    capture_frame(window, cx, name);
                 }
             }
             // Four header controls, three sidebar controls, the guest's Sign in,
@@ -719,16 +720,12 @@ async fn inline_links_follow_row_order(window: WindowHandle<Music>, cx: &mut Asy
             for step in 0..if reverse { 15 } else { 13 + index } {
                 key(window, cx, "tab").await;
                 if idle.is_some() && step == 3 {
-                    window
-                        .update(cx, |_, window, _| capture(window, "focus-white-button"))
-                        .unwrap();
+                    capture_frame(window, cx, "focus-white-button");
                 }
                 if let Some(idle) = &idle
                     && step == 11
                 {
-                    let focused = window
-                        .update(cx, |_, window, _| capture(window, "track-controls-focused"))
-                        .unwrap();
+                    let focused = capture_frame(window, cx, "track-controls-focused");
                     let title = |image: &image::RgbaImage| {
                         image::imageops::crop_imm(image, 210, 308, 300, 20).to_image()
                     };
@@ -751,11 +748,7 @@ async fn inline_links_follow_row_order(window: WindowHandle<Music>, cx: &mut Asy
                 }
             }
             if !reverse {
-                window
-                    .update(cx, |_, window, _| {
-                        capture(window, &format!("inline-link-{index}"));
-                    })
-                    .unwrap();
+                capture_frame(window, cx, &format!("inline-link-{index}"));
             }
             if !reverse && index == 0 {
                 for _ in 0..5 {
@@ -920,6 +913,16 @@ pub(in crate::app) fn capture(window: &gpui::Window, name: &str) -> image::RgbaI
         std::fs::remove_file(path).unwrap();
     }
     image
+}
+
+pub(super) fn capture_frame(
+    window: WindowHandle<Music>,
+    cx: &mut AsyncApp,
+    name: &str,
+) -> image::RgbaImage {
+    window
+        .update(cx, |_, window, _| capture(window, name))
+        .unwrap()
 }
 
 fn assert_page_retained(baseline: &image::RgbaImage, image: &image::RgbaImage) {
@@ -1109,17 +1112,7 @@ async fn scrolled_artist_survives_tab(
                 let before = wait_for_quiescence(window, cx).await;
                 let bounds_before = bounds_changes.get();
                 for seconds in 20..25 {
-                    window
-                        .update(cx, |music, _, cx| {
-                            music.player_event(
-                                PlayerEvent::Position {
-                                    track_id: 42,
-                                    seconds: f64::from(seconds),
-                                },
-                                cx,
-                            );
-                        })
-                        .unwrap();
+                    send_position(window, cx, seconds);
                     wait_for_presented_frame(window, cx).await;
                 }
                 let after = window
@@ -1185,17 +1178,7 @@ async fn scrolled_artist_survives_tab(
                 );
             }
             if !paused {
-                window
-                    .update(cx, |music, _, cx| {
-                        music.player_event(
-                            PlayerEvent::Position {
-                                track_id: 42,
-                                seconds: f64::from(30 + step),
-                            },
-                            cx,
-                        )
-                    })
-                    .unwrap();
+                send_position(window, cx, 30 + step);
                 wait_for_presented_frame(window, cx).await;
                 window
                     .update(cx, |_, window, _| {
@@ -1304,11 +1287,7 @@ async fn artist_revisit_shows_hero(window: WindowHandle<Music>, cx: &mut AsyncAp
         })
         .unwrap();
     wait_for_quiescence(window, cx).await;
-    let baseline = window
-        .update(cx, |_, window, _| {
-            capture(window, "artist-first-visit-hero")
-        })
-        .unwrap();
+    let baseline = capture_frame(window, cx, "artist-first-visit-hero");
     // This patch of the decoded photo is clear of the header controls and artist text.
     let hero = image::imageops::crop_imm(&baseline, 1000, 90, 500, 120).to_image();
     let colorful = hero
@@ -1351,11 +1330,7 @@ async fn artist_revisit_shows_hero(window: WindowHandle<Music>, cx: &mut AsyncAp
     for _ in 0..11 {
         key(window, cx, "tab").await;
     }
-    window
-        .update(cx, |_, window, _| {
-            capture(window, "artist-revisit-link-focused");
-        })
-        .unwrap();
+    capture_frame(window, cx, "artist-revisit-link-focused");
     key(window, cx, "enter").await;
     window
         .update(cx, |music, _, _| {
@@ -1396,11 +1371,7 @@ async fn artist_revisit_shows_hero(window: WindowHandle<Music>, cx: &mut AsyncAp
     // No response, scroll, resize or manual notify after reopening. The cached
     // page and decoded hero must appear in the first redraw.
     wait_for_presented_frame(window, cx).await;
-    let revisit = window
-        .update(cx, |_, window, _| {
-            capture(window, "artist-revisit-first-frames")
-        })
-        .unwrap();
+    let revisit = capture_frame(window, cx, "artist-revisit-first-frames");
     let revisit = image::imageops::crop_imm(&revisit, 1000, 90, 500, 120).to_image();
     let missing = hero
         .pixels()
@@ -1448,11 +1419,7 @@ async fn home_chips_and_narrow_error(window: WindowHandle<Music>, cx: &mut Async
         cx.notify();
     }).unwrap();
     wait_for_presented_frame(window, cx).await;
-    window
-        .update(cx, |_, window, _| {
-            capture(window, "home-chips-network-error-956");
-        })
-        .unwrap();
+    capture_frame(window, cx, "home-chips-network-error-956");
     // The dismiss control stays at the right of the constrained content column.
     let position = window
         .update(cx, |music, window, _| {
@@ -1464,25 +1431,9 @@ async fn home_chips_and_narrow_error(window: WindowHandle<Music>, cx: &mut Async
         })
         .unwrap();
     cx.update_window(window.into(), |_, window, cx| {
-        window.dispatch_event(
-            gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                button: gpui::MouseButton::Left,
-                position,
-                modifiers: Default::default(),
-                click_count: 1,
-                first_mouse: false,
-            }),
-            cx,
-        );
-        window.dispatch_event(
-            gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-                button: gpui::MouseButton::Left,
-                position,
-                modifiers: Default::default(),
-                click_count: 1,
-            }),
-            cx,
-        );
+        for event in super::left_click(position) {
+            window.dispatch_event(event, cx);
+        }
     })
     .unwrap();
     wait_for_presented_frame(window, cx).await;
@@ -1544,11 +1495,7 @@ async fn search_song_rows(window: WindowHandle<Music>, cx: &mut AsyncApp) {
             })
             .unwrap();
         wait_for_presented_frame(window, cx).await;
-        let baseline = window
-            .update(cx, |_, window, _| {
-                capture(window, &format!("search-songs-{width}"))
-            })
-            .unwrap();
+        let baseline = capture_frame(window, cx, &format!("search-songs-{width}"));
         // The web starts its first 80px row at y=172, then adds a 1px divider.
         for y in [252, 333, 414] {
             let separator = baseline.get_pixel(left, y);
@@ -1566,11 +1513,7 @@ async fn search_song_rows(window: WindowHandle<Music>, cx: &mut AsyncApp) {
             })
             .unwrap();
         wait_for_presented_frame(window, cx).await;
-        let changed = window
-            .update(cx, |_, window, _| {
-                capture(window, &format!("search-duration-{width}"))
-            })
-            .unwrap();
+        let changed = capture_frame(window, cx, &format!("search-duration-{width}"));
         // Filter-chip hover can settle between frames; compare all song-row pixels.
         assert!(
             (172..415).all(|y| {
@@ -1864,25 +1807,9 @@ async fn guide_chrome(window: WindowHandle<Music>, cx: &mut AsyncApp) {
                     if compact != automatic {
                         cx.update_window(window.into(), |_, window, cx| {
                             let position = point(px(36.), px(32.));
-                            window.dispatch_event(
-                                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                                    button: gpui::MouseButton::Left,
-                                    position,
-                                    modifiers: Default::default(),
-                                    click_count: 1,
-                                    first_mouse: false,
-                                }),
-                                cx,
-                            );
-                            window.dispatch_event(
-                                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-                                    button: gpui::MouseButton::Left,
-                                    position,
-                                    modifiers: Default::default(),
-                                    click_count: 1,
-                                }),
-                                cx,
-                            );
+                            for event in super::left_click(position) {
+                                window.dispatch_event(event, cx);
+                            }
                         })
                         .unwrap();
                         wait_for_presented_frame(window, cx).await;
@@ -2064,29 +1991,11 @@ async fn player_chrome(window: WindowHandle<Music>, cx: &mut AsyncApp) {
             })
             .unwrap();
         wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |_, window, _| {
-                capture(window, &format!("chrome-queue-hover-{width}-{compact}"));
-            })
-            .unwrap();
+        capture_frame(window, cx, &format!("chrome-queue-hover-{width}-{compact}"));
         if width == 956. && !compact {
             cx.update_window(window.into(), |_, window, cx| {
                 let position = point(px(892.), px(112.));
-                for event in [
-                    gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                        button: gpui::MouseButton::Left,
-                        position,
-                        modifiers: Default::default(),
-                        click_count: 1,
-                        first_mouse: false,
-                    }),
-                    gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-                        button: gpui::MouseButton::Left,
-                        position,
-                        modifiers: Default::default(),
-                        click_count: 1,
-                    }),
-                ] {
+                for event in super::left_click(position) {
                     window.dispatch_event(event, cx);
                 }
             })
@@ -2106,25 +2015,9 @@ async fn player_chrome(window: WindowHandle<Music>, cx: &mut AsyncApp) {
             // Open the compact controls with a real pointer event, then dismiss with Escape.
             cx.update_window(window.into(), |_, window, cx| {
                 let position = point(px(878.), px(764.));
-                window.dispatch_event(
-                    gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                        button: gpui::MouseButton::Left,
-                        position,
-                        modifiers: Default::default(),
-                        click_count: 1,
-                        first_mouse: false,
-                    }),
-                    cx,
-                );
-                window.dispatch_event(
-                    gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-                        button: gpui::MouseButton::Left,
-                        position,
-                        modifiers: Default::default(),
-                        click_count: 1,
-                    }),
-                    cx,
-                );
+                for event in super::left_click(position) {
+                    window.dispatch_event(event, cx);
+                }
             })
             .unwrap();
             wait_for_presented_frame(window, cx).await;
@@ -2208,52 +2101,38 @@ async fn player_chrome(window: WindowHandle<Music>, cx: &mut AsyncApp) {
 fn position_samples_only_render_the_player_bar() -> Result<()> {
     use sha1::{Digest, Sha1};
 
-    super::isolate()?;
-    // Seed before the artwork workers first scan the private disk cache.
-    let cache = std::path::PathBuf::from(std::env::var_os("XDG_CACHE_HOME").unwrap())
-        .join("yt-music-gpui/artwork");
-    std::fs::create_dir_all(&cache).unwrap();
-    image::RgbaImage::from_fn(1280, 720, |x, _| {
-        image::Rgba(if x < 640 {
-            [200, 40, 20, 255]
-        } else {
-            [20, 60, 200, 255]
-        })
-    })
-    .save_with_format(
-        cache.join(format!(
-            "{:x}",
-            Sha1::digest(HOME_BACKGROUND_URL.as_bytes())
-        )),
-        image::ImageFormat::Png,
-    )
-    .unwrap();
-    let passed = Arc::new(AtomicBool::new(false));
-    let result = passed.clone();
-    gpui_platform::application()
-        .with_assets(crate::assets::Assets)
-        .run(move |cx| {
-            cx.text_system()
-                .add_fonts(vec![std::borrow::Cow::Borrowed(
-                    include_bytes!("../../../assets/fonts/Roboto.ttf").as_slice(),
-                )])
-                .unwrap();
-            crate::input::init(cx);
+    super::run_window_test(
+        "Render isolation",
+        // A debug run draws and samples real frames for more than two minutes.
+        Some(Duration::from_secs(300)),
+        move |cx| {
+            // Seed before the artwork workers first scan the private disk cache.
+            let cache = std::path::PathBuf::from(std::env::var_os("XDG_CACHE_HOME").unwrap())
+                .join("yt-music-gpui/artwork");
+            std::fs::create_dir_all(&cache).unwrap();
+            image::RgbaImage::from_fn(1280, 720, |x, _| {
+                image::Rgba(if x < 640 {
+                    [200, 40, 20, 255]
+                } else {
+                    [20, 60, 200, 255]
+                })
+            })
+            .save_with_format(
+                cache.join(format!(
+                    "{:x}",
+                    Sha1::digest(HOME_BACKGROUND_URL.as_bytes())
+                )),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
             let window = cx
                 .open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                            point(px(2.), px(2.)),
-                            size(px(850.), px(560.)),
-                        ))),
-                        titlebar: Some(TitlebarOptions {
-                            title: Some("Music render isolation test".into()),
-                            ..Default::default()
-                        }),
-                        kind: WindowKind::PopUp,
-                        focus: false,
-                        ..Default::default()
-                    },
+                    super::popup(
+                        point(px(2.), px(2.)),
+                        size(px(850.), px(560.)),
+                        false,
+                        Some("Music render isolation test"),
+                    ),
                     |window, cx| {
                         cx.new(|cx| {
                             let mut music = Music::new(Startup::Guest, None, window, cx);
@@ -2338,17 +2217,7 @@ fn position_samples_only_render_the_player_bar() -> Result<()> {
                     let before = wait_for_quiescence(window, cx).await;
                     let bounds_before = bounds_changes.get();
                     for seconds in 1..=5 {
-                        window
-                            .update(cx, |music, _, cx| {
-                                music.player_event(
-                                    PlayerEvent::Position {
-                                        track_id: 42,
-                                        seconds: seconds as f64,
-                                    },
-                                    cx,
-                                );
-                            })
-                            .unwrap();
+                        send_position(window, cx, seconds);
                         cx.background_executor()
                             .timer(Duration::from_millis(100))
                             .await;
@@ -2427,23 +2296,7 @@ fn position_samples_only_render_the_player_bar() -> Result<()> {
                     let bounds_before = bounds_changes.get();
                     // A wheel tick over the artwork has no scrolling work to do; Up next
                     // below it scrolls with its header.
-                    for _ in 0..10 {
-                        cx.update_window(window.into(), |_, window, cx| {
-                            window.dispatch_event(
-                                gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
-                                    position: point(window.viewport_size().width * 0.54, px(190.)),
-                                    delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-50.))),
-                                    modifiers: Default::default(),
-                                    touch_phase: gpui::TouchPhase::Moved,
-                                }),
-                                cx,
-                            );
-                        })
-                        .unwrap();
-                        cx.background_executor()
-                            .timer(Duration::from_millis(40))
-                            .await;
-                    }
+                    scroll_wheel(window, cx, 10, 0.54, px(190.), point(px(0.), px(-50.))).await;
                     wait_for_presented_frame(window, cx).await;
                     let after = window
                         .update(cx, |music, _, cx| render_counts(music, cx))
@@ -2523,17 +2376,7 @@ fn position_samples_only_render_the_player_bar() -> Result<()> {
                             })
                             .unwrap();
                         assert_page_retained(&baseline, &focused);
-                        window
-                            .update(cx, |music, _, cx| {
-                                music.player_event(
-                                    PlayerEvent::Position {
-                                        track_id: 42,
-                                        seconds: f64::from(10 + step),
-                                    },
-                                    cx,
-                                )
-                            })
-                            .unwrap();
+                        send_position(window, cx, 10 + step);
                         wait_for_presented_frame(window, cx).await;
                         let image = window
                             .update(cx, |music, window, _| {
@@ -2564,23 +2407,7 @@ fn position_samples_only_render_the_player_bar() -> Result<()> {
                 cx.background_executor()
                     .timer(Duration::from_millis(200))
                     .await;
-                for _ in 0..10 {
-                    cx.update_window(window.into(), |_, window, cx| {
-                        window.dispatch_event(
-                            gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
-                                position: point(window.viewport_size().width * 0.75, px(400.)),
-                                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-5000.))),
-                                modifiers: Default::default(),
-                                touch_phase: gpui::TouchPhase::Moved,
-                            }),
-                            cx,
-                        );
-                    })
-                    .unwrap();
-                    cx.background_executor()
-                        .timer(Duration::from_millis(40))
-                        .await;
-                }
+                scroll_wheel(window, cx, 10, 0.75, px(400.), point(px(0.), px(-5000.))).await;
                 window
                     .update(cx, |music, _, _| {
                         assert!(music.list_scroll.0.borrow().base_handle.offset().y < px(-1000.));
@@ -2604,23 +2431,7 @@ fn position_samples_only_render_the_player_bar() -> Result<()> {
                 cx.background_executor()
                     .timer(Duration::from_millis(200))
                     .await;
-                for _ in 0..5 {
-                    cx.update_window(window.into(), |_, window, cx| {
-                        window.dispatch_event(
-                            gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
-                                position: point(window.viewport_size().width * 0.75, px(300.)),
-                                delta: gpui::ScrollDelta::Pixels(point(px(-500.), px(0.))),
-                                modifiers: Default::default(),
-                                touch_phase: gpui::TouchPhase::Moved,
-                            }),
-                            cx,
-                        );
-                    })
-                    .unwrap();
-                    cx.background_executor()
-                        .timer(Duration::from_millis(40))
-                        .await;
-                }
+                scroll_wheel(window, cx, 5, 0.75, px(300.), point(px(-500.), px(0.))).await;
                 window
                     .update(cx, |music, window, _| {
                         assert!(music.shelf_scroll[&0].offset().x < px(-100.));
@@ -2641,25 +2452,9 @@ fn position_samples_only_render_the_player_bar() -> Result<()> {
                 home_background(window, cx).await;
                 guide_chrome(window, cx).await;
                 player_chrome(window, cx).await;
-                result.store(true, Ordering::SeqCst);
-                cx.update(|cx| cx.quit());
             })
-            .detach();
-            // Only stops a hung test. A debug build takes over two minutes,
-            // so leave room for a loaded machine.
-            cx.spawn(async move |cx| {
-                cx.background_executor()
-                    .timer(Duration::from_secs(300))
-                    .await;
-                cx.update(|cx| cx.quit());
-            })
-            .detach();
-        });
-    ensure!(
-        passed.load(Ordering::SeqCst),
-        "Native render test exited before its assertions"
-    );
-    Ok(())
+        },
+    )
 }
 
 #[test]
@@ -2746,11 +2541,7 @@ fn player_tabs_stop_loading_when_track_details_fail() -> Result<()> {
                 .unwrap();
             let job = submitted.try_recv().unwrap();
             wait_for_presented_frame(window, cx).await;
-            let pending = window
-                .update(cx, |_, window, _| {
-                    capture(window, &format!("panel-{tab:?}-pending"))
-                })
-                .unwrap();
+            let pending = capture_frame(window, cx, &format!("panel-{tab:?}-pending"));
 
             window
                 .update(cx, |music, _, cx| {
@@ -2771,11 +2562,7 @@ fn player_tabs_stop_loading_when_track_details_fail() -> Result<()> {
                 })
                 .unwrap();
             wait_for_presented_frame(window, cx).await;
-            let unavailable = window
-                .update(cx, |_, window, _| {
-                    capture(window, &format!("panel-{tab:?}-unavailable"))
-                })
-                .unwrap();
+            let unavailable = capture_frame(window, cx, &format!("panel-{tab:?}-unavailable"));
 
             // The player panels occupy the rightmost third of this window. Compare
             // directly below the tabs, away from the playback notice and controls.
@@ -2836,11 +2623,7 @@ fn stacked_playlist_back_stays_above_a_retained_page_error() -> anyhow::Result<(
             })
             .unwrap();
         wait_for_presented_frame(window, cx).await;
-        let reference = window
-            .update(cx, |_, window, _| {
-                capture(window, "playlist-banner-general")
-            })
-            .unwrap();
+        let reference = capture_frame(window, cx, "playlist-banner-general");
         window
             .update(cx, |view, _, cx| {
                 view.error = None;
@@ -2849,11 +2632,7 @@ fn stacked_playlist_back_stays_above_a_retained_page_error() -> anyhow::Result<(
             })
             .unwrap();
         wait_for_presented_frame(window, cx).await;
-        let retained = window
-            .update(cx, |_, window, _| {
-                capture(window, "playlist-banner-retained")
-            })
-            .unwrap();
+        let retained = capture_frame(window, cx, "playlist-banner-retained");
         let (x, y, w, h) = crop;
         let reference = image::imageops::crop_imm(&reference, x, y, w, h);
         let retained = image::imageops::crop_imm(&retained, x, y, w, h);
@@ -2880,152 +2659,119 @@ fn stacked_playlist_back_stays_above_a_retained_page_error() -> anyhow::Result<(
 fn paused_video_stays_visible_under_menus() -> Result<()> {
     use crate::{catalog::Track, player::VideoStatus, watch::WatchMode};
 
-    super::isolate()?;
-    let passed = Arc::new(AtomicBool::new(false));
-    let result = passed.clone();
-    gpui_platform::application()
-        .with_assets(crate::assets::Assets)
-        .run(move |cx| {
-            cx.text_system()
-                .add_fonts(vec![std::borrow::Cow::Borrowed(
-                    include_bytes!("../../../assets/fonts/Roboto.ttf").as_slice(),
-                )])
+    super::run_window_test("Paused video", Some(Duration::from_secs(120)), move |cx| {
+        let window = cx
+            .open_window(
+                super::popup(
+                    point(px(0.), px(0.)),
+                    size(px(1280.), px(800.)),
+                    false,
+                    None,
+                ),
+                |window, cx| {
+                    cx.new(|cx| {
+                        let mut music = Music::new(Startup::Guest, None, window, cx);
+                        music.library.volume = 0.;
+                        music.player.as_ref().unwrap().set_volume(0.).unwrap();
+                        music
+                    })
+                },
+            )
+            .unwrap();
+        cx.spawn(async move |cx| {
+            window
+                .update(cx, |music, _, cx| {
+                    let video: Track = serde_json::from_value(serde_json::json!({
+                        "id": "kTJczUoc26U", "title": "STAY (Official Video)",
+                        "artist": "The Kid LAROI & Justin Bieber", "duration": 158,
+                    }))
+                    .unwrap();
+                    music.library.video = true;
+                    music.library.queue.replace(vec![video], 0);
+                    music.player_open = true;
+                    music.play_current_resuming(false, WatchMode::Details, cx);
+                })
                 .unwrap();
-            crate::input::init(cx);
-            let window = cx
-                .open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                            point(px(0.), px(0.)),
-                            size(px(1280.), px(800.)),
-                        ))),
-                        kind: WindowKind::PopUp,
-                        focus: false,
-                        ..Default::default()
-                    },
-                    |window, cx| {
-                        cx.new(|cx| {
-                            let mut music = Music::new(Startup::Guest, None, window, cx);
-                            music.library.volume = 0.;
-                            music.player.as_ref().unwrap().set_volume(0.).unwrap();
-                            music
-                        })
-                    },
-                )
-                .unwrap();
-            cx.spawn(async move |cx| {
-                window
-                    .update(cx, |music, _, cx| {
-                        let video: Track = serde_json::from_value(serde_json::json!({
-                            "id": "kTJczUoc26U", "title": "STAY (Official Video)",
-                            "artist": "The Kid LAROI & Justin Bieber", "duration": 158,
-                        }))
-                        .unwrap();
-                        music.library.video = true;
-                        music.library.queue.replace(vec![video], 0);
-                        music.player_open = true;
-                        music.play_current_resuming(false, WatchMode::Details, cx);
-                    })
-                    .unwrap();
-                let deadline = Instant::now() + Duration::from_secs(60);
-                while !window
-                    .update(cx, |music, _, _| {
-                        music.playback.is_advancing()
-                            && music.position > 3.
-                            && music
-                                .video
-                                .as_ref()
-                                .is_some_and(|video| video.status() == VideoStatus::Ready)
-                    })
-                    .unwrap()
-                {
-                    assert!(Instant::now() < deadline, "The video did not start");
-                    cx.background_executor()
-                        .timer(Duration::from_millis(100))
-                        .await;
-                }
-                window
-                    .update(cx, |music, _, cx| music.toggle_play(cx))
-                    .unwrap();
-                let settle = async |cx: &mut AsyncApp| {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(800))
-                        .await;
-                    wait_for_presented_frame(window, cx).await;
-                };
-                settle(cx).await;
-                let (paused, video, scale) = window
-                    .update(cx, |music, window, _| {
-                        assert!(music.playback.is_paused());
-                        (
-                            capture(window, "video-paused"),
-                            music.player_page.video_bounds.get().unwrap(),
-                            window.scale_factor(),
-                        )
-                    })
-                    .unwrap();
-                let pixel = |image: &image::RgbaImage, at: gpui::Point<gpui::Pixels>| {
-                    *image.get_pixel(
-                        (f32::from(at.x) * scale) as u32,
-                        (f32::from(at.y) * scale) as u32,
-                    )
-                };
-                let close = |a: image::Rgba<u8>, b: image::Rgba<u8>| {
-                    a.0.iter().zip(b.0).all(|(a, b)| a.abs_diff(b) <= 8)
-                };
-                let menu_color = image::Rgba([0x21, 0x21, 0x21, 0xff]);
-                // The menu opens over the right half of the frame and leaves its left half clear.
-                let beside = point(video.left() + px(60.), video.center().y);
-                let under = point(video.center().x + px(60.), video.center().y);
-                assert!(
-                    !close(pixel(&paused, under), menu_color),
-                    "Pick a frame point that differs from the menu"
-                );
-                window
-                    .update(cx, |music, window, cx| {
-                        let track = music.library.queue.current().unwrap().clone();
-                        music.open_track_menu(track, None, window, cx);
-                        music.overlay_anchor = Some(point(video.center().x, video.top()));
-                    })
-                    .unwrap();
-                settle(cx).await;
-                let menu = window
-                    .update(cx, |_, window, _| capture(window, "video-paused-menu"))
-                    .unwrap();
-                assert!(
-                    close(pixel(&menu, beside), pixel(&paused, beside)),
-                    "The paused frame must stay visible beside an open menu"
-                );
-                assert!(
-                    close(pixel(&menu, under), menu_color),
-                    "The menu must draw above the video"
-                );
-                window
-                    .update(cx, |music, window, cx| music.close_overlay(window, cx))
-                    .unwrap();
-                settle(cx).await;
-                let closed = window
-                    .update(cx, |_, window, _| capture(window, "video-paused-closed"))
-                    .unwrap();
-                assert!(
-                    close(pixel(&closed, under), pixel(&paused, under)),
-                    "Closing the menu must show the paused frame again"
-                );
-                passed.store(true, Ordering::SeqCst);
-                cx.update(|cx| cx.quit());
-            })
-            .detach();
-            cx.spawn(async move |cx| {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !window
+                .update(cx, |music, _, _| {
+                    music.playback.is_advancing()
+                        && music.position > 3.
+                        && music
+                            .video
+                            .as_ref()
+                            .is_some_and(|video| video.status() == VideoStatus::Ready)
+                })
+                .unwrap()
+            {
+                assert!(Instant::now() < deadline, "The video did not start");
                 cx.background_executor()
-                    .timer(Duration::from_secs(120))
+                    .timer(Duration::from_millis(100))
                     .await;
-                cx.update(|cx| cx.quit());
-            })
-            .detach();
-        });
-    ensure!(
-        result.load(Ordering::SeqCst),
-        "Native video check exited before its assertions"
-    );
-    Ok(())
+            }
+            window
+                .update(cx, |music, _, cx| music.toggle_play(cx))
+                .unwrap();
+            let settle = async |cx: &mut AsyncApp| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(800))
+                    .await;
+                wait_for_presented_frame(window, cx).await;
+            };
+            settle(cx).await;
+            let (paused, video, scale) = window
+                .update(cx, |music, window, _| {
+                    assert!(music.playback.is_paused());
+                    (
+                        capture(window, "video-paused"),
+                        music.player_page.video_bounds.get().unwrap(),
+                        window.scale_factor(),
+                    )
+                })
+                .unwrap();
+            let pixel = |image: &image::RgbaImage, at: gpui::Point<gpui::Pixels>| {
+                *image.get_pixel(
+                    (f32::from(at.x) * scale) as u32,
+                    (f32::from(at.y) * scale) as u32,
+                )
+            };
+            let close = |a: image::Rgba<u8>, b: image::Rgba<u8>| {
+                a.0.iter().zip(b.0).all(|(a, b)| a.abs_diff(b) <= 8)
+            };
+            let menu_color = image::Rgba([0x21, 0x21, 0x21, 0xff]);
+            // The menu opens over the right half of the frame and leaves its left half clear.
+            let beside = point(video.left() + px(60.), video.center().y);
+            let under = point(video.center().x + px(60.), video.center().y);
+            assert!(
+                !close(pixel(&paused, under), menu_color),
+                "Pick a frame point that differs from the menu"
+            );
+            window
+                .update(cx, |music, window, cx| {
+                    let track = music.library.queue.current().unwrap().clone();
+                    music.open_track_menu(track, None, window, cx);
+                    music.overlay_anchor = Some(point(video.center().x, video.top()));
+                })
+                .unwrap();
+            settle(cx).await;
+            let menu = capture_frame(window, cx, "video-paused-menu");
+            assert!(
+                close(pixel(&menu, beside), pixel(&paused, beside)),
+                "The paused frame must stay visible beside an open menu"
+            );
+            assert!(
+                close(pixel(&menu, under), menu_color),
+                "The menu must draw above the video"
+            );
+            window
+                .update(cx, |music, window, cx| music.close_overlay(window, cx))
+                .unwrap();
+            settle(cx).await;
+            let closed = capture_frame(window, cx, "video-paused-closed");
+            assert!(
+                close(pixel(&closed, under), pixel(&paused, under)),
+                "Closing the menu must show the paused frame again"
+            );
+        })
+    })
 }
