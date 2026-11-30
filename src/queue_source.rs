@@ -219,15 +219,7 @@ impl SavedTarget {
                     "This saved queue has no reloadable collection"
                 );
                 let page = catalog.browse(&BrowseLink::new(id, "Saved queue"))?;
-                Ok(QueuePage {
-                    tracks: page.tracks(),
-                    continuation: page
-                        .continuation
-                        .map(|continuation| SourceContinuation::Page {
-                            page: PageRequest::Browse,
-                            continuation,
-                        }),
-                })
+                Ok(QueuePage::from_page(page, &PageRequest::Browse))
             }
             Self::Watch(target) => {
                 ensure!(
@@ -235,10 +227,7 @@ impl SavedTarget {
                     "This saved queue has no reloadable playlist"
                 );
                 let watch = catalog.watch_target(target)?;
-                Ok(QueuePage {
-                    tracks: watch.queue,
-                    continuation: watch.continuation.map(SourceContinuation::Watch),
-                })
+                Ok(QueuePage::from_watch(watch.queue, watch.continuation))
             }
         }
     }
@@ -274,45 +263,17 @@ impl SourceContinuation {
 
 fn load_page(catalog: &Catalog, continuation: &SourceContinuation) -> Result<QueuePage> {
     match continuation {
-        SourceContinuation::Restore(saved) => {
-            let first = saved.target.load(catalog)?;
-            if saved.target.is_generated() {
-                // Mixes regenerate under the current session. The append boundary
-                // deduplicates them instead of requiring a static playlist prefix.
-                Ok(first)
-            } else {
-                resume_prefix(saved, first, |next| load_page(catalog, next))
-            }
-        }
+        SourceContinuation::Restore(saved) => saved.target.load(catalog),
         SourceContinuation::Page { page, continuation } => {
             let response = match page {
                 PageRequest::Browse | PageRequest::Collection(_) => catalog.more(continuation),
                 PageRequest::Search(search) => catalog.search_more(search, continuation),
             }?;
-            Ok(QueuePage {
-                tracks: response
-                    .shelves
-                    .into_iter()
-                    .flat_map(|shelf| shelf.items)
-                    .filter_map(|item| match item {
-                        Item::Track(track) => Some(track),
-                        _ => None,
-                    })
-                    .collect(),
-                continuation: response
-                    .continuation
-                    .map(|continuation| SourceContinuation::Page {
-                        page: page.clone(),
-                        continuation,
-                    }),
-            })
+            Ok(QueuePage::from_page(response, page))
         }
         SourceContinuation::Watch(continuation) => {
             let response = catalog.watch_more(continuation)?;
-            Ok(QueuePage {
-                tracks: response.queue,
-                continuation: response.continuation.map(SourceContinuation::Watch),
-            })
+            Ok(QueuePage::from_watch(response.queue, response.continuation))
         }
     }
 }
@@ -320,10 +281,10 @@ fn load_page(catalog: &Catalog, continuation: &SourceContinuation) -> Result<Que
 fn resume_prefix(
     saved: &SavedSource,
     mut page: QueuePage,
+    seen: &mut HashSet<String>,
     mut more: impl FnMut(&SourceContinuation) -> Result<QueuePage>,
 ) -> Result<QueuePage> {
     let mut consumed = 0;
-    let mut seen = HashSet::new();
     loop {
         let skip = page.tracks.len().min(saved.loaded.len() - consumed);
         ensure!(
@@ -357,14 +318,61 @@ struct QueuePage {
     continuation: Option<SourceContinuation>,
 }
 
+impl QueuePage {
+    fn from_page(response: Page, page: &PageRequest) -> Self {
+        Self {
+            tracks: response
+                .shelves
+                .into_iter()
+                .flat_map(|shelf| shelf.items)
+                .filter_map(|item| match item {
+                    Item::Track(track) => Some(track),
+                    _ => None,
+                })
+                .collect(),
+            continuation: response
+                .continuation
+                .map(|continuation| SourceContinuation::Page {
+                    page: page.clone(),
+                    continuation,
+                }),
+        }
+    }
+
+    fn from_watch(tracks: Vec<Track>, continuation: Option<WatchContinuation>) -> Self {
+        Self {
+            tracks,
+            continuation: continuation.map(SourceContinuation::Watch),
+        }
+    }
+}
+
 struct Request {
     id: u64,
+    /// Cursors fetched while replaying the prefix under this request's session.
+    prefix_tokens: HashSet<String>,
     continuation: SourceContinuation,
     session: Option<Arc<Session>>,
 }
 
+impl Request {
+    fn read(
+        &mut self,
+        mut fetch: impl FnMut(&SourceContinuation) -> Result<QueuePage>,
+    ) -> Result<QueuePage> {
+        let page = fetch(&self.continuation)?;
+        match &self.continuation {
+            SourceContinuation::Restore(saved) if !saved.target.is_generated() => {
+                resume_prefix(saved, page, &mut self.prefix_tokens, fetch)
+            }
+            _ => Ok(page),
+        }
+    }
+}
+
 pub struct Event {
     id: u64,
+    prefix_tokens: HashSet<String>,
     result: Result<QueuePage, String>,
     session_rejected: bool,
     retryable: bool,
@@ -387,6 +395,8 @@ fn transient_read_failure(error: &anyhow::Error) -> bool {
     })
 }
 
+const ACCOUNT_CHANGED: &str = "The account changed. Open the playlist again to continue its queue.";
+
 enum State {
     Ready,
     Loading(u64),
@@ -400,6 +410,16 @@ struct Source {
     seen: HashSet<String>,
     state: State,
     retried: bool,
+}
+
+impl Source {
+    fn fail(&mut self, error: String, retryable: bool) -> String {
+        self.state = State::Failed {
+            error: error.clone(),
+            retryable,
+        };
+        error
+    }
 }
 
 pub struct Worker {
@@ -418,7 +438,7 @@ impl Worker {
                 .as_ref()
                 .map_err(|error| anyhow::anyhow!("{error:#}"))?
                 .for_session(request.session.clone());
-            load_page(&catalog, &request.continuation)
+            request.read(|next| load_page(&catalog, next))
         })
     }
 
@@ -427,7 +447,7 @@ impl Worker {
         reason = "the app cannot run without this worker, and spawning one fails only when the OS is out of threads"
     )]
     fn spawn(
-        mut load: impl FnMut(&Request) -> Result<QueuePage> + Send + 'static,
+        mut load: impl FnMut(&mut Request) -> Result<QueuePage> + Send + 'static,
     ) -> (Self, async_channel::Receiver<Event>) {
         let (requests, pending) = async_channel::bounded::<Request>(1);
         let (events, completed) = async_channel::bounded(1);
@@ -437,11 +457,11 @@ impl Worker {
         thread::Builder::new()
             .name("queue-source".into())
             .spawn(move || {
-                while let Ok(request) = jobs.recv_blocking() {
+                while let Ok(mut request) = jobs.recv_blocking() {
                     if request.id != current.load(Ordering::Acquire) {
                         continue;
                     }
-                    let result = load(&request);
+                    let result = load(&mut request);
                     let session_rejected = result.as_ref().is_err_and(auth::session_was_rejected);
                     let retryable =
                         !session_rejected && result.as_ref().is_err_and(transient_read_failure);
@@ -450,6 +470,7 @@ impl Worker {
                         && events
                             .force_send(Event {
                                 id: request.id,
+                                prefix_tokens: request.prefix_tokens,
                                 result,
                                 session_rejected,
                                 retryable,
@@ -477,18 +498,7 @@ impl Worker {
     pub(crate) fn with_page_loader(
         mut load: impl FnMut() -> Result<Page> + Send + 'static,
     ) -> (Self, async_channel::Receiver<Event>) {
-        Self::spawn(move |_| {
-            let page = load()?;
-            Ok(QueuePage {
-                tracks: page.tracks(),
-                continuation: page
-                    .continuation
-                    .map(|continuation| SourceContinuation::Page {
-                        page: PageRequest::Browse,
-                        continuation,
-                    }),
-            })
-        })
+        Self::spawn(move |_| Ok(QueuePage::from_page(load()?, &PageRequest::Browse)))
     }
 
     /// Capture the page at Play all time, independently of later browsing.
@@ -588,9 +598,7 @@ impl Worker {
         };
         if !same_session(source.session.as_ref(), session) {
             self.cancel();
-            return Err(
-                "The account changed. Open the playlist again to continue its queue.".into(),
-            );
+            return Err(ACCOUNT_CHANGED.into());
         }
         match &source.state {
             State::Loading(_) => return Ok(true),
@@ -600,16 +608,15 @@ impl Worker {
         let id = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         let request = Request {
             id,
+            prefix_tokens: HashSet::new(),
             continuation: source.continuation.clone(),
             session: source.session.clone(),
         };
         if self.requests.force_send(request).is_err() {
-            let error = "The queue connection stopped. Restart the app to reconnect.".to_owned();
-            source.state = State::Failed {
-                error: error.clone(),
-                retryable: false,
-            };
-            return Err(error);
+            return Err(source.fail(
+                "The queue connection stopped. Restart the app to reconnect.".into(),
+                false,
+            ));
         }
         source.state = State::Loading(id);
         Ok(true)
@@ -626,9 +633,7 @@ impl Worker {
         let Some(source) = &mut self.source else {
             return Ok(false);
         };
-        if !matches!(source.state, State::Loading(id) if id == event.id)
-            || event.id != self.generation.load(Ordering::Acquire)
-        {
+        if !matches!(source.state, State::Loading(id) if id == event.id) {
             return Ok(false);
         }
         if !queue
@@ -641,35 +646,30 @@ impl Worker {
         }
         if !same_session(source.session.as_ref(), session) {
             self.cancel();
-            return Err(
-                "The account changed. Open the playlist again to continue its queue.".into(),
-            );
+            return Err(ACCOUNT_CHANGED.into());
         }
         let mut page = match event.result {
             Ok(page) => page,
             Err(error) => {
-                source.state = State::Failed {
-                    error: error.clone(),
-                    retryable: event.retryable,
-                };
                 if event.retryable && !source.retried {
                     source.retried = true;
-                    self.load(session, true)?;
+                    source.state = State::Ready;
+                    self.load(session, false)?;
                     return Ok(false);
                 }
-                return Err(error);
+                return Err(source.fail(error, event.retryable));
             }
         };
+        if matches!(source.continuation, SourceContinuation::Restore(_)) {
+            source.seen = event.prefix_tokens;
+        }
         if let Some(next) = &page.continuation
             && !source.seen.insert(next.token().to_owned())
         {
-            let error = "YouTube Music repeated a queue page. Open the playlist again to continue."
-                .to_owned();
-            source.state = State::Failed {
-                error: error.clone(),
-                retryable: false,
-            };
-            return Err(error);
+            return Err(source.fail(
+                "YouTube Music repeated a queue page. Open the playlist again to continue.".into(),
+                false,
+            ));
         }
         let generated = queue
             .source
@@ -692,9 +692,6 @@ impl Worker {
         }
         queue.append_source(page.tracks);
         queue.incomplete = page.continuation.is_some();
-        if !queue.incomplete {
-            queue.source = None;
-        }
         match page.continuation {
             Some(continuation) => {
                 source.continuation = continuation;
@@ -703,6 +700,7 @@ impl Worker {
             }
             None => {
                 self.source = None;
+                queue.source = None;
                 queue.source_id = None;
             }
         }
@@ -757,28 +755,29 @@ impl Worker {
             return Ok(false);
         };
         if !same_session(source.session.as_ref(), Some(expected)) {
-            return Err(
-                "The account changed. Open the playlist again to continue its queue.".into(),
-            );
+            return Err(ACCOUNT_CHANGED.into());
         }
         source
             .continuation
             .renew_session(expected, &next)
             .map_err(|error| format!("{error:#}"))?;
-        self.generation.fetch_add(1, Ordering::AcqRel);
-        let _ = self.pending.try_recv();
         source.session = Some(next);
         source.state = State::Ready;
         source.retried = false;
+        self.invalidate_requests();
         Ok(true)
     }
 
     /// Cancel on queue replacement, clear, radio start, and account switches.
     /// The queue's incomplete marker remains until a new queue explicitly replaces it.
     pub fn cancel(&mut self) {
+        self.source = None;
+        self.invalidate_requests();
+    }
+
+    fn invalidate_requests(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         let _ = self.pending.try_recv();
-        self.source = None;
     }
 }
 
@@ -1084,16 +1083,7 @@ pub(crate) mod tests {
     }
 
     fn next_page(ids: &[&str], token: Option<&str>) -> QueuePage {
-        let page = page(ids, token);
-        QueuePage {
-            tracks: page.tracks(),
-            continuation: page
-                .continuation
-                .map(|continuation| SourceContinuation::Page {
-                    page: PageRequest::Browse,
-                    continuation,
-                }),
-        }
+        QueuePage::from_page(page(ids, token), &PageRequest::Browse)
     }
 
     pub(crate) fn watch(ids: &[&str], token: Option<&str>, session: Option<Arc<Session>>) -> Watch {
@@ -1122,10 +1112,7 @@ pub(crate) mod tests {
 
     fn watch_page(ids: &[&str], token: Option<&str>, session: Option<Arc<Session>>) -> QueuePage {
         let watch = watch(ids, token, session);
-        QueuePage {
-            tracks: watch.queue,
-            continuation: watch.continuation.map(SourceContinuation::Watch),
-        }
+        QueuePage::from_watch(watch.queue, watch.continuation)
     }
 
     fn ids(queue: &Queue) -> Vec<&str> {
@@ -1171,60 +1158,127 @@ pub(crate) mod tests {
         }
     }
 
+    impl Worker {
+        fn replace_browse_queue(
+            &mut self,
+            queue: &mut Queue,
+            ids: &[&str],
+            token: &str,
+            selected: usize,
+            session: Option<Arc<Session>>,
+        ) {
+            self.replace_queue(
+                queue,
+                &page(ids, Some(token)),
+                selected,
+                PageRequest::Browse,
+                session,
+            );
+        }
+
+        fn bind_tail(
+            &mut self,
+            queue: &mut Queue,
+            watch: bool,
+            bound: Option<&Arc<Session>>,
+            active: Option<&Arc<Session>>,
+        ) {
+            self.set_source(
+                queue,
+                Some(continuation(watch, "tail", bound.cloned())),
+                active.cloned(),
+            );
+        }
+
+        #[track_caller]
+        fn deliver(
+            &mut self,
+            events: &async_channel::Receiver<Event>,
+            queue: &mut Queue,
+            session: Option<&Arc<Session>>,
+        ) -> Result<bool, String> {
+            self.apply(events.recv_blocking().unwrap(), queue, session)
+        }
+    }
+
+    fn local_client() -> reqwest::blocking::Client {
+        reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(1))
+            .build()
+            .unwrap()
+    }
+
+    fn connection_failure(client: &reqwest::blocking::Client) -> anyhow::Error {
+        client
+            .get("http://127.0.0.1:0")
+            .send()
+            .unwrap_err()
+            .without_url()
+            .into()
+    }
+
     #[test]
     fn renewal_preserves_the_source_and_queue_but_rejects_a_delivered_old_reply() {
         for watch_source in [false, true] {
-            let expected = session();
-            let mut next = (*expected).clone();
-            next.client_version = "renewed".into();
-            let next = Arc::new(next);
-            let renewed = next.clone();
-            let mut calls = 0;
-            let (mut worker, completed) = Worker::spawn(move |request| {
-                calls += 1;
-                if calls == 1 {
-                    return Ok(next_page(&["stale-tail"], None));
+            for stale_failure in [false, true] {
+                let expected = session();
+                let mut next = (*expected).clone();
+                next.client_version = "renewed".into();
+                let next = Arc::new(next);
+                let renewed = next.clone();
+                let mut calls = 0;
+                let (mut worker, completed) = Worker::spawn(move |request| {
+                    calls += 1;
+                    if calls == 1 {
+                        if stale_failure {
+                            anyhow::bail!("delayed page failure");
+                        }
+                        return Ok(next_page(&["stale-tail"], None));
+                    }
+                    assert!(same_session(request.session.as_ref(), Some(&renewed)));
+                    request
+                        .continuation
+                        .clone()
+                        .renew_session(&renewed, &renewed)?;
+                    Ok(QueuePage {
+                        tracks: vec![track("b"), track("a")],
+                        continuation: Some(continuation(
+                            watch_source,
+                            "more",
+                            Some(renewed.clone()),
+                        )),
+                    })
+                });
+                let mut queue = Queue::default();
+                queue.replace(vec![track("a"), track("a"), track("b")], 1);
+                worker.bind_tail(&mut queue, watch_source, Some(&expected), Some(&expected));
+                worker.load(Some(&expected), false).unwrap();
+                let old_reply = completed.recv_blocking().unwrap();
+                let source_id = queue.source_id.clone().unwrap();
+                assert!(worker.renew_session(&expected, next.clone()).unwrap());
+                let source = worker.source.as_ref().unwrap();
+                assert!(Arc::ptr_eq(&source.id, &source_id));
+                assert_eq!(source.continuation.token(), "tail");
+                assert_eq!(source.seen, HashSet::from(["tail".to_owned()]));
+                // A delayed failure can also arrive while the new request is loading.
+                if stale_failure {
+                    worker.load(Some(&next), false).unwrap();
                 }
-                assert!(same_session(request.session.as_ref(), Some(&renewed)));
-                request
-                    .continuation
-                    .clone()
-                    .renew_session(&renewed, &renewed)?;
-                Ok(QueuePage {
-                    tracks: vec![track("b"), track("a")],
-                    continuation: Some(continuation(watch_source, "more", Some(renewed.clone()))),
-                })
-            });
-            let mut queue = Queue::default();
-            queue.replace(vec![track("a"), track("a"), track("b")], 1);
-            worker.set_source(
-                &mut queue,
-                Some(continuation(watch_source, "tail", Some(expected.clone()))),
-                Some(expected.clone()),
-            );
-            worker.load(Some(&expected), false).unwrap();
-            let old_reply = completed.recv_blocking().unwrap();
-            let source_id = queue.source_id.clone().unwrap();
-            assert!(worker.renew_session(&expected, next.clone()).unwrap());
-            let source = worker.source.as_ref().unwrap();
-            assert!(Arc::ptr_eq(&source.id, &source_id));
-            assert_eq!(source.continuation.token(), "tail");
-            assert_eq!(source.seen, HashSet::from(["tail".to_owned()]));
-            assert!(!worker.apply(old_reply, &mut queue, Some(&next)).unwrap());
-            assert_eq!(ids(&queue), ["a", "a", "b"]);
-            assert_eq!(queue.index, Some(1));
-            worker.load(Some(&next), false).unwrap();
-            worker
-                .apply(completed.recv_blocking().unwrap(), &mut queue, Some(&next))
-                .unwrap();
-            assert_eq!(ids(&queue), ["a", "a", "b", "b", "a"]);
-            assert_eq!(queue.index, Some(1));
-            assert!(queue.incomplete);
-            assert!(Arc::ptr_eq(queue.source_id.as_ref().unwrap(), &source_id));
-            assert_eq!(
-                worker.source.as_ref().unwrap().seen,
-                HashSet::from(["tail".to_owned(), "more".to_owned()])
-            );
+                assert!(!worker.apply(old_reply, &mut queue, Some(&next)).unwrap());
+                assert_eq!(ids(&queue), ["a", "a", "b"]);
+                assert_eq!(queue.index, Some(1));
+                worker.load(Some(&next), false).unwrap();
+                worker.deliver(&completed, &mut queue, Some(&next)).unwrap();
+                assert_eq!(ids(&queue), ["a", "a", "b", "b", "a"]);
+                assert_eq!(queue.index, Some(1));
+                assert!(queue.incomplete);
+                assert!(Arc::ptr_eq(queue.source_id.as_ref().unwrap(), &source_id));
+                assert_eq!(
+                    worker.source.as_ref().unwrap().seen,
+                    HashSet::from(["tail".to_owned(), "more".to_owned()])
+                );
+            }
         }
     }
 
@@ -1256,11 +1310,7 @@ pub(crate) mod tests {
             });
             let mut queue = Queue::default();
             queue.replace(vec![track("loaded")], 0);
-            worker.set_source(
-                &mut queue,
-                Some(continuation(watch_source, "tail", Some(expected.clone()))),
-                Some(expected.clone()),
-            );
+            worker.bind_tail(&mut queue, watch_source, Some(&expected), Some(&expected));
             worker.load(Some(&expected), false).unwrap();
             began.recv_timeout(Duration::from_secs(2)).unwrap();
             worker.renew_session(&expected, next.clone()).unwrap();
@@ -1270,9 +1320,7 @@ pub(crate) mod tests {
             let latest = worker.generation.load(Ordering::Acquire);
             release.send(()).unwrap();
             assert_eq!(began.recv_timeout(Duration::from_secs(2)).unwrap(), latest);
-            worker
-                .apply(completed.recv_blocking().unwrap(), &mut queue, Some(&next))
-                .unwrap();
+            worker.deliver(&completed, &mut queue, Some(&next)).unwrap();
             assert_eq!(ids(&queue), ["loaded", "tail"]);
             assert!(!queue.incomplete);
             assert!(completed.try_recv().is_err());
@@ -1285,86 +1333,44 @@ pub(crate) mod tests {
         let expected = session();
         let equivalent = Arc::new((*expected).clone());
         let brand = account("brand-one||synthetic-user", Some("brand-one"));
+        let other = account("other-primary||", None);
+        let other_brand = account("brand-two||synthetic-user", Some("brand-two"));
+        let other_primary = account("brand-one||other-primary", Some("brand-one"));
         for watch_source in [false, true] {
-            for (bound, source_session, expected, next) in [
-                (None, None, expected.clone(), expected.clone()),
-                (
-                    None,
-                    Some(expected.clone()),
-                    expected.clone(),
-                    expected.clone(),
-                ),
-                (
-                    Some(equivalent.clone()),
-                    Some(expected.clone()),
-                    expected.clone(),
-                    expected.clone(),
-                ),
-                (
-                    Some(equivalent.clone()),
-                    Some(equivalent.clone()),
-                    expected.clone(),
-                    expected.clone(),
-                ),
-                (
-                    Some(expected.clone()),
-                    Some(expected.clone()),
-                    expected.clone(),
-                    account("other-primary||", None),
-                ),
-                (
-                    Some(brand.clone()),
-                    Some(brand.clone()),
-                    brand.clone(),
-                    account("brand-two||synthetic-user", Some("brand-two")),
-                ),
-                (
-                    Some(brand.clone()),
-                    Some(brand.clone()),
-                    brand.clone(),
-                    account("brand-one||other-primary", Some("brand-one")),
-                ),
+            for (bound, active, expected, next) in [
+                (None, None, &expected, &expected),
+                (None, Some(&expected), &expected, &expected),
+                (Some(&equivalent), Some(&expected), &expected, &expected),
+                (Some(&equivalent), Some(&equivalent), &expected, &expected),
+                (Some(&expected), Some(&expected), &expected, &other),
+                (Some(&brand), Some(&brand), &brand, &other_brand),
+                (Some(&brand), Some(&brand), &brand, &other_primary),
             ] {
                 let (mut worker, completed) =
                     Worker::spawn(|_| anyhow::bail!("synthetic page failure"));
                 let mut queue = Queue::default();
                 queue.replace(vec![track("loaded")], 0);
-                worker.set_source(
-                    &mut queue,
-                    Some(continuation(watch_source, "tail", bound.clone())),
-                    source_session.clone(),
-                );
-                worker.load(source_session.as_ref(), false).unwrap();
-                assert!(
-                    worker
-                        .apply(
-                            completed.recv_blocking().unwrap(),
-                            &mut queue,
-                            source_session.as_ref()
-                        )
-                        .is_err()
-                );
+                worker.bind_tail(&mut queue, watch_source, bound, active);
+                worker.load(active, false).unwrap();
+                assert!(worker.deliver(&completed, &mut queue, active).is_err());
                 let generation = worker.generation.load(Ordering::Acquire);
                 let source_id = queue.source_id.clone().unwrap();
-                assert!(worker.renew_session(&expected, next).is_err());
+                assert!(worker.renew_session(expected, next.clone()).is_err());
                 let source = worker.source.as_ref().unwrap();
                 assert!(Arc::ptr_eq(&source.id, &source_id));
-                assert!(same_session(
-                    source.session.as_ref(),
-                    source_session.as_ref()
-                ));
+                assert!(same_session(source.session.as_ref(), active));
                 assert_eq!(source.continuation.token(), "tail");
                 assert_eq!(source.seen, HashSet::from(["tail".to_owned()]));
                 if let Some(bound) = bound {
                     source
                         .continuation
                         .clone()
-                        .renew_session(&bound, &bound)
+                        .renew_session(bound, bound)
                         .unwrap();
                 }
                 assert_eq!(worker.generation.load(Ordering::Acquire), generation);
                 assert_eq!(
-                    worker.load(source_session.as_ref(), false).unwrap_err(),
+                    worker.load(active, false).unwrap_err(),
                     "synthetic page failure"
                 );
                 assert_eq!(ids(&queue), ["loaded"]);
@@ -1387,11 +1393,7 @@ pub(crate) mod tests {
             });
             let mut queue = Queue::default();
             queue.replace(vec![track("loaded")], 0);
-            worker.set_source(
-                &mut queue,
-                Some(continuation(watch_source, "tail", Some(expected.clone()))),
-                Some(expected.clone()),
-            );
+            worker.bind_tail(&mut queue, watch_source, Some(&expected), Some(&expected));
             worker.load(Some(&expected), false).unwrap();
             let rejected = completed.recv_blocking().unwrap();
             assert!(rejected.rejected_for(Some(&expected)));
@@ -1400,11 +1402,7 @@ pub(crate) mod tests {
             assert!(worker.renew_session(&expected, expected.clone()).unwrap());
             worker.load(Some(&expected), false).unwrap();
             worker
-                .apply(
-                    completed.recv_blocking().unwrap(),
-                    &mut queue,
-                    Some(&expected),
-                )
+                .deliver(&completed, &mut queue, Some(&expected))
                 .unwrap();
             assert_eq!(ids(&queue), ["loaded", "tail"]);
             assert!(!queue.incomplete);
@@ -1421,13 +1419,7 @@ pub(crate) mod tests {
                     Ok(next_page(&["b", "a"], None))
                 });
                 let mut queue = Queue::default();
-                worker.replace_queue(
-                    &mut queue,
-                    &page(&["a", "a"], Some("second-page")),
-                    0,
-                    PageRequest::Browse,
-                    None,
-                );
+                worker.replace_browse_queue(&mut queue, &["a", "a"], "second-page", 0, None);
                 let mut recommendations = VecDeque::from([track("recommended")]);
                 assert!(
                     !Library {
@@ -1459,11 +1451,7 @@ pub(crate) mod tests {
                 assert!(queue.advance(Repeat::One, true));
                 assert!(worker.load(None, false).unwrap());
                 assert!(worker.load(None, false).unwrap());
-                assert!(
-                    worker
-                        .apply(completed.recv_blocking().unwrap(), &mut queue, None)
-                        .unwrap()
-                );
+                assert!(worker.deliver(&completed, &mut queue, None).unwrap());
                 assert_eq!(ids(&queue), ["a", "a", "b", "a"]);
                 assert!(!queue.incomplete);
                 assert_eq!(
@@ -1535,7 +1523,7 @@ pub(crate) mod tests {
         assert_eq!(library.queue.index, Some(1));
         worker.load(None, false).unwrap();
         worker
-            .apply(completed.recv_blocking().unwrap(), &mut library.queue, None)
+            .deliver(&completed, &mut library.queue, None)
             .unwrap();
         assert_eq!(
             ids(&library.queue),
@@ -1592,11 +1580,7 @@ pub(crate) mod tests {
         queue.replace(watch.queue.clone(), 0);
         worker.attach_watch(&mut queue, &watch, None);
         worker.load(None, false).unwrap();
-        assert!(
-            worker
-                .apply(completed.recv_blocking().unwrap(), &mut queue, None)
-                .is_err()
-        );
+        assert!(worker.deliver(&completed, &mut queue, None).is_err());
         assert_eq!(ids(&queue), ["abcdefghijk"]);
         assert!(queue.incomplete);
     }
@@ -1605,13 +1589,7 @@ pub(crate) mod tests {
     fn replacement_rejects_an_event_already_delivered_to_the_ui() {
         let (mut worker, completed) = Worker::spawn(|_| Ok(next_page(&["old-tail"], None)));
         let mut queue = Queue::default();
-        worker.replace_queue(
-            &mut queue,
-            &page(&["old"], Some("tail")),
-            0,
-            PageRequest::Browse,
-            None,
-        );
+        worker.replace_browse_queue(&mut queue, &["old"], "tail", 0, None);
         worker.load(None, false).unwrap();
         let event = completed.recv_blocking().unwrap();
         queue.replace(vec![track("replacement")], 0);
@@ -1633,26 +1611,14 @@ pub(crate) mod tests {
             Ok(next_page(&[token], None))
         });
         let mut queue = Queue::default();
-        worker.replace_queue(
-            &mut queue,
-            &page(&["old"], Some("blocked")),
-            0,
-            PageRequest::Browse,
-            None,
-        );
+        worker.replace_browse_queue(&mut queue, &["old"], "blocked", 0, None);
         worker.load(None, false).unwrap();
         assert_eq!(
             began.recv_timeout(Duration::from_secs(2)).unwrap(),
             "blocked"
         );
         for token in ["discarded", "latest"] {
-            worker.replace_queue(
-                &mut queue,
-                &page(&["replacement"], Some(token)),
-                0,
-                PageRequest::Browse,
-                None,
-            );
+            worker.replace_browse_queue(&mut queue, &["replacement"], token, 0, None);
             worker.load(None, false).unwrap();
         }
         release.send(()).unwrap();
@@ -1660,11 +1626,7 @@ pub(crate) mod tests {
             began.recv_timeout(Duration::from_secs(2)).unwrap(),
             "latest"
         );
-        assert!(
-            worker
-                .apply(completed.recv_blocking().unwrap(), &mut queue, None)
-                .unwrap()
-        );
+        assert!(worker.deliver(&completed, &mut queue, None).unwrap());
         assert_eq!(ids(&queue), ["replacement", "latest"]);
         assert!(completed.try_recv().is_err());
     }
@@ -1676,28 +1638,12 @@ pub(crate) mod tests {
         let (mut worker, completed) = Worker::spawn(|_| Ok(next_page(&["private-tail"], None)));
         let mut queue = Queue::default();
         for current in [None, Some(&other)] {
-            worker.replace_queue(
-                &mut queue,
-                &page(&["loaded"], Some("tail")),
-                0,
-                PageRequest::Browse,
-                Some(session.clone()),
-            );
+            worker.replace_browse_queue(&mut queue, &["loaded"], "tail", 0, Some(session.clone()));
             assert!(worker.load(current, false).is_err());
             assert!(completed.try_recv().is_err());
-            worker.replace_queue(
-                &mut queue,
-                &page(&["loaded"], Some("tail")),
-                0,
-                PageRequest::Browse,
-                Some(session.clone()),
-            );
+            worker.replace_browse_queue(&mut queue, &["loaded"], "tail", 0, Some(session.clone()));
             worker.load(Some(&session), false).unwrap();
-            assert!(
-                worker
-                    .apply(completed.recv_blocking().unwrap(), &mut queue, current)
-                    .is_err()
-            );
+            assert!(worker.deliver(&completed, &mut queue, current).is_err());
             assert_eq!(ids(&queue), ["loaded"]);
             assert!(queue.incomplete);
             assert!(!worker.load(current, true).unwrap());
@@ -1706,50 +1652,29 @@ pub(crate) mod tests {
 
     #[test]
     fn transient_failures_retry_once_per_page_without_appending_twice() {
-        let client = reqwest::blocking::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(1))
-            .build()
-            .unwrap();
+        let client = local_client();
         let mut calls = 0;
         let (mut worker, completed) = Worker::spawn(move |_| {
             calls += 1;
             match calls {
-                1 | 3 => Err(client
-                    .get("http://127.0.0.1:0")
-                    .send()
-                    .unwrap_err()
-                    .without_url()
-                    .into()),
+                1 | 3 => Err(connection_failure(&client)),
                 2 => Ok(next_page(&["a"], Some("second"))),
                 4 => Ok(next_page(&["a", "tail"], None)),
                 _ => panic!("A continuation must have at most one automatic retry"),
             }
         });
         let mut queue = Queue::default();
-        worker.replace_queue(
-            &mut queue,
-            &page(&["a", "a"], Some("first")),
-            1,
-            PageRequest::Browse,
-            None,
-        );
+        worker.replace_browse_queue(&mut queue, &["a", "a"], "first", 1, None);
         for _ in 0..2 {
             worker.load(None, false).unwrap();
             let before = queue.tracks.clone();
             assert!(
-                !worker
-                    .apply(completed.recv_blocking().unwrap(), &mut queue, None)
-                    .unwrap(),
+                !worker.deliver(&completed, &mut queue, None).unwrap(),
                 "A transient failure must start one retry instead of ending the queue"
             );
             assert!(worker.error().is_none());
             assert_eq!(queue.tracks, before);
-            assert!(
-                worker
-                    .apply(completed.recv_blocking().unwrap(), &mut queue, None)
-                    .unwrap()
-            );
+            assert!(worker.deliver(&completed, &mut queue, None).unwrap());
         }
         assert_eq!(ids(&queue), ["a", "a", "a", "a", "tail"]);
         assert_eq!(queue.index, Some(1));
@@ -1760,43 +1685,22 @@ pub(crate) mod tests {
 
     #[test]
     fn exhausted_transient_recovery_waits_for_an_explicit_retry() {
-        let client = reqwest::blocking::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(1))
-            .build()
-            .unwrap();
+        let client = local_client();
         let (called, calls) = mpsc::channel();
         let mut attempt = 0;
         let (mut worker, completed) = Worker::spawn(move |_| {
             attempt += 1;
             called.send(attempt).unwrap();
             if attempt <= 2 {
-                return Err(client
-                    .get("http://127.0.0.1:0")
-                    .send()
-                    .unwrap_err()
-                    .without_url()
-                    .into());
+                return Err(connection_failure(&client));
             }
             Ok(next_page(&["tail"], None))
         });
         let mut queue = Queue::default();
-        worker.replace_queue(
-            &mut queue,
-            &page(&["loaded"], Some("tail")),
-            0,
-            PageRequest::Browse,
-            None,
-        );
+        worker.replace_browse_queue(&mut queue, &["loaded"], "tail", 0, None);
         worker.load(None, false).unwrap();
-        assert!(
-            !worker
-                .apply(completed.recv_blocking().unwrap(), &mut queue, None)
-                .unwrap()
-        );
-        let error = worker
-            .apply(completed.recv_blocking().unwrap(), &mut queue, None)
-            .unwrap_err();
+        assert!(!worker.deliver(&completed, &mut queue, None).unwrap());
+        let error = worker.deliver(&completed, &mut queue, None).unwrap_err();
         assert_eq!(worker.error(), Some(error.as_str()));
         assert!(worker.retryable_failure());
         assert_eq!(calls.try_iter().collect::<Vec<_>>(), [1, 2]);
@@ -1806,11 +1710,7 @@ pub(crate) mod tests {
         assert!(completed.try_recv().is_err());
         assert!(calls.try_recv().is_err());
         worker.load(None, true).unwrap();
-        assert!(
-            worker
-                .apply(completed.recv_blocking().unwrap(), &mut queue, None)
-                .unwrap()
-        );
+        assert!(worker.deliver(&completed, &mut queue, None).unwrap());
         assert_eq!(calls.try_recv().unwrap(), 3);
         assert_eq!(ids(&queue), ["loaded", "tail"]);
         assert!(!queue.incomplete);
@@ -1828,19 +1728,9 @@ pub(crate) mod tests {
             Ok(next_page(&["tail"], None))
         });
         let mut queue = Queue::default();
-        worker.replace_queue(
-            &mut queue,
-            &page(&["loaded"], Some("tail")),
-            0,
-            PageRequest::Browse,
-            None,
-        );
+        worker.replace_browse_queue(&mut queue, &["loaded"], "tail", 0, None);
         worker.load(None, false).unwrap();
-        assert!(
-            worker
-                .apply(completed.recv_blocking().unwrap(), &mut queue, None)
-                .is_err()
-        );
+        assert!(worker.deliver(&completed, &mut queue, None).is_err());
         let mut recommendations = VecDeque::from([track("recommended")]);
         assert!(!queue.advance_with_autoplay(
             Repeat::Off,
@@ -1852,9 +1742,7 @@ pub(crate) mod tests {
         assert_eq!(recommendations.len(), 1);
         assert!(worker.load(None, false).is_err());
         worker.load(None, true).unwrap();
-        worker
-            .apply(completed.recv_blocking().unwrap(), &mut queue, None)
-            .unwrap();
+        worker.deliver(&completed, &mut queue, None).unwrap();
         assert!(
             queue.advance_with_autoplay(Repeat::Off, true, true, &mut recommendations, |_| false)
         );
@@ -1870,24 +1758,14 @@ pub(crate) mod tests {
             let (mut worker, completed) =
                 Worker::spawn(move |_| Ok(responses.pop_front().unwrap()));
             let mut queue = Queue::default();
-            worker.replace_queue(
-                &mut queue,
-                &page(&["loaded"], Some("first")),
-                0,
-                PageRequest::Browse,
-                None,
-            );
+            worker.replace_browse_queue(&mut queue, &["loaded"], "first", 0, None);
             worker.load(None, false).unwrap();
-            worker
-                .apply(completed.recv_blocking().unwrap(), &mut queue, None)
-                .unwrap();
+            worker.deliver(&completed, &mut queue, None).unwrap();
             assert!(queue.incomplete);
             assert!(!queue.advance(Repeat::All, true));
             worker.load(None, false).unwrap();
             assert_eq!(
-                worker
-                    .apply(completed.recv_blocking().unwrap(), &mut queue, None)
-                    .is_err(),
+                worker.deliver(&completed, &mut queue, None).is_err(),
                 last_token.is_some()
             );
             assert_eq!(queue.incomplete, last_token.is_some());
@@ -1905,18 +1783,10 @@ pub(crate) mod tests {
             })
         });
         let mut queue = Queue::default();
-        worker.replace_queue(
-            &mut queue,
-            &page(&["a", "b", "c"], Some("first")),
-            1,
-            PageRequest::Browse,
-            None,
-        );
+        worker.replace_browse_queue(&mut queue, &["a", "b", "c"], "first", 1, None);
         worker.shuffle(&mut queue, None).unwrap();
         for _ in 0..2 {
-            worker
-                .apply(completed.recv_blocking().unwrap(), &mut queue, None)
-                .unwrap();
+            worker.deliver(&completed, &mut queue, None).unwrap();
         }
         assert!(!queue.incomplete);
         assert!(!worker.can_continue());
@@ -1932,11 +1802,11 @@ pub(crate) mod tests {
     fn queue_edits_keep_the_source_and_persistence_omits_request_context() {
         let (mut worker, completed) = Worker::spawn(|_| Ok(next_page(&["a", "tail"], None)));
         let mut queue = Queue::default();
-        worker.replace_queue(
+        worker.replace_browse_queue(
             &mut queue,
-            &page(&["a", "remove", "b", "c"], Some("private-continuation")),
+            &["a", "remove", "b", "c"],
+            "private-continuation",
             0,
-            PageRequest::Browse,
             Some(session()),
         );
         queue.tracks_mut().insert(1, track("play-next"));
@@ -1965,11 +1835,7 @@ pub(crate) mod tests {
         let session = worker.source.as_ref().unwrap().session.clone();
         worker.load(session.as_ref(), false).unwrap();
         worker
-            .apply(
-                completed.recv_blocking().unwrap(),
-                &mut queue,
-                session.as_ref(),
-            )
+            .deliver(&completed, &mut queue, session.as_ref())
             .unwrap();
         assert_eq!(queue.tracks[0], loaded[0]);
         let mut all = ids(&queue);
@@ -2042,6 +1908,7 @@ pub(crate) mod tests {
                             return resume_prefix(
                                 saved,
                                 next_page(&first, Some("fresh-token")),
+                                &mut request.prefix_tokens,
                                 |_| Ok(next_page(&rest, None)),
                             );
                         }
@@ -2052,11 +1919,7 @@ pub(crate) mod tests {
                     worker.restore(&mut queue, renewed.as_ref());
                     worker.load(renewed.as_ref(), false).unwrap();
                     worker
-                        .apply(
-                            events.recv_blocking().unwrap(),
-                            &mut queue,
-                            renewed.as_ref(),
-                        )
+                        .deliver(&events, &mut queue, renewed.as_ref())
                         .unwrap();
                     assert_eq!(queue.index, Some(7));
                     assert_eq!(queue.current(), Some(&selected));
@@ -2078,6 +1941,79 @@ pub(crate) mod tests {
                     actual.sort_unstable();
                     assert_eq!(actual, expected);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn restored_static_queue_rejects_back_edges_before_appending() {
+        // Four pages of two occurrences. Vary where the saved prefix ends and
+        // whether the final page ends the playlist or points back to any cursor.
+        let rows = ["a", "b", "a", "c", "c", "b", "a", "d"];
+        let cursors = ["A", "B", "C"];
+        for prefix in 1..=rows.len() {
+            for back_edge in [None, Some("A"), Some("B"), Some("C")] {
+                let mut queue = Queue::default();
+                let (mut worker, _) = Worker::spawn(|_| panic!());
+                worker.replace_queue(
+                    &mut queue,
+                    &page(&rows[..prefix], Some("previous-session")),
+                    prefix - 1,
+                    PageRequest::Collection("VLPLtest".into()),
+                    None,
+                );
+                let mut queue =
+                    serde_json::from_value(serde_json::to_value(queue).unwrap()).unwrap();
+                let (sent, calls) = std::sync::mpsc::channel();
+                let (mut worker, events) = Worker::spawn(move |request| {
+                    request.read(|next| {
+                        if matches!(next, SourceContinuation::Restore(_)) {
+                            return Ok(next_page(&rows[..2], Some("A")));
+                        }
+                        let token = next.token();
+                        sent.send(token.to_owned()).unwrap();
+                        let page = cursors.iter().position(|cursor| *cursor == token).unwrap() + 1;
+                        Ok(next_page(
+                            &rows[2 * page..2 * page + 2],
+                            cursors.get(page).copied().or(back_edge),
+                        ))
+                    })
+                });
+                worker.restore(&mut queue, None);
+                let mut error = None;
+                for _ in 0..=cursors.len() {
+                    if !worker.load(None, false).unwrap() {
+                        break;
+                    }
+                    if let Err(reason) =
+                        worker.apply(events.recv_blocking().unwrap(), &mut queue, None)
+                    {
+                        error = Some(reason);
+                        break;
+                    }
+                }
+
+                // The oracle reads the original occurrence list directly. A back
+                // edge rejects the final page as a unit, including its new rows.
+                let end = if back_edge.is_some() {
+                    prefix.max(6)
+                } else {
+                    rows.len()
+                };
+                assert_eq!(
+                    ids(&queue),
+                    rows[..end],
+                    "prefix={prefix}, edge={back_edge:?}"
+                );
+                assert_eq!(queue.index, Some(prefix - 1));
+                assert_eq!(calls.try_iter().collect::<Vec<_>>(), cursors);
+                assert_eq!(
+                    error
+                        .as_deref()
+                        .is_some_and(|s| s.contains("repeated a queue page")),
+                    back_edge.is_some()
+                );
+                assert_eq!(queue.incomplete, back_edge.is_some());
             }
         }
     }
@@ -2110,16 +2046,13 @@ pub(crate) mod tests {
                         },
                         None,
                     ),
+                    &mut request.prefix_tokens,
                     |_| panic!(),
                 )
             });
             worker.restore(&mut queue, Some(&current));
             worker.load(Some(&current), false).unwrap();
-            assert!(
-                worker
-                    .apply(events.recv_blocking().unwrap(), &mut queue, Some(&current))
-                    .is_err()
-            );
+            assert!(worker.deliver(&events, &mut queue, Some(&current)).is_err());
             assert_eq!(ids(&queue), ["a", "manual", "b"]);
             assert_eq!(queue.index, Some(2));
             assert!(queue.incomplete);
@@ -2208,11 +2141,7 @@ pub(crate) mod tests {
                 for _ in 0..2 {
                     worker.load(Some(&fresh_session), false).unwrap();
                     worker
-                        .apply(
-                            events.recv_blocking().unwrap(),
-                            &mut queue,
-                            Some(&fresh_session),
-                        )
+                        .deliver(&events, &mut queue, Some(&fresh_session))
                         .unwrap();
                     assert!(
                         matches!(worker.source.as_ref().unwrap().state, State::Ready),
@@ -2285,9 +2214,7 @@ pub(crate) mod tests {
             worker.restore(&mut queue, None);
             for _ in 0..8 {
                 worker.load(None, false).unwrap();
-                worker
-                    .apply(events.recv_blocking().unwrap(), &mut queue, None)
-                    .unwrap();
+                worker.deliver(&events, &mut queue, None).unwrap();
                 if queue.tracks.len() > cached.len() {
                     break;
                 }
