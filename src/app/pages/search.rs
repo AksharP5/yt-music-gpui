@@ -97,15 +97,7 @@ impl Music {
             let item = self.rows[id].clone();
             let (byline, explicit, wide) = match &item {
                 Item::Track(track) => (
-                    self.linked_text(
-                        track
-                            .details
-                            .byline
-                            .clone()
-                            .unwrap_or_else(|| track.artist.clone()),
-                        &track.details.links,
-                        cx,
-                    ),
+                    self.linked_text(track.visible_runs(), cx),
                     track.details.explicit,
                     track.details.wide_thumbnail,
                 ),

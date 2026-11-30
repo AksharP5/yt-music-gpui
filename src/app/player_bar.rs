@@ -104,27 +104,20 @@ fn tinted_control(
 /// 8.8M likes" for a video. Until then, and for a queue restored at launch,
 /// the line is built from the queued track, whose search or chart row can
 /// omit the album.
-fn track_byline<'a>(
-    track: &'a Track,
-    issued: Option<&'a Track>,
-) -> (String, Vec<crate::catalog::BylineSpan<'a>>) {
-    let text = issued
-        .and_then(|issued| issued.details.byline.clone())
-        .unwrap_or_else(|| {
-            let album = track.album.as_deref().or_else(|| issued?.album.as_deref());
-            let year = issued.and_then(|issued| issued.details.year.as_deref());
-            [Some(track.artist.as_str()), album, year]
-                .into_iter()
-                .flatten()
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join(" • ")
-        });
-    let source = issued
-        .filter(|issued| !issued.details.links.is_empty() || !issued.details.byline_runs.is_empty())
-        .unwrap_or(track);
-    let spans = source.details.byline_spans(&text);
-    (text, spans)
+fn track_byline(track: &Track, issued: Option<&Track>) -> Vec<crate::catalog::CreditRun> {
+    if let Some(watch) = issued.filter(|t| t.details.byline.is_some()) {
+        return watch.visible_runs();
+    }
+    let album = track.album.as_deref().or_else(|| issued?.album.as_deref());
+    let year = issued.and_then(|t| t.details.year.as_deref());
+    let source = issued.unwrap_or(track);
+    crate::catalog::CreditRun::join(
+        track.artist_runs(),
+        [
+            album.map(|title| source.album_run(title)),
+            year.map(|y| crate::catalog::CreditRun::Plain(y.into())),
+        ],
+    )
 }
 
 impl Music {
@@ -294,8 +287,7 @@ impl Music {
                     let issued = self
                         .current_watch()
                         .and_then(|watch| watch.current.as_ref());
-                    let (text, spans) = track_byline(&track, issued);
-                    self.render_link_spans(text, spans, cx)
+                    self.linked_text(track_byline(&track, issued), cx)
                 }
             };
             // music.youtube.com switches the bar text to 16 px at its large breakpoint.
@@ -693,15 +685,9 @@ mod tests {
             [&artists[..], &[BrowseLink::new("MPREsenorita", "Señorita")]].concat();
 
         let targets = |track: &Track, issued: Option<&Track>| {
-            let (text, spans) = track_byline(track, issued);
-            spans
-                .into_iter()
-                .map(|(range, link)| {
-                    (
-                        text.get(range).unwrap().to_owned(),
-                        link.map(|link| link.id.clone()),
-                    )
-                })
+            track_byline(track, issued)
+                .iter()
+                .map(|r| (r.label().to_owned(), r.link().map(|l| l.id.clone())))
                 .collect::<Vec<_>>()
         };
         let link = |text: &str, id: Option<&str>| (text.to_owned(), id.map(str::to_owned));
@@ -713,21 +699,26 @@ mod tests {
                 link("Camila Cabello", Some("UCcamila")),
                 link(" • ", None),
                 link("Señorita", Some("MPREsenorita")),
-                link(" • 2019", None),
+                link(" • ", None),
+                link("2019", None),
             ]
         );
 
         // A video's watch byline carries its views and likes instead of an album.
         let mut video = issued.clone();
-        video.details.byline = Some("Shawn Mendes & Camila Cabello • 2B views • 22M likes".into());
-        video.details.links = artists.to_vec();
+        let column = serde_json::json!({"runs":[{"text":"Shawn Mendes","navigationEndpoint":{"browseEndpoint":{"browseId":"UCshawn"}}},{"text":" & "},{"text":"Camila Cabello","navigationEndpoint":{"browseEndpoint":{"browseId":"UCcamila"}}},{"text":" • 2B views • 22M likes"}]});
+        video.details.credits = Some(crate::catalog::Credits::parse(&[&column], true));
+        video.details.byline = Some(crate::catalog::text(&column));
         assert_eq!(
             targets(&searched, Some(&video)),
             [
                 link("Shawn Mendes", Some("UCshawn")),
                 link(" & ", None),
                 link("Camila Cabello", Some("UCcamila")),
-                link(" • 2B views • 22M likes", None),
+                link(" • ", None),
+                link("2B views", None),
+                link(" • ", None),
+                link("22M likes", None),
             ]
         );
 
@@ -750,13 +741,55 @@ mod tests {
             "details":{"links":[{"id":"UCb","title":"Alex"},{"id":"MPREdisc","title":"Album"}]}
         }))
         .unwrap();
-        let (_, spans) = track_byline(&track, None);
+        let spans = track_byline(&track, None);
         assert_eq!(
             spans
                 .iter()
-                .filter_map(|(_, link)| link.map(|l| l.id.as_str()))
+                .filter_map(|run| run.link().map(|l| l.id.as_str()))
                 .collect::<Vec<_>>(),
             ["MPREdisc"]
         );
+    }
+    #[test]
+    fn restored_links_belong_to_the_artist_or_album_field() {
+        use serde_json::json;
+        for (artist, album, links, expected) in [
+            (
+                "Beyoncé",
+                Some("Bey"),
+                json!([{"id":"UCbey","title":"Bey"},{"id":"MPREdisc","title":"Bey"}]),
+                vec![("Bey", "MPREdisc")],
+            ),
+            (
+                "Other",
+                Some("Alex"),
+                json!([{"id":"UCalex","title":"Alex"},{"id":"MPREdisc","title":"Alex"}]),
+                vec![("Alex", "MPREdisc")],
+            ),
+            (
+                "Björk feat. Arca",
+                None,
+                json!([{"id":"UCone","title":"Björk"},{"id":"UCtwo","title":"Arca"}]),
+                vec![("Björk", "UCone"), ("Arca", "UCtwo")],
+            ),
+        ] {
+            let saved: Track = serde_json::from_value(json!({"id":"abcdefghijk","title":"Song","artist":artist,"album":album,"details":{"links":links}})).unwrap();
+            let runs = track_byline(&saved, None);
+            let text: String = runs.iter().map(|r| r.label()).collect();
+            assert_eq!(
+                text,
+                [Some(artist), album]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" • ")
+            );
+            let targets: Vec<_> = runs
+                .iter()
+                .filter_map(|r| r.link())
+                .map(|l| (l.title.as_str(), l.id.as_str()))
+                .collect();
+            assert_eq!(targets, expected);
+        }
     }
 }

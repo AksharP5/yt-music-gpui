@@ -2,7 +2,7 @@
 
 use super::super::*;
 use super::{PageLayout, Tier};
-use crate::catalog::{BylineSpan, ChartMovement, ChartRank, link_spans};
+use crate::catalog::{ChartMovement, ChartRank, CreditRun};
 
 /// Web row thumbnails dim to this on hover behind the play glyph.
 const THUMBNAIL_SCRIM: u32 = 0x000000cc;
@@ -121,34 +121,24 @@ impl Music {
     /// Text whose artist, album and show names open their pages, underlined
     /// on hover like the web's links. Clicking elsewhere on the text still
     /// reaches the row.
-    pub(in crate::app) fn linked_text<'a>(
+    pub(in crate::app) fn linked_text(
         &self,
-        text: String,
-        links: impl IntoIterator<Item = &'a BrowseLink>,
+        runs: Vec<CreditRun>,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let spans = link_spans(&text, links);
-        self.render_link_spans(text, spans, cx)
-    }
-
-    pub(in crate::app) fn render_link_spans(
-        &self,
-        text: String,
-        spans: Vec<BylineSpan<'_>>,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        if spans.iter().all(|(_, link)| link.is_none()) {
-            return text.into_any_element();
+        if runs.iter().all(|r| r.link().is_none()) {
+            return runs
+                .iter()
+                .map(CreditRun::label)
+                .collect::<String>()
+                .into_any_element();
         }
-        let mut spans: Vec<_> = spans
+        let mut spans: Vec<_> = runs
             .into_iter()
             .enumerate()
-            .map(|(index, (span, link))| {
-                let span = div()
-                    .min_w_0()
-                    .truncate()
-                    .child(text.get(span).unwrap_or_default().to_owned());
-                let Some(link) = link.cloned() else {
+            .map(|(index, run)| {
+                let span = div().min_w_0().truncate().child(run.label().to_owned());
+                let CreditRun::Link(link) = run else {
                     return span.into_any_element();
                 };
                 span.id(SharedString::from(format!("text-link-{}-{index}", link.id)))
@@ -167,7 +157,7 @@ impl Music {
         // and ellipsizes there. Each span sits beside everything after it,
         // and that tail shrinks to nothing before the span shrinks at all.
         let Some(mut line) = spans.pop() else {
-            return text.into_any_element();
+            return String::new().into_any_element();
         };
         while let Some(span) = spans.pop() {
             let mut tail = div().flex().min_w_0().overflow_hidden().child(line);
@@ -256,15 +246,7 @@ impl Music {
         if layout == ShelfLayout::Songs {
             let (byline, explicit, wide) = match &item {
                 Item::Track(track) => (
-                    self.linked_text(
-                        track
-                            .details
-                            .byline
-                            .clone()
-                            .unwrap_or_else(|| track.artist.clone()),
-                        &track.details.links,
-                        cx,
-                    ),
+                    self.linked_text(track.visible_runs(), cx),
                     track.details.explicit,
                     track.details.wide_thumbnail,
                 ),
@@ -660,35 +642,22 @@ impl Music {
         };
         let title = item.title().to_owned();
         let plays = track.and_then(|track| track.details.plays.clone());
-        let joined = |parts: &[Option<&str>]| {
-            parts
-                .iter()
-                .flatten()
-                .filter(|part| !part.is_empty())
-                .copied()
-                .collect::<Vec<_>>()
-                .join(" • ")
-        };
         let subtitle = match (style, track) {
-            (RowStyle::Search, Some(track)) => track
-                .details
-                .byline
-                .clone()
-                .unwrap_or_else(|| joined(&[Some(&track.artist), plays.as_deref()])),
-            (RowStyle::Playlist | RowStyle::ArtistStacked, Some(track)) => joined(&[
-                Some(&track.artist),
-                plays.as_deref(),
-                track.album.as_deref(),
-            ]),
-            // Album rows inherit the album's artist, which the web shows only
-            // when the row names its own, as on compilations.
-            (RowStyle::Album, Some(track)) => track
-                .details
-                .byline
-                .clone()
-                .unwrap_or_else(|| plays.clone().unwrap_or_default()),
-            (_, Some(track)) => joined(&[Some(&track.artist), plays.as_deref()]),
-            _ => item.subtitle().to_owned(),
+            (RowStyle::Search | RowStyle::Album, Some(t)) if t.details.byline.is_some() => {
+                t.visible_runs()
+            }
+            (RowStyle::Album, _) => plays.clone().map(CreditRun::Plain).into_iter().collect(),
+            (_, Some(t)) => CreditRun::join(
+                t.artist_runs(),
+                [
+                    plays.clone().map(CreditRun::Plain),
+                    t.album
+                        .as_deref()
+                        .filter(|_| matches!(style, RowStyle::Playlist | RowStyle::ArtistStacked))
+                        .map(|a| t.album_run(a)),
+                ],
+            ),
+            _ => vec![CreditRun::Plain(item.subtitle().into())],
         };
         let menu_index = index;
         let focus = window.use_keyed_state(("song-focus", index), cx, |_, cx| {
@@ -752,18 +721,12 @@ impl Music {
                     .text_color(self.theme.muted)
                     .child(text)
             };
-            let links = track.map_or(&[][..], |track| track.details.links.as_slice());
-            let is_album = |link: &&BrowseLink| link.id.starts_with("MPRE");
-            let artist = self.linked_text(
-                track.map(|track| track.artist.clone()).unwrap_or_default(),
-                links.iter().filter(|link| !is_album(link)),
-                cx,
-            );
+            let artist = self.linked_text(track.map(Track::artist_runs).unwrap_or_default(), cx);
             let album = self.linked_text(
                 track
-                    .and_then(|track| track.album.clone())
-                    .unwrap_or_default(),
-                links.iter().filter(is_album),
+                    .and_then(|t| Some(t.album_run(t.album.as_deref()?)))
+                    .into_iter()
+                    .collect(),
                 cx,
             );
             row.child(
@@ -806,16 +769,18 @@ impl Music {
                             .font_weight(FontWeight::MEDIUM)
                             .child(title),
                     )
-                    .when(!subtitle.is_empty() || explicit, |d| {
-                        // Album bylines stay 14px when the web enlarges titles.
-                        let size = if style == RowStyle::Album {
-                            14.
-                        } else {
-                            text_size
-                        };
-                        let links = track.map_or(&[][..], |track| track.details.links.as_slice());
-                        d.child(self.byline(explicit, self.linked_text(subtitle, links, cx), size))
-                    }),
+                    .when(
+                        subtitle.iter().any(|r| !r.label().is_empty()) || explicit,
+                        |d| {
+                            // Album bylines stay 14px when the web enlarges titles.
+                            let size = if style == RowStyle::Album {
+                                14.
+                            } else {
+                                text_size
+                            };
+                            d.child(self.byline(explicit, self.linked_text(subtitle, cx), size))
+                        },
+                    ),
             )
         };
         // A category's results are divided; the web's mixed results are not.
@@ -1047,41 +1012,5 @@ impl RowStyle {
             Self::ArtistTable | Self::ArtistStacked => 32.,
             _ => 48.,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::link_spans;
-    use crate::catalog::BrowseLink;
-
-    #[test]
-    fn byline_links_follow_the_text_order_and_skip_missing_names() {
-        let links = [
-            BrowseLink::new("UCweezer", "Weezer"),
-            BrowseLink::new("UCother", "Not in this line"),
-            BrowseLink::new("MPREweezer", "Weezer"),
-        ];
-        let text = "Song • Weezer • Weezer • 1994";
-        let spans = link_spans(text, &links);
-        let shape: Vec<_> = spans
-            .iter()
-            .map(|(range, link)| {
-                (
-                    text.get(range.clone()).unwrap(),
-                    link.map(|link| link.id.as_str()),
-                )
-            })
-            .collect();
-        assert_eq!(
-            shape,
-            [
-                ("Song • ", None),
-                ("Weezer", Some("UCweezer")),
-                (" • ", None),
-                ("Weezer", Some("MPREweezer")),
-                (" • 1994", None),
-            ]
-        );
     }
 }

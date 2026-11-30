@@ -580,32 +580,14 @@ fn parse_track(row: &Value, current_id: &str) -> Option<Track> {
         .into_iter()
         .flatten()
         .collect();
-    let is_artist = |run: &&Value| {
-        run.pointer("/navigationEndpoint/browseEndpoint/browseId")
-            .and_then(Value::as_str)
-            .is_some_and(|id| id.starts_with("UC"))
+    let credits = crate::catalog::Credits::parse(&[&row["longBylineText"]], true);
+    let artist = credits.artist_text();
+    let artist = if artist.is_empty() {
+        "YouTube Music".into()
+    } else {
+        artist
     };
-    let artist = match (
-        runs.iter().position(is_artist),
-        runs.iter().rposition(is_artist),
-    ) {
-        (Some(first), Some(last)) => runs[first..=last]
-            .iter()
-            .filter_map(|run| run["text"].as_str())
-            .collect(),
-        _ => runs
-            .first()
-            .and_then(|run| run["text"].as_str())
-            .unwrap_or("YouTube Music")
-            .to_owned(),
-    };
-    let album = runs.iter().find_map(|run| {
-        run.pointer("/navigationEndpoint/browseEndpoint/browseId")
-            .and_then(Value::as_str)
-            .filter(|id| id.starts_with("MPRE"))?;
-        run["text"].as_str().map(str::to_owned)
-    });
-    let mut details = track_details(row, &runs, id, text(&row["longBylineText"]));
+    let mut details = track_details(row, &runs, id, Some(credits));
     details.episode = episode_context(row, id, &runs).ok()?;
     details.wide_thumbnail = wide_thumbnail(row);
     if id != current_id {
@@ -615,7 +597,7 @@ fn parse_track(row: &Value, current_id: &str) -> Option<Track> {
         id: id.to_owned(),
         title,
         artist,
-        album,
+        album: details.album_link().map(|link| link.title.clone()),
         duration: duration(&text(&row["lengthText"])),
         thumbnail: thumbnail(&row["thumbnail"]),
         details,
