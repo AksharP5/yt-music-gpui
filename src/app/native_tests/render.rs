@@ -2655,6 +2655,37 @@ fn stacked_playlist_back_stays_above_a_retained_page_error() -> anyhow::Result<(
 }
 
 #[test]
+#[ignore = "requires an isolated desktop with a native video renderer and libmpv"]
+fn enabling_restored_video_respects_the_opening_seek() -> Result<()> {
+    super::run_window_test("Restored video", Some(Duration::from_secs(30)), |cx| {
+        let window = cx
+            .open_window(
+                super::popup(point(px(0.), px(0.)), size(px(160.), px(90.)), false, None),
+                |_, cx| cx.new(|_| gpui::EmptyView),
+            )
+            .unwrap();
+        cx.spawn(async move |cx| {
+            for seeking in [false, true] {
+                let video = window
+                    .update(cx, |_, window, _| {
+                        crate::video::NativeVideo::new(
+                            gpui::Bounds::new(point(px(0.), px(0.)), window.viewport_size()),
+                            window,
+                        )
+                    })
+                    .unwrap()
+                    .unwrap();
+                cx.background_executor()
+                    .spawn(async move {
+                        crate::player::check_restored_video_seek(video, seeking);
+                    })
+                    .await;
+            }
+        })
+    })
+}
+
+#[test]
 #[ignore = "requires an isolated X11 desktop, network, yt-dlp and ImageMagick; set YT_MUSIC_NATIVE_TESTS=1"]
 fn paused_video_stays_visible_under_menus() -> Result<()> {
     use crate::{catalog::Track, player::VideoStatus, watch::WatchMode};
