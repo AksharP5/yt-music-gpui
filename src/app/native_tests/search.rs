@@ -590,3 +590,151 @@ fn denied_autocomplete_retries_the_focused_query_after_renewal() -> anyhow::Resu
         );
     })
 }
+
+#[test]
+#[ignore = "requires an isolated desktop; synthetic account and intercepted catalog reads"]
+fn back_to_search_after_deleting_the_featured_playlist() -> anyhow::Result<()> {
+    use super::navigation::{confirm, reply};
+    use crate::account::{Command, Mutation};
+    use crate::app::{ListRow, Search};
+    use crate::catalog::parse_page;
+    use crate::search::SearchScope;
+    use serde_json::json;
+
+    check_cache_window(async |window, cx| {
+        for card_first in [true, false] {
+            window
+                .update(cx, |music, window, cx| {
+                    let mut results = crate::app::sync::tests::page(1, false);
+                    let mut card = parse_page(
+                        &json!({"contents": [{"musicCardShelfRenderer": {
+                            "title": {"runs": [{"text": "My playlist", "navigationEndpoint": {
+                                "browseEndpoint": {"browseId": "VLPLdelete"}
+                            }}]},
+                            "subtitle": {"simpleText": "Playlist"}
+                        }}]}),
+                        "Search",
+                    )
+                    .unwrap();
+                    results
+                        .shelves
+                        .insert(usize::from(!card_first), card.shelves.remove(0));
+                    // The prior Back visit can have an outstanding revalidation.
+                    music.catalog_requests = crate::app::CatalogRequests::new();
+                    music.navigate(
+                        Route::Search(Search::new(
+                            format!("playlist {card_first}"),
+                            SearchScope::Catalog,
+                        )),
+                        cx,
+                    );
+                    reply(music, results, cx);
+                    music.play_item(usize::from(!card_first), cx);
+                    assert!(matches!(&music.route, Route::Browse(link) if link.id == "VLPLdelete"));
+                    reply(music, crate::app::sync::tests::page(1, false), cx);
+
+                    let (sender, commands) = async_channel::bounded(1);
+                    music.account_commands = sender;
+                    assert!(music.mutate(
+                        Mutation::DeletePlaylist {
+                            id: "PLdelete".into()
+                        },
+                        cx
+                    ));
+                    let Command::Apply { mutation, .. } = commands.try_recv().unwrap() else {
+                        panic!("Expected playlist deletion");
+                    };
+                    confirm(music, window, *mutation, cx);
+                    // Deleting sends us to Library. Back twice returns through the playlist to search.
+                    music.go_back(cx);
+                    music.go_back(cx);
+                    assert!(matches!(music.route, Route::Search(_)));
+                })
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+            window
+                .update(cx, |music, _, _| {
+                    assert!(matches!(
+                        music.list_rows[..],
+                        [ListRow::Heading(_), ListRow::Item(0)]
+                    ));
+                    assert_eq!(music.rows[0].title(), "Song 1");
+                })
+                .unwrap();
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated desktop; synthetic shelves only"]
+fn search_cards_and_following_rows_stay_in_their_own_shelves() -> anyhow::Result<()> {
+    use crate::app::{ListRow, Search};
+    use crate::catalog::{Item, ShelfLayout};
+    use crate::search::SearchScope;
+
+    check_cache_window(async |window, cx| {
+        window
+            .update(cx, |music, _, _| {
+                music.route = Route::Search(Search::new("cards", SearchScope::Catalog));
+                let songs = crate::app::sync::tests::page(5, false).shelves.remove(0);
+                // Each digit chooses Songs or Featured and a length from zero through five.
+                for case in 0..12usize.pow(3) {
+                    let mut digits = case;
+                    let mut shelves = Vec::new();
+                    let mut expected = Vec::new();
+                    for shelf in 0..3 {
+                        let shape = digits % 12;
+                        digits /= 12;
+                        let mut section = songs.clone();
+                        section.title = format!("Shelf {shelf}");
+                        section.items.truncate(shape % 6);
+                        // Keep IDs repeated across shelves, but distinguish each occurrence.
+                        for item in &mut section.items {
+                            let Item::Track(track) = item else {
+                                panic!("Expected song")
+                            };
+                            track.title = format!("{shelf}/{}", track.title);
+                        }
+                        let mut titles = section.items.iter().map(|item| item.title().to_owned());
+                        if shape < 6 {
+                            expected.push(vec![section.title.clone()]);
+                        } else {
+                            section.layout = ShelfLayout::Featured;
+                            let card: Vec<_> = titles.by_ref().take(4).collect();
+                            if !card.is_empty() {
+                                expected.push([vec![section.title.clone()], card].concat());
+                            }
+                        }
+                        expected.extend(titles.map(|title| vec![title]));
+                        shelves.push(section);
+                    }
+
+                    // Exercise both rebuild and continuation, including repeated or empty shelves.
+                    for split in 0..=shelves.len() {
+                        music.page.shelves = shelves[..split].to_vec();
+                        music.rebuild_rows();
+                        music.page.shelves.extend_from_slice(&shelves[split..]);
+                        music.append_rows(split);
+                        let actual: Vec<Vec<_>> = music
+                            .list_rows
+                            .iter()
+                            .map(|row| match *row {
+                                ListRow::Heading(shelf) => vec![shelves[shelf].title.as_str()],
+                                ListRow::Item(index) => vec![music.rows[index].title()],
+                                ListRow::Featured { shelf, first } => {
+                                    let section = &shelves[shelf];
+                                    let end = first + section.items.len().min(4);
+                                    std::iter::once(section.title.as_str())
+                                        .chain(music.rows[first..end].iter().map(Item::title))
+                                        .collect()
+                                }
+                                _ => panic!("Unexpected search row"),
+                            })
+                            .collect();
+                        assert_eq!(actual, expected, "case {case}, split {split}");
+                    }
+                }
+            })
+            .unwrap();
+    })
+}
