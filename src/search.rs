@@ -1,4 +1,4 @@
-use crate::catalog::{Catalog, Continuation, Item, Page, parse_item, parse_page};
+use crate::catalog::{Catalog, Continuation, Item, Page, entries, parse_item, parse_page};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::ops::Range;
@@ -334,11 +334,8 @@ fn parse_search_page(response: &Value, search: &Search) -> Result<Page> {
     let mut page = parse_page(results, &title)?;
     // The service orders categories by relevance to each query. Each chip's
     // params repeat that order, so following them keeps every chip in place.
-    page.search_filters = results
-        .pointer("/sectionListRenderer/header/chipCloudRenderer/chips")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    let list = &results["sectionListRenderer"];
+    page.search_filters = entries(&list["header"]["chipCloudRenderer"]["chips"])
         .filter_map(|chip| {
             let chip = &chip["chipCloudChipRenderer"];
             Some(FilterChip {
@@ -351,11 +348,7 @@ fn parse_search_page(response: &Value, search: &Search) -> Result<Page> {
             })
         })
         .collect();
-    page.correction = results
-        .pointer("/sectionListRenderer/contents")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    page.correction = entries(&list["contents"])
         .filter_map(|section| section.pointer("/itemSectionRenderer/contents")?.as_array())
         .flatten()
         .find_map(|item| parse_correction(item, search));
@@ -385,7 +378,7 @@ fn parse_correction(item: &Value, search: &Search) -> Option<Correction> {
 fn marked_runs(text: &Value, mark: &str) -> (String, Vec<Range<usize>>) {
     let mut label = String::new();
     let mut marked = Vec::new();
-    for run in text["runs"].as_array().into_iter().flatten() {
+    for run in entries(&text["runs"]) {
         let run_text = run["text"].as_str().unwrap_or_default();
         if run[mark] == true {
             marked.push(label.len()..label.len() + run_text.len());
@@ -411,13 +404,8 @@ pub enum Suggestion {
 
 fn parse_suggestions(response: &Value) -> Result<Vec<Suggestion>> {
     let mut suggestions = Vec::new();
-    for section in response["contents"].as_array().into_iter().flatten() {
-        for item in section
-            .pointer("/searchSuggestionsSectionRenderer/contents")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
+    for section in entries(&response["contents"]) {
+        for item in entries(&section["searchSuggestionsSectionRenderer"]["contents"]) {
             let (renderer, history) = match item
                 .get("historySuggestionRenderer")
                 .map(|renderer| (renderer, true))
