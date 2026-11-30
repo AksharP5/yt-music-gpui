@@ -1215,8 +1215,18 @@ pub(in crate::app) fn apply_track_details(
         }
         details.watch = track.details.watch.clone().or(details.watch);
         track.details = details;
-        if track.details.episode.is_some() {
-            track.artist = source.artist.clone();
+        // Keep the saved labels paired with their issued credit, including reordered artists.
+        if track.details.episode.is_some()
+            || track
+                .details
+                .credits
+                .as_ref()
+                .is_some_and(|c| c.has_artist_link())
+        {
+            track.artist.clone_from(&source.artist);
+        }
+        if source.album.is_some() {
+            track.album.clone_from(&source.album);
         }
     }
     if matched && fresh {

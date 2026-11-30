@@ -1,5 +1,7 @@
+mod credits;
 use crate::auth::{self, Session};
 use anyhow::{Context, Result, bail, ensure};
+pub(crate) use credits::{CreditRun, Credits};
 use reqwest::{blocking::Client, header::HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -348,10 +350,12 @@ pub struct TrackDetails {
     /// "Song • Daft Punk • 28M plays" in search results.
     #[serde(skip)]
     pub byline: Option<String>,
-    /// Artist, album and show links in service byline order. Saved so a
-    /// restored queue's player bar links its artists before the song plays.
+    /// Browse metadata from all columns, including fields absent from the visible subtitle.
+    /// Older queue files contain this list without the artist runs.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<BrowseLink>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) credits: Option<Credits>,
     #[serde(skip)]
     pub explicit: bool,
     /// Video and episode frames are 16:9 and must not be cropped square.
@@ -1391,7 +1395,12 @@ pub(crate) fn episode_header(data: &Value, video_id: &str) -> Result<Track> {
         "YouTube Music returned an unnamed episode"
     );
     let artist = text(&header["straplineTextOne"]);
-    let mut details = track_details(header, &runs, video_id);
+    let mut details = track_details(
+        header,
+        &runs,
+        video_id,
+        Some(Credits::parse(&[&header["straplineTextOne"]], false)),
+    );
     details.episode = Some(episode);
     Ok(Track {
         id: video_id.to_owned(),
@@ -1545,53 +1554,32 @@ pub(crate) fn parse_item(value: &Value) -> Option<Item> {
     if let Some(id) = video_id.filter(|id| valid_video_id(id)) {
         let runs: Vec<&Value> = metadata.iter().flat_map(|v| entries(&v["runs"])).collect();
         let episode = episode_context(row, id, &runs).ok()?;
-        let show_id = episode
-            .as_ref()
-            .and_then(|episode| episode.show_id.as_deref());
-        let is_creator = |run: &Value| {
-            run_browse_id(run).is_some_and(|id| match show_id {
-                Some(show) => id == show,
-                None => valid_artist_id(id),
-            })
-        };
-        let artist = metadata
-            .iter()
-            .find_map(|column| {
-                let runs = column["runs"].as_array()?;
-                let first = runs.iter().position(&is_creator)?;
-                let last = runs.iter().rposition(&is_creator)?;
-                let creators = &runs[first..=last];
-                creators
-                    .iter()
-                    .all(|run| run.get("navigationEndpoint").is_none() || is_creator(run))
-                    .then(|| {
-                        creators
-                            .iter()
-                            .filter_map(|run| run["text"].as_str())
-                            .collect::<String>()
-                    })
-            })
-            .or_else(|| {
-                if episode.is_some() {
-                    return None;
-                }
+        let visible = &metadata[..column_count.max(1)];
+        let credits = Credits::parse(visible, false);
+        let artist = if let Some(episode) = &episode {
+            runs.iter()
+                .find(|run| {
+                    episode.show_id.is_some() && run_browse_id(run) == episode.show_id.as_deref()
+                })
+                .and_then(|run| run["text"].as_str())
+                .unwrap_or("Podcast")
+                .to_owned()
+        } else if credits.has_artist_link() {
+            credits.artist_text()
+        } else {
+            // A secondary field can name the artist for menus and queue labels
+            // without giving a plain occurrence in the visible row a destination.
+            let secondary = Credits::parse(&metadata[visible.len()..], false);
+            if secondary.has_artist_link() {
+                secondary.artist_text()
+            } else {
                 metadata
                     .iter()
                     .map(|v| text(v))
                     .find(|s| !s.is_empty() && !s.starts_with("Song") && !s.starts_with("Video"))
-            })
-            .unwrap_or_else(|| {
-                if episode.is_some() {
-                    "Podcast".into()
-                } else {
-                    "YouTube Music".into()
-                }
-            });
-        let album = runs
-            .iter()
-            .find(|r| run_browse_id(r).is_some_and(|id| id.starts_with("MPRE")))
-            .and_then(|r| r["text"].as_str())
-            .map(str::to_owned);
+                    .unwrap_or_else(|| "YouTube Music".into())
+            }
+        };
         // A duration is never a link, but an album such as JAY-Z's "4:44" can look like one.
         let linked = |run: &Value| run.get("navigationEndpoint").is_some();
         let duration = runs
@@ -1610,19 +1598,8 @@ pub(crate) fn parse_item(value: &Value) -> Option<Item> {
                     .as_ref()
                     .and_then(|episode| duration(&episode.duration_text))
             });
-        let mut details = track_details(row, &runs, id);
+        let mut details = track_details(row, &runs, id, Some(credits));
         details.episode = episode;
-        let byline = if column_count > 0 {
-            metadata[..column_count]
-                .iter()
-                .map(|column| text(column))
-                .filter(|column| !column.is_empty())
-                .collect::<Vec<_>>()
-                .join(" • ")
-        } else {
-            text(&row["subtitle"])
-        };
-        details.byline = Some(byline).filter(|byline| !byline.is_empty());
         details.explicit = explicit(row);
         details.wide_thumbnail = wide_thumbnail(row);
         details.rank = ChartRank::from_row(row);
@@ -1630,7 +1607,7 @@ pub(crate) fn parse_item(value: &Value) -> Option<Item> {
             id: id.to_owned(),
             title,
             artist,
-            album,
+            album: details.album_link().map(|link| link.title.clone()),
             duration,
             thumbnail: thumbnail(row),
             details,
@@ -1780,7 +1757,12 @@ fn collection_action(row: &Value, icon: &str) -> Option<Arc<PlaylistTarget>> {
         .map(Arc::new)
 }
 
-pub(crate) fn track_details(row: &Value, runs: &[&Value], video_id: &str) -> TrackDetails {
+pub(crate) fn track_details(
+    row: &Value,
+    runs: &[&Value],
+    video_id: &str,
+    credits: Option<Credits>,
+) -> TrackDetails {
     let byline_ids = runs.iter().filter_map(|run| run_browse_id(run));
     let mut details = TrackDetails {
         plays: flex_columns(row)
@@ -1812,18 +1794,6 @@ pub(crate) fn track_details(row: &Value, runs: &[&Value], video_id: &str) -> Tra
             .clone()
             .find(|id| id.starts_with("MPRE"))
             .map(str::to_owned),
-        links: runs
-            .iter()
-            .filter_map(|run| {
-                BrowseLink::from_endpoint(
-                    run.pointer("/navigationEndpoint/browseEndpoint")?,
-                    run["text"].as_str()?.to_owned(),
-                )
-            })
-            .filter(|link| {
-                valid_artist_id(&link.id) || link.id.starts_with("MPRE") || valid_show_id(&link.id)
-            })
-            .collect(),
         year: runs
             .iter()
             .filter(|run| run.get("navigationEndpoint").is_none())
@@ -1832,6 +1802,15 @@ pub(crate) fn track_details(row: &Value, runs: &[&Value], video_id: &str) -> Tra
             .map(str::to_owned),
         ..Default::default()
     };
+    details.links = runs
+        .iter()
+        .filter_map(|run| credits::run_link(run))
+        .collect();
+    if let Some(credits) = credits {
+        let text: String = credits.visible().map(CreditRun::label).collect();
+        details.byline = (!text.is_empty()).then_some(text);
+        details.credits = Some(credits);
+    }
     for item in entries(&row["menu"]["menuRenderer"]["items"]) {
         let navigation = &item["menuNavigationItemRenderer"];
         let endpoint = &navigation["navigationEndpoint"]["browseEndpoint"];
@@ -3989,6 +3968,7 @@ pub(crate) mod tests {
         track.details.clear_account_state();
         // Bylines are display-only and rebuilt from the next response.
         track.details.byline = None;
+        track.details.credits = Some(Credits::default());
         assert_eq!(track, restored);
     }
 
@@ -5405,7 +5385,7 @@ pub(crate) mod tests {
                 }}
             ]
         }}});
-        let details = track_details(&row, &[], "abcdefghijk");
+        let details = track_details(&row, &[], "abcdefghijk", None);
         assert_eq!(details.rating, Some(Rating::Dislike));
         assert_eq!(details.in_library, Some(true));
         assert_eq!(details.add_library.as_deref(), Some("add-song"));
@@ -5417,7 +5397,7 @@ pub(crate) mod tests {
         toggle["defaultServiceEndpoint"]["feedbackEndpoint"]["feedbackToken"] =
             json!("remove-song");
         toggle["toggledServiceEndpoint"]["feedbackEndpoint"]["feedbackToken"] = json!("add-song");
-        let details = track_details(&row, &[], "abcdefghijk");
+        let details = track_details(&row, &[], "abcdefghijk", None);
         assert_eq!(details.add_library.as_deref(), Some("add-song"));
         assert_eq!(details.remove_library.as_deref(), Some("remove-song"));
     }
@@ -5430,7 +5410,7 @@ pub(crate) mod tests {
             {"menuNavigationItemRenderer":{"text":{"runs":[{"text":"Go to artist"}]},
                 "navigationEndpoint":{"browseEndpoint":{"browseId":"UCartist"}}}}
         ]}}});
-        let details = track_details(&row, &[], "kTJczUoc26U");
+        let details = track_details(&row, &[], "kTJczUoc26U", None);
         assert_eq!(details.album_id.as_deref(), Some("MPREb_stay"));
     }
 
@@ -5532,20 +5512,20 @@ pub(crate) mod tests {
             }
         }]}}});
         assert_eq!(
-            track_details(&row, &[], "abcdefghijk").rating,
+            track_details(&row, &[], "abcdefghijk", None).rating,
             Some(Rating::Indifferent)
         );
         row["menu"]["menuRenderer"]["items"][0]["toggleMenuServiceItemRenderer"]["isToggled"] =
             json!(true);
         assert_eq!(
-            track_details(&row, &[], "abcdefghijk").rating,
+            track_details(&row, &[], "abcdefghijk", None).rating,
             Some(Rating::Like)
         );
         let toggle = &mut row["menu"]["menuRenderer"]["items"][0]["toggleMenuServiceItemRenderer"];
         toggle["isToggled"] = json!(false);
         toggle["defaultServiceEndpoint"]["likeEndpoint"]["status"] = json!("INDIFFERENT");
         assert_eq!(
-            track_details(&row, &[], "abcdefghijk").rating,
+            track_details(&row, &[], "abcdefghijk", None).rating,
             Some(Rating::Like)
         );
     }
