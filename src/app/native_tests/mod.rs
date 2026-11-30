@@ -2,6 +2,7 @@
 
 mod account;
 mod keyboard;
+pub(super) mod layout;
 mod navigation;
 mod performance;
 mod playback;

@@ -116,6 +116,10 @@ impl RenderOnce for ChipRow {
                 }
                 focus.focused = focused;
             }
+            #[cfg(all(test, unix))]
+            if self.id == ElementId::from("home-filters") {
+                super::native_tests::layout::observe_home_chips(&focus.scroll, &focus.controls, cx);
+            }
             (focus.scroll.clone(), chips)
         });
         let row = div()
