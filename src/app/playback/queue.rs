@@ -1083,29 +1083,118 @@ fn retain_artist_links(issued: &mut Track, queued: &Track) {
             .artist_id
             .clone_from(&queued.details.artist_id);
     }
-    // Watch can leave some artists as plain text. Keep the explicit links and
-    // insert the missing ones in the order their names appear in the byline.
-    let byline = issued.details.byline.as_deref().unwrap_or(&queued.artist);
-    let offset = |link: &BrowseLink| byline.find(link.title.as_str()).unwrap_or(usize::MAX);
-    let links = &mut issued.details.links;
-    for artist in queued
+    let artists: Vec<_> = queued
         .details
         .links
         .iter()
         .filter(|link| link.id.starts_with("UC"))
-    {
-        if links.iter().any(|link| {
-            link.id.starts_with("UC") && (link.id == artist.id || link.title == artist.title)
-        }) {
-            continue;
-        }
-        let start = offset(artist);
-        let index = links
-            .iter()
-            .position(|link| !link.id.starts_with("UC") || offset(link) > start)
-            .unwrap_or(links.len());
-        links.insert(index, artist.clone());
+        .collect();
+    if artists.is_empty() {
+        return;
     }
+    let byline = issued.details.byline.as_deref().unwrap_or(&queued.artist);
+    let starts_with_credit = |text: &str, credit: &str| {
+        text.strip_prefix(credit)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(" • "))
+    };
+    let shared_credit = starts_with_credit(byline, &queued.artist);
+    let credit = if shared_credit {
+        queued.artist.as_str()
+    } else {
+        byline.split(" • ").next().unwrap_or_default()
+    };
+    let spans = issued.details.byline_spans(byline);
+    // A search byline can start with "Song • " before the credited artists.
+    let queued_start = queued.details.positioned_runs().find_map(|(range, link)| {
+        let line = queued.details.byline.as_deref()?;
+        link.filter(|link| link.id.starts_with("UC"))?;
+        let start = line
+            .get(..range.start)?
+            .rfind(" • ")
+            .map_or(0, |pos| pos + " • ".len());
+        starts_with_credit(line.get(start..)?, credit).then_some(start)
+    });
+    let mut candidates = if let Some(start) = queued_start {
+        queued
+            .details
+            .positioned_runs()
+            .filter_map(|(range, link)| {
+                let link = link.filter(|link| link.id.starts_with("UC"))?;
+                (range.start >= start && range.end <= start + credit.len())
+                    .then(|| (range.start - start, link))
+            })
+            .collect()
+    } else if shared_credit {
+        crate::catalog::unambiguous_artist_spans(credit, artists.iter().copied())
+            .into_iter()
+            .filter_map(|(range, link)| Some((range.start, link?)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let artist_runs = &spans[..spans.partition_point(|(range, _)| range.end <= credit.len())];
+    let mut displaced = HashSet::new();
+    for (range, explicit) in artist_runs {
+        let Some(label) = byline.get(range.clone()) else {
+            continue;
+        };
+        if let Some(link) = explicit {
+            // A known channel on a different equal-name occurrence contradicts queue order.
+            if (shared_credit || queued_start.is_some())
+                && candidates
+                    .iter()
+                    .any(|(_, q)| q.id == link.id && q.title == *label)
+                && !candidates
+                    .iter()
+                    .any(|&(pos, q)| pos == range.start && q.id == link.id)
+            {
+                displaced.insert(label);
+            }
+        } else if !shared_credit && queued_start.is_none() {
+            // A reordered credit can still identify a unique, whole service run.
+            let mut matches = artists.iter().copied().filter(|q| q.title == *label);
+            if let Some(artist) = matches.next()
+                && matches.next().is_none()
+                && artist_runs
+                    .iter()
+                    .filter(|(r, _)| byline.get(r.clone()) == Some(label))
+                    .count()
+                    == 1
+            {
+                candidates.push((range.start, artist));
+            }
+        }
+    }
+    candidates.retain(|(_, artist)| !displaced.contains(artist.title.as_str()));
+    if candidates.is_empty() {
+        return;
+    }
+    let mut candidates = candidates.into_iter().peekable();
+    let mut runs = Vec::new();
+    let mut links = Vec::new();
+    for (range, explicit) in spans {
+        let mut offset = range.start;
+        let end = range.end;
+        // Keep original plain run boundaries: joining two unknown labels can
+        // create an apparent artist name on the next merge.
+        while let Some((start, artist)) = candidates.next_if(|(start, _)| *start < end) {
+            let stop = start + artist.title.len();
+            if explicit.is_none() && start >= offset && stop <= end {
+                if offset < start {
+                    runs.push((start, false));
+                }
+                links.push(artist.clone());
+                runs.push((stop, true));
+                offset = stop;
+            }
+        }
+        if offset < end {
+            runs.push((end, explicit.is_some()));
+            links.extend(explicit.cloned());
+        }
+    }
+    issued.details.byline_runs = runs;
+    issued.details.links = links;
 }
 
 pub(in crate::app) fn adopt_watch_queue(
@@ -1255,5 +1344,207 @@ impl PlaybackChannels {
             playback_generation,
             radio_generation,
         }
+    }
+}
+
+#[cfg(test)]
+mod artist_links {
+    use super::{BrowseLink, Track, retain_artist_links};
+    use serde_json::{Value, json};
+
+    fn run(label: &str, id: &str, params: &str) -> Value {
+        json!({"text":label,"navigationEndpoint":{"browseEndpoint":{"browseId":id,"params":params}}})
+    }
+
+    fn search(runs: &[Value]) -> Track {
+        crate::catalog::parse_page(&json!({"contents":[{"musicShelfRenderer":{"contents":[{
+            "musicResponsiveListItemRenderer":{"title":{"simpleText":"Song"},"playlistItemData":{"videoId":"abcdefghijk"},"subtitle":{"runs":runs}}
+        }]}}]}),"Search").unwrap().tracks().remove(0)
+    }
+
+    fn watch(runs: &[Value]) -> Track {
+        let row = json!({"playlistPanelVideoRenderer":{"videoId":"abcdefghijk","selected":true,"title":{"simpleText":"Song"},"longBylineText":{"runs":runs}}});
+        let tab = json!({"tabRenderer":{"content":{"musicQueueRenderer":{"content":{"playlistPanelRenderer":{"contents":[row]}}}}}});
+        crate::watch::parse_playlist_watch(&json!({"contents":{"singleColumnMusicWatchNextResultsRenderer":{"tabbedRenderer":{"watchNextTabbedResultsRenderer":{"tabs":[tab]}}}}}), json!({"videoId":"abcdefghijk"}), None).unwrap().current.unwrap()
+    }
+
+    // Compare at every displayed byte, including plain separators and metadata.
+    fn destinations(track: &Track) -> Vec<(u8, Option<BrowseLink>)> {
+        let text = track.details.byline.as_deref().unwrap();
+        track
+            .details
+            .byline_spans(text)
+            .into_iter()
+            .flat_map(|(range, link)| {
+                text.get(range)
+                    .unwrap()
+                    .bytes()
+                    .map(move |byte| (byte, link.cloned()))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_artist_occurrence_opens_its_own_destination() {
+        let names = ["A", "AB", "Å"];
+        for count in 1..=3 {
+            for mut code in 0..names.len().pow(count) {
+                let labels: Vec<_> = (0..count)
+                    .map(|_| {
+                        let label = names[code % names.len()];
+                        code /= names.len();
+                        label
+                    })
+                    .collect();
+                let runs = |mask: u32, source: &str| {
+                    let mut runs = Vec::new();
+                    for (i, &name) in labels.iter().enumerate() {
+                        if i > 0 {
+                            runs.push(json!({"text":" & "}));
+                        }
+                        runs.push(if mask & (1 << i) == 0 {
+                            json!({"text":name})
+                        } else {
+                            run(name, &format!("UC{source}{i}"), source)
+                        });
+                    }
+                    runs
+                };
+                for queue_mask in 0..1 << count {
+                    let catalog = runs(queue_mask, "queue");
+                    let mut subtitle = vec![json!({"text":"Song"}), json!({"text":" • "})];
+                    subtitle.extend_from_slice(&catalog);
+                    let queued = search(&subtitle);
+                    for watch_mask in 0..1 << count {
+                        let mut playback = runs(watch_mask, "watch");
+                        playback.extend([
+                            json!({"text":" • "}),
+                            run(labels[0], "MPREalbum", "album"),
+                            json!({"text":" • 2024"}),
+                        ]);
+                        let mut issued = watch(&playback);
+                        // The oracle knows the original slot of every input endpoint.
+                        for i in 0..labels.len() {
+                            if watch_mask & (1 << i) == 0 {
+                                playback[2 * i] = catalog[2 * i].clone();
+                            }
+                        }
+                        let expected: Vec<_> = playback
+                            .iter()
+                            .flat_map(|run| {
+                                let label = run["text"].as_str().unwrap();
+                                let endpoint = &run["navigationEndpoint"]["browseEndpoint"];
+                                let target = endpoint["browseId"].as_str().map(|id| {
+                                    let mut link = BrowseLink::new(id, label);
+                                    link.params = endpoint["params"].as_str().map(str::to_owned);
+                                    link
+                                });
+                                label.bytes().map(move |byte| (byte, target.clone()))
+                            })
+                            .collect();
+                        let primary = issued
+                            .details
+                            .artist_id
+                            .clone()
+                            .or_else(|| queued.details.artist_id.clone());
+                        retain_artist_links(&mut issued, &queued);
+                        assert_eq!(issued.details.artist_id, primary);
+                        assert_eq!(
+                            destinations(&issued),
+                            expected,
+                            "{labels:?} queue={queue_mask} watch={watch_mask}"
+                        );
+                        let merged = issued.details.clone();
+                        retain_artist_links(&mut issued, &queued);
+                        assert_eq!(issued.details, merged);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ambiguous_equal_names_keep_the_explicit_run_and_leave_the_other_plain() {
+        let plain = |label| json!({"text":label});
+        let queued = search(&[
+            run("Alex", "UCA", "a"),
+            plain(" & "),
+            run("Alex", "UCB", "b"),
+        ]);
+        let mut issued = watch(&[run("Alex", "UCB", "watch"), plain(" & "), plain("Alex")]);
+        let explicit = destinations(&issued);
+        retain_artist_links(&mut issued, &queued);
+        assert_eq!(destinations(&issued), explicit);
+
+        let mut issued = watch(&[
+            plain("Alex"),
+            plain(", "),
+            plain("Alex"),
+            plain(" & "),
+            run("Alex", "UCthird", "watch"),
+        ]);
+        let explicit = destinations(&issued);
+        retain_artist_links(&mut issued, &queued);
+        assert_eq!(destinations(&issued), explicit);
+    }
+    #[test]
+    fn grouped_and_reordered_credits_keep_their_display_order() {
+        let plain = |label| json!({"text":label});
+        let queued = search(&[run("AB", "UCab", "a"), plain(" & "), run("A", "UCa", "b")]);
+        let restored = serde_json::from_value(serde_json::to_value(&queued).unwrap()).unwrap();
+        for (runs, ids) in [
+            (vec![plain("AB & A")], ["UCab", "UCa"]),
+            (vec![plain("A"), plain(" & "), plain("AB")], ["UCa", "UCab"]),
+        ] {
+            let mut issued = watch(&runs);
+            retain_artist_links(&mut issued, &restored);
+            assert_eq!(
+                issued
+                    .details
+                    .links
+                    .iter()
+                    .map(|link| link.id.as_str())
+                    .collect::<Vec<_>>(),
+                ids
+            );
+            let first = issued.details.clone();
+            retain_artist_links(&mut issued, &restored);
+            assert_eq!(issued.details, first);
+        }
+    }
+    #[test]
+    fn a_restored_credit_with_one_link_for_two_names_cannot_locate_it() {
+        let plain = |label| json!({"text":label});
+        let line = [
+            plain("Alex"),
+            plain(" & "),
+            run("Alex", "UCsecond", "watch"),
+        ];
+        let mut old = watch(&line);
+        old.artist = "Alex & Alex".into();
+        let restored = serde_json::from_value(serde_json::to_value(&old).unwrap()).unwrap();
+        let blank = [plain("Alex"), plain(" & "), plain("Alex")];
+        let mut refresh = watch(&blank);
+        retain_artist_links(&mut refresh, &restored);
+        assert!(refresh.details.links.is_empty());
+        retain_artist_links(&mut refresh, &old);
+        assert_eq!(destinations(&refresh), destinations(&old));
+
+        let same_channel = search(&[
+            run("Alex", "UCA", "one"),
+            plain(" & "),
+            run("Alex", "UCA", "two"),
+        ]);
+        let mut refresh = watch(&[run("Alex", "UCA", "watch"), plain(" & "), plain("Alex")]);
+        retain_artist_links(&mut refresh, &same_channel);
+        assert_eq!(
+            refresh
+                .details
+                .links
+                .iter()
+                .map(|link| link.params.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("watch"), Some("two")]
+        );
     }
 }

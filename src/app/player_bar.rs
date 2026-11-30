@@ -104,7 +104,10 @@ fn tinted_control(
 /// 8.8M likes" for a video. Until then, and for a queue restored at launch,
 /// the line is built from the queued track, whose search or chart row can
 /// omit the album.
-fn track_byline<'a>(track: &'a Track, issued: Option<&'a Track>) -> (String, &'a [BrowseLink]) {
+fn track_byline<'a>(
+    track: &'a Track,
+    issued: Option<&'a Track>,
+) -> (String, Vec<crate::catalog::BylineSpan<'a>>) {
     let text = issued
         .and_then(|issued| issued.details.byline.clone())
         .unwrap_or_else(|| {
@@ -117,11 +120,11 @@ fn track_byline<'a>(track: &'a Track, issued: Option<&'a Track>) -> (String, &'a
                 .collect::<Vec<_>>()
                 .join(" • ")
         });
-    let links = issued
-        .map(|issued| issued.details.links.as_slice())
-        .filter(|links| !links.is_empty())
-        .unwrap_or(&track.details.links);
-    (text, links)
+    let source = issued
+        .filter(|issued| !issued.details.links.is_empty() || !issued.details.byline_runs.is_empty())
+        .unwrap_or(track);
+    let spans = source.details.byline_spans(&text);
+    (text, spans)
 }
 
 impl Music {
@@ -291,8 +294,8 @@ impl Music {
                     let issued = self
                         .current_watch()
                         .and_then(|watch| watch.current.as_ref());
-                    let (text, links) = track_byline(&track, issued);
-                    self.linked_text(text, links, cx)
+                    let (text, spans) = track_byline(&track, issued);
+                    self.render_link_spans(text, spans, cx)
                 }
             };
             // music.youtube.com switches the bar text to 16 px at its large breakpoint.
@@ -664,7 +667,6 @@ impl Music {
 #[cfg(test)]
 mod tests {
     use super::track_byline;
-    use crate::app::pages::items::link_spans;
     use crate::catalog::{BrowseLink, Track};
 
     #[test]
@@ -691,10 +693,15 @@ mod tests {
             [&artists[..], &[BrowseLink::new("MPREsenorita", "Señorita")]].concat();
 
         let targets = |track: &Track, issued: Option<&Track>| {
-            let (text, links) = track_byline(track, issued);
-            link_spans(&text, links)
+            let (text, spans) = track_byline(track, issued);
+            spans
                 .into_iter()
-                .map(|(text, link)| (text, link.map(|link| link.id)))
+                .map(|(range, link)| {
+                    (
+                        text.get(range).unwrap().to_owned(),
+                        link.map(|link| link.id.clone()),
+                    )
+                })
                 .collect::<Vec<_>>()
         };
         let link = |text: &str, id: Option<&str>| (text.to_owned(), id.map(str::to_owned));
@@ -734,6 +741,22 @@ mod tests {
                 link(" & ", None),
                 link("Camila Cabello", Some("UCcamila")),
             ]
+        );
+    }
+    #[test]
+    fn a_single_saved_link_cannot_choose_between_identical_credits() {
+        let track: Track = serde_json::from_value(serde_json::json!({
+            "id":"abcdefghijk","title":"Fixture","artist":"Alex & Alex","album":"Album",
+            "details":{"links":[{"id":"UCb","title":"Alex"},{"id":"MPREdisc","title":"Album"}]}
+        }))
+        .unwrap();
+        let (_, spans) = track_byline(&track, None);
+        assert_eq!(
+            spans
+                .iter()
+                .filter_map(|(_, link)| link.map(|l| l.id.as_str()))
+                .collect::<Vec<_>>(),
+            ["MPREdisc"]
         );
     }
 }

@@ -605,10 +605,8 @@ fn parse_track(row: &Value, current_id: &str) -> Option<Track> {
             .filter(|id| id.starts_with("MPRE"))?;
         run["text"].as_str().map(str::to_owned)
     });
-    let mut details = track_details(row, &runs, id);
+    let mut details = track_details(row, &runs, id, text(&row["longBylineText"]));
     details.episode = episode_context(row, id, &runs).ok()?;
-    // The player bar shows this line as is, "Artist • 1.1B views • 8.8M likes" for a video.
-    details.byline = Some(text(&row["longBylineText"])).filter(|byline| !byline.is_empty());
     details.wide_thumbnail = wide_thumbnail(row);
     if id != current_id {
         details.clear_account_state();

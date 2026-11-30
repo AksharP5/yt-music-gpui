@@ -2,7 +2,7 @@
 
 use super::super::*;
 use super::{PageLayout, Tier};
-use crate::catalog::{ChartMovement, ChartRank};
+use crate::catalog::{BylineSpan, ChartMovement, ChartRank, link_spans};
 
 /// Web row thumbnails dim to this on hover behind the play glyph.
 const THUMBNAIL_SCRIM: u32 = 0x000000cc;
@@ -128,6 +128,15 @@ impl Music {
         cx: &Context<Self>,
     ) -> AnyElement {
         let spans = link_spans(&text, links);
+        self.render_link_spans(text, spans, cx)
+    }
+
+    pub(in crate::app) fn render_link_spans(
+        &self,
+        text: String,
+        spans: Vec<BylineSpan<'_>>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         if spans.iter().all(|(_, link)| link.is_none()) {
             return text.into_any_element();
         }
@@ -135,8 +144,11 @@ impl Music {
             .into_iter()
             .enumerate()
             .map(|(index, (span, link))| {
-                let span = div().min_w_0().truncate().child(span);
-                let Some(link) = link else {
+                let span = div()
+                    .min_w_0()
+                    .truncate()
+                    .child(text.get(span).unwrap_or_default().to_owned());
+                let Some(link) = link.cloned() else {
                     return span.into_any_element();
                 };
                 span.id(SharedString::from(format!("text-link-{}-{index}", link.id)))
@@ -1038,34 +1050,6 @@ impl RowStyle {
     }
 }
 
-/// Splits text into plain spans and the names that `links` open. Links come in
-/// the text's order, so each is looked for after the previous match; one the
-/// text does not contain is skipped.
-pub(in crate::app) fn link_spans<'a>(
-    text: &str,
-    links: impl IntoIterator<Item = &'a BrowseLink>,
-) -> Vec<(String, Option<BrowseLink>)> {
-    let mut spans = Vec::new();
-    let mut rest = text;
-    for link in links {
-        if link.title.is_empty() {
-            continue;
-        }
-        let Some((before, after)) = rest.split_once(link.title.as_str()) else {
-            continue;
-        };
-        if !before.is_empty() {
-            spans.push((before.to_owned(), None));
-        }
-        rest = after;
-        spans.push((link.title.clone(), Some(link.clone())));
-    }
-    if !rest.is_empty() || spans.is_empty() {
-        spans.push((rest.to_owned(), None));
-    }
-    spans
-}
-
 #[cfg(test)]
 mod tests {
     use super::link_spans;
@@ -1078,10 +1062,16 @@ mod tests {
             BrowseLink::new("UCother", "Not in this line"),
             BrowseLink::new("MPREweezer", "Weezer"),
         ];
-        let spans = link_spans("Song • Weezer • Weezer • 1994", &links);
+        let text = "Song • Weezer • Weezer • 1994";
+        let spans = link_spans(text, &links);
         let shape: Vec<_> = spans
             .iter()
-            .map(|(text, link)| (text.as_str(), link.as_ref().map(|link| link.id.as_str())))
+            .map(|(range, link)| {
+                (
+                    text.get(range.clone()).unwrap(),
+                    link.map(|link| link.id.as_str()),
+                )
+            })
             .collect();
         assert_eq!(
             shape,
