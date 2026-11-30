@@ -6,6 +6,7 @@ pub(super) mod layout;
 mod navigation;
 mod performance;
 mod playback;
+mod preparation;
 pub(in crate::app) mod render;
 mod restart;
 mod resume;
