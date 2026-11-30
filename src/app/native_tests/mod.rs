@@ -17,6 +17,127 @@ use anyhow::{Context as _, Result, ensure};
 use gpui::{Pixels, Window, px};
 use std::{fs, os::unix::fs::MetadataExt, path::PathBuf};
 
+/// The check owns the window and returns its foreground task. A timeout or
+/// early app exit must fail even if GPUI returned normally.
+fn run_window_test(
+    name: &'static str,
+    timeout: Option<std::time::Duration>,
+    start: impl FnOnce(&mut gpui::App) -> gpui::Task<()> + 'static,
+) -> Result<()> {
+    use std::{cell::Cell, rc::Rc};
+    isolate()?;
+    let passed = Rc::new(Cell::new(false));
+    let completed = passed.clone();
+    gpui_platform::application()
+        .with_assets(crate::assets::Assets)
+        .run(move |cx| {
+            cx.text_system()
+                .add_fonts(vec![std::borrow::Cow::Borrowed(
+                    include_bytes!("../../../assets/fonts/Roboto.ttf").as_slice(),
+                )])
+                .unwrap();
+            crate::input::init(cx);
+            let check = start(cx);
+            cx.spawn(async move |cx| {
+                check.await;
+                completed.set(true);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+            if let Some(timeout) = timeout {
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(timeout).await;
+                    cx.update(|cx| cx.quit());
+                })
+                .detach();
+            }
+        });
+    ensure!(
+        passed.get(),
+        "{name} exited before completing its assertions"
+    );
+    Ok(())
+}
+
+fn popup(
+    origin: gpui::Point<Pixels>,
+    size: gpui::Size<Pixels>,
+    focus: bool,
+    title: Option<&'static str>,
+) -> gpui::WindowOptions {
+    use gpui::{Bounds, TitlebarOptions, WindowBounds, WindowKind, WindowOptions};
+    let mut options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, size))),
+        kind: WindowKind::PopUp,
+        focus,
+        ..Default::default()
+    };
+    if let Some(title) = title {
+        options.titlebar = Some(TitlebarOptions {
+            title: Some(title.into()),
+            ..Default::default()
+        });
+    }
+    options
+}
+
+/// Intercept requests after guest startup. In-flight worker replies carry the old generations.
+fn intercept_guest_requests(
+    view: &mut Music,
+    sender: async_channel::Sender<crate::account::Command>,
+) {
+    view.account_commands.close();
+    view.account_worker.take().unwrap().finish().unwrap();
+    view.account_commands = sender;
+    for target in super::CatalogTarget::ALL {
+        view.catalog_requests.cancel(target);
+    }
+    view.catalog_requests = super::CatalogRequests::new();
+    for generation in view.catalog_requests.generations.iter() {
+        generation.store(1000, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+fn isolate_playback(view: &mut Music) {
+    view.playback_jobs.close();
+    let (jobs, pending) = async_channel::bounded(1);
+    view.playback_jobs = jobs;
+    view.pending_playback_jobs = pending;
+    view.track_state = crate::track_state::Worker::idle();
+    view.store = None;
+    view.media_controls = None;
+    view.video = None;
+    view.library.volume = 0.;
+}
+
+fn session_cursor(view: &Music, value: &str) -> crate::catalog::Continuation {
+    crate::catalog::Continuation::from_response(
+        value,
+        &serde_json::json!({}),
+        Some(view.account.as_ref().unwrap().session.clone()),
+    )
+    .unwrap()
+}
+
+fn left_click(position: gpui::Point<Pixels>) -> [gpui::PlatformInput; 2] {
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+    [
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: 1,
+            first_mouse: false,
+            modifiers: Default::default(),
+        }),
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: 1,
+            modifiers: Default::default(),
+        }),
+    ]
+}
+
 /// How far a collection row's content sits inside its list item: the page inset
 /// when the header scrolls with the rows, past the header column when the
 /// header stands beside them.
