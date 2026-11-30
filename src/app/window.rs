@@ -69,14 +69,7 @@ impl Music {
         {
             self.focus_restores += 1;
         }
-        let focus = if self.settings_menu.is_some() {
-            &self.settings_focus
-        } else if self.overlay.is_some() {
-            &self.overlay_focus
-        } else {
-            &self.focus
-        };
-        window.focus(focus, cx);
+        window.focus(self.focus_scope(), cx);
     }
 
     /// Mark when the first frame, and the first frame showing Home, reach the screen.
