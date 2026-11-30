@@ -349,7 +349,7 @@ impl Player {
 
     #[cfg(test)]
     #[cfg(unix)]
-    fn with_extractor(options: PlayerOptions, ytdlp: PathBuf) -> Result<Self> {
+    pub(crate) fn with_extractor(options: PlayerOptions, ytdlp: PathBuf) -> Result<Self> {
         Self::with_lookup(options, ytdlp, None)
     }
 
@@ -787,7 +787,7 @@ impl Drop for VideoBinding {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::mpv::{MpvCore, load_command, read_message, write_command};
     #[cfg(target_os = "linux")]
     use super::stream::tests::synthetic_full_extractor;
@@ -2128,25 +2128,35 @@ printf 'file://%s\n' '{}'
     }
 
     #[cfg(unix)]
+    pub(crate) fn local_song_extractor(dir: &Path, songs: &[(&str, u32)]) -> PathBuf {
+        for (id, seconds) in songs {
+            let path = dir.join(format!("{id}.test-stream.wav"));
+            fs::rename(silent_audio(dir, *seconds), path).unwrap();
+        }
+        let extractor = dir.join("extractor");
+        fs::write(
+            &extractor,
+            r#"#!/bin/sh
+for url do :; done
+id=${url##*=}
+file="${0%/*}/$id.test-stream.wav"
+[ -f "$file" ] || exit 1
+echo "$id" >> "${0%/*}/calls"
+printf 'file://%s\n' "$file"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&extractor, fs::Permissions::from_mode(0o700)).unwrap();
+        extractor
+    }
+
+    #[cfg(unix)]
     #[test]
     #[ignore = "requires libmpv; uses a synthetic extractor, local silent audio, null audio and no network"]
     fn idle_player_plays_the_restored_song_from_its_preparation() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("restored.test-stream.wav");
-        fs::rename(silent_audio(directory.path(), 60), &path).unwrap();
-        // Each resolution appends a line, so a play that resolves again is caught.
+        let extractor = local_song_extractor(directory.path(), &[("abcdefghijk", 60)]);
         let calls = directory.path().join("calls");
-        let extractor = directory.path().join("extractor");
-        fs::write(
-            &extractor,
-            format!(
-                "#!/bin/sh\nif [ \"$3\" = --version ]; then echo 2026.11.23; exit; fi\necho >> '{}'\nprintf 'file://%s\\n' '{}'\n",
-                calls.display(),
-                path.display()
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&extractor, fs::Permissions::from_mode(0o700)).unwrap();
         let resolutions = || fs::read_to_string(&calls).map_or(0, |calls| calls.lines().count());
         // A new player each time, idle as at launch: the restored song from the
         // start, then one restored partway in.

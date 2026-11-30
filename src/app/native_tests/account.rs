@@ -744,6 +744,7 @@ fn startup_window(
                             startup,
                             window,
                             cx,
+                            Player::new,
                             move |session| {
                                 let (unused_commands, events, worker) = account::start(session);
                                 drop(unused_commands);
