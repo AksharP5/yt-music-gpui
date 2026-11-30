@@ -66,7 +66,7 @@ pub(super) async fn wait_for_quiescence(
     }
 }
 
-pub(super) async fn key(window: WindowHandle<Music>, cx: &mut AsyncApp, key: &str) {
+pub(in crate::app) async fn key(window: WindowHandle<Music>, cx: &mut AsyncApp, key: &str) {
     cx.update_window(window.into(), |_, window, cx| {
         let keystroke = gpui::Keystroke::parse(key).unwrap();
         window.dispatch_keystroke(keystroke.clone(), cx);
@@ -1899,6 +1899,23 @@ async fn guide_chrome(window: WindowHandle<Music>, cx: &mut AsyncApp) {
     );
 }
 
+fn watch_without_panels(track: crate::catalog::Track) -> crate::watch::Watch {
+    crate::watch::Watch {
+        current: Some(track),
+        current_index: Some(0),
+        queue: Vec::new(),
+        source: None,
+        lyrics: None,
+        related: None,
+        comments: None,
+        alternatives: None,
+        continuation: None,
+        source_target: None,
+        chips: Vec::new(),
+        shuffle: None,
+    }
+}
+
 async fn player_chrome(window: WindowHandle<Music>, cx: &mut AsyncApp) {
     use crate::app::{Route, Search};
     use crate::search::{SearchFilter, SearchScope};
@@ -1929,20 +1946,7 @@ async fn player_chrome(window: WindowHandle<Music>, cx: &mut AsyncApp) {
             track.details.year = Some("2013".into());
             music.library.queue.replace(vec![track.clone(); 12], 0);
             music.library.queue.playing_from = Some("Daft Punk".into());
-            music.now_playing = Some(crate::watch::Watch {
-                current: Some(track),
-                current_index: Some(0),
-                queue: Vec::new(),
-                source: None,
-                lyrics: None,
-                related: None,
-                comments: None,
-                alternatives: None,
-                continuation: None,
-                source_target: None,
-                chips: Vec::new(),
-                shuffle: None,
-            });
+            music.now_playing = Some(watch_without_panels(track));
             music.select_player_tab(PlayerTab::UpNext, cx);
             music
                 .player_page
@@ -2338,21 +2342,18 @@ fn position_samples_only_render_the_player_bar() -> Result<()> {
                         })
                         .unwrap();
                     wait_for_presented_frame(window, cx).await;
-                    let baseline = window
-                        .update(cx, |music, window, cx| {
-                            println!(
-                                "BASELINE requested={tab:?} model={:?} body_renders={}",
-                                music.player_page.selected_tab(),
-                                music.content_view.read(cx).renders
-                            );
-                            assert_eq!(music.player_page.selected_tab(), tab);
-                            capture(window, &format!("{tab:?}-before"))
-                        })
-                        .unwrap();
+                    let frame = |cx: &mut AsyncApp, label: &str| {
+                        window
+                            .update(cx, |music, window, _| {
+                                assert_eq!(music.player_page.selected_tab(), tab, "{label}");
+                                capture(window, &format!("{tab:?}-{label}"))
+                            })
+                            .unwrap()
+                    };
+                    let baseline = frame(cx, "before");
                     for step in 0..16 {
                         cx.update_window(window.into(), |root, window, cx| {
                             let music = root.downcast::<Music>().unwrap();
-                            let before_tab = music.read(cx).player_page.selected_tab();
                             let before = window.focused(cx);
                             assert!(
                                 window
@@ -2361,37 +2362,16 @@ fn position_samples_only_render_the_player_bar() -> Result<()> {
                             assert_ne!(window.focused(cx), before, "Tab must move focus");
                             assert_eq!(
                                 music.read(cx).player_page.selected_tab(),
-                                before_tab,
+                                tab,
                                 "Tab must preserve the selected player tab"
                             );
-                            assert_eq!(before_tab, tab);
                         })
                         .unwrap();
                         wait_for_presented_frame(window, cx).await;
-                        let focused = window
-                            .update(cx, |music, window, _| {
-                                assert_eq!(
-                                    music.player_page.selected_tab(),
-                                    tab,
-                                    "Focus must preserve the selected player tab"
-                                );
-                                capture(window, &format!("{tab:?}-focus-{step}"))
-                            })
-                            .unwrap();
-                        assert_page_retained(&baseline, &focused);
+                        assert_page_retained(&baseline, &frame(cx, &format!("focus-{step}")));
                         send_position(window, cx, 10 + step);
                         wait_for_presented_frame(window, cx).await;
-                        let image = window
-                            .update(cx, |music, window, _| {
-                                assert_eq!(
-                                    music.player_page.selected_tab(),
-                                    tab,
-                                    "Position redraws must preserve the selected player tab"
-                                );
-                                capture(window, &format!("{tab:?}-tab-{step}"))
-                            })
-                            .unwrap();
-                        assert_page_retained(&baseline, &image);
+                        assert_page_retained(&baseline, &frame(cx, &format!("tab-{step}")));
                     }
                 }
                 scrolled_artist_survives_tab(window, cx, &bounds_changes).await;
@@ -2501,21 +2481,76 @@ fn short_player_window_keeps_video_and_queue_visible() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
+fn song_and_video_select_the_requested_mode_and_escape_dismisses_help_first() -> Result<()> {
+    super::navigation::check_cache_window(async |window, cx| {
+        window
+            .update(cx, |music, _, cx| {
+                music.library.queue.replace(music.page.tracks(), 0);
+                music.library.video = true;
+                music.toggle_player_page(cx);
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        let center = window
+            .update(cx, |music, _, _| {
+                // The two choices straddle the center of the media pane, level with the tab strip.
+                point(
+                    music.player_page.video_bounds.get().unwrap().center().x,
+                    music.player_page.tabs_scroll.bounds().top() + px(18.),
+                )
+            })
+            .unwrap();
+        for video in [true, false, false, true] {
+            let pos = point(center.x + px(if video { 30. } else { -30. }), center.y);
+            cx.update_window(window.into(), |_, window, cx| {
+                for event in super::left_click(pos) {
+                    window.dispatch_event(event, cx);
+                }
+            })
+            .unwrap();
+            wait_for_presented_frame(window, cx).await;
+            assert_eq!(
+                window
+                    .update(cx, |music, _, _| music.library.video)
+                    .unwrap(),
+                video
+            );
+        }
+        for (input, help, open) in [
+            ("?", true, true),
+            ("escape", false, true),
+            ("escape", false, false),
+        ] {
+            key(window, cx, input).await;
+            window
+                .update(cx, |music, _, _| {
+                    assert_eq!(
+                        matches!(music.overlay, Some(Overlay::Help)),
+                        help,
+                        "{input}"
+                    );
+                    assert_eq!(music.player_open, open, "{input}");
+                    assert_eq!(music.overlay.is_none(), !help, "{input}");
+                })
+                .unwrap();
+        }
+    })
+}
+
+#[test]
 #[ignore = "requires an isolated X11 desktop and ImageMagick to read player panel frames"]
-fn player_tabs_stop_loading_when_track_details_fail() -> Result<()> {
+fn player_tabs_stop_loading_after_a_failed_or_missing_panel() -> Result<()> {
     use crate::app::playback::{PlaybackQuery, PlaybackResult, QueueUpdate};
     use crate::watch::WatchMode;
 
     super::navigation::check_cache_window(async |window, cx| {
         let (jobs, submitted) = async_channel::bounded(1);
-        let song: crate::catalog::Track = serde_json::from_value(serde_json::json!({
-            "id": "dQw4w9WgXcQ", "title": "Synthetic song", "artist": "Synthetic artist"
-        }))
-        .unwrap();
-        window
+        let song = window
             .update(cx, |music, _, cx| {
                 music.account = None;
                 music.player_open = true;
+                let song = music.page.tracks().remove(0);
                 music.library.queue.replace(vec![song.clone()], 0);
                 music.active_id = Some(1);
                 music.playback = Playback::Loaded {
@@ -2525,11 +2560,16 @@ fn player_tabs_stop_loading_when_track_details_fail() -> Result<()> {
                 music.playback_jobs = jobs;
                 music.pending_playback_jobs = submitted.clone();
                 cx.notify();
+                song
             })
             .unwrap();
 
-        let mut unchanged = Vec::new();
-        for tab in [PlayerTab::Lyrics, PlayerTab::Comments, PlayerTab::Related] {
+        for (tab, watch) in [
+            (PlayerTab::Lyrics, None),
+            (PlayerTab::Comments, None),
+            (PlayerTab::Related, None),
+            (PlayerTab::Related, Some(watch_without_panels(song.clone()))),
+        ] {
             window
                 .update(cx, |music, _, cx| {
                     music.select_player_tab(tab, cx);
@@ -2554,7 +2594,9 @@ fn player_tabs_stop_loading_when_track_details_fail() -> Result<()> {
                             account_revision: job.account_revision,
                             update: QueueUpdate::Preserve,
                             collection: None,
-                            result: Err("Fixture watch read failed".into()),
+                            result: watch
+                                .map(Box::new)
+                                .ok_or_else(|| "Fixture watch read failed".into()),
                             session_rejected: false,
                         },
                         cx,
@@ -2573,14 +2615,11 @@ fn player_tabs_stop_loading_when_track_details_fail() -> Result<()> {
             let content = |frame: &image::RgbaImage| {
                 image::imageops::crop_imm(frame, left, 155, frame.width() - left, 45).to_image()
             };
-            if content(&pending) == content(&unavailable) {
-                unchanged.push(tab);
-            }
+            assert!(
+                content(&pending) != content(&unavailable),
+                "{tab:?} still shows Loading"
+            );
         }
-        assert!(
-            unchanged.is_empty(),
-            "Panels still show Loading: {unchanged:?}"
-        );
     })
 }
 
