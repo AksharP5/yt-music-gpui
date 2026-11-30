@@ -330,11 +330,13 @@ fn sources(url: &str, resolution: Resolution) -> Vec<String> {
                 && ["default", "mqdefault", "hqdefault", "sddefault", "hq720"]
                     .contains(&file.split('.').next().unwrap_or_default()) =>
         {
-            vec![
+            let mut urls = vec![
                 format!("https://i.ytimg.com/vi/{id}/maxresdefault.jpg"),
                 format!("https://i.ytimg.com/vi/{id}/sddefault.jpg"),
                 url.to_owned(),
-            ]
+            ];
+            urls.dedup();
+            urls
         }
         _ => vec![url.to_owned()],
     }
@@ -1031,7 +1033,9 @@ mod tests {
         let local = reqwest::Url::parse(&format!("http://{address}")).unwrap();
         let sources = urls.iter().map(|url| {
             let parsed = artwork_url(url).unwrap();
-            (url.as_str(), local.join(parsed.path()).unwrap())
+            let mut target = local.join(parsed.path()).unwrap();
+            target.set_query(parsed.query());
+            (url.as_str(), target)
         });
         let image = load_sources(&client, request.resolution, &disk, sources);
         drop(TcpStream::connect(address).unwrap());
@@ -1069,44 +1073,56 @@ mod tests {
 
     #[test]
     fn replay_follows_all_fallbacks_and_only_the_first_transient_failure() {
-        let request = request("https://i.ytimg.com/vi/test/hqdefault.jpg", HERO);
-        let paths = [
-            "/vi/test/maxresdefault.jpg",
-            "/vi/test/sddefault.jpg",
-            "/vi/test/hqdefault.jpg",
-        ];
+        let max = "/vi/test/maxresdefault.jpg";
+        let sd = "/vi/test/sddefault.jpg";
         let ok = "200 OK";
         let retry = "503 Service Unavailable";
-        let statuses = [ok, retry, "404 Not Found"];
-        for first in statuses {
-            for second in [ok, "502 Bad Gateway", "404 Not Found"] {
-                for third in statuses {
-                    let initial = [first, second, third];
-                    let success = initial.iter().position(|&s| s == ok);
-                    let replay = initial
-                        .iter()
-                        .position(|s| s.starts_with('5'))
-                        .filter(|_| success.is_none());
-                    let mut expected = paths[..success.map_or(3, |i| i + 1)].to_vec();
-                    expected.extend(replay.map(|i| paths[i]));
-                    let last_statuses = if replay.is_some() {
-                        &[ok, retry][..]
-                    } else {
-                        &[ok][..]
-                    };
-                    for &last in last_statuses {
-                        let responses = initial
-                            .into_iter()
-                            .chain([last])
-                            .map(|s| (s, if s == ok { png(16, 9) } else { vec![] }))
-                            .collect();
-                        let (image, attempts) = load_from_local_server(&request, responses);
-                        assert_eq!(attempts, expected, "{initial:?}, replay {last}");
-                        assert_eq!(
-                            image.is_some(),
-                            success.is_some() || (replay.is_some() && last == ok)
-                        );
-                    }
+        let statuses = [ok, retry, "502 Bad Gateway", "404 Not Found"];
+        let images = [png(16, 9), png(32, 18), png(48, 27), png(64, 36)];
+        for paths in [
+            &[max, sd][..],
+            &[max, sd, "/vi/test/sddefault.jpg?sqp=a&rs=b"],
+            &[max, sd, "/vi/test/hqdefault.jpg"],
+            &[max],
+        ] {
+            let listed = format!("https://i.ytimg.com{}", paths.last().unwrap());
+            let request = request(&listed, HERO);
+            // Enumerate one response per distinct source, using one digit per URL.
+            for mut case in 0..statuses.len().pow(paths.len() as u32) {
+                let initial: Vec<_> = paths
+                    .iter()
+                    .map(|_| {
+                        let status = statuses[case % statuses.len()];
+                        case /= statuses.len();
+                        status
+                    })
+                    .collect();
+                let success = initial.iter().position(|&s| s == ok);
+                let replay = initial
+                    .iter()
+                    .position(|s| s.starts_with('5'))
+                    .filter(|_| success.is_none());
+                let mut expected = paths[..success.map_or(paths.len(), |i| i + 1)].to_vec();
+                expected.extend(replay.map(|i| paths[i]));
+                let last_statuses = if replay.is_some() {
+                    &[ok, retry][..]
+                } else {
+                    &[ok][..]
+                };
+                for &last in last_statuses {
+                    let statuses = initial.iter().copied().chain(replay.map(|_| last));
+                    let width = statuses
+                        .clone()
+                        .position(|s| s == ok)
+                        .map(|i| 16 * (i as i32 + 1));
+                    let responses = statuses.zip(images.iter().cloned()).collect();
+                    let (image, attempts) = load_from_local_server(&request, responses);
+                    assert_eq!(attempts, expected, "{listed}, {initial:?}, replay {last}");
+                    assert_eq!(
+                        image.map(|image| image.size(0).width.0),
+                        width,
+                        "{listed}, {initial:?}, replay {last}"
+                    );
                 }
             }
         }
