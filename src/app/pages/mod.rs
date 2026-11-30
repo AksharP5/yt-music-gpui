@@ -56,7 +56,7 @@ impl Render for ErrorDetails {
 }
 
 pub(in crate::app) enum ListRow {
-    Featured(usize),
+    Featured { shelf: usize, first: usize },
     Heading(usize),
     Item(usize),
     Shelf(usize),
@@ -375,8 +375,8 @@ impl Music {
             self.prefetch_page(index.min(playlist_end), playlist_end, 8, cx);
         }
         match self.list_rows[index] {
-            ListRow::Featured(index) => {
-                self.featured_result(index, inset, self.page_layout(window).search_width(), cx)
+            ListRow::Featured { shelf, first } => {
+                self.featured_result(shelf, first, inset, window, cx)
             }
             ListRow::Heading(shelf) => div()
                 .h(px(64.))
