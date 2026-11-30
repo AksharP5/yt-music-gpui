@@ -56,6 +56,107 @@ impl NativeWindow<'_> {
     }
 }
 
+struct QueueError {
+    message: gpui::TextLayout,
+    retry: gpui::Bounds<Pixels>,
+}
+impl Global for QueueError {}
+
+pub(in crate::app) fn observe_queue_error(row: gpui::Div, text: &gpui::StyledText) -> gpui::Div {
+    let message = text.layout().clone();
+    row.on_children_prepainted(move |children, _, cx| {
+        cx.set_global(QueueError {
+            message: message.clone(),
+            retry: *children.last().unwrap(),
+        });
+    })
+}
+
+pub(super) async fn retry_compact_queue(
+    window: WindowHandle<Music>,
+    cx: &mut AsyncApp,
+    events: &async_channel::Receiver<crate::queue_source::Event>,
+) {
+    let mut ui = NativeWindow { window, cx };
+    compact_retry_position(&mut ui, 960., 680.).await;
+    // Tab from the sole queue row's menu to Retry.
+    let before = ui.update(|view, win, cx| {
+        view.queue_focus.focus(1, win, cx);
+        serde_json::to_value(&view.library.queue).unwrap()
+    });
+    key(ui.window, ui.cx, "tab").await;
+    key(ui.window, ui.cx, "enter").await;
+    ui.update(|view, _, _| assert!(view.queue_source.error().is_none(), "Enter must retry"));
+    let failed = events.recv().await.unwrap();
+    ui.update(|view, _, cx| {
+        view.queue_source_result(failed, cx);
+        assert!(view.queue_source.error().is_some());
+        assert_eq!(
+            serde_json::to_value(&view.library.queue).unwrap(),
+            before,
+            "the failed retry changed the loaded queue"
+        );
+    });
+    let retry = compact_retry_position(&mut ui, 850., 560.).await;
+    ui.click(retry, MouseButton::Left);
+}
+
+async fn compact_retry_position(
+    ui: &mut NativeWindow<'_>,
+    width: f32,
+    height: f32,
+) -> Point<Pixels> {
+    ui.update(|_, win, _| win.resize(size(px(width), px(height))));
+    ui.frame().await;
+    ui.update(|view, win, cx| {
+        assert_eq!(win.viewport_size(), size(px(width), px(height)));
+        let QueueError { message, retry } = cx.remove_global::<QueueError>();
+        assert_eq!(
+            message.text(),
+            "Could not connect to YouTube Music. Check your connection and try again."
+        );
+        let line = message.line_layout_for_index(0).unwrap();
+        let bounds = message.bounds();
+        assert!(line.font_size() >= px(14.));
+        assert_eq!(
+            line.wrap_boundaries.is_empty(),
+            line.unwrapped_layout.width <= bounds.size.width,
+            "wrap the summary when it exceeds the available width"
+        );
+        let list = view.player_page.queue_bounds.get();
+        let row_height = view
+            .player_page
+            .queue_scroll
+            .0
+            .borrow()
+            .last_item_size
+            .unwrap()
+            .contents
+            .height;
+        assert!(
+            list.size.height >= row_height,
+            "Retry hid the only queued song: {list:?}, row {row_height:?}"
+        );
+        assert!(bounds.left() >= list.left() && bounds.top() >= list.bottom());
+        let end = message.position_for_index(message.len()).unwrap();
+        assert!(
+            bounds.right() < retry.left()
+                && end.x <= bounds.right()
+                && end.y + message.line_height() <= bounds.bottom() + px(1.),
+            "message clipped at {width}: {bounds:?}, Retry {retry:?}"
+        );
+        assert!(
+            !retry.is_empty()
+                && retry.center().y >= bounds.top()
+                && retry.center().y <= bounds.bottom()
+        );
+        let viewport = gpui::Bounds::new(point(px(0.), px(0.)), win.viewport_size());
+        assert!(bounds.is_contained_within(&viewport) && retry.is_contained_within(&viewport));
+        capture(win, &format!("queue-continuation-retry-{width}"));
+        retry.center()
+    })
+}
+
 #[derive(Default)]
 struct HomeChips {
     scroll: ScrollHandle,

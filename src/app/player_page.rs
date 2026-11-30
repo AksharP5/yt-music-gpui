@@ -52,6 +52,7 @@ pub(in crate::app) struct PlayerPage {
     pub(in crate::app) queue_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Up next's Playing from and Autoplay header, measured on the last frame.
     pub(in crate::app) queue_header: Rc<Cell<Pixels>>,
+    pub(in crate::app) queue_error_height: Rc<Cell<Pixels>>,
     pub(in crate::app) reorder: Option<Reorder>,
     pub(in crate::app) hovered_row: Option<usize>,
     /// The pointer while reordering Up next, kept for edge auto-scroll between moves.
@@ -102,6 +103,7 @@ impl PlayerPage {
             queue_scroll: UniformListScrollHandle::new(),
             queue_bounds: Rc::new(Cell::new(Bounds::default())),
             queue_header: Rc::new(Cell::new(px(132.))),
+            queue_error_height: Default::default(),
             reorder: None,
             hovered_row: None,
             drag_pointer: Point::default(),
@@ -188,6 +190,12 @@ impl Spacing {
 const TOGGLE_HEIGHT: f32 = 56.;
 
 impl Music {
+    pub(super) fn visible_queue_error(&self) -> Option<&str> {
+        self.queue_source.error().filter(|_| {
+            self.player_page.tab == PlayerTab::UpNext && self.account_operation.is_none()
+        })
+    }
+
     pub(in crate::app) fn select_player_tab(&mut self, tab: PlayerTab, cx: &mut Context<Self>) {
         if self.player_page.tab != tab {
             self.cancel_queue_drag();
@@ -353,9 +361,10 @@ impl Music {
         let spacing = Spacing::for_width(width);
         let inner = width - sidebar - spacing.horizontal * 2.;
         // Stacking reserves room for the tabs, queue header, Autoplay and a song row.
+        let room_above_queue = height - spacing.vertical - 256.;
         let stacked_height = (width * 0.5625)
             .min(height * 0.5)
-            .min((height - spacing.vertical - 256.).max(TOGGLE_HEIGHT));
+            .min(room_above_queue.max(TOGGLE_HEIGHT));
         // Short windows can have enough width for both panes even when stacking
         // leaves almost no room for artwork or video above the queue.
         let stacked = width < 936. && (inner < 560. || stacked_height - TOGGLE_HEIGHT >= 96.);
@@ -365,7 +374,10 @@ impl Music {
         } else {
             inner - side - spacing.gap
         };
-        let main_height = if stacked {
+        let main_height = if stacked && self.visible_queue_error().is_some() {
+            let footer = f32::from(self.player_page.queue_error_height.get());
+            stacked_height.min((room_above_queue - footer).max(TOGGLE_HEIGHT))
+        } else if stacked {
             stacked_height
         } else {
             height - spacing.vertical * 2.
@@ -394,9 +406,7 @@ impl Music {
             .when_some(
                 self.error.clone().filter(|error| {
                     !matches!(self.overlay, Some(Overlay::SignIn { .. }))
-                        && !(self.player_page.tab == PlayerTab::UpNext
-                            && self.account_operation.is_none()
-                            && self.queue_source.error() == Some(error.as_str()))
+                        && self.visible_queue_error() != Some(error.as_str())
                 }),
                 |main, error| {
                     main.child(

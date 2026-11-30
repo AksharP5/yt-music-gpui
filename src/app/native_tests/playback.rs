@@ -1494,7 +1494,6 @@ fn natural_advancement_retries_a_failed_prefetch_and_continues_the_queue() -> Re
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic queue and local connection failures only"]
 fn queue_retry_keeps_the_next_intent_and_a_stopped_retry_cannot_play() -> Result<()> {
-    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
     super::navigation::check_cache_window(async |window, cx| {
         let client = reqwest::blocking::Client::builder()
             .no_proxy()
@@ -1503,13 +1502,13 @@ fn queue_retry_keeps_the_next_intent_and_a_stopped_retry_cannot_play() -> Result
         let mut calls = 0;
         let (source, events) = crate::queue_source::Worker::with_page_loader(move || {
             calls += 1;
-            if calls <= 3 {
-                return Err(client
+            if calls <= 4 {
+                let error = client
                     .get("http://127.0.0.1:0")
                     .send()
                     .unwrap_err()
-                    .without_url()
-                    .into());
+                    .without_url();
+                return Err(error).context("The continuation request for the remaining playlist tracks failed before the next page arrived");
             }
             Ok(continuation_page(1..2, None))
         });
@@ -1522,7 +1521,7 @@ fn queue_retry_keeps_the_next_intent_and_a_stopped_retry_cannot_play() -> Result
                     &mut view.library.queue,
                     &continuation_page(0..1, Some("tail")),
                     0,
-                    PageRequest::Browse,
+                    PageRequest::Collection("VLqueue-retry".into()),
                     None,
                 );
                 view.playback = Playback::Loaded {
@@ -1565,35 +1564,7 @@ fn queue_retry_keeps_the_next_intent_and_a_stopped_retry_cannot_play() -> Result
                 assert_eq!(view.library.queue.index, Some(0));
             })
             .unwrap();
-        super::render::wait_for_presented_frame(window, cx).await;
-        let position = window
-            .update(cx, |view, window, _| {
-                super::render::capture(window, "queue-continuation-retry");
-                let bounds = view.player_page.queue_bounds.get();
-                point(bounds.right() - px(36.), bounds.bottom() + px(28.))
-            })
-            .unwrap();
-        for event in [
-            PlatformInput::MouseDown(MouseDownEvent {
-                button: MouseButton::Left,
-                position,
-                modifiers: Default::default(),
-                click_count: 1,
-                first_mouse: false,
-            }),
-            PlatformInput::MouseUp(MouseUpEvent {
-                button: MouseButton::Left,
-                position,
-                modifiers: Default::default(),
-                click_count: 1,
-            }),
-        ] {
-            cx.update_window(window.into(), |_, window, cx| {
-                window.dispatch_event(event, cx)
-            })
-            .unwrap();
-            super::render::wait_for_presented_frame(window, cx).await;
-        }
+        super::layout::retry_compact_queue(window, cx, &events).await;
         window
             .update(cx, |view, _, cx| {
                 assert!(
