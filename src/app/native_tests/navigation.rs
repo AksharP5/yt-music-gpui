@@ -27,13 +27,13 @@ pub(super) fn reply(view: &mut Music, page: Page, cx: &mut Context<Music>) -> Qu
     deliver_page(view, job, page, cx)
 }
 
-fn take_page_request(view: &Music) -> super::super::Job {
+pub(super) fn take_page_request(view: &Music) -> super::super::Job {
     std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok())
         .find(|job| job.query.target() == CatalogTarget::Page)
         .expect("Expected a page request")
 }
 
-fn deliver_page(
+pub(super) fn deliver_page(
     view: &mut Music,
     job: super::super::Job,
     page: Page,
