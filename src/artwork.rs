@@ -80,11 +80,9 @@ pub struct Artwork {
     requests: async_channel::Sender<ArtworkRequest>,
     queued: async_channel::Receiver<ArtworkRequest>,
     pending: HashSet<ArtworkRequest>,
-    cache: HashMap<ArtworkRequest, CachedArtwork>,
+    cache: HashMap<String, HashMap<Resolution, CachedArtwork>>,
     recent: VecDeque<ArtworkRequest>,
     cache_bytes: usize,
-    /// The largest loaded size of each URL, drawn while a different size loads.
-    shown: HashMap<String, Resolution>,
     scale: f32,
 }
 
@@ -157,7 +155,6 @@ impl Artwork {
                 cache: HashMap::new(),
                 recent: VecDeque::new(),
                 cache_bytes: 0,
-                shown: HashMap::new(),
                 scale: 1.,
             },
             loaded,
@@ -171,24 +168,28 @@ impl Artwork {
 
     /// Artwork with enough pixels to cover `size` (logical pixels) on this
     /// display. A zero side is unconstrained. Until that size loads, the
-    /// largest size already loaded for the URL stands in, unless stretching it
-    /// would blur it: like the web, nothing shows until the art is sharp.
+    /// largest cached cover that stays sharp at this scale stands in.
     pub fn get(&mut self, url: &str, size: Size<Pixels>) -> Option<Arc<RenderImage>> {
         let resolution = Resolution::cover(size, self.scale);
         self.get_resolution(url, resolution).or_else(|| {
-            let shown = ArtworkRequest {
-                url: url.to_owned(),
-                resolution: *self.shown.get(url)?,
-            };
-            let CachedArtwork::Loaded { image, .. } = self.cache.get(&shown)? else {
-                return None;
-            };
-            let pixels = image.size(0);
             let sharp = |length: Pixels, pixels: i32| {
                 f32::from(length) * self.scale <= pixels as f32 * MAX_STAND_IN_STRETCH
             };
-            (sharp(size.width, pixels.width.0) && sharp(size.height, pixels.height.0))
-                .then(|| image.clone())
+            self.cache
+                .get(url)?
+                .iter()
+                .filter_map(|(resolution, cached)| {
+                    let CachedArtwork::Loaded { image, bytes } = cached else {
+                        return None;
+                    };
+                    let pixels = image.size(0);
+                    (*resolution != Resolution::Wash
+                        && sharp(size.width, pixels.width.0)
+                        && sharp(size.height, pixels.height.0))
+                    .then_some((bytes, image))
+                })
+                .max_by_key(|(bytes, _)| *bytes)
+                .map(|(_, image)| image.clone())
         })
     }
 
@@ -203,7 +204,7 @@ impl Artwork {
             url: url.to_owned(),
             resolution,
         };
-        if let Some(cached) = self.cache.get(&request) {
+        if let Some(cached) = self.cache.get(url).and_then(|sizes| sizes.get(&resolution)) {
             if !matches!(cached, CachedArtwork::Failed(retry_at) if *retry_at <= Instant::now()) {
                 self.recent.retain(|key| key != &request);
                 self.recent.push_back(request);
@@ -212,7 +213,7 @@ impl Artwork {
                     CachedArtwork::Failed(_) => None,
                 };
             }
-            self.cache.remove(&request);
+            self.remove_cached(&request);
             self.recent.retain(|key| key != &request);
         }
         if !self.pending.contains(&request) && self.requests.try_send(request.clone()).is_ok() {
@@ -231,36 +232,14 @@ impl Artwork {
         let mut evicted = Vec::new();
         self.pending.remove(&loaded.request);
         self.recent.retain(|key| key != &loaded.request);
-        if let Some(CachedArtwork::Loaded { image, bytes }) = self.cache.remove(&loaded.request) {
-            self.cache_bytes -= bytes;
-            evicted.push(image);
-        }
         self.recent.push_back(loaded.request.clone());
         let bytes = loaded
             .image
             .as_ref()
             .and_then(|image| image.as_bytes(0))
             .map_or(0, <[u8]>::len);
-        let shown_bytes = self.shown.get(&loaded.request.url).and_then(|resolution| {
-            match self.cache.get(&ArtworkRequest {
-                url: loaded.request.url.clone(),
-                resolution: *resolution,
-            })? {
-                CachedArtwork::Loaded { bytes, .. } => Some(*bytes),
-                CachedArtwork::Failed(_) => None,
-            }
-        });
-        // A player bar thumbnail loading after the player page's cover must
-        // not replace it as the stand-in.
-        if loaded.image.is_some()
-            && loaded.request.resolution != Resolution::Wash
-            && shown_bytes.is_none_or(|shown| bytes > shown)
-        {
-            self.shown
-                .insert(loaded.request.url.clone(), loaded.request.resolution);
-        }
-        self.cache.insert(
-            loaded.request,
+        let previous = self.cache.entry(loaded.request.url).or_default().insert(
+            loaded.request.resolution,
             match loaded.image {
                 Some(image) => {
                     self.cache_bytes += bytes;
@@ -269,19 +248,29 @@ impl Artwork {
                 None => CachedArtwork::Failed(Instant::now() + Duration::from_secs(30)),
             },
         );
-        while self.cache.len() > CACHE_ENTRIES || self.cache_bytes > CACHE_BYTES {
+        if let Some(CachedArtwork::Loaded { image, bytes }) = previous {
+            self.cache_bytes -= bytes;
+            evicted.push(image);
+        }
+        while self.recent.len() > CACHE_ENTRIES || self.cache_bytes > CACHE_BYTES {
             let Some(oldest) = self.recent.pop_front() else {
                 break;
             };
-            if let Some(CachedArtwork::Loaded { image, bytes }) = self.cache.remove(&oldest) {
+            if let Some(CachedArtwork::Loaded { image, bytes }) = self.remove_cached(&oldest) {
                 self.cache_bytes -= bytes;
                 evicted.push(image);
             }
-            if self.shown.get(&oldest.url) == Some(&oldest.resolution) {
-                self.shown.remove(&oldest.url);
-            }
         }
         evicted
+    }
+
+    fn remove_cached(&mut self, request: &ArtworkRequest) -> Option<CachedArtwork> {
+        let sizes = self.cache.get_mut(&request.url)?;
+        let removed = sizes.remove(&request.resolution);
+        if sizes.is_empty() {
+            self.cache.remove(&request.url);
+        }
+        removed
     }
 }
 
@@ -341,11 +330,13 @@ fn sources(url: &str, resolution: Resolution) -> Vec<String> {
                 && ["default", "mqdefault", "hqdefault", "sddefault", "hq720"]
                     .contains(&file.split('.').next().unwrap_or_default()) =>
         {
-            vec![
+            let mut urls = vec![
                 format!("https://i.ytimg.com/vi/{id}/maxresdefault.jpg"),
                 format!("https://i.ytimg.com/vi/{id}/sddefault.jpg"),
                 url.to_owned(),
-            ]
+            ];
+            urls.dedup();
+            urls
         }
         _ => vec![url.to_owned()],
     }
@@ -698,7 +689,6 @@ mod tests {
                 cache: HashMap::new(),
                 recent: VecDeque::new(),
                 cache_bytes: 0,
-                shown: HashMap::new(),
                 scale: 1.,
             },
             queued,
@@ -824,7 +814,13 @@ mod tests {
         }
         assert!(queued.is_empty());
 
-        let CachedArtwork::Failed(retry_at) = artwork.cache.get_mut(&request).unwrap() else {
+        let CachedArtwork::Failed(retry_at) = artwork
+            .cache
+            .get_mut(&request.url)
+            .unwrap()
+            .get_mut(&request.resolution)
+            .unwrap()
+        else {
             panic!("failed downloads must have a retry deadline");
         };
         *retry_at = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
@@ -874,7 +870,7 @@ mod tests {
             &artwork.get("shared-url", edge(1200.)).unwrap(),
             &hero
         ));
-        assert_eq!(artwork.cache.len(), 2);
+        assert_eq!(artwork.cache["shared-url"].len(), 2);
         assert!(queued.is_empty());
     }
 
@@ -940,7 +936,7 @@ mod tests {
         ));
         assert_eq!(artwork.cache_bytes, 88 * 320 * 320 * 4 + 1600 * 900 * 4);
         assert!(artwork.cache_bytes <= CACHE_BYTES);
-        assert!(artwork.cache.len() <= CACHE_ENTRIES);
+        assert!(artwork.recent.len() <= CACHE_ENTRIES);
     }
 
     #[test]
@@ -1037,7 +1033,9 @@ mod tests {
         let local = reqwest::Url::parse(&format!("http://{address}")).unwrap();
         let sources = urls.iter().map(|url| {
             let parsed = artwork_url(url).unwrap();
-            (url.as_str(), local.join(parsed.path()).unwrap())
+            let mut target = local.join(parsed.path()).unwrap();
+            target.set_query(parsed.query());
+            (url.as_str(), target)
         });
         let image = load_sources(&client, request.resolution, &disk, sources);
         drop(TcpStream::connect(address).unwrap());
@@ -1074,37 +1072,60 @@ mod tests {
     }
 
     #[test]
-    fn replay_waits_for_fallbacks_and_is_limited_to_the_first_transient_failure() {
-        let request = request("https://i.ytimg.com/vi/test/hqdefault.jpg", HERO);
-        let (image, paths) = load_from_local_server(
-            &request,
-            vec![("503 Service Unavailable", vec![]), ("200 OK", png(96, 54))],
-        );
-        assert!(image.is_some());
-        assert_eq!(
-            paths,
-            ["/vi/test/maxresdefault.jpg", "/vi/test/sddefault.jpg"]
-        );
-
-        let (image, paths) = load_from_local_server(
-            &request,
-            vec![
-                ("503 Service Unavailable", vec![]),
-                ("502 Bad Gateway", vec![]),
-                ("404 Not Found", vec![]),
-                ("503 Service Unavailable", vec![]),
-            ],
-        );
-        assert!(image.is_none());
-        assert_eq!(
-            paths,
-            [
-                "/vi/test/maxresdefault.jpg",
-                "/vi/test/sddefault.jpg",
-                "/vi/test/hqdefault.jpg",
-                "/vi/test/maxresdefault.jpg",
-            ]
-        );
+    fn replay_follows_all_fallbacks_and_only_the_first_transient_failure() {
+        let max = "/vi/test/maxresdefault.jpg";
+        let sd = "/vi/test/sddefault.jpg";
+        let ok = "200 OK";
+        let retry = "503 Service Unavailable";
+        let statuses = [ok, retry, "502 Bad Gateway", "404 Not Found"];
+        let images = [png(16, 9), png(32, 18), png(48, 27), png(64, 36)];
+        for paths in [
+            &[max, sd][..],
+            &[max, sd, "/vi/test/sddefault.jpg?sqp=a&rs=b"],
+            &[max, sd, "/vi/test/hqdefault.jpg"],
+            &[max],
+        ] {
+            let listed = format!("https://i.ytimg.com{}", paths.last().unwrap());
+            let request = request(&listed, HERO);
+            // Enumerate one response per distinct source, using one digit per URL.
+            for mut case in 0..statuses.len().pow(paths.len() as u32) {
+                let initial: Vec<_> = paths
+                    .iter()
+                    .map(|_| {
+                        let status = statuses[case % statuses.len()];
+                        case /= statuses.len();
+                        status
+                    })
+                    .collect();
+                let success = initial.iter().position(|&s| s == ok);
+                let replay = initial
+                    .iter()
+                    .position(|s| s.starts_with('5'))
+                    .filter(|_| success.is_none());
+                let mut expected = paths[..success.map_or(paths.len(), |i| i + 1)].to_vec();
+                expected.extend(replay.map(|i| paths[i]));
+                let last_statuses = if replay.is_some() {
+                    &[ok, retry][..]
+                } else {
+                    &[ok][..]
+                };
+                for &last in last_statuses {
+                    let statuses = initial.iter().copied().chain(replay.map(|_| last));
+                    let width = statuses
+                        .clone()
+                        .position(|s| s == ok)
+                        .map(|i| 16 * (i as i32 + 1));
+                    let responses = statuses.zip(images.iter().cloned()).collect();
+                    let (image, attempts) = load_from_local_server(&request, responses);
+                    assert_eq!(attempts, expected, "{listed}, {initial:?}, replay {last}");
+                    assert_eq!(
+                        image.map(|image| image.size(0).width.0),
+                        width,
+                        "{listed}, {initial:?}, replay {last}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -1222,6 +1243,137 @@ mod tests {
             "http://music.youtube.com/image/mixart?r=EMgBGMgB",
         ] {
             assert!(artwork_url(refused).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn stand_ins_match_the_largest_usable_decoded_cover() {
+        // Different sources for one video can have different aspect ratios.
+        let candidates = [(ROW, image(240, 48)), (HERO, image(128, 128))];
+        for mask in 0..4 {
+            let (mut artwork, _) = fixture();
+            for (i, (resolution, image)) in candidates.iter().enumerate() {
+                artwork.insert(LoadedArtwork {
+                    request: request("art", *resolution),
+                    image: (mask & (1 << i) != 0).then(|| image.clone()),
+                });
+            }
+            for (url, resolution, side) in [("art", Resolution::Wash, 64), ("other", HERO, 256)] {
+                artwork.insert(LoadedArtwork {
+                    request: request(url, resolution),
+                    image: Some(image(side, side)),
+                });
+            }
+            for scale in [1., 1.5, 2.] {
+                artwork.set_scale(scale);
+                for (w, h) in [
+                    (0., 0.),
+                    (300., 0.),
+                    (0., 150.),
+                    (150., 150.),
+                    (192., 100.),
+                    (193., 100.),
+                ] {
+                    // None of these boxes maps to ROW or HERO. A square is
+                    // larger by area, while the wide still can cover more width.
+                    let fits = |width: f32, height: f32| {
+                        (w * scale / width).max(h * scale / height) <= 1.5
+                    };
+                    let expected = if mask & 2 != 0 && fits(128., 128.) {
+                        Some(&candidates[1].1)
+                    } else if mask & 1 != 0 && fits(240., 48.) {
+                        Some(&candidates[0].1)
+                    } else {
+                        None
+                    };
+                    let got = artwork.get("art", size(px(w), px(h)));
+                    assert_eq!(
+                        got.as_ref().map(Arc::as_ptr),
+                        expected.map(Arc::as_ptr),
+                        "mask {mask}, {w}x{h} at {scale}x"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pressure_retains_the_newest_suffix_that_fits_and_displays_its_largest_cover() {
+        let sides = [32, 128, 512];
+        let covers = sides.map(|side| image(side, side));
+        // Two width-constrained images leave 80 KiB for older entries.
+        let images = [Some(image(2048, 2555)), Some(image(2048, 2555))];
+        let failures = vec![None; CACHE_ENTRIES - 2];
+        for order in [
+            [2, 1, 0],
+            [2, 0, 1],
+            [1, 2, 0],
+            [1, 0, 2],
+            [0, 1, 2],
+            [0, 2, 1],
+        ] {
+            for (fillers, filler_bytes) in [
+                (images.as_slice(), 2 * 2048 * 2555 * 4),
+                (failures.as_slice(), 0),
+            ] {
+                let (mut artwork, queued) = fixture();
+                for (i, &side) in sides.iter().enumerate().rev() {
+                    let resolution = Resolution::Cover {
+                        width: side,
+                        height: side,
+                    };
+                    artwork.insert(LoadedArtwork {
+                        request: request("art", resolution),
+                        image: Some(covers[i].clone()),
+                    });
+                }
+                for i in order {
+                    artwork.get("art", edge(sides[i] as f32));
+                }
+                let mut evicted = Vec::new();
+                let resolution = Resolution::Cover {
+                    width: 2048,
+                    height: 0,
+                };
+                for (i, image) in fillers.iter().enumerate() {
+                    evicted.extend(artwork.insert(LoadedArtwork {
+                        request: request(&format!("filler-{i}"), resolution),
+                        image: image.clone(),
+                    }));
+                }
+                let bytes = |indices: &[usize]| {
+                    indices
+                        .iter()
+                        .map(|&i| (sides[i] as usize).pow(2) * 4)
+                        .sum::<usize>()
+                        + filler_bytes
+                };
+                let kept = (0..=3)
+                    .map(|n| &order[n..])
+                    .find(|suffix| {
+                        suffix.len() + fillers.len() <= CACHE_ENTRIES
+                            && bytes(suffix) <= CACHE_BYTES
+                    })
+                    .unwrap();
+                assert_eq!(artwork.cache_bytes, bytes(kept));
+                assert_eq!(artwork.recent.len(), kept.len() + fillers.len());
+                let released = &order[..3 - kept.len()];
+                assert_eq!(evicted.len(), released.len());
+                for (got, &i) in evicted.iter().zip(released) {
+                    assert!(Arc::ptr_eq(got, &covers[i]));
+                }
+                let expected = kept.iter().copied().filter(|&i| sides[i] >= 100).max();
+                for _ in 0..2 {
+                    let got = artwork.get("art", edge(150.));
+                    assert_eq!(
+                        got.as_ref().map(Arc::as_ptr),
+                        expected.map(|i| Arc::as_ptr(&covers[i])),
+                        "order {order:?}, {} pressure entries",
+                        fillers.len()
+                    );
+                }
+                assert_eq!(queued.len(), 1);
+            }
         }
     }
 

@@ -5,11 +5,31 @@ use super::PageLayout;
 use super::Tier;
 
 #[derive(Clone, Copy, PartialEq)]
-struct ShelfSize {
+pub(super) struct ShelfSize {
     width: f32,
     text_size: f32,
-    subtitle_lines: usize,
-    video: bool,
+    pub(super) subtitle_lines: usize,
+    pub(super) art_height: f32,
+}
+
+impl ShelfSize {
+    pub(super) fn new(width: f32, text_size: f32, layout: ShelfLayout, route: &Route) -> Self {
+        let album = matches!(route, Route::Browse(link) if link.id.starts_with("MPRE"));
+        Self {
+            width,
+            text_size,
+            subtitle_lines: if album && layout == ShelfLayout::Cards {
+                1
+            } else {
+                2
+            },
+            art_height: if layout == ShelfLayout::Videos {
+                width * 9. / 16.
+            } else {
+                width
+            },
+        }
+    }
 }
 
 pub(in crate::app) struct ShelfHeight {
@@ -49,24 +69,14 @@ fn measure_shelf_height(shelf: &Shelf, size: ShelfSize, window: &Window) -> f32 
         .items
         .iter()
         .map(|item| {
-            let explicit = match item {
-                Item::Track(track) => track.details.explicit,
-                Item::Collection(collection) => collection.details.explicit,
-                Item::Navigation(_) => false,
-            };
             let title = text_height(item.title(), size.width, FontWeight::MEDIUM, 2);
             let subtitle = text_height(
                 item.card_subtitle(),
-                size.width - if explicit { 20. } else { 0. },
+                size.width - if item.explicit() { 20. } else { 0. },
                 FontWeight::NORMAL,
                 size.subtitle_lines,
             );
-            let art = if size.video {
-                size.width * 9. / 16.
-            } else {
-                size.width
-            };
-            art + 19. + title + subtitle
+            size.art_height + 19. + title + subtitle
         })
         .fold(0., f32::max)
 }
@@ -153,16 +163,7 @@ impl Music {
         // steady when a longer title scrolls out of the rendered columns.
         let count = shelf.items.len().div_ceil(rows);
         let card_height = if rows == 1 {
-            let size = ShelfSize {
-                width,
-                text_size: page.text_size(),
-                subtitle_lines: if album && layout == ShelfLayout::Cards {
-                    1
-                } else {
-                    2
-                },
-                video: layout == ShelfLayout::Videos,
-            };
+            let size = ShelfSize::new(width, page.text_size(), layout, &self.route);
             if let Some(cached) = self.shelf_heights.get(index).and_then(Option::as_ref)
                 && cached.size == size
             {
@@ -217,36 +218,37 @@ impl Music {
             }
             _ => page.heading_size(),
         };
+        let first = range.start * rows;
+        let visible = self
+            .display_shelf(index)
+            .map(|shelf| {
+                shelf
+                    .items
+                    .iter()
+                    .skip(first)
+                    .take(range.len() * rows)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let mut cards = visible.into_iter().enumerate().map(|(offset, item)| {
+            let id = start + first + offset;
+            if layout == ShelfLayout::Episodes {
+                self.episode_row(item, id, width, page, cx)
+            } else {
+                self.card(item, id, width, layout, page, cx)
+            }
+        });
         let columns = range
             .clone()
-            .map(|column| {
-                let items = self
-                    .display_shelf(index)
-                    .into_iter()
-                    .flat_map(|shelf| &shelf.items)
-                    .skip(column * rows)
-                    .take(rows)
-                    .cloned()
-                    .collect::<Vec<_>>();
+            .map(|_| {
                 div()
                     .w(px(width))
                     .flex_shrink_0()
                     .flex()
                     .flex_col()
                     .gap(px(if rows > 1 { 16. } else { 0. }))
-                    .children(
-                        items
-                            .into_iter()
-                            .enumerate()
-                            .map(|(row, item)| {
-                                let id = start + column * rows + row;
-                                if layout == ShelfLayout::Episodes {
-                                    return self.episode_row(item, id, width, page, cx);
-                                }
-                                self.card(item, id, width, layout, page, cx)
-                            })
-                            .collect::<Vec<_>>(),
-                    )
+                    .children(cards.by_ref().take(rows))
             })
             .collect::<Vec<_>>();
         let contents = div()
@@ -278,8 +280,25 @@ impl Music {
                     .children(columns),
             );
         let header_height = (heading_size * 1.2).max(36.);
-        let previous = scroll.clone();
-        let next = scroll.clone();
+        let arrow = |name, glyph, disabled: bool, step: Pixels| {
+            let scroll = scroll.clone();
+            button((name, index), glyph, self.theme)
+                .size(px(36.))
+                .tab_stop(!disabled)
+                .border_1()
+                .border_color(self.theme.border)
+                .opacity(if disabled { 0.35 } else { 1. })
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    let offset = scroll.offset();
+                    let x = if step > px(0.) {
+                        (offset.x + step).min(px(0.))
+                    } else {
+                        (offset.x + step).max(-end)
+                    };
+                    scroll.set_offset(point(x, offset.y));
+                    cx.notify();
+                }))
+        };
         let element = div()
             .id(("shelf", index))
             .w_full()
@@ -346,40 +365,9 @@ impl Music {
                                     }))
                             }))
                             .when(overflows, |controls| {
-                                controls.child(
-                                    button(("shelf-previous", index), "back", self.theme)
-                                        .size(px(36.))
-                                        .tab_stop(!at_start)
-                                        .border_1()
-                                        .border_color(self.theme.border)
-                                        .opacity(if at_start { 0.35 } else { 1. })
-                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                            let offset = previous.offset();
-                                            previous.set_offset(point(
-                                                (offset.x + page_step).min(px(0.)),
-                                                offset.y,
-                                            ));
-                                            cx.notify();
-                                        })),
-                                )
-                            })
-                            .when(overflows, |controls| {
-                                controls.child(
-                                    button(("shelf-next", index), "forward", self.theme)
-                                        .size(px(36.))
-                                        .tab_stop(!at_end)
-                                        .border_1()
-                                        .border_color(self.theme.border)
-                                        .opacity(if at_end { 0.35 } else { 1. })
-                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                            let offset = next.offset();
-                                            next.set_offset(point(
-                                                (offset.x - page_step).max(-end),
-                                                offset.y,
-                                            ));
-                                            cx.notify();
-                                        })),
-                                )
+                                controls
+                                    .child(arrow("shelf-previous", "back", at_start, page_step))
+                                    .child(arrow("shelf-next", "forward", at_end, -page_step))
                             }),
                     ),
             )
@@ -428,6 +416,10 @@ impl Music {
             let columns = ((page.column + gap) / (width + gap)).floor().max(1.) as usize;
             (columns, width, gap)
         };
+        let rows = items.len().div_ceil(columns);
+        let mut cards = items.into_iter().enumerate().map(|(offset, item)| {
+            self.card(item, start + offset, width, ShelfLayout::Cards, page, cx)
+        });
         let narrow = page.tier == Tier::Narrow;
         div()
             .id(("grid-shelf", index))
@@ -445,25 +437,17 @@ impl Music {
                 )
             })
             .child(
-                div().flex().flex_col().gap(px(gap)).children(
-                    items
-                        .chunks(columns)
-                        .enumerate()
-                        .map(|(row, items)| {
-                            div().flex().items_start().gap(px(gap)).children(
-                                items
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(column, item)| {
-                                        let id = start + row * columns + column;
-                                        let item = item.clone();
-                                        self.card(item, id, width, ShelfLayout::Cards, page, cx)
-                                    })
-                                    .collect::<Vec<_>>(),
-                            )
-                        })
-                        .collect::<Vec<_>>(),
-                ),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(gap))
+                    .children((0..rows).map(|_| {
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap(px(gap))
+                            .children(cards.by_ref().take(columns))
+                    })),
             )
             .into_any_element()
     }
@@ -517,31 +501,12 @@ impl Music {
                         .object_fit(ObjectFit::Cover),
                 )
             })
-            .child(
-                div()
-                    .invisible()
-                    .group_hover("episode-row", |style| style.visible())
-                    .absolute()
-                    .inset_0()
-                    .rounded(px(4.))
-                    .bg(gpui::black().opacity(0.8))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon("play", 24., self.theme.text)),
-            );
-        div()
-            .id(("episode-row", id))
-            .keyboard_control(self.theme)
-            .group("episode-row")
+            .child(self.play_scrim("episode-row", 4.));
+        self.item_row(div().id(("episode-row", id)), "episode-row", id, cx)
             .w(px(width))
             .h(px(EPISODE_ROW))
             .px(px(8.))
-            .flex()
-            .items_center()
-            .gap(px(16.))
             .rounded(px(4.))
-            .cursor_pointer()
             .hover(|row| row.bg(self.theme.raised))
             .child(frame)
             .child(
@@ -567,13 +532,6 @@ impl Music {
                             .text_color(self.theme.muted)
                             .child(track.artist.clone()),
                     ),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |view, _, window, cx| {
-                    cx.stop_propagation();
-                    view.open_item_menu(id, window, cx);
-                }),
             )
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);
