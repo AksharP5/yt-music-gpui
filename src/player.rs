@@ -24,6 +24,8 @@ mod stream;
 mod ytdlp;
 
 use actor::run;
+#[cfg(all(test, unix))]
+pub(crate) use actor::tests::check_restored_video_seek;
 use mpv::SeekRequest;
 use stream::{PreparedTarget, ResolverLane, StreamKey};
 #[cfg(all(test, unix))]
@@ -365,7 +367,16 @@ impl Player {
         let worker = thread::Builder::new()
             .name("music-player".into())
             .spawn(move || {
-                if let Err(error) = run(options, receiver, &wake, &events, &ytdlp, lookup) {
+                if let Err(error) = run(
+                    options,
+                    receiver,
+                    &wake,
+                    &events,
+                    &ytdlp,
+                    lookup,
+                    #[cfg(test)]
+                    None,
+                ) {
                     let _ = events.send_blocking(PlayerEvent::Error {
                         track_id: None,
                         message: format!("{error:#}"),
