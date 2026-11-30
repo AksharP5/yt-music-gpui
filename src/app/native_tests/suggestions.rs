@@ -7,14 +7,14 @@ use crate::{
         CatalogTarget, Job, ListRow, Music, Overlay, Query, Route, suggestions::SuggestionsResult,
     },
     catalog::{
-        BrowseLink, Collection, Continuation, Item, Page, PlaylistSuggestion, PlaylistSuggestions,
-        Shelf, ShelfLayout,
+        BrowseLink, Collection, Item, Page, PlaylistSuggestion, PlaylistSuggestions, Shelf,
+        ShelfLayout,
     },
 };
 use anyhow::Result;
 use gpui::{
-    AppContext, Context, ListOffset, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput,
-    Window, point, px, size,
+    AppContext, Context, ListOffset, MouseButton, MouseDownEvent, PlatformInput, Window, point, px,
+    size,
 };
 use serde_json::json;
 use std::time::Instant;
@@ -34,17 +34,9 @@ fn playlist(view: &Music, rows: usize) -> Page {
     .unwrap()
     .header;
     page.editable = true;
-    page.header.as_mut().unwrap().suggestions = Some(token(view, "suggestions-seed"));
+    page.header.as_mut().unwrap().suggestions =
+        Some(super::session_cursor(view, "suggestions-seed"));
     page
-}
-
-fn token(view: &Music, value: &str) -> Continuation {
-    Continuation::from_response(
-        value,
-        &json!({}),
-        Some(view.account.as_ref().unwrap().session.clone()),
-    )
-    .unwrap()
 }
 
 fn batch(view: &Music, title: &str) -> PlaylistSuggestions {
@@ -61,7 +53,7 @@ fn batch(view: &Music, title: &str) -> PlaylistSuggestions {
                 }
             })
             .collect(),
-        reload: Some(token(view, "suggestions-reload")),
+        reload: Some(super::session_cursor(view, "suggestions-reload")),
         related: Some(Vec::new()),
         auto_reload_when_empty: true,
     }
@@ -84,6 +76,25 @@ fn deliver(
         window,
         cx,
     );
+}
+
+fn load_suggestions_for_add(
+    view: &mut Music,
+    window: &Window,
+    cx: &mut Context<Music>,
+    capacity: usize,
+    title: &str,
+) -> async_channel::Receiver<account::Command> {
+    let (commands, pending) = async_channel::bounded(capacity);
+    view.account_commands = commands;
+    view.navigate(
+        Route::Browse(BrowseLink::new("VLsuggestions", "Suggestions fixture")),
+        cx,
+    );
+    reply(view, playlist(view, 0), cx);
+    let read = view.catalog_requests.pending.try_recv().unwrap();
+    deliver(view, read, Ok(batch(view, title)), window, cx);
+    pending
 }
 
 #[test]
@@ -153,11 +164,7 @@ fn suggestions_refresh_keeps_playlist_rows_and_discards_late_visits() -> Result<
             })
             .unwrap();
         super::render::wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |_, window, _| {
-                super::render::capture(window, "suggestions-empty-wide")
-            })
-            .unwrap();
+        super::render::capture_frame(window, cx, "suggestions-empty-wide");
         window
             .update(cx, |view, window, _| {
                 window.resize(size(px(850.), px(700.)));
@@ -168,11 +175,7 @@ fn suggestions_refresh_keeps_playlist_rows_and_discards_late_visits() -> Result<
             })
             .unwrap();
         super::render::wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |_, window, _| {
-                super::render::capture(window, "suggestions-empty-narrow")
-            })
-            .unwrap();
+        super::render::capture_frame(window, cx, "suggestions-empty-narrow");
         window
             .update(cx, |view, window, cx| {
                 let focus = view.suggestions.as_ref().unwrap().tracks[0].controls[1].clone();
@@ -333,7 +336,7 @@ fn related_playlist_cards_open_the_rendered_collection() -> Result<()> {
                         assert_eq!(carousel.offset().x, px(-40.));
                         view.request(
                             Query::More {
-                                token: token(view, "songs-continuation"),
+                                token: super::session_cursor(view, "songs-continuation"),
                                 search: None,
                             },
                             cx,
@@ -399,21 +402,7 @@ fn related_playlist_cards_open_the_rendered_collection() -> Result<()> {
                 super::render::key(window, cx, "tab").await;
                 super::render::key(window, cx, "enter").await;
             } else {
-                for event in [
-                    PlatformInput::MouseDown(MouseDownEvent {
-                        button: MouseButton::Left,
-                        position: target,
-                        modifiers: Default::default(),
-                        click_count: 1,
-                        first_mouse: false,
-                    }),
-                    PlatformInput::MouseUp(MouseUpEvent {
-                        button: MouseButton::Left,
-                        position: target,
-                        modifiers: Default::default(),
-                        click_count: 1,
-                    }),
-                ] {
+                for event in super::left_click(target) {
                     cx.update_window(window.into(), |_, window, cx| {
                         window.dispatch_event(event, cx)
                     })
@@ -513,21 +502,7 @@ fn suggestions_add_keeps_clicked_metadata_after_refresh_and_navigation() -> Resu
     check_cache_window(async |window, cx| {
         let (pending, selected) = window
             .update(cx, |view, window, cx| {
-                let (commands, pending) = async_channel::bounded(8);
-                view.account_commands = commands;
-                view.navigate(
-                    Route::Browse(BrowseLink::new("VLsuggestions", "Suggestions fixture")),
-                    cx,
-                );
-                reply(view, playlist(view, 0), cx);
-                let read = view.catalog_requests.pending.try_recv().unwrap();
-                deliver(
-                    view,
-                    read,
-                    Ok(batch(view, "Clicked suggestion")),
-                    window,
-                    cx,
-                );
+                let pending = load_suggestions_for_add(view, window, cx, 8, "Clicked suggestion");
                 let selected = view.suggestions.as_ref().unwrap().tracks[0].track.clone();
                 (pending, selected)
             })
@@ -586,15 +561,7 @@ fn confirming_suggestion_add_does_not_focus_a_different_song() -> Result<()> {
     check_cache_window(async |window, cx| {
         let (pending, selected) = window
             .update(cx, |view, window, cx| {
-                let (commands, pending) = async_channel::bounded(8);
-                view.account_commands = commands;
-                view.navigate(
-                    Route::Browse(BrowseLink::new("VLsuggestions", "Suggestions fixture")),
-                    cx,
-                );
-                reply(view, playlist(view, 0), cx);
-                let read = view.catalog_requests.pending.try_recv().unwrap();
-                deliver(view, read, Ok(batch(view, "Suggestion")), window, cx);
+                let pending = load_suggestions_for_add(view, window, cx, 8, "Suggestion");
                 let selected = view.suggestions.as_ref().unwrap().tracks[0]
                     .track
                     .id
@@ -648,15 +615,7 @@ fn duplicate_dialog_keeps_enter_off_the_background_suggestion() -> Result<()> {
     check_cache_window(async |window, cx| {
         let (pending, focus) = window
             .update(cx, |view, window, cx| {
-                let (commands, pending) = async_channel::bounded(4);
-                view.account_commands = commands;
-                view.navigate(
-                    Route::Browse(BrowseLink::new("VLsuggestions", "Suggestions fixture")),
-                    cx,
-                );
-                reply(view, playlist(view, 0), cx);
-                let read = view.catalog_requests.pending.try_recv().unwrap();
-                deliver(view, read, Ok(batch(view, "Suggestion")), window, cx);
+                let pending = load_suggestions_for_add(view, window, cx, 4, "Suggestion");
                 let focus = view.suggestions.as_ref().unwrap().tracks[0].controls[1].clone();
                 (pending, focus)
             })
