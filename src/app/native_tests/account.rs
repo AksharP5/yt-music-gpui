@@ -1820,3 +1820,44 @@ fn playlist_picker_keeps_its_selection_when_the_account_reconnects() -> Result<(
         ));
     })
 }
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn restoring_an_account_dismisses_the_open_settings_dropdown() -> Result<()> {
+    use super::render::key;
+
+    startup_window(Startup::Restore, async |window, commands, cx| {
+        let (operation, saved, _) = window
+            .update(cx, |view, window, cx| {
+                view.settings_section = crate::app::SettingsSection::Playback;
+                restored_requests(view, &commands, window, cx)
+            })
+            .unwrap();
+        // Open Settings with its shortcut, then tab to Audio quality.
+        for name in ["g", ",", "tab", "tab", "tab", "tab", "tab", "enter"] {
+            key(window, cx, name).await;
+        }
+        window
+            .update(cx, |view, window, cx| {
+                assert!(view.settings_focus.contains_focused(window, cx));
+                view.account_event(verified_session(operation, saved), window, cx);
+            })
+            .unwrap();
+        wait_for_startup_activation(window, cx).await;
+        key(window, cx, "?").await;
+        window
+            .update(cx, |view, _, _| {
+                assert!(matches!(view.overlay, Some(Overlay::Help)))
+            })
+            .unwrap();
+        key(window, cx, "escape").await;
+        window
+            .update(cx, |view, _, _| {
+                assert!(
+                    view.overlay.is_none(),
+                    "One Escape must dismiss Help after account restore"
+                );
+            })
+            .unwrap();
+    })
+}
