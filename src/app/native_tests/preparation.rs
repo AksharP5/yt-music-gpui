@@ -73,14 +73,7 @@ fn prepares_and_plays_the_next_song_without_rendering() -> Result<()> {
                     .update(cx, |_, win, _| win.minimize_window())
                     .unwrap();
                 #[cfg(target_os = "linux")]
-                {
-                    // Xvfb has no window manager. Fully covering the player
-                    // delivers the native visibility event that stops its frames.
-                    let bounds = window.update(cx, |_, win, _| win.bounds()).unwrap();
-                    let cover = super::popup(bounds.origin, bounds.size, true, None);
-                    cx.open_window(cover, |_, cx| cx.new(|_| gpui::Empty))
-                        .unwrap();
-                }
+                window.update(cx, |_, win, _| unmap_x11(win)).unwrap();
                 let hidden = |cx: &mut AsyncApp| {
                     window
                         .update(cx, |_, win, _| !win.visibility().is_visible())
@@ -104,6 +97,36 @@ fn prepares_and_plays_the_next_song_without_rendering() -> Result<()> {
             })
         },
     )
+}
+
+// Xvfb has no window manager to handle minimize requests. Unmapping the
+// live window delivers UnmapNotify to GPUI and stops its frame timer.
+#[cfg(target_os = "linux")]
+fn unmap_x11(window: &gpui::Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    unsafe extern "C" {
+        fn XOpenDisplay(name: *const libc::c_char) -> *mut libc::c_void;
+        fn XUnmapWindow(display: *mut libc::c_void, window: libc::c_ulong) -> libc::c_int;
+        fn XCloseDisplay(display: *mut libc::c_void) -> libc::c_int;
+    }
+
+    let RawWindowHandle::Xcb(handle) = HasWindowHandle::window_handle(window).unwrap().as_raw()
+    else {
+        panic!("Run the background playback test on X11");
+    };
+    assert!(
+        window.is_visible(),
+        "Player must be visible before unmapping"
+    );
+    // SAFETY: DISPLAY identifies the test server and GPUI owns this live XID.
+    // Closing our separate connection flushes the request before returning.
+    unsafe {
+        let display = XOpenDisplay(std::ptr::null());
+        assert!(!display.is_null(), "Connect to X11 to unmap the player");
+        XUnmapWindow(display, handle.window.get().into());
+        XCloseDisplay(display);
+    }
 }
 
 async fn until(cx: &mut AsyncApp, stage: &str, mut reached: impl FnMut(&mut AsyncApp) -> bool) {
