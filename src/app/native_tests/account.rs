@@ -845,7 +845,7 @@ fn account_handoff_discards_earlier_pages_and_playback_lookups() -> Result<()> {
                     );
                     let private = take_page_request(view);
                     assert!(Arc::ptr_eq(private.session.as_ref().unwrap(), &a));
-                    deliver_page(view, private, page("A private", 1), cx);
+                    deliver_page(view, private, Ok(page("A private", 1)), cx);
                     assert_eq!(view.rows.len(), 1);
                 })
                 .unwrap();
@@ -921,10 +921,10 @@ fn account_handoff_discards_earlier_pages_and_playback_lookups() -> Result<()> {
                             ("B Home", 4)
                         };
                         assert!(matches!(home.query, Query::Home));
-                        deliver_page(view, home, page(displayed.0, displayed.1), cx);
+                        deliver_page(view, home, Ok(page(displayed.0, displayed.1)), cx);
                     }
                     if phase == page_at {
-                        deliver_page(view, old_page.take().unwrap(), page("A delayed reply", 2), cx);
+                        deliver_page(view, old_page.take().unwrap(), Ok(page("A delayed reply", 2)), cx);
                         if phase < 2 {
                             displayed = ("A delayed reply", 2);
                         }
