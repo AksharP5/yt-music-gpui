@@ -577,12 +577,7 @@ pub(crate) fn require_current_session(
 impl Catalog {
     pub fn library(&self, section: Section) -> Result<Page> {
         self.require_account()?;
-        let mut body = json!({"browseId":section.browse_id()});
-        if let Some(params) = section.params() {
-            body["params"] = json!(params);
-        }
-        let data = self.request("browse", body)?;
-        let mut page = self.bind_page(parse_page(&data, section.title())?, &data, None)?;
+        let mut page = self.browse(&section.link())?;
         if section == Section::Liked {
             for shelf in &mut page.shelves {
                 for item in &mut shelf.items {
