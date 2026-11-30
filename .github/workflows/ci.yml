@@ -33,6 +33,7 @@ jobs:
       - name: Check CLI output with open and closed pipes
         run: cargo build --locked && bin/test-cli target/debug/yt-music-gpui
       - run: bin/test-install
+      - run: bin/test-dmg-tools
       # Ubuntu 24.04 ships the oldest libmpv the packages accept (0.37).
       - name: Play through the distro libmpv
         run: |
