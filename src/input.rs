@@ -357,42 +357,28 @@ impl SearchInput {
         cx.notify()
     }
 
-    fn offset_from_utf16(&self, offset: usize) -> usize {
-        let mut utf8_offset = 0;
-        let mut utf16_count = 0;
-
-        for ch in self.content.chars() {
-            if utf16_count >= offset {
-                break;
-            }
-            utf16_count += ch.len_utf16();
-            utf8_offset += ch.len_utf8();
-        }
-
-        utf8_offset
+    /// Replace an explicit document range, the current composition, or the selection.
+    /// Return the byte range occupied by the inserted text.
+    fn replace(&mut self, range_utf16: Option<Range<usize>>, text: &str) -> Option<Range<usize>> {
+        let range = range_utf16
+            .map(|range| byte_range(&self.content, range))
+            .or_else(|| self.marked_range.clone())
+            .unwrap_or_else(|| self.selected_range.clone());
+        let before = self.content.get(..range.start)?;
+        let after = self.content.get(range.end..)?;
+        self.content = format!("{before}{text}{after}").into();
+        Some(range.start..range.start + text.len())
     }
 
     fn offset_to_utf16(&self, offset: usize) -> usize {
-        let mut utf16_offset = 0;
-        let mut utf8_count = 0;
-
-        for ch in self.content.chars() {
-            if utf8_count >= offset {
-                break;
-            }
-            utf8_count += ch.len_utf8();
-            utf16_offset += ch.len_utf16();
-        }
-
-        utf16_offset
+        let (prefix, _) = self
+            .content
+            .split_at(self.content.ceil_char_boundary(offset));
+        prefix.encode_utf16().count()
     }
 
     fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
         self.offset_to_utf16(range.start)..self.offset_to_utf16(range.end)
-    }
-
-    fn range_from_utf16(&self, range_utf16: &Range<usize>) -> Range<usize> {
-        self.offset_from_utf16(range_utf16.start)..self.offset_from_utf16(range_utf16.end)
     }
 
     fn previous_boundary(&self, offset: usize) -> usize {
@@ -419,7 +405,7 @@ impl EntityInputHandler for SearchInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
-        let range = self.range_from_utf16(&range_utf16);
+        let range = byte_range(&self.content, range_utf16);
         actual_range.replace(self.range_to_utf16(&range));
         self.content.get(range).map(str::to_owned)
     }
@@ -457,21 +443,11 @@ impl EntityInputHandler for SearchInput {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range_utf16
-            .as_ref()
-            .map(|range_utf16| self.range_from_utf16(range_utf16))
-            .or(self.marked_range.clone())
-            .unwrap_or(self.selected_range.clone());
-
-        let (Some(before), Some(after)) = (
-            self.content.get(..range.start),
-            self.content.get(range.end..),
-        ) else {
+        let Some(inserted) = self.replace(range_utf16, new_text) else {
             return;
         };
-        self.content = format!("{before}{new_text}{after}").into();
-        self.selected_range = range.start + new_text.len()..range.start + new_text.len();
-        self.marked_range.take();
+        self.selected_range = inserted.end..inserted.end;
+        self.marked_range = None;
         self.selection_reversed = false;
         cx.emit(InputEvent::Changed);
         cx.notify();
@@ -485,43 +461,17 @@ impl EntityInputHandler for SearchInput {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range_utf16
-            .as_ref()
-            .map(|range_utf16| self.range_from_utf16(range_utf16))
-            .or(self.marked_range.clone())
-            .unwrap_or(self.selected_range.clone());
-
-        let (Some(before), Some(after)) = (
-            self.content.get(..range.start),
-            self.content.get(range.end..),
-        ) else {
+        let Some(inserted) = self.replace(range_utf16, new_text) else {
             return;
         };
-        self.content = format!("{before}{new_text}{after}").into();
-        if !new_text.is_empty() {
-            self.marked_range = Some(range.start..range.start + new_text.len());
-        } else {
-            self.marked_range = None;
-        }
-        self.selected_range = new_selected_range_utf16
-            .as_ref()
-            .map(|selection| {
-                let offset = |n| {
-                    new_text
-                        .chars()
-                        .scan(0, |count, ch| {
-                            let before = *count;
-                            *count += ch.len_utf16();
-                            Some((before, ch.len_utf8()))
-                        })
-                        .take_while(|(before, _)| *before < n)
-                        .map(|(_, bytes)| bytes)
-                        .sum::<usize>()
-                };
-                range.start + offset(selection.start)..range.start + offset(selection.end)
-            })
-            .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
-
+        self.selected_range = match new_selected_range_utf16 {
+            Some(range) => {
+                let relative = byte_range(new_text, range);
+                inserted.start + relative.start..inserted.start + relative.end
+            }
+            None => inserted.end..inserted.end,
+        };
+        self.marked_range = (!inserted.is_empty()).then_some(inserted);
         cx.notify();
     }
 
@@ -533,7 +483,7 @@ impl EntityInputHandler for SearchInput {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let last_layout = self.last_layout.as_ref()?;
-        let range = self.range_from_utf16(&range_utf16);
+        let range = byte_range(&self.content, range_utf16);
         Some(Bounds::from_corners(
             point(
                 bounds.left() + last_layout.x_for_index(range.start) - self.scroll_x,
@@ -809,6 +759,21 @@ impl Focusable for SearchInput {
     }
 }
 
+/// Platform offsets inside a surrogate pair round up to the next scalar boundary.
+fn byte_range(text: &str, utf16: Range<usize>) -> Range<usize> {
+    let byte_offset = |offset| {
+        let mut units = 0;
+        for (byte, ch) in text.char_indices() {
+            if units >= offset {
+                return byte;
+            }
+            units += ch.len_utf16();
+        }
+        text.len()
+    };
+    byte_offset(utf16.start)..byte_offset(utf16.end)
+}
+
 fn previous_word(text: &str, offset: usize) -> usize {
     text.unicode_word_indices()
         .rev()
@@ -833,6 +798,24 @@ fn word_at(text: &str, offset: usize) -> Range<usize> {
             (offset < end).then_some(start..end)
         })
         .unwrap_or(text.len()..text.len())
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn check_composition(window: &mut Window, cx: &mut App) {
+    cx.new(SearchInput::new).update(cx, |input, cx| {
+        input.set_value("one XX end".into(), cx);
+        input.replace_and_mark_text_in_range(Some(4..6), "𝄞e\u{301}", Some(1..3), window, cx);
+        assert_eq!(input.value(), "one 𝄞e\u{301} end");
+        assert_eq!(input.marked_text_range(window, cx), Some(4..8));
+        assert_eq!(input.selected_text(), Some("e"));
+
+        input.replace_and_mark_text_in_range(None, "京𝄞", Some(1..3), window, cx);
+        assert_eq!(input.value(), "one 京𝄞 end");
+        assert_eq!(input.selected_text(), Some("𝄞"));
+        input.replace_text_in_range(None, "ok", window, cx);
+        assert_eq!(input.value(), "one ok end");
+        assert_eq!(input.marked_text_range(window, cx), None);
+    });
 }
 
 #[cfg(test)]
