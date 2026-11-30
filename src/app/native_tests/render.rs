@@ -679,6 +679,9 @@ async fn inline_links_follow_row_order(window: WindowHandle<Music>, cx: &mut Asy
                     let Item::Track(track) = item else { panic!() };
                     track.artist = "First artist & Second artist".into();
                     track.album = Some("Album".into());
+                    let run = |link: &BrowseLink| serde_json::json!({"text":link.title,"navigationEndpoint":{"browseEndpoint":{"browseId":link.id}}});
+                    let row = crate::app::playback::queue::artist_links::search(&[run(&links[0]),serde_json::json!({"text":" & "}),run(&links[1])]);
+                    track.details.credits = row.details.credits;
                     track.details.links = links.to_vec();
                     track.duration = Some(719);
                 }
@@ -2651,6 +2654,37 @@ fn stacked_playlist_back_stays_above_a_retained_page_error() -> anyhow::Result<(
             changed, 0,
             "Back must stay above the visible banner after the general error clears"
         );
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated desktop with a native video renderer and libmpv"]
+fn enabling_restored_video_respects_the_opening_seek() -> Result<()> {
+    super::run_window_test("Restored video", Some(Duration::from_secs(30)), |cx| {
+        let window = cx
+            .open_window(
+                super::popup(point(px(0.), px(0.)), size(px(160.), px(90.)), false, None),
+                |_, cx| cx.new(|_| gpui::EmptyView),
+            )
+            .unwrap();
+        cx.spawn(async move |cx| {
+            for seeking in [false, true] {
+                let video = window
+                    .update(cx, |_, window, _| {
+                        crate::video::NativeVideo::new(
+                            gpui::Bounds::new(point(px(0.), px(0.)), window.viewport_size()),
+                            window,
+                        )
+                    })
+                    .unwrap()
+                    .unwrap();
+                cx.background_executor()
+                    .spawn(async move {
+                        crate::player::check_restored_video_seek(video, seeking);
+                    })
+                    .await;
+            }
+        })
     })
 }
 

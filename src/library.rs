@@ -324,9 +324,11 @@ pub struct Store {
 impl Store {
     pub fn load() -> Result<(Self, Library)> {
         let directory = crate::dirs::data().context("Could not find your user data directory")?;
-        let store = Self {
-            path: directory.join("library.json"),
-        };
+        Self::open(directory.join("library.json"))
+    }
+
+    pub(crate) fn open(path: PathBuf) -> Result<(Self, Library)> {
+        let store = Self { path };
         let mut library = store.read()?;
         if !library.volume.is_finite() {
             library.volume = 60.;
