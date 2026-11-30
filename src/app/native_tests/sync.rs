@@ -1,27 +1,20 @@
 //! Synthetic account UI checks. Never reads a saved account or sends network writes.
+use super::navigation::{check_cache_window, confirm, reply};
 use crate::app::sync::tests::{page, response};
 use crate::{
     account::{self, Connection, Effect, Mutation},
-    app::{
-        CatalogRequests, CatalogResult, CatalogTarget, Job, Music, Overlay, Query, Route, Startup,
-    },
-    assets::Assets,
+    app::{CatalogResult, CatalogTarget, Job, Music, Overlay, Query, Route, Startup},
     auth::{self, Session},
     catalog::{Account, BrowseLink, Page, Rating},
-    track_state,
 };
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use gpui::{
-    AppContext, Bounds, Context, KeyDownEvent, Keystroke, ListOffset, Modifiers, ScrollStrategy,
-    TitlebarOptions, WindowBounds, WindowKind, WindowOptions, point, px, size,
+    AppContext, Context, KeyDownEvent, Keystroke, ListOffset, Modifiers, ScrollStrategy, point, px,
+    size,
 };
 use serde_json::json;
 use std::{
-    borrow::Cow,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::atomic::Ordering,
     time::{Duration, Instant},
 };
 
@@ -37,6 +30,60 @@ fn playlist(rows: usize, continued: bool, stats: &str) -> Page {
     .unwrap()
     .header;
     page
+}
+
+fn load_two_pages(view: &mut Music, cx: &mut Context<Music>) {
+    reply(view, playlist(50, true, "150 tracks"), cx);
+    view.prefetch_page(50, 50, 0, cx);
+    reply(
+        view,
+        response(&[("Songs", (50..100).collect())], Some("page-three"), true),
+        cx,
+    );
+}
+
+fn check_playlist(check: fn(&mut Music, &mut gpui::Window, &mut Context<Music>)) -> Result<()> {
+    check_cache_window(async move |window, cx| {
+        window.update(cx, check).unwrap();
+    })
+}
+
+fn remove_row(id: &str, row: usize) -> Mutation {
+    Mutation::RemoveFromPlaylist {
+        id: id.into(),
+        video_id: format!("{row:011}"),
+        set_video_id: format!("occurrence-{row}"),
+    }
+}
+
+fn move_before(id: &str, row: usize, before: usize) -> Mutation {
+    Mutation::MoveInPlaylist {
+        id: id.into(),
+        set_video_id: format!("occurrence-{row}"),
+        before: Some(format!("occurrence-{before}")),
+    }
+}
+
+fn added_row(
+    view: &Music,
+    id: &str,
+    video: &str,
+    occurrence: &str,
+    duplicates: bool,
+) -> account::Event {
+    account::Event::Applied {
+        session: view.account.as_ref().unwrap().session.clone(),
+        mutation: Box::new(Mutation::AddToPlaylist {
+            id: id.into(),
+            video_ids: vec![video.into()],
+            duplicates,
+        }),
+        result: Ok(Effect::PlaylistAdded {
+            additions: vec![(video.into(), occurrence.into())],
+            toast: None,
+        }),
+        session_rejected: false,
+    }
 }
 
 fn deliver(view: &mut Music, job: Job, result: Result<Page, String>, cx: &mut Context<Music>) {
@@ -85,22 +132,13 @@ fn guide(id: &str, stats: &str) -> Page {
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_reload_cannot_restore_confirmed_removed_rows() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
+    check_cache_window(async |window, cx| {
         window
             .update(cx, |view, window, cx| {
                 for (id, metadata_first) in [("page-first", false), ("metadata-first", true)] {
                     view.navigate(Route::Browse(BrowseLink::new(format!("VL{id}"), id)), cx);
-                    super::navigation::reply(view, playlist(1, false, "1 track"), cx);
-                    super::navigation::confirm(
-                        view,
-                        window,
-                        Mutation::RemoveFromPlaylist {
-                            id: id.into(),
-                            video_id: "00000000000".into(),
-                            set_video_id: "occurrence-0".into(),
-                        },
-                        cx,
-                    );
+                    reply(view, playlist(1, false, "1 track"), cx);
+                    confirm(view, window, remove_row(id, 0), cx);
                     let mut metadata = Some(view.catalog_requests.pending.try_recv().unwrap());
                     let (page_read, guide_read) = reload_jobs(view, cx);
                     if metadata_first {
@@ -127,114 +165,80 @@ fn playlist_reload_cannot_restore_confirmed_removed_rows() -> Result<()> {
             })
             .unwrap();
         super::render::wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |_, window, _| {
-                super::render::capture(window, "playlist-empty-after-stale-reload")
-            })
-            .unwrap();
+        super::render::capture_frame(window, cx, "playlist-empty-after-stale-reload");
     })
 }
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_readback_failure_keeps_edits_behind_a_page_error() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
-        window
-            .update(cx, |view, window, cx| {
-                view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
-                super::navigation::reply(view, playlist(1, false, "1 track"), cx);
-                super::navigation::confirm(
-                    view,
-                    window,
-                    Mutation::RemoveFromPlaylist {
-                        id: "alpha".into(),
-                        video_id: "00000000000".into(),
-                        set_video_id: "occurrence-0".into(),
-                    },
-                    cx,
-                );
-                let metadata = view.catalog_requests.pending.try_recv().unwrap();
-                let (page_read, guide_read) = reload_jobs(view, cx);
-                deliver(view, page_read, Err("Page failed".into()), cx);
-                deliver(view, metadata, Err("Readback failed".into()), cx);
-                deliver(view, guide_read, Ok(guide("alpha", "1 track")), cx);
-                assert_eq!(view.error.as_deref(), Some("Page failed"));
-                let (page_read, guide_read) = reload_jobs(view, cx);
-                deliver(view, page_read, Ok(playlist(1, false, "1 track")), cx);
-                deliver(view, guide_read, Ok(guide("alpha", "1 track")), cx);
-                assert!(
-                    view.rows.is_empty(),
-                    "A different displayed error must not discard the confirmed removal"
-                );
-                assert!(view.forward_page.as_ref().unwrap().fetched_at.is_none());
-                let (page_read, guide_read) = reload_jobs(view, cx);
-                deliver(view, page_read, Ok(playlist(0, false, "0 tracks")), cx);
-                deliver(view, guide_read, Ok(guide("alpha", "1 track")), cx);
-                assert_eq!(view.sidebar_playlists[0].subtitle, "0 tracks");
-                assert!(view.error.is_none());
+    check_playlist(|view, window, cx| {
+        view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
+        reply(view, playlist(1, false, "1 track"), cx);
+        confirm(view, window, remove_row("alpha", 0), cx);
+        let metadata = view.catalog_requests.pending.try_recv().unwrap();
+        let (page_read, guide_read) = reload_jobs(view, cx);
+        deliver(view, page_read, Err("Page failed".into()), cx);
+        deliver(view, metadata, Err("Readback failed".into()), cx);
+        deliver(view, guide_read, Ok(guide("alpha", "1 track")), cx);
+        assert_eq!(view.error.as_deref(), Some("Page failed"));
+        let (page_read, guide_read) = reload_jobs(view, cx);
+        deliver(view, page_read, Ok(playlist(1, false, "1 track")), cx);
+        deliver(view, guide_read, Ok(guide("alpha", "1 track")), cx);
+        assert!(
+            view.rows.is_empty(),
+            "A different displayed error must not discard the confirmed removal"
+        );
+        assert!(view.forward_page.as_ref().unwrap().fetched_at.is_none());
+        let (page_read, guide_read) = reload_jobs(view, cx);
+        deliver(view, page_read, Ok(playlist(0, false, "0 tracks")), cx);
+        deliver(view, guide_read, Ok(guide("alpha", "1 track")), cx);
+        assert_eq!(view.sidebar_playlists[0].subtitle, "0 tracks");
+        assert!(view.error.is_none());
 
-                let (sender, commands) = async_channel::bounded(4);
-                view.account_commands = sender;
-                view.navigate(Route::Browse(BrowseLink::new("VLbeta", "Beta")), cx);
-                super::navigation::reply(view, playlist(2, false, "2 tracks"), cx);
-                super::navigation::confirm(
-                    view,
-                    window,
-                    Mutation::RemoveFromPlaylist {
-                        id: "beta".into(),
-                        video_id: "00000000000".into(),
-                        set_video_id: "occurrence-0".into(),
-                    },
-                    cx,
-                );
-                let metadata = view.catalog_requests.pending.try_recv().unwrap();
-                let removal = Mutation::RemoveFromPlaylist {
-                    id: "beta".into(),
-                    video_id: "00000000001".into(),
-                    set_video_id: "occurrence-1".into(),
-                };
-                assert!(view.mutate(removal.clone(), cx));
-                assert!(matches!(
-                    commands.try_recv().unwrap(),
-                    account::Command::Apply { .. }
-                ));
-                deliver(view, metadata, Err("Same read failure".into()), cx);
-                view.revalidate_page(cx);
-                let page_read = view.catalog_requests.pending.try_recv().unwrap();
-                deliver(view, page_read, Err("Same read failure".into()), cx);
-                super::navigation::confirm(view, window, removal, cx);
-                let metadata = view.catalog_requests.pending.try_recv().unwrap();
-                deliver(view, metadata, Ok(playlist(0, false, "0 tracks")), cx);
-                assert_eq!(
-                    view.error.as_deref(),
-                    Some("Same read failure"),
-                    "A completed readback cannot hide a page failure with identical text"
-                );
-                assert_eq!(view.sync.page_error.as_deref(), Some("Same read failure"));
-            })
-            .unwrap();
+        let (sender, commands) = async_channel::bounded(4);
+        view.account_commands = sender;
+        view.navigate(Route::Browse(BrowseLink::new("VLbeta", "Beta")), cx);
+        reply(view, playlist(2, false, "2 tracks"), cx);
+        confirm(view, window, remove_row("beta", 0), cx);
+        let metadata = view.catalog_requests.pending.try_recv().unwrap();
+        let removal = remove_row("beta", 1);
+        assert!(view.mutate(removal.clone(), cx));
+        assert!(matches!(
+            commands.try_recv().unwrap(),
+            account::Command::Apply { .. }
+        ));
+        deliver(view, metadata, Err("Same read failure".into()), cx);
+        view.revalidate_page(cx);
+        let page_read = view.catalog_requests.pending.try_recv().unwrap();
+        deliver(view, page_read, Err("Same read failure".into()), cx);
+        confirm(view, window, removal, cx);
+        let metadata = view.catalog_requests.pending.try_recv().unwrap();
+        deliver(view, metadata, Ok(playlist(0, false, "0 tracks")), cx);
+        assert_eq!(
+            view.error.as_deref(),
+            Some("Same read failure"),
+            "A completed readback cannot hide a page failure with identical text"
+        );
+        assert_eq!(view.sync.page_error.as_deref(), Some("Same read failure"));
     })
 }
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_edits_coalesce_while_one_readback_is_loading() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
+    check_cache_window(async |window, cx| {
         window.update(cx, |view, window, cx| {
             view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
-            super::navigation::reply(view, playlist(4, false, "4 tracks"), cx);
-            super::navigation::confirm(view, window, Mutation::RemoveFromPlaylist {
-                id:"alpha".into(), video_id:"00000000000".into(), set_video_id:"occurrence-0".into(),
-            }, cx);
+            reply(view, playlist(4, false, "4 tracks"), cx);
+            confirm(view, window, remove_row("alpha", 0), cx);
             let initial = view.catalog_requests.pending.try_recv().unwrap();
             for index in [1,2] {
-                super::navigation::confirm(view, window, Mutation::RemoveFromPlaylist {
-                    id:"alpha".into(), video_id:format!("{index:011}"), set_video_id:format!("occurrence-{index}"),
-                }, cx);
+                confirm(view, window, remove_row("alpha", index), cx);
             }
             assert!(view.catalog_requests.pending.is_empty(), "Rapid acknowledgements must not start overlapping readbacks");
             view.revalidate_page(cx);
-            super::navigation::reply(view, playlist(4, false, "4 tracks"), cx);
+            reply(view, playlist(4, false, "4 tracks"), cx);
             assert_eq!(view.rows.len(), 1, "Foreground page replies retain all three confirmed removals");
             deliver(view, initial, Err("Earlier read failed".into()), cx);
             assert!(view.error.is_none(), "An old read cannot report failure for a newer set of edits");
@@ -253,103 +257,90 @@ fn playlist_edits_coalesce_while_one_readback_is_loading() -> Result<()> {
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_reload_retains_a_move_until_its_order_is_visible() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
-        window
-            .update(cx, |view, window, cx| {
-                view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
-                super::navigation::reply(view, playlist(3, false, "3 tracks"), cx);
-                super::navigation::confirm(
-                    view,
-                    window,
-                    Mutation::MoveInPlaylist {
-                        id: "alpha".into(),
-                        set_video_id: "occurrence-2".into(),
-                        before: Some("occurrence-0".into()),
-                    },
-                    cx,
-                );
-                let metadata = view.catalog_requests.pending.try_recv().unwrap();
-                let (page_read, guide_read) = reload_jobs(view, cx);
-                deliver(view, page_read, Ok(playlist(3, false, "3 tracks")), cx);
-                assert!(
-                    view.catalog_requests
-                        .is_loading(CatalogTarget::PlaylistMetadata),
-                    "A visibly old order cannot cancel the move readback"
-                );
-                assert_eq!(
-                    view.rows[0].id(),
-                    "00000000002",
-                    "Reload must retain the acknowledged order"
-                );
-                let mut fresh = playlist(3, false, "3 tracks");
-                fresh.shelves[0].items.rotate_right(1);
-                deliver(view, metadata, Ok(fresh), cx);
-                deliver(view, guide_read, Ok(guide("alpha", "3 tracks")), cx);
-                assert_eq!(view.rows[0].id(), "00000000002");
-                assert!(view.error.is_none());
+    check_playlist(|view, window, cx| {
+        view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
+        reply(view, playlist(3, false, "3 tracks"), cx);
+        confirm(view, window, move_before("alpha", 2, 0), cx);
+        let metadata = view.catalog_requests.pending.try_recv().unwrap();
+        let (page_read, guide_read) = reload_jobs(view, cx);
+        deliver(view, page_read, Ok(playlist(3, false, "3 tracks")), cx);
+        assert!(
+            view.catalog_requests
+                .is_loading(CatalogTarget::PlaylistMetadata),
+            "A visibly old order cannot cancel the move readback"
+        );
+        assert_eq!(
+            view.rows[0].id(),
+            "00000000002",
+            "Reload must retain the acknowledged order"
+        );
+        let mut fresh = playlist(3, false, "3 tracks");
+        fresh.shelves[0].items.rotate_right(1);
+        deliver(view, metadata, Ok(fresh), cx);
+        deliver(view, guide_read, Ok(guide("alpha", "3 tracks")), cx);
+        assert_eq!(view.rows[0].id(), "00000000002");
+        assert!(view.error.is_none());
 
-                view.navigate(Route::Browse(BrowseLink::new("VLbeta", "Beta")), cx);
-                let mut initial = playlist(3, false, "3 tracks");
-                initial.shelves[0].items.rotate_right(1);
-                super::navigation::reply(view, initial.clone(), cx);
-                super::navigation::confirm(view, window, Mutation::MoveInPlaylist {
-                    id:"beta".into(), set_video_id:"occurrence-0".into(), before:Some("occurrence-1".into()),
-                }, cx);
-                let initial_read = view.catalog_requests.pending.try_recv().unwrap();
-                super::navigation::confirm(view, window, Mutation::MoveInPlaylist {
-                    id:"beta".into(), set_video_id:"occurrence-1".into(), before:Some("occurrence-2".into()),
-                }, cx);
-                assert!(view.catalog_requests.pending.is_empty());
-                let track = view.page.tracks()[0].clone();
-                super::navigation::confirm(view, window, Mutation::SongLibrary { track, save:true }, cx);
-                view.account_event(account::Event::Applied {
-                    session:view.account.as_ref().unwrap().session.clone(),
-                    mutation:Box::new(Mutation::AddToPlaylist { id:"beta".into(), video_ids:vec!["00000000000".into()], duplicates:true }),
-                    result:Ok(Effect::PlaylistAdded { additions:vec![("00000000000".into(),"coalesced-append".into())], toast:None }), session_rejected:false,
-                }, window, cx);
-                let (page_read, guide_read) = reload_jobs(view, cx);
-                deliver(view, page_read, Ok(initial.clone()), cx);
-                assert_eq!(view.page.tracks()[0].details.in_library, Some(true), "Retaining order must preserve a newer library edit");
-                assert_eq!(view.rows.iter().map(|row| row.id()).collect::<Vec<_>>(), ["00000000001","00000000002","00000000000","00000000000"], "A retained order includes a newer acknowledged append");
-                deliver(view, initial_read, Ok(initial), cx);
-                let latest = view.catalog_requests.pending.try_recv().unwrap();
-                let mut fresh = playlist(3, false, "4 tracks");
-                fresh.shelves[0].items.rotate_left(1);
-                fresh.shelves[0].items.push(crate::catalog::Item::Track(view.page.tracks().last().unwrap().clone()));
-                deliver(view, latest, Ok(fresh), cx);
-                deliver(view, guide_read, Ok(guide("beta", "3 tracks")), cx);
-                assert_eq!(view.rows.iter().map(|row| row.id()).collect::<Vec<_>>(), ["00000000001","00000000002","00000000000","00000000000"], "Coalesced moves retain their final order rather than replaying intermediate commands");
-            })
-            .unwrap();
+        view.navigate(Route::Browse(BrowseLink::new("VLbeta", "Beta")), cx);
+        let mut initial = playlist(3, false, "3 tracks");
+        initial.shelves[0].items.rotate_right(1);
+        reply(view, initial.clone(), cx);
+        confirm(view, window, move_before("beta", 0, 1), cx);
+        let initial_read = view.catalog_requests.pending.try_recv().unwrap();
+        confirm(view, window, move_before("beta", 1, 2), cx);
+        assert!(view.catalog_requests.pending.is_empty());
+        let track = view.page.tracks()[0].clone();
+        confirm(
+            view,
+            window,
+            Mutation::SongLibrary { track, save: true },
+            cx,
+        );
+        view.account_event(
+            added_row(view, "beta", "00000000000", "coalesced-append", true),
+            window,
+            cx,
+        );
+        let (page_read, guide_read) = reload_jobs(view, cx);
+        deliver(view, page_read, Ok(initial.clone()), cx);
+        assert_eq!(
+            view.page.tracks()[0].details.in_library,
+            Some(true),
+            "Retaining order must preserve a newer library edit"
+        );
+        assert_eq!(
+            view.rows.iter().map(|row| row.id()).collect::<Vec<_>>(),
+            ["00000000001", "00000000002", "00000000000", "00000000000"],
+            "A retained order includes a newer acknowledged append"
+        );
+        deliver(view, initial_read, Ok(initial), cx);
+        let latest = view.catalog_requests.pending.try_recv().unwrap();
+        let mut fresh = playlist(3, false, "4 tracks");
+        fresh.shelves[0].items.rotate_left(1);
+        fresh.shelves[0].items.push(crate::catalog::Item::Track(
+            view.page.tracks().last().unwrap().clone(),
+        ));
+        deliver(view, latest, Ok(fresh), cx);
+        deliver(view, guide_read, Ok(guide("beta", "3 tracks")), cx);
+        assert_eq!(
+            view.rows.iter().map(|row| row.id()).collect::<Vec<_>>(),
+            ["00000000001", "00000000002", "00000000000", "00000000000"],
+            "Coalesced moves retain their final order rather than replaying intermediate commands"
+        );
     })
 }
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_revalidation_keeps_pages_loaded_after_an_edit() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
+    check_cache_window(async |window, cx| {
         for failed in [false, true] {
             let id = if failed { "failed" } else { "pending" };
             let metadata = window
                 .update(cx, |view, window, cx| {
                     view.navigate(Route::Browse(BrowseLink::new(format!("VL{id}"), id)), cx);
-                    super::navigation::reply(view, playlist(50, true, "150 tracks"), cx);
-                    view.prefetch_page(50, 50, 0, cx);
-                    super::navigation::reply(
-                        view,
-                        response(&[("Songs", (50..100).collect())], Some("page-three"), true),
-                        cx,
-                    );
-                    super::navigation::confirm(
-                        view,
-                        window,
-                        Mutation::MoveInPlaylist {
-                            id: id.into(),
-                            set_video_id: "occurrence-75".into(),
-                            before: Some("occurrence-60".into()),
-                        },
-                        cx,
-                    );
+                    load_two_pages(view, cx);
+                    confirm(view, window, move_before(id, 75, 60), cx);
                     let mut metadata = Some(view.catalog_requests.pending.try_recv().unwrap());
                     if failed {
                         deliver(
@@ -360,7 +351,7 @@ fn playlist_revalidation_keeps_pages_loaded_after_an_edit() -> Result<()> {
                         );
                     }
                     view.prefetch_page(100, 100, 0, cx);
-                    super::navigation::reply(
+                    reply(
                         view,
                         response(&[("Songs", (100..150).collect())], None, true),
                         cx,
@@ -420,158 +411,106 @@ fn playlist_revalidation_keeps_pages_loaded_after_an_edit() -> Result<()> {
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_move_across_a_page_boundary_keeps_the_displaced_song() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
-        window
-            .update(cx, |view, window, cx| {
-                view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
-                super::navigation::reply(view, playlist(50, true, "150 tracks"), cx);
-                view.prefetch_page(50, 50, 0, cx);
-                super::navigation::reply(
-                    view,
-                    response(&[("Songs", (50..100).collect())], Some("page-three"), true),
-                    cx,
-                );
-                super::navigation::confirm(
-                    view,
-                    window,
-                    Mutation::MoveInPlaylist {
-                        id: "alpha".into(),
-                        set_video_id: "occurrence-50".into(),
-                        before: Some("occurrence-49".into()),
-                    },
-                    cx,
-                );
-                let metadata = view.catalog_requests.pending.try_recv().unwrap();
-                let mut fresh = playlist(49, true, "150 tracks");
-                let moved = view
-                    .page
-                    .tracks()
-                    .into_iter()
-                    .find(|track| track.details.set_video_id.as_deref() == Some("occurrence-50"))
-                    .unwrap();
-                fresh.shelves[0]
-                    .items
-                    .push(crate::catalog::Item::Track(moved.clone()));
-                deliver(view, metadata, Ok(fresh.clone()), cx);
-                view.revalidate_page(cx);
-                let first_page = view.catalog_requests.pending.try_recv().unwrap();
-                deliver(view, first_page, Ok(fresh), cx);
-                assert_eq!(
-                    view.rows.len(),
-                    100,
-                    "A first-page refresh must keep the displaced last song of that page"
-                );
-                assert_eq!(view.rows[49].id(), "00000000050");
-                assert_eq!(view.rows[50].id(), "00000000049");
-            })
+    check_playlist(|view, window, cx| {
+        view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
+        load_two_pages(view, cx);
+        confirm(view, window, move_before("alpha", 50, 49), cx);
+        let metadata = view.catalog_requests.pending.try_recv().unwrap();
+        let mut fresh = playlist(49, true, "150 tracks");
+        let moved = view
+            .page
+            .tracks()
+            .into_iter()
+            .find(|track| track.details.set_video_id.as_deref() == Some("occurrence-50"))
             .unwrap();
+        fresh.shelves[0]
+            .items
+            .push(crate::catalog::Item::Track(moved.clone()));
+        deliver(view, metadata, Ok(fresh.clone()), cx);
+        view.revalidate_page(cx);
+        let first_page = view.catalog_requests.pending.try_recv().unwrap();
+        deliver(view, first_page, Ok(fresh), cx);
+        assert_eq!(
+            view.rows.len(),
+            100,
+            "A first-page refresh must keep the displaced last song of that page"
+        );
+        assert_eq!(view.rows[49].id(), "00000000050");
+        assert_eq!(view.rows[50].id(), "00000000049");
     })
 }
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_move_revalidation_keeps_loaded_page_boundaries() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
-        window
-            .update(cx, |view, window, cx| {
-                view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
-                super::navigation::reply(view, playlist(50, true, "150 tracks"), cx);
-                view.prefetch_page(50, 50, 0, cx);
-                super::navigation::reply(
-                    view,
-                    response(&[("Songs", (50..100).collect())], Some("page-three"), true),
-                    cx,
-                );
-                assert_eq!(view.rows.len(), 100);
-                super::navigation::confirm(
-                    view,
-                    window,
-                    Mutation::MoveInPlaylist {
-                        id: "alpha".into(),
-                        set_video_id: "occurrence-1".into(),
-                        before: Some("occurrence-0".into()),
-                    },
-                    cx,
-                );
-                let metadata = view.catalog_requests.pending.try_recv().unwrap();
-                view.revalidate_page(cx);
-                let stale = view.catalog_requests.pending.try_recv().unwrap();
-                deliver(view, stale, Ok(playlist(50, true, "150 tracks")), cx);
-                assert_eq!(view.rows.len(), 100);
-                let mut fresh = playlist(50, true, "150 tracks");
-                fresh.shelves[0].items.swap(0, 1);
-                deliver(view, metadata, Ok(fresh.clone()), cx);
-                view.revalidate_page(cx);
-                let latest = view.catalog_requests.pending.try_recv().unwrap();
-                deliver(view, latest, Ok(fresh), cx);
-                assert_eq!(
-                    view.rows.len(),
-                    100,
-                    "Revalidating the first page must keep the second loaded page"
-                );
-                assert_eq!(view.rows[50].id(), "00000000050");
-                assert!(view.page.continuation.is_some());
-            })
-            .unwrap();
+    check_playlist(|view, window, cx| {
+        view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
+        load_two_pages(view, cx);
+        assert_eq!(view.rows.len(), 100);
+        confirm(view, window, move_before("alpha", 1, 0), cx);
+        let metadata = view.catalog_requests.pending.try_recv().unwrap();
+        view.revalidate_page(cx);
+        let stale = view.catalog_requests.pending.try_recv().unwrap();
+        deliver(view, stale, Ok(playlist(50, true, "150 tracks")), cx);
+        assert_eq!(view.rows.len(), 100);
+        let mut fresh = playlist(50, true, "150 tracks");
+        fresh.shelves[0].items.swap(0, 1);
+        deliver(view, metadata, Ok(fresh.clone()), cx);
+        view.revalidate_page(cx);
+        let latest = view.catalog_requests.pending.try_recv().unwrap();
+        deliver(view, latest, Ok(fresh), cx);
+        assert_eq!(
+            view.rows.len(),
+            100,
+            "Revalidating the first page must keep the second loaded page"
+        );
+        assert_eq!(view.rows[50].id(), "00000000050");
+        assert!(view.page.continuation.is_some());
     })
 }
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_reload_cannot_settle_a_move_beyond_its_first_page() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
-        window
-            .update(cx, |view, window, cx| {
-                view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
-                super::navigation::reply(view, playlist(50, true, "150 tracks"), cx);
-                view.prefetch_page(50, 50, 0, cx);
-                super::navigation::reply(
-                    view,
-                    response(&[("Songs", (50..100).collect())], Some("page-three"), true),
-                    cx,
-                );
-                view.detail_list.state.scroll_to(ListOffset {
-                    item_ix: 76,
-                    offset_in_item: px(8.),
-                });
-                super::navigation::confirm(
-                    view,
-                    window,
-                    Mutation::MoveInPlaylist {
-                        id: "alpha".into(),
-                        set_video_id: "occurrence-75".into(),
-                        before: Some("occurrence-60".into()),
-                    },
-                    cx,
-                );
-                let _metadata = view.catalog_requests.pending.try_recv().unwrap();
-                let (page_read, guide_read) = reload_jobs(view, cx);
-                deliver(view, page_read, Ok(playlist(50, true, "150 tracks")), cx);
-                assert!(
-                    view.catalog_requests
-                        .is_loading(CatalogTarget::PlaylistMetadata),
-                    "The unchanged first page cannot settle a move on the second page"
-                );
-                assert_eq!(
-                    view.rows.len(),
-                    100,
-                    "A short reply must retain the loaded order that includes the acknowledged move"
-                );
-                let ids: Vec<_> = view.rows.iter().map(|row| row.id()).collect();
-                assert!(
-                    ids.iter().position(|id| *id == "00000000075")
-                        < ids.iter().position(|id| *id == "00000000060")
-                );
-                deliver(view, guide_read, Ok(guide("alpha", "150 tracks")), cx);
-            })
-            .unwrap();
+    check_playlist(|view, window, cx| {
+        view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
+        load_two_pages(view, cx);
+        view.detail_list.state.scroll_to(ListOffset {
+            item_ix: 76,
+            offset_in_item: px(8.),
+        });
+        confirm(view, window, move_before("alpha", 75, 60), cx);
+        let _metadata = view.catalog_requests.pending.try_recv().unwrap();
+        let (page_read, guide_read) = reload_jobs(view, cx);
+        deliver(view, page_read, Ok(playlist(50, true, "150 tracks")), cx);
+        assert!(
+            view.catalog_requests
+                .is_loading(CatalogTarget::PlaylistMetadata),
+            "The unchanged first page cannot settle a move on the second page"
+        );
+        assert_eq!(
+            view.rows.len(),
+            100,
+            "A short reply must retain the loaded order that includes the acknowledged move"
+        );
+        let index_of = |id: &str| {
+            view.rows
+                .iter()
+                .position(|row| row.id() == id)
+                .unwrap_or_else(|| panic!("Reload lost track {id}"))
+        };
+        assert!(
+            index_of("00000000075") < index_of("00000000060"),
+            "Reload lost the acknowledged move"
+        );
+        deliver(view, guide_read, Ok(guide("alpha", "150 tracks")), cx);
     })
 }
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_reload_keeps_a_known_added_row_when_readback_fails() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
+    check_cache_window(async |window, cx| {
         window
             .update(cx, |view, window, cx| {
                 for (id, partial, order) in [
@@ -583,36 +522,17 @@ fn playlist_reload_keeps_a_known_added_row_when_readback_fails() -> Result<()> {
                     view.navigate(Route::Browse(BrowseLink::new(format!("VL{id}"), id)), cx);
                     let original = if partial { 100 } else { 1 };
                     if partial {
-                        super::navigation::reply(view, playlist(50, true, "100 tracks"), cx);
+                        reply(view, playlist(50, true, "100 tracks"), cx);
                         view.prefetch_page(50, 50, 0, cx);
-                        super::navigation::reply(
+                        reply(
                             view,
                             response(&[("Songs", (50..100).collect())], None, true),
                             cx,
                         );
                     } else {
-                        super::navigation::reply(view, playlist(1, false, "1 track"), cx);
+                        reply(view, playlist(1, false, "1 track"), cx);
                     }
-                    view.account_event(
-                        account::Event::Applied {
-                            session: view.account.as_ref().unwrap().session.clone(),
-                            mutation: Box::new(Mutation::AddToPlaylist {
-                                id: id.into(),
-                                video_ids: vec!["00000000000".into()],
-                                duplicates: true,
-                            }),
-                            result: Ok(Effect::PlaylistAdded {
-                                additions: vec![(
-                                    "00000000000".into(),
-                                    "acknowledged-append".into(),
-                                )],
-                                toast: None,
-                            }),
-                            session_rejected: false,
-                        },
-                        window,
-                        cx,
-                    );
+                    view.account_event(added_row(view, id, "00000000000", "acknowledged-append", true), window, cx);
                     let mut metadata = Some(view.catalog_requests.pending.try_recv().unwrap());
                     assert_eq!(view.rows.len(), original + 1);
                     if order == "already-failed" {
@@ -658,36 +578,28 @@ fn playlist_reload_keeps_a_known_added_row_when_readback_fails() -> Result<()> {
             })
             .unwrap();
         super::render::wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |_, window, _| {
-                super::render::capture(window, "playlist-added-retained-after-reload")
-            })
-            .unwrap();
+        super::render::capture_frame(window, cx, "playlist-added-retained-after-reload");
     })
 }
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_reopening_during_a_move_does_not_capture_loading_rows() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
+    check_cache_window(async |window, cx| {
         window.update(cx, |view, window, cx| {
             let route = Route::Browse(BrowseLink::new("VLreopening", "Reopening"));
             view.navigate(route.clone(), cx);
-            super::navigation::reply(view, playlist(3, false, "3 tracks"), cx);
+            reply(view, playlist(3, false, "3 tracks"), cx);
             let (commands, pending) = async_channel::bounded(1);
             view.account_commands = commands;
-            let mutation = Mutation::MoveInPlaylist {
-                id: "reopening".into(),
-                set_video_id: "occurrence-2".into(),
-                before: Some("occurrence-0".into()),
-            };
+            let mutation = move_before("reopening", 2, 0);
             assert!(view.mutate(mutation.clone(), cx));
             assert!(matches!(pending.try_recv().unwrap(), account::Command::Apply { .. }));
             view.navigate(route, cx);
             let browse = view.catalog_requests.pending.try_recv().unwrap();
             assert!(view.rows.is_empty());
             assert!(view.page.header.is_none());
-            super::navigation::confirm(view, window, mutation, cx);
+            confirm(view, window, mutation, cx);
             let metadata = view.catalog_requests.pending.try_recv().unwrap();
             deliver(view, browse, Ok(playlist(3, false, "3 tracks")), cx);
             assert_eq!(view.rows.len(), 3, "An acknowledgment during reopening must not replace valid rows with the loading placeholder");
@@ -699,32 +611,19 @@ fn playlist_reopening_during_a_move_does_not_capture_loading_rows() -> Result<()
             assert_eq!(view.rows[0].id(), "00000000002");
         }).unwrap();
         super::render::wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |_, window, _| {
-                super::render::capture(window, "playlist-reopened-after-move")
-            })
-            .unwrap();
+        super::render::capture_frame(window, cx, "playlist-reopened-after-move");
     })
 }
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn failed_move_readback_can_adopt_a_later_server_order_on_reload() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
+    check_cache_window(async |window, cx| {
         window
             .update(cx, |view, window, cx| {
                 view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
-                super::navigation::reply(view, playlist(3, false, "3 tracks"), cx);
-                super::navigation::confirm(
-                    view,
-                    window,
-                    Mutation::MoveInPlaylist {
-                        id: "alpha".into(),
-                        set_video_id: "occurrence-2".into(),
-                        before: Some("occurrence-0".into()),
-                    },
-                    cx,
-                );
+                reply(view, playlist(3, false, "3 tracks"), cx);
+                confirm(view, window, move_before("alpha", 2, 0), cx);
                 let metadata = view.catalog_requests.pending.try_recv().unwrap();
                 deliver(
                     view,
@@ -756,32 +655,22 @@ fn failed_move_readback_can_adopt_a_later_server_order_on_reload() -> Result<()>
             })
             .unwrap();
         super::render::wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |_, window, _| {
-                super::render::capture(window, "playlist-failed-move-reloaded")
-            })
-            .unwrap();
+        super::render::capture_frame(window, cx, "playlist-failed-move-reloaded");
     })
 }
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn failed_long_playlist_readback_can_recover_through_reload() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
+    check_cache_window(async |window, cx| {
         window.update(cx, |view, window, cx| {
             for id in ["removal", "append"] {
                 view.navigate(Route::Browse(BrowseLink::new(format!("VL{id}"), id)), cx);
-                super::navigation::reply(view, playlist(50, true, "500 tracks"), cx);
+                reply(view, playlist(50, true, "500 tracks"), cx);
                 if id=="removal" {
-                    super::navigation::confirm(view, window, Mutation::RemoveFromPlaylist {
-                        id:id.into(), video_id:"00000000000".into(), set_video_id:"occurrence-0".into(),
-                    }, cx);
+                    confirm(view, window, remove_row(id, 0), cx);
                 } else {
-                    view.account_event(account::Event::Applied {
-                        session:view.account.as_ref().unwrap().session.clone(),
-                        mutation:Box::new(Mutation::AddToPlaylist { id:id.into(), video_ids:vec!["00000000000".into()], duplicates:true }),
-                        result:Ok(Effect::PlaylistAdded { additions:vec![("00000000000".into(),"tail-append".into())], toast:None }), session_rejected:false,
-                    }, window, cx);
+                    view.account_event(added_row(view, id, "00000000000", "tail-append", true), window, cx);
                 }
                 let metadata = view.catalog_requests.pending.try_recv().unwrap();
                 deliver(view, metadata, Err("Readback failed; refresh the playlist".into()), cx);
@@ -805,16 +694,12 @@ fn failed_long_playlist_readback_can_recover_through_reload() -> Result<()> {
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_metadata_cannot_make_an_older_page_cacheable() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
+    check_cache_window(async |window, cx| {
         window.update(cx, |view, window, cx| {
             view.navigate(Route::Explore, cx);
-            super::navigation::reply(view, page(1, false), cx);
+            reply(view, page(1, false), cx);
             let track = view.page.tracks()[0].clone();
-            view.account_event(account::Event::Applied {
-                session:view.account.as_ref().unwrap().session.clone(),
-                mutation:Box::new(Mutation::AddToPlaylist { id:"alpha".into(), video_ids:vec![track.id.clone()], duplicates:false }),
-                result:Ok(Effect::PlaylistAdded { additions:vec![(track.id,"added-occurrence".into())], toast:None }), session_rejected:false,
-            }, window, cx);
+            view.account_event(added_row(view, "alpha", &track.id, "added-occurrence", false), window, cx);
             let metadata = view.catalog_requests.pending.try_recv().unwrap();
             assert!(metadata.query.target() == CatalogTarget::PlaylistMetadata);
             view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
@@ -822,16 +707,16 @@ fn playlist_metadata_cannot_make_an_older_page_cacheable() -> Result<()> {
             let crate::catalog::Item::Track(added) = &mut fresh.shelves[0].items[0] else { panic!() };
             added.details.set_video_id = Some("added-occurrence".into());
             deliver(view, metadata, Ok(fresh), cx);
-            super::navigation::reply(view, playlist(0, false, "0 tracks"), cx);
+            reply(view, playlist(0, false, "0 tracks"), cx);
             assert_eq!(view.page.header.as_ref().unwrap().stats, "1 track");
             assert_eq!(view.rows.len(), 1, "Readback must retain the acknowledged addition over an older empty page");
             view.navigate(Route::Explore, cx);
             if view.catalog_requests.is_loading(CatalogTarget::Page) {
-                super::navigation::reply(view, page(1, false), cx);
+                reply(view, page(1, false), cx);
             }
             view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
             assert!(view.catalog_requests.is_loading(CatalogTarget::Page), "Replaying fresh totals cannot certify an older response's empty rows for forward reuse");
-            super::navigation::reply(view, playlist(1, false, "1 track"), cx);
+            reply(view, playlist(1, false, "1 track"), cx);
             assert_eq!(view.rows.len(), 1);
         }).unwrap();
     })
@@ -840,69 +725,110 @@ fn playlist_metadata_cannot_make_an_older_page_cacheable() -> Result<()> {
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_reload_supersedes_older_readback_failures() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
-        window.update(cx, |view, window, cx| {
-            for (id, failure_phase, fresh) in [("visible-fresh",0,true),("visible-stale",0,false),("before",1,true),("after",2,true),("stale",2,false),("stale-before",1,false)] {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum FailurePhase {
+        BeforeReload,
+        BeforePageReply,
+        AfterPageReply,
+    }
+    use FailurePhase::*;
+    check_playlist(|view, window, cx| {
+        for phase in [BeforeReload, BeforePageReply, AfterPageReply] {
+            for fresh in [true, false] {
+                let id = format!("{phase:?}-fresh-{fresh}");
                 view.error = None;
-                view.navigate(Route::Browse(BrowseLink::new(format!("VL{id}"), id)), cx);
-                super::navigation::reply(view, playlist(1, false, "1 track"), cx);
-                view.sidebar_playlists = vec![serde_json::from_value(json!({"id":format!("VL{id}"),"title":id,"subtitle":"1 track"})).unwrap()];
-                super::navigation::confirm(view, window, Mutation::RemoveFromPlaylist {
-                    id:id.into(), video_id:"00000000000".into(), set_video_id:"occurrence-0".into(),
-                }, cx);
-                let mut metadata = Some(view.catalog_requests.pending.try_recv().unwrap());
-                if failure_phase == 0 {
-                    deliver(view, metadata.take().unwrap(), Err("Older playlist details failed".into()), cx);
-                }
-                view.reload_current_page(cx);
-                if failure_phase == 0 {
-                    assert!(view.sync.playlist_metadata_error.is_some(), "Reload must retain failed occurrence checks until its response is verified");
-                }
-                let jobs:Vec<_> = std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok()).collect();
-                let mut page_read = None;
-                let mut guide_read = None;
-                for job in jobs {
-                    match job.query.target() {
-                        CatalogTarget::Page => page_read = Some(job),
-                        CatalogTarget::Sidebar => guide_read = Some(job),
-                        _ => panic!("Unexpected reload job"),
+                let route = Route::Browse(BrowseLink::new(format!("VL{id}"), &id));
+                view.navigate(route.clone(), cx);
+                reply(view, playlist(1, false, "1 track"), cx);
+                view.sidebar_playlists = vec![
+                    serde_json::from_value(
+                        json!({"id":format!("VL{id}"),"title":id,"subtitle":"1 track"}),
+                    )
+                    .unwrap(),
+                ];
+                confirm(view, window, remove_row(&id, 0), cx);
+                let metadata = view.catalog_requests.pending.try_recv().unwrap();
+                let fail = |view: &mut Music, cx: &mut Context<Music>| {
+                    deliver(
+                        view,
+                        metadata,
+                        Err("Older playlist details failed".into()),
+                        cx,
+                    );
+                };
+                let reply_page = |view: &mut Music, job, cx: &mut Context<Music>| {
+                    let page = if fresh {
+                        playlist(0, false, "0 tracks")
+                    } else {
+                        playlist(1, false, "1 track")
+                    };
+                    deliver(view, job, Ok(page), cx);
+                };
+                let guide_read = match phase {
+                    BeforeReload => {
+                        fail(view, cx);
+                        let (page, guide) = reload_jobs(view, cx);
+                        assert!(
+                            view.sync.playlist_metadata_error.is_some(),
+                            "Reload must retain failed occurrence checks until its response is verified: {id}"
+                        );
+                        reply_page(view, page, cx);
+                        guide
                     }
-                }
-                if failure_phase == 1 {
-                    deliver(view, metadata.take().unwrap(), Err("Older playlist details failed".into()), cx);
-                }
-                let response = if fresh { playlist(0, false, "0 tracks") } else { playlist(1, false, "1 track") };
-                deliver(view, page_read.unwrap(), Ok(response), cx);
-                if let Some(metadata) = metadata {
-                    deliver(view, metadata, Err("Older playlist details failed".into()), cx);
-                }
-                let mut guide = page(0, false);
-                guide.shelves[0].items.push(crate::catalog::Item::Collection(serde_json::from_value(json!({"id":format!("VL{id}"),"title":id,"subtitle":"1 track"})).unwrap()));
-                deliver(view, guide_read.unwrap(), Ok(guide), cx);
+                    BeforePageReply => {
+                        let (page, guide) = reload_jobs(view, cx);
+                        fail(view, cx);
+                        reply_page(view, page, cx);
+                        guide
+                    }
+                    AfterPageReply => {
+                        let (page, guide) = reload_jobs(view, cx);
+                        reply_page(view, page, cx);
+                        fail(view, cx);
+                        guide
+                    }
+                };
+                deliver(view, guide_read, Ok(guide(&id, "1 track")), cx);
                 if fresh {
-                    assert!(view.error.is_none(), "A successful Reload must supersede older readback feedback: {id}: {:?}", view.error);
+                    assert!(
+                        view.error.is_none(),
+                        "A successful Reload must supersede older readback feedback: {id}: {:?}",
+                        view.error
+                    );
                     assert_eq!(view.page.header.as_ref().unwrap().stats, "0 tracks");
-                    assert_eq!(view.sidebar_playlists[0].subtitle, "0 tracks", "A verified Reload must update the guide even after readback already failed");
+                    assert_eq!(
+                        view.sidebar_playlists[0].subtitle, "0 tracks",
+                        "A verified Reload must update the guide even after readback already failed"
+                    );
                 } else {
-                    assert_eq!(view.error.as_deref(), Some("Older playlist details failed"), "A lagging Reload must not hide an unresolved readback failure");
+                    assert_eq!(
+                        view.error.as_deref(),
+                        Some("Older playlist details failed"),
+                        "A lagging Reload must not hide an unresolved readback failure"
+                    );
                     view.navigate(Route::Explore, cx);
-                    if view.catalog_requests.is_loading(CatalogTarget::Page) { super::navigation::reply(view, page(1, false), cx); }
-                    view.navigate(Route::Browse(BrowseLink::new(format!("VL{id}"), id)), cx);
-                    assert!(view.catalog_requests.is_loading(CatalogTarget::Page), "A known-lagging Reload must not enter the forward cache");
-                    super::navigation::reply(view, playlist(0, false, "0 tracks"), cx);
+                    if view.catalog_requests.is_loading(CatalogTarget::Page) {
+                        reply(view, page(1, false), cx);
+                    }
+                    view.navigate(route, cx);
+                    assert!(
+                        view.catalog_requests.is_loading(CatalogTarget::Page),
+                        "A known-lagging Reload must not enter the forward cache"
+                    );
+                    reply(view, playlist(0, false, "0 tracks"), cx);
                 }
             }
-        }).unwrap();
+        }
     })
 }
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_reload_cannot_settle_an_edit_acknowledged_after_it_started() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
+    check_cache_window(async |window, cx| {
         window.update(cx, |view, window, cx| {
             view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
-            super::navigation::reply(view, playlist(3, false, "3 tracks"), cx);
+            reply(view, playlist(3, false, "3 tracks"), cx);
             view.reload_current_page(cx);
             let jobs:Vec<_> = std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok()).collect();
             let mut older_page = None;
@@ -910,9 +836,7 @@ fn playlist_reload_cannot_settle_an_edit_acknowledged_after_it_started() -> Resu
                 if job.query.target() == CatalogTarget::Page { older_page = Some(job); }
                 else { deliver(view, job, Ok(page(0, false)), cx); }
             }
-            super::navigation::confirm(view, window, Mutation::MoveInPlaylist {
-                id:"alpha".into(), set_video_id:"occurrence-2".into(), before:Some("occurrence-0".into()),
-            }, cx);
+            confirm(view, window, move_before("alpha", 2, 0), cx);
             let metadata = view.catalog_requests.pending.try_recv().unwrap();
             assert!(metadata.query.target() == CatalogTarget::PlaylistMetadata);
             deliver(view, older_page.unwrap(), Ok(playlist(3, false, "3 tracks")), cx);
@@ -929,21 +853,15 @@ fn playlist_reload_cannot_settle_an_edit_acknowledged_after_it_started() -> Resu
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn partial_playlist_reload_keeps_queued_addition_readback() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
+    check_cache_window(async |window, cx| {
         window.update(cx, |view, window, cx| {
             view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
-            super::navigation::reply(view, playlist(1, false, "1 track"), cx);
-            super::navigation::confirm(view, window, Mutation::RemoveFromPlaylist {
-                id:"alpha".into(), video_id:"00000000000".into(), set_video_id:"occurrence-0".into(),
-            }, cx);
+            reply(view, playlist(1, false, "1 track"), cx);
+            confirm(view, window, remove_row("alpha", 0), cx);
             let alpha = view.catalog_requests.pending.try_recv().unwrap();
             view.navigate(Route::Browse(BrowseLink::new("VLbeta", "Beta")), cx);
-            super::navigation::reply(view, playlist(50, true, "500 tracks"), cx);
-            view.account_event(account::Event::Applied {
-                session:view.account.as_ref().unwrap().session.clone(),
-                mutation:Box::new(Mutation::AddToPlaylist { id:"beta".into(), video_ids:vec!["00000000000".into()], duplicates:true }),
-                result:Ok(Effect::PlaylistAdded { additions:vec![("00000000000".into(),"new-occurrence".into())], toast:None }), session_rejected:false,
-            }, window, cx);
+            reply(view, playlist(50, true, "500 tracks"), cx);
+            view.account_event(added_row(view, "beta", "00000000000", "new-occurrence", true), window, cx);
             view.reload_current_page(cx);
             let jobs:Vec<_> = std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok()).collect();
             for job in jobs {
@@ -963,10 +881,10 @@ fn partial_playlist_reload_keeps_queued_addition_readback() -> Result<()> {
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_guide_replay_ends_with_its_read() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
+    check_cache_window(async |window, cx| {
         window.update(cx, |view, _, cx| {
             view.navigate(Route::Explore, cx);
-            super::navigation::reply(view, page(1, false), cx);
+            reply(view, page(1, false), cx);
             for terminal in ["continuation", "failure", "superseded"] {
                 view.request(Query::SidebarPlaylists, cx);
                 let initial = view.catalog_requests.pending.try_recv().unwrap();
@@ -1009,24 +927,20 @@ fn playlist_guide_replay_ends_with_its_read() -> Result<()> {
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_refreshes_expire_cached_pages_and_cancel_deleted_playlists() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
+    check_cache_window(async |window, cx| {
         window.update(cx, |view, window, cx| {
             view.navigate(Route::Explore, cx);
-            super::navigation::reply(view, page(1, false), cx);
+            reply(view, page(1, false), cx);
             let track = view.page.tracks()[0].clone();
-            view.account_event(account::Event::Applied {
-                session:view.account.as_ref().unwrap().session.clone(),
-                mutation:Box::new(Mutation::AddToPlaylist { id:"alpha".into(), video_ids:vec![track.id.clone()], duplicates:false }),
-                result:Ok(Effect::PlaylistAdded { additions:vec![(track.id,"added-occurrence".into())], toast:None }), session_rejected:false,
-            }, window, cx);
+            view.account_event(added_row(view, "alpha", &track.id, "added-occurrence", false), window, cx);
             let metadata = view.catalog_requests.pending.try_recv().unwrap();
             assert!(matches!(&metadata.query, Query::PlaylistMetadata(refresh) if refresh.id=="alpha"), "The held response must belong to Alpha's metadata read");
             view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
             assert!(view.catalog_requests.is_loading(CatalogTarget::Page), "Opening the destination requests its first page");
-            super::navigation::reply(view, playlist(0, false, "0 tracks"), cx);
+            reply(view, playlist(0, false, "0 tracks"), cx);
             view.navigate(Route::Explore, cx);
             if view.catalog_requests.is_loading(CatalogTarget::Page) {
-                super::navigation::reply(view, page(1, false), cx);
+                reply(view, page(1, false), cx);
             }
             assert!(view.page_cache.iter().any(|entry| matches!(&entry.route, Route::Browse(link) if link.id=="VLalpha")), "The lagging destination must have entered the forward cache");
             let mut fresh = playlist(1, false, "1 track");
@@ -1036,7 +950,7 @@ fn playlist_refreshes_expire_cached_pages_and_cancel_deleted_playlists() -> Resu
             view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
             assert!(view.rows.is_empty(), "Forward must not reuse the stale empty playlist");
             assert!(view.catalog_requests.is_loading(CatalogTarget::Page), "Verified metadata expires the stale forward visit");
-            assert!(matches!(super::navigation::reply(view, fresh.clone(), cx), Query::Browse(_)));
+            assert!(matches!(reply(view, fresh.clone(), cx), Query::Browse(_)));
             assert_eq!(view.rows.len(), 1);
             assert_eq!(view.page.header.as_ref().unwrap().stats, "1 track");
 
@@ -1045,16 +959,16 @@ fn playlist_refreshes_expire_cached_pages_and_cancel_deleted_playlists() -> Resu
             deliver(view, metadata, Ok(fresh), cx);
             assert!(view.forward_page.as_ref().unwrap().fetched_at.is_none(), "Metadata alone cannot certify the active page's full rows for caching");
 
-            super::navigation::confirm(view, window, Mutation::RemoveFromPlaylist {
+            confirm(view, window, Mutation::RemoveFromPlaylist {
                 id:"alpha".into(), video_id:"00000000000".into(), set_video_id:"added-occurrence".into(),
             }, cx);
             let deleted_read = view.catalog_requests.pending.try_recv().unwrap();
             view.refresh_playlist_metadata("beta", Vec::new(), None, None, cx);
             view.refresh_playlist_metadata("gamma", Vec::new(), None, None, cx);
-            super::navigation::confirm(view, window, Mutation::DeletePlaylist { id:"beta".into() }, cx);
+            confirm(view, window, Mutation::DeletePlaylist { id:"beta".into() }, cx);
             assert_eq!(view.sync.playlist_refreshes.iter().map(|refresh| refresh.id.as_str()).collect::<Vec<_>>(), ["alpha", "gamma"], "Deleting a queued playlist removes only that work");
             assert_eq!(view.catalog_requests.generations[CatalogTarget::PlaylistMetadata as usize].load(Ordering::Relaxed), deleted_read.id);
-            super::navigation::confirm(view, window, Mutation::DeletePlaylist { id:"alpha".into() }, cx);
+            confirm(view, window, Mutation::DeletePlaylist { id:"alpha".into() }, cx);
             let next = std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok())
                 .find(|job| matches!(&job.query, Query::PlaylistMetadata(refresh) if refresh.id=="gamma"))
                 .expect("Deleting the active playlist must start the next retained read");
@@ -1072,21 +986,17 @@ fn playlist_refreshes_expire_cached_pages_and_cancel_deleted_playlists() -> Resu
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_refreshes_keep_independent_edits_and_scope_failures() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
+    check_cache_window(async |window, cx| {
         window.update(cx, |view, window, cx| {
             view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
-            super::navigation::reply(view, playlist(3, false, "3 tracks"), cx);
-            super::navigation::confirm(view, window, Mutation::RemoveFromPlaylist {
-                id:"alpha".into(), video_id:"00000000000".into(), set_video_id:"occurrence-0".into(),
-            }, cx);
+            reply(view, playlist(3, false, "3 tracks"), cx);
+            confirm(view, window, remove_row("alpha", 0), cx);
             let older_alpha = view.catalog_requests.pending.try_recv().unwrap();
             assert!(matches!(&older_alpha.query, Query::PlaylistMetadata(refresh) if refresh.id=="alpha"));
 
             view.navigate(Route::Browse(BrowseLink::new("VLbeta", "Beta")), cx);
-            super::navigation::reply(view, playlist(1, false, "1 track"), cx);
-            super::navigation::confirm(view, window, Mutation::RemoveFromPlaylist {
-                id:"beta".into(), video_id:"00000000000".into(), set_video_id:"occurrence-0".into(),
-            }, cx);
+            reply(view, playlist(1, false, "1 track"), cx);
+            confirm(view, window, remove_row("beta", 0), cx);
             let beta = view.page.clone();
             assert!(view.catalog_requests.pending.is_empty(), "Editing Beta must not cancel Alpha's pending readback");
             assert_eq!(view.sync.playlist_refreshes.len(), 2);
@@ -1094,18 +1004,12 @@ fn playlist_refreshes_keep_independent_edits_and_scope_failures() -> Result<()> 
 
             view.go_back(cx);
             let loaded = view.page.clone();
-            super::navigation::reply(view, loaded, cx);
-            super::navigation::confirm(view, window, Mutation::MoveInPlaylist {
-                id:"alpha".into(), set_video_id:"occurrence-2".into(), before:Some("occurrence-1".into()),
-            }, cx);
+            reply(view, loaded, cx);
+            confirm(view, window, move_before("alpha", 2, 1), cx);
             assert!(view.catalog_requests.pending.is_empty(), "A move coalesces behind the in-flight read");
-            view.account_event(account::Event::Applied {
-                session:view.account.as_ref().unwrap().session.clone(),
-                mutation:Box::new(Mutation::AddToPlaylist { id:"alpha".into(), video_ids:vec!["00000000001".into()], duplicates:true }),
-                result:Ok(Effect::PlaylistAdded { additions:vec![("00000000001".into(),"new-occurrence".into())], toast:None }), session_rejected:false,
-            }, window, cx);
+            view.account_event(added_row(view, "alpha", "00000000001", "new-occurrence", true), window, cx);
             assert!(view.catalog_requests.pending.is_empty(), "An addition coalesces behind the in-flight read");
-            super::navigation::confirm(view, window, Mutation::RemoveFromPlaylist {
+            confirm(view, window, Mutation::RemoveFromPlaylist {
                 id:"alpha".into(), video_id:"00000000001".into(), set_video_id:"new-occurrence".into(),
             }, cx);
             assert!(view.catalog_requests.pending.is_empty());
@@ -1114,11 +1018,11 @@ fn playlist_refreshes_keep_independent_edits_and_scope_failures() -> Result<()> 
             assert!(matches!(&alpha.query, Query::PlaylistMetadata(refresh) if refresh.additions.is_empty() && refresh.removals.contains(&"occurrence-0".into()) && refresh.removals.contains(&"new-occurrence".into()) && refresh.moved && refresh.rows.is_some()), "The single successor retains the removal, move and undone addition");
             assert!(view.error.is_none(), "An obsolete readback cannot publish an error or consume the current refresh");
 
-            super::navigation::confirm(view, window, Mutation::EditPlaylist {
+            confirm(view, window, Mutation::EditPlaylist {
                 id:"alpha".into(), title:"Renamed Alpha".into(), description:"New description".into(), privacy:account::Privacy::Public,
             }, cx);
             let collection = serde_json::from_value(json!({"id":"VLalpha", "title":"Renamed Alpha", "subtitle":"Playlist"})).unwrap();
-            super::navigation::confirm(view, window, Mutation::CollectionLibrary { collection, save:true }, cx);
+            confirm(view, window, Mutation::CollectionLibrary { collection, save:true }, cx);
             let mut fresh = playlist(3, false, "2 tracks");
             fresh.shelves[0].items.remove(0);
             fresh.shelves[0].items.rotate_right(1);
@@ -1134,7 +1038,7 @@ fn playlist_refreshes_keep_independent_edits_and_scope_failures() -> Result<()> 
                 .expect("Finishing Alpha must start Beta's retained refresh");
 
             view.navigate(Route::Browse(BrowseLink::new("VLbeta", "Beta")), cx);
-            super::navigation::reply(view, beta, cx);
+            reply(view, beta, cx);
             deliver(view, beta_job, Ok(playlist(0, false, "0 tracks")), cx);
             assert!(view.rows.is_empty());
             assert_eq!(view.page.header.as_ref().unwrap().stats, "0 tracks");
@@ -1143,7 +1047,7 @@ fn playlist_refreshes_keep_independent_edits_and_scope_failures() -> Result<()> 
             assert_eq!(view.page.header.as_ref().unwrap().stats, "2 tracks", "Back retains the other playlist's verified totals");
             assert_eq!(view.page.title, "Renamed Alpha");
             let loaded = view.page.clone();
-            super::navigation::reply(view, loaded, cx);
+            reply(view, loaded, cx);
 
             view.refresh_playlist_metadata("alpha", Vec::new(), None, None, cx);
             let job = std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok()).find(|job| job.query.target()==CatalogTarget::PlaylistMetadata).unwrap();
@@ -1160,7 +1064,7 @@ fn playlist_refreshes_keep_independent_edits_and_scope_failures() -> Result<()> 
             view.reload_current_page(cx);
             assert_eq!(view.error.as_deref(), Some("Details refresh failed"), "Reload retains its warning until the response verifies the edit");
             assert!(view.sync.playlist_metadata_error.is_some());
-            super::navigation::reply(view, playlist(2, false, "2 tracks"), cx);
+            reply(view, playlist(2, false, "2 tracks"), cx);
             assert!(view.error.is_none());
             assert!(view.sync.playlist_metadata_error.is_none());
         }).unwrap();
@@ -1170,7 +1074,7 @@ fn playlist_refreshes_keep_independent_edits_and_scope_failures() -> Result<()> 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_edits_refresh_details_without_replacing_loaded_songs() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
+    check_cache_window(async |window, cx| {
         window.update(cx, |view, window, cx| {
             let (sender, commands) = async_channel::bounded(4);
             view.account_commands = sender;
@@ -1180,7 +1084,7 @@ fn playlist_edits_refresh_details_without_replacing_loaded_songs() -> Result<()>
                 "title":{"simpleText":"Sync validation playlist"},
                 "secondSubtitle":{"simpleText":"1 track • 2 minutes, 17 seconds"}
             }},"contents":[]}), "Playlist").unwrap().header;
-            super::navigation::reply(view, initial.clone(), cx);
+            reply(view, initial.clone(), cx);
             view.sidebar_playlists = vec![
                 serde_json::from_value(json!({"id":"VLprefix", "title":"First loaded playlist", "subtitle":"10 tracks"})).unwrap(),
                 serde_json::from_value(json!({"id":"VLsynthetic", "title":"Sync validation playlist", "subtitle":"1 track"})).unwrap(),
@@ -1282,47 +1186,20 @@ fn playlist_edits_refresh_details_without_replacing_loaded_songs() -> Result<()>
             cx.notify();
         }).unwrap();
         super::render::wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |_, window, _| {
-                super::render::capture(window, "playlist-details-after-removal");
-            })
-            .unwrap();
+        super::render::capture_frame(window, cx, "playlist-details-after-removal");
     })
 }
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; set YT_MUSIC_NATIVE_TESTS=1; synthetic account only"]
 fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
-    super::isolate()?;
-    let passed = Arc::new(AtomicBool::new(false));
-    let result = passed.clone();
-    gpui_platform::application().with_assets(Assets).run(move |cx| {
-        cx.text_system().add_fonts(vec![Cow::Borrowed(include_bytes!("../../../assets/fonts/Roboto.ttf").as_slice())]).unwrap();
-        crate::input::init(cx);
+    super::run_window_test("Playlist sync", Some(Duration::from_secs(20)), move |cx| {
         let (sender, commands) = async_channel::bounded(64);
-        let window = cx.open_window(WindowOptions {
-            window_bounds:Some(WindowBounds::Windowed(Bounds::new(point(px(40.),px(40.)),size(px(1280.),px(700.))))),
-            kind:WindowKind::PopUp,
-            titlebar:Some(TitlebarOptions { title:Some("Music sync validation".into()), ..Default::default() }),
-            focus:true, ..Default::default()
-        }, move |window,cx| cx.new(|cx| {
+        let window = cx.open_window(super::popup(point(px(40.),px(40.)), size(px(1280.),px(700.)), true, Some("Music sync validation")), move |window,cx| cx.new(|cx| {
             let mut view = Music::new(Startup::Guest,None,window,cx);
-            view.account_commands.close();
-            view.account_worker.take().unwrap().finish().unwrap();
-            view.account_commands = sender;
-            for target in CatalogTarget::ALL { view.catalog_requests.cancel(target); }
-            view.catalog_requests = CatalogRequests::new();
-            for generation in view.catalog_requests.generations.iter() { generation.store(1000,Ordering::Relaxed); }
-            view.playback_jobs.close();
-            let (jobs,pending) = async_channel::bounded(1);
-            view.playback_jobs = jobs;
-            view.pending_playback_jobs = pending;
-            view.track_state = track_state::Worker::idle();
-            view.player = None;
-            view.media_controls = None;
-            view.video = None;
-            view.store = None;
-            view.library.volume = 0.;
+            super::intercept_guest_requests(&mut view, sender);
+            super::isolate_playback(&mut view);
+                            view.player = None;
             let session: Session = serde_json::from_value(json!({"cookie":"SAPISID=synthetic","playback_cookie":"# Netscape HTTP Cookie File\n","authuser":"0","delegated_session_id":null,"data_sync_id":"synthetic||","client_version":"test"})).unwrap();
             view.session = auth::shared(Some(session));
             let session = view.session.read().unwrap().clone().unwrap();
@@ -1618,18 +1495,7 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
             cx.background_executor().timer(Duration::from_millis(400)).await;
             window.update(cx,|_,window,_| { super::render::capture(window,"history-day-groups"); }).unwrap();
             println!("HISTORY_GROUPS continuation=passed replay_refresh=passed virtual_rows=8");
-            result.store(true,Ordering::Release);
             println!("SYNC_SCREENSHOT home-scroll-preserved");
-            cx.update(|cx| cx.quit());
-        }).detach();
-        cx.spawn(async move |cx| {
-            cx.background_executor().timer(Duration::from_secs(20)).await;
-            cx.update(|cx| cx.quit());
-        }).detach();
-    });
-    ensure!(
-        passed.load(Ordering::Acquire),
-        "Native sync checks did not complete"
-    );
-    Ok(())
+        })
+    })
 }

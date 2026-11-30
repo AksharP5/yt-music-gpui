@@ -93,8 +93,8 @@ mod focus_return {
     };
     use crate::search::{SearchFilter, SearchScope};
     use gpui::{
-        AppContext, AsyncApp, Context, FocusHandle, Focusable, MouseButton, MouseDownEvent,
-        MouseUpEvent, Pixels, PlatformInput, Point, Window, WindowHandle, point, px, size,
+        AppContext, AsyncApp, Context, FocusHandle, Focusable, Pixels, Point, Window, WindowHandle,
+        point, px, size,
     };
 
     enum Input {
@@ -142,31 +142,15 @@ mod focus_return {
                     .update(cx, |view, window, _| at(view, window))
                     .unwrap();
                 // The handle form leaves Music free for the handlers the event reaches.
+                let [down, up] = super::super::left_click(position);
                 let focused = cx
                     .update_window(window.into(), |_, window, cx| {
-                        window.dispatch_event(
-                            PlatformInput::MouseDown(MouseDownEvent {
-                                button: MouseButton::Left,
-                                position,
-                                modifiers: Default::default(),
-                                click_count: 1,
-                                first_mouse: false,
-                            }),
-                            cx,
-                        );
+                        window.dispatch_event(down, cx);
                         window.focused(cx)
                     })
                     .unwrap();
                 cx.update_window(window.into(), |_, window, cx| {
-                    window.dispatch_event(
-                        PlatformInput::MouseUp(MouseUpEvent {
-                            button: MouseButton::Left,
-                            position,
-                            modifiers: Default::default(),
-                            click_count: 1,
-                        }),
-                        cx,
-                    );
+                    window.dispatch_event(up, cx);
                 })
                 .unwrap();
                 wait_for_presented_frame(window, cx).await;
@@ -560,11 +544,7 @@ fn mute_preserves_the_chosen_volume_and_slider_changes_unmute() -> anyhow::Resul
         })
         .unwrap();
         wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |_, window, _| {
-                super::render::capture(window, "volume-before-mute");
-            })
-            .unwrap();
+        super::render::capture_frame(window, cx, "volume-before-mute");
 
         key(window, cx, "m").await;
         window
@@ -721,17 +701,9 @@ fn country_arrows_choose_the_highlighted_country_after_tabbing_into_rows() -> an
         // Tab onto the second country row.
         key(window, cx, "tab").await;
         key(window, cx, "tab").await;
-        window
-            .update(cx, |_, window, _| {
-                super::render::capture(window, "country-before-arrow");
-            })
-            .unwrap();
+        super::render::capture_frame(window, cx, "country-before-arrow");
         key(window, cx, "down").await;
-        window
-            .update(cx, |_, window, _| {
-                super::render::capture(window, "country-after-arrow");
-            })
-            .unwrap();
+        super::render::capture_frame(window, cx, "country-after-arrow");
         key(window, cx, "enter").await;
         window
             .update(cx, |music, _, _| {
@@ -825,27 +797,17 @@ fn compact_playlist_menu_focus_reveals_the_last_action() -> anyhow::Result<()> {
                     assert!(view.menu_scroll.bounds_for_item(last + 1).is_none());
                 })
                 .unwrap();
-            key(window, cx, "end").await;
-            window
-                .update(cx, |view, _, _| {
-                    assert!(visible(view, last), "End must reveal Share");
-                })
-                .unwrap();
-            key(window, cx, "home").await;
-            window
-                .update(cx, |view, _, _| {
-                    assert!(visible(view, first), "Home must reveal the first action");
-                })
-                .unwrap();
-            key(window, cx, "shift-tab").await;
-            window
-                .update(cx, |view, _, _| {
-                    assert!(
-                        visible(view, last),
-                        "Shift+Tab must reveal the wrapped focus"
-                    );
-                })
-                .unwrap();
+            for (press, expected) in [("end", last), ("home", first), ("shift-tab", last)] {
+                key(window, cx, press).await;
+                window
+                    .update(cx, |view, _, _| {
+                        assert!(
+                            visible(view, expected),
+                            "{press} must reveal action {expected} (episode={episode})"
+                        );
+                    })
+                    .unwrap();
+            }
             key(window, cx, "escape").await;
             window
                 .update(cx, |view, window, cx| view.open_item_menu(1, window, cx))
