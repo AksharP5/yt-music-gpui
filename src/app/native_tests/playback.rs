@@ -14,6 +14,90 @@ fn continuation_page(indices: std::ops::Range<usize>, token: Option<&str>) -> cr
 }
 
 #[test]
+#[ignore = "requires an isolated desktop and libmpv; stopped player, null audio, synthetic radio"]
+fn next_reaches_radio_past_a_disliked_queue_tail() -> Result<()> {
+    super::navigation::check_cache_window(async |window, cx| {
+        window
+            .update(cx, |view, _, cx| check_radio_tail(view, cx))
+            .unwrap();
+    })
+}
+
+fn check_radio_tail(view: &mut Music, cx: &mut gpui::Context<Music>) {
+    use crate::{
+        app::{PlaybackQuery, PlaybackResult},
+        catalog::Rating,
+        player::{Player, PlayerOptions},
+        queue_source::tests::watch,
+        watch::WatchPage,
+    };
+
+    view.account = None;
+    view.account_operation = None;
+    view.startup_settled = false; // Do not prepare synthetic song IDs for playback.
+    view.library.autoplay = true;
+    view.player = Some(
+        Player::new(PlayerOptions {
+            audio_output: Some("null".into()),
+            volume: 0.,
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    // Inspect the real continuation requests and answer them locally.
+    (view.playback_jobs, view.pending_playback_jobs) = async_channel::bounded(1);
+    let ids = ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc", "ddddddddddd"];
+    let songs = watch(&ids, None, None).queue;
+    view.ratings.insert(songs[1].id.clone(), Rating::Dislike);
+    view.ratings.insert(songs[3].id.clone(), Rating::Dislike);
+    for tail in 0..=8 {
+        for paged in [false, true] {
+            view.stop_playback(cx);
+            let mut tracks = vec![songs[0].clone()];
+            tracks.extend(std::iter::repeat_n(songs[1].clone(), tail));
+            view.library.queue.replace(tracks, 0);
+            view.now_playing = Some(if paged {
+                watch(&ids[..1], Some("page-1"), None)
+            } else {
+                watch(&[ids[0], ids[2]], None, None)
+            });
+            view.extend_autoplay(cx);
+
+            assert!(view.transport().can_go_next, "tail={tail} paged={paged}");
+            view.skip_next(cx);
+            if paged {
+                // The first page has no playable recommendation either.
+                for (token, song, more) in [
+                    ("page-1", &songs[3], Some("page-2")),
+                    ("page-2", &songs[2], None),
+                ] {
+                    let job = view.pending_playback_jobs.try_recv().unwrap();
+                    assert!(matches!(job.query, PlaybackQuery::More(c) if c.token() == token));
+                    view.playback_result(
+                        PlaybackResult::More {
+                            id: job.id,
+                            session_rejected: false,
+                            result: Ok(WatchPage {
+                                queue: vec![song.clone()],
+                                continuation: watch(&ids[..1], more, None).continuation,
+                            }),
+                        },
+                        cx,
+                    );
+                }
+            }
+            assert_eq!(
+                view.library.queue.current(),
+                Some(&songs[2]),
+                "tail={tail} paged={paged}"
+            );
+            assert_eq!(view.playback, Playback::Stopped);
+            assert!(view.autoplay_waiting.is_none());
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires an isolated desktop, private D-Bus and libmpv; no audio playback"]
 fn now_playing_keeps_artist_links_missing_from_watch_details() -> Result<()> {
     use super::navigation::check_cache_window;
