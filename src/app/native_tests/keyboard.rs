@@ -685,6 +685,58 @@ fn help_blocks_background_keyboard_clicks_and_restores_focus() -> anyhow::Result
 }
 
 #[test]
+#[ignore = "requires a private native desktop and D-Bus"]
+fn escape_closes_the_top_visible_layer() -> anyhow::Result<()> {
+    use gpui::{px, size};
+
+    check_cache_window(async |window, cx| {
+        window
+            .update(cx, |music, window, cx| {
+                music.library.queue.replace(music.page.tracks(), 0);
+                music.player_open = true;
+                window.resize(size(px(900.), px(800.)));
+                window.focus(&music.focus, cx);
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        let open_drawer = async |cx: &mut gpui::AsyncApp| {
+            cx.update_window(window.into(), |_, window, cx| {
+                for event in super::left_click(point(px(36.), px(32.))) {
+                    window.dispatch_event(event, cx);
+                }
+            })
+            .unwrap();
+            wait_for_presented_frame(window, cx).await;
+        };
+        open_drawer(cx).await;
+        key(window, cx, "g").await;
+        key(window, cx, ",").await;
+        for (settings, drawer) in [(true, true), (false, true), (false, false)] {
+            window
+                .update(cx, |music, _, _| {
+                    assert_eq!(matches!(music.overlay, Some(Overlay::Settings)), settings);
+                    assert_eq!(music.guide_drawer, drawer);
+                    assert!(music.player_open);
+                })
+                .unwrap();
+            if drawer {
+                key(window, cx, "escape").await;
+            }
+        }
+
+        open_drawer(cx).await;
+        window
+            .update(cx, |_, window, _| window.resize(size(px(1280.), px(800.))))
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        key(window, cx, "escape").await;
+        window
+            .update(cx, |music, _, _| assert!(!music.player_open))
+            .unwrap();
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn country_arrows_choose_the_highlighted_country_after_tabbing_into_rows() -> anyhow::Result<()> {
     check_cache_window(async |window, cx| {
