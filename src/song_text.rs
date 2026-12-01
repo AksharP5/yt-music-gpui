@@ -2,7 +2,7 @@
 
 use crate::{
     auth::{self, Session},
-    catalog::{BrowseLink, Catalog, Page, text, thumbnail},
+    catalog::{BrowseLink, Catalog, Page, entries, text, thumbnail},
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -201,14 +201,8 @@ impl Catalog {
 }
 
 fn parse_lyrics(response: &Value) -> Result<Lyrics> {
-    let shelf = response
-        .pointer("/contents/sectionListRenderer/contents")
-        .and_then(Value::as_array)
-        .and_then(|sections| {
-            sections
-                .iter()
-                .find_map(|section| section.get("musicDescriptionShelfRenderer"))
-        })
+    let shelf = entries(&response["contents"]["sectionListRenderer"]["contents"])
+        .find_map(|section| section.get("musicDescriptionShelfRenderer"))
         .context("Lyrics are not available for this song")?;
     let lyrics = text(&shelf["description"]);
     ensure!(
@@ -223,29 +217,18 @@ fn parse_lyrics(response: &Value) -> Result<Lyrics> {
 }
 
 fn parse_credits(response: &Value) -> Result<Credits> {
-    let dialog = response
-        .get("onResponseReceivedActions")
-        .and_then(Value::as_array)
-        .and_then(|actions| {
-            actions.iter().find_map(|action| {
-                action.pointer("/openPopupAction/popup/dismissableDialogRenderer")
-            })
+    let dialog = entries(&response["onResponseReceivedActions"])
+        .find_map(|action| action.pointer("/openPopupAction/popup/dismissableDialogRenderer"))
+        .context("Credits are not available for this song")?;
+    let credits: Vec<_> = entries(&dialog["sections"])
+        .filter_map(|section| section.get("dismissableDialogContentSectionRenderer"))
+        .filter_map(|section| {
+            let title = text(&section["title"]);
+            let names = text(&section["subtitle"]);
+            (!title.trim().is_empty() && !names.trim().is_empty())
+                .then_some(CreditSection { title, names })
         })
-        .context("Credits are not available for this song")?;
-    let sections = dialog["sections"]
-        .as_array()
-        .context("Credits are not available for this song")?;
-    let mut credits = Vec::new();
-    for section in sections {
-        let Some(section) = section.get("dismissableDialogContentSectionRenderer") else {
-            continue;
-        };
-        let title = text(&section["title"]);
-        let names = text(&section["subtitle"]);
-        if !title.trim().is_empty() && !names.trim().is_empty() {
-            credits.push(CreditSection { title, names });
-        }
-    }
+        .collect();
     ensure!(
         !credits.is_empty(),
         "Credits are not available for this song"
