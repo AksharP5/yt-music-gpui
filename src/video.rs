@@ -18,7 +18,6 @@ unsafe extern "C" {
     fn video_create(display: *mut c_void, parent: *mut c_void) -> *mut c_void;
     fn video_create_x11(parent: c_ulong) -> *mut c_void;
     fn video_set_cutouts(video: *mut c_void, rects: *const i32, count: i32) -> i32;
-    fn video_set_hidden(video: *mut c_void, hidden: i32);
 }
 
 #[cfg(target_os = "macos")]
@@ -27,6 +26,7 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    fn video_set_hidden(video: *mut c_void, hidden: i32);
     fn video_start(video: *mut c_void, core: *mut c_void, wake: i32) -> i32;
     fn video_resize(
         video: *mut c_void,
@@ -190,6 +190,7 @@ impl NativeVideo {
             placement,
         };
         video.set_bounds(bounds, window.scale_factor())?;
+        video.set_hidden(!window.is_visible());
         Ok(video)
     }
 
@@ -259,9 +260,9 @@ impl NativeVideo {
         Ok(())
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn set_hidden(&self, hidden: bool) {
         if let Some(handle) = *self.handle.lock().unwrap_or_else(PoisonError::into_inner) {
+            // SAFETY: the handle remains live under the lock and the renderer serializes visibility changes.
             unsafe { video_set_hidden(handle.as_ptr(), i32::from(hidden)) };
         }
     }

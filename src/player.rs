@@ -678,7 +678,7 @@ enum VideoState {
 }
 
 impl VideoAttachment {
-    #[cfg(target_os = "linux")]
+    #[cfg(not(windows))]
     pub fn set_hidden(&self, hidden: bool) {
         if let VideoState::Attached(binding) = &*self.binding.borrow() {
             binding.video.set_hidden(hidden);

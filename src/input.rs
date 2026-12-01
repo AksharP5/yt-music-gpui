@@ -13,6 +13,12 @@ use gpui::{
 };
 use unicode_segmentation::*;
 
+pub(crate) const SHORTCUT_MODIFIER: &str = if cfg!(target_os = "macos") {
+    "CMD"
+} else {
+    "CTRL"
+};
+
 actions!(
     text_input,
     [
