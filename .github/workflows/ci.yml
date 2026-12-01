@@ -27,6 +27,7 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends python3-gi gir1.2-glib-2.0
           /usr/bin/python3 -I -B src/browser_session_gio_test.py
+      - run: bin/test-apt-fallback
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: bin/test
