@@ -375,6 +375,16 @@ impl Store {
     pub fn save(&self, library: &Library) -> Result<()> {
         let directory = self.path.parent().context("Missing data directory")?;
         fs::create_dir_all(directory).context("Could not create the music data directory")?;
+        // tempfile passes both paths directly to Win32 when it replaces the file.
+        // Canonicalizing the directory gives both paths the extended-length prefix.
+        #[cfg(windows)]
+        let directory = directory
+            .canonicalize()
+            .context("Could not resolve the music data directory")?;
+        #[cfg(windows)]
+        let path = directory.join(self.path.file_name().context("Missing library file name")?);
+        #[cfg(unix)]
+        let path = &self.path;
         let mut file = tempfile::NamedTempFile::new_in(directory)?;
         {
             let mut writer = BufWriter::new(&mut file);
@@ -383,7 +393,7 @@ impl Store {
             writer.flush()?;
         }
         file.as_file().sync_all()?;
-        file.persist(&self.path)
+        file.persist(path)
             .context("Could not save your music library")?;
         Ok(())
     }

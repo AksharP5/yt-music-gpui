@@ -573,6 +573,10 @@ impl DiskCache {
     fn write(&mut self, key: &str, bytes: &[u8]) {
         if let Some(directory) = &self.directory {
             let result = (|| -> std::io::Result<()> {
+                // tempfile passes the paths directly to Win32 when it persists
+                // the file, so use the extended-length paths on Windows.
+                #[cfg(windows)]
+                let directory = &directory.canonicalize()?;
                 let mut file = tempfile::NamedTempFile::new_in(directory)?;
                 file.write_all(bytes)?;
                 file.persist(directory.join(key))
