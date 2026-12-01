@@ -807,6 +807,7 @@ impl Music {
             header: None,
             background: None,
             shelves: vec![Shelf {
+                rows_per_column: None,
                 strapline: String::new(),
                 layout: ShelfLayout::Cards,
                 title: String::new(),

@@ -157,7 +157,16 @@ impl CollectionPlayback {
             };
             self.actions = Some(CollectionActions::Pair(shuffle.actions.clone()));
         }
-        watch(self.target()?)
+        let mut response = watch(self.target()?)?;
+        // Album actions can return video rows with views and likes in place of album credits.
+        if self.id.starts_with("MPREb")
+            && let Some(album) = &response.source
+        {
+            for track in response.queue.iter_mut().chain(&mut response.current) {
+                track.album.get_or_insert_with(|| album.clone());
+            }
+        }
+        Ok(response)
     }
 
     fn target(&self) -> Result<&PlaylistTarget> {
@@ -856,6 +865,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn album_orders_fill_missing_album_credits_in_the_playback_queue() {
+        let action = Arc::new(
+            PlaylistTarget::from_navigation(&json!({
+                "watchPlaylistEndpoint": {"playlistId": "OLAK5uy_collection"}
+            }))
+            .unwrap(),
+        );
+        let details = CollectionDetails {
+            play: Some(action.clone()),
+            shuffle: Some(action),
+            ..Default::default()
+        };
+        for (id, expected) in [("MPREbalbum", Some("The album")), ("VLPLsource", None)] {
+            let collection =
+                CollectionPlayback::new(id, &details, PlaybackOrder::Original).unwrap();
+            for mut collection in [collection.clone(), collection.toggled()] {
+                let response = collection
+                    .watch_with(|_| {
+                        let mut response = watch(&["abcdefghijk", "dQw4w9WgXcQ"], None, None);
+                        response.source = Some("The album".into());
+                        response.queue[1].album = Some("The credited release".into());
+                        Ok(response)
+                    })
+                    .unwrap();
+                assert_eq!(response.queue[0].album.as_deref(), expected);
+                assert_eq!(response.current.unwrap().album.as_deref(), expected);
+                assert_eq!(
+                    response.queue[1].album.as_deref(),
+                    Some("The credited release")
+                );
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires network; public guest collection only, no account or playback"]
     fn restored_collection_refreshes_its_actions_and_loads_both_playback_orders() -> Result<()> {
         let id = "VLRDCLAK5uy_k0UsUzNCizrQpUspNsoj2iO-EsevEywLY";
@@ -1073,6 +1117,7 @@ pub(crate) mod tests {
         }
         let mut page = crate::catalog::parse_page(&response, "Test playlist").unwrap();
         page.shelves = vec![Shelf {
+            rows_per_column: None,
             strapline: String::new(),
             layout: crate::catalog::ShelfLayout::Songs,
             more: None,

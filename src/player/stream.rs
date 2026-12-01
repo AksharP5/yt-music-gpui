@@ -14,6 +14,17 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[derive(Debug)]
+pub(super) struct ConnectionFailed;
+
+impl std::fmt::Display for ConnectionFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Could not reach YouTube. Check your connection and try again.")
+    }
+}
+
+impl std::error::Error for ConnectionFailed {}
+
 /// YouTube Music's loudness normalization, as its web player computes it
 /// (base.js for youtube.player.web_20261110): a track louder than the target
 /// is turned down to it, a quieter one is never boosted. The selected format's
@@ -497,11 +508,11 @@ impl StreamResolver {
                 warm.read()
             };
             match response {
-                Ok(Some(urls)) => {
+                Ok(Some(selection)) => {
                     if let Some(target) = &self.target {
-                        result = Some(urls.context("Could not resolve the stream").and_then(
-                            |selection| ResolvedStream::select(target.key.clone(), selection),
-                        ));
+                        result = Some(selection.and_then(|selection| {
+                            ResolvedStream::select(target.key.clone(), selection)
+                        }));
                     }
                 }
                 Err(_) => {
