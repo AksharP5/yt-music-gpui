@@ -133,6 +133,8 @@ pub struct Music {
     sidebar_collapsed: bool,
     /// Below 936px, the full guide opens as a drawer over the dimmed window.
     guide_drawer: bool,
+    guide_focus: FocusHandle,
+    guide_toggle: FocusHandle,
     sidebar_playlists: Vec<Collection>,
     sidebar_error: Option<String>,
     sidebar_scroll: UniformListScrollHandle,

@@ -69,7 +69,7 @@ impl Music {
         {
             self.focus_restores += 1;
         }
-        window.focus(self.focus_scope(), cx);
+        window.focus(self.focus_scope(window), cx);
     }
 
     /// Mark when the first frame, and the first frame showing Home, reach the screen.

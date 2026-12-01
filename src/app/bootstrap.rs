@@ -391,6 +391,8 @@ impl Music {
             detail_list: DetailList::new(),
             sidebar_collapsed: false,
             guide_drawer: false,
+            guide_focus: cx.focus_handle(),
+            guide_toggle: cx.focus_handle().tab_index(0).tab_stop(true),
             sidebar_playlists: Vec::new(),
             sidebar_error: None,
             sidebar_scroll: UniformListScrollHandle::new(),
