@@ -1,5 +1,7 @@
 use super::native;
-use super::stream::{AVAILABLE_AT_PRINT, PreparedTarget, ResolvedStream, normalization_gain};
+use super::stream::{
+    AVAILABLE_AT_PRINT, ConnectionFailed, PreparedTarget, ResolvedStream, normalization_gain,
+};
 use crate::auth::PlaybackCredentials;
 use crate::os::{ChildOutput, ExitNotice, Group, child_output, exit_notice, private_file};
 use anyhow::{Context, Result, bail, ensure};
@@ -181,6 +183,8 @@ enum ResolverResponse {
     },
     Stream {
         urls: Option<Vec<String>>,
+        #[serde(default)]
+        connection_failed: bool,
         // The selected audio format's loudness fields, see ytdlp_resolver.py.
         #[serde(default)]
         loudness: Value,
@@ -265,7 +269,7 @@ impl WarmResolver {
         Ok(())
     }
 
-    pub(super) fn read(&mut self) -> Result<Option<Option<native::Selection>>> {
+    pub(super) fn read(&mut self) -> Result<Option<Result<native::Selection>>> {
         loop {
             if let Some(end) = self.bytes.iter().position(|byte| *byte == b'\n') {
                 let line: Vec<_> = self.bytes.drain(..=end).collect();
@@ -276,16 +280,21 @@ impl WarmResolver {
                     }
                     ResolverResponse::Stream {
                         urls,
+                        connection_failed,
                         loudness,
                         captions,
                     } if self.ready => {
                         let gain_db =
                             normalization_gain(&loudness["audioConfig"], &loudness["format"]);
-                        return Ok(Some(urls.map(|urls| native::Selection {
-                            urls,
-                            gain_db,
-                            captions: native::captions(&captions),
-                        })));
+                        return Ok(Some(match urls {
+                            Some(urls) => Ok(native::Selection {
+                                urls,
+                                gain_db,
+                                captions: native::captions(&captions),
+                            }),
+                            None if connection_failed => Err(ConnectionFailed.into()),
+                            None => Err(anyhow::anyhow!("Could not resolve the stream")),
+                        }));
                     }
                     _ => bail!("Invalid resolver response"),
                 }

@@ -2441,7 +2441,12 @@ fn song_and_video_select_the_requested_mode_and_escape_dismisses_help_first() ->
     super::navigation::check_cache_window(async |window, cx| {
         window
             .update(cx, |music, _, cx| {
-                music.library.queue.replace(music.page.tracks(), 0);
+                let tracks = music.page.tracks();
+                music.media_pair = Some(Box::new(crate::watch::MediaPair {
+                    song: tracks[0].clone(),
+                    video: tracks[1].clone(),
+                }));
+                music.library.queue.replace(tracks, 1);
                 music.library.video = true;
                 music.toggle_player_page(cx);
             })
@@ -2472,6 +2477,31 @@ fn song_and_video_select_the_requested_mode_and_escape_dismisses_help_first() ->
                 video
             );
         }
+        window
+            .update(cx, |music, _, cx| {
+                let unpaired_song = music.page.tracks()[2].clone();
+                music.library.queue.replace(vec![unpaired_song.clone()], 0);
+                music.library.video = false;
+                music.now_playing = Some(watch_without_panels(unpaired_song));
+                cx.notify();
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        cx.update_window(window.into(), |_, window, cx| {
+            for event in super::left_click(point(center.x + px(30.), center.y)) {
+                window.dispatch_event(event, cx);
+            }
+        })
+        .unwrap();
+        window
+            .update(cx, |music, _, _| {
+                assert!(
+                    !music.library.video,
+                    "An unpaired song should have no Video button"
+                );
+            })
+            .unwrap();
+
         for (input, help, open) in [
             ("?", true, true),
             ("escape", false, true),

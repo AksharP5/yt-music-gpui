@@ -149,7 +149,9 @@ output = io.StringIO()
 with contextlib.redirect_stdout(output):
     import yt_dlp
     from yt_dlp.globals import plugin_dirs
+    from yt_dlp.networking.exceptions import TransportError
     from yt_dlp.plugins import load_all_plugins
+    from yt_dlp.utils import DownloadError, ExtractorError
 
     def extract(ydl, player_response, request):
         output.seek(0)
@@ -158,19 +160,30 @@ with contextlib.redirect_stdout(output):
         ydl.format_selector = ydl.build_format_selector(request['format'])
         # A failed download must not poison later requests on this instance.
         ydl._download_retcode = 0
+        connection_failed = False
         try:
             status = ydl.download([request['url']])
             urls = output.getvalue().splitlines()
             if status != 0 or not urls:
                 urls = None
-        except Exception:
+        except DownloadError as error:
             # Extractor diagnostics can contain cookies and signed URLs.
+            urls = None
+            cause = error.exc_info[1] if error.exc_info else None
+            if isinstance(cause, ExtractorError):
+                cause = cause.cause
+            connection_failed = isinstance(cause, TransportError)
+        except Exception:
             urls = None
         # Always called, so one request's responses never reach the next.
         details = player_response()
-        return {'urls': urls, **details} if urls else {'urls': None}
+        if urls:
+            return {'urls': urls, **details}
+        return {'urls': None, 'connection_failed': True} if connection_failed else {'urls': None}
 
     parsed = yt_dlp.parse_options(sys.argv[1:])
+    # Each request has one URL. Keep the exception so we can classify its cause.
+    parsed.ydl_opts['ignoreerrors'] = False
     # Match the CLI initialization order.
     plugin_dirs.value = parsed.options.plugin_dirs
     load_all_plugins()
