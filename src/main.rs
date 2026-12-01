@@ -54,6 +54,11 @@ fn shutdown_on_signal(cx: &mut App) -> std::io::Result<()> {
     Ok(())
 }
 
+fn absolute_paths(path: &std::ffi::OsStr) -> std::ffi::OsString {
+    std::env::join_paths(std::env::split_paths(path).filter(|directory| directory.is_absolute()))
+        .unwrap_or_default()
+}
+
 fn main() {
     // glibc gives busy threads their own malloc arenas, up to eight per core, and
     // freed memory stays resident in each. Two arenas cut playing PSS by about
@@ -61,6 +66,12 @@ fn main() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe {
         libc::mallopt(libc::M_ARENA_MAX, 2);
+    }
+    // yt-dlp, its Python shebang and Deno are found through PATH and receive the
+    // account. An empty or relative entry resolves against the launch directory,
+    // so a yt-dlp in an untrusted folder would run. Set before any thread starts.
+    if let Some(path) = std::env::var_os("PATH") {
+        unsafe { std::env::set_var("PATH", absolute_paths(&path)) };
     }
     if os::disable_core_dumps().is_err() {
         eprintln!("Could not disable credential-bearing crash dumps.");
@@ -170,4 +181,15 @@ fn main() {
             }
             cx.activate(true);
         });
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    #[test]
+    fn path_lookups_ignore_the_launch_directory() {
+        assert_eq!(
+            super::absolute_paths("/usr/bin::.:bin:/bin:".as_ref()),
+            "/usr/bin:/bin"
+        );
+    }
 }
