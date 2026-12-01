@@ -54,6 +54,7 @@ impl MpvCore {
             (c"audio-display", "no"),
             (c"input-default-bindings", "no"),
             (c"input-vo-keyboard", "no"),
+            (c"tls-verify", "yes"),
             (c"network-timeout", "20"),
             (c"cache", "yes"),
             (c"gapless-audio", "yes"),
