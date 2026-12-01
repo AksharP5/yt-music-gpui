@@ -376,7 +376,7 @@ impl Music {
             self.prefetch_page(index.min(playlist_end), playlist_end, 8, cx);
         }
         if let Some(episode) = self.page_episode() {
-            return self.episode_notes(episode, inset);
+            return self.episode_notes(episode, inset, window, cx);
         }
         match self.list_rows[index] {
             ListRow::Featured { shelf, first } => {

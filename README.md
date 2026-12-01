@@ -133,6 +133,8 @@ Previous restarts the current song once playback has passed three seconds. In th
 
 Right-click a song, card or collection for its menu. Use ↑ and ↓ to move between actions or Home and End to jump to the first or last action. The menu scrolls to the focused action.
 
+In podcast episode notes, use Tab and Shift+Tab to move through links. Press Enter or Space to open the focused link.
+
 The player keeps the selected tab when you change tracks. Lyrics, Comments and Related show when their content is unavailable.
 
 In short windows with enough width, the player moves the tabs and queue beside the artwork or video to keep both usable.

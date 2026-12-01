@@ -14,6 +14,12 @@ pub(in crate::app) struct PlaylistFind {
     _subscription: Subscription,
 }
 
+#[derive(Default)]
+struct EpisodeLinkFocus {
+    links: Vec<FocusHandle>,
+    focused: Option<usize>,
+}
+
 impl PlaylistFind {
     pub(in crate::app) fn matches(&self, item: &Item) -> bool {
         find_matches(&self.query, item)
@@ -193,37 +199,109 @@ impl Music {
         }
     }
 
-    pub(super) fn episode_notes(&self, track: &Track, inset: f32) -> AnyElement {
+    pub(super) fn episode_notes(
+        &self,
+        track: &Track,
+        inset: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(episode) = &track.details.episode else {
             return div().into_any_element();
         };
-        let highlights = episode.description_links.iter().map(|(range, _)| {
-            (
-                range.clone(),
-                HighlightStyle {
-                    color: Some(self.theme.text),
-                    ..Default::default()
-                },
-            )
-        });
-        let text = StyledText::new(episode.description.clone()).with_highlights(highlights);
-        let (ranges, links): (Vec<_>, Vec<_>) = episode.description_links.iter().cloned().unzip();
-        div()
+        let body = div()
             .w_full()
             .px(px(inset))
             .pb(px(40.))
             .whitespace_normal()
             .text_size(px(14.))
             .line_height(px(20.))
-            .text_color(self.theme.muted)
+            .text_color(self.theme.muted);
+        let links = &episode.description_links;
+        if links.is_empty() {
+            return body.child(episode.description.clone()).into_any_element();
+        }
+
+        let focus = window.use_keyed_state(("episode-link-focus", self.list_id), cx, |_, _| {
+            EpisodeLinkFocus::default()
+        });
+        let (focused, reveal) = focus.update(cx, |focus, cx| {
+            focus.links.resize_with(links.len(), || {
+                cx.focus_handle().tab_index(0).tab_stop(true)
+            });
+            let current = focus.links.iter().position(|link| link.is_focused(window));
+            let reveal = current
+                .filter(|_| current != focus.focused)
+                .map(|index| links[index].0.start);
+            focus.focused = current;
+            (current, reveal)
+        });
+        let highlights = links.iter().enumerate().map(|(index, (range, _))| {
+            let focused = Some(index) == focused;
+            (
+                range.clone(),
+                HighlightStyle {
+                    color: Some(if focused {
+                        self.theme.bg
+                    } else {
+                        self.theme.text
+                    }),
+                    background_color: focused.then_some(self.theme.text),
+                    ..Default::default()
+                },
+            )
+        });
+        let text = StyledText::new(episode.description.clone()).with_highlights(highlights);
+        let layout = text.layout().clone();
+        let controls = links.iter().zip(&focus.read(cx).links).enumerate().map(
+            |(index, ((range, url), handle))| {
+                let label = episode
+                    .description
+                    .get(range.clone())
+                    .unwrap_or(url.as_str());
+                let url = url.clone();
+                div()
+                    .id(("episode-note-link", index))
+                    .role(Role::Link)
+                    .aria_label(label.to_owned())
+                    .track_focus(handle)
+                    .absolute()
+                    .size(px(0.))
+                    .on_click(move |_, _, cx| cx.open_url(url.as_str()))
+            },
+        );
+        let (ranges, urls): (Vec<_>, Vec<_>) = links.iter().cloned().unzip();
+        body.relative()
             .child(InteractiveText::new("episode-notes", text).on_click(
                 ranges,
                 move |index, _, cx| {
-                    if let Some(url) = links.get(index) {
+                    if let Some(url) = urls.get(index) {
                         cx.open_url(url.as_str());
                     }
                 },
             ))
+            // Link controls share the text layout. Their focus is painted on the text itself.
+            .children(controls)
+            .when_some(reveal, |body, offset| {
+                let list = self.detail_list.state.clone();
+                body.on_children_prepainted(move |_, window, _| {
+                    let Some(position) = layout.position_for_index(offset) else {
+                        return;
+                    };
+                    // The list still holds a mutable borrow while laying out this row.
+                    let list = list.clone();
+                    window.on_next_frame(move |window, _| {
+                        let viewport = list.viewport_bounds();
+                        let top = viewport.top() + px(8.);
+                        let bottom = (viewport.bottom() - px(28.)).max(top);
+                        let distance = position.y - position.y.clamp(top, bottom);
+                        if distance != px(0.) {
+                            list.scroll_by(distance);
+                            window.refresh();
+                        }
+                    });
+                })
+            })
             .into_any_element()
     }
 
