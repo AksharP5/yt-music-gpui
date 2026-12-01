@@ -743,7 +743,20 @@ impl Music {
                     )
                     .child(column(artist))
                     .child(column(plays.unwrap_or_default().into_any_element()))
-                    .child(column(album)),
+                    .child(column(album))
+                    .relative()
+                    .when(explicit, |columns_row| {
+                        columns_row.child(
+                            div()
+                                .absolute()
+                                .left(px(columns * 0.4))
+                                .top_0()
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .child(icon("explicit", 16., self.theme.muted)),
+                        )
+                    }),
             )
         } else {
             row.child(
