@@ -1108,7 +1108,9 @@ impl Music {
                 && !self.page.editable;
             let album = collection.id.starts_with("MPRE");
             let kind = if album { "Album" } else { "Playlist" };
-            if let Some(query) = PlaybackQuery::collection(collection, PlaybackOrder::Shuffled) {
+            if collection.details.playlist_shuffle.is_none()
+                && let Some(query) = PlaybackQuery::collection(collection, PlaybackOrder::Shuffled)
+            {
                 actions.push(self.menu_action(
                     "menu-shuffle",
                     "Shuffle play",
