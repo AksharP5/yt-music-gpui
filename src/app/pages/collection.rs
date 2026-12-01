@@ -442,6 +442,26 @@ impl Music {
                 })
                 .bg(self.theme.panel),
             );
+        } else if let [Item::Track(track)] = self.rows.as_slice()
+            && track
+                .details
+                .episode
+                .as_ref()
+                .is_some_and(|episode| !episode.chapters.is_empty())
+        {
+            let track = track.clone();
+            actions = actions.child(
+                div()
+                    .id("page-chapters")
+                    .keyboard_control(self.theme)
+                    .px(px(12.))
+                    .py(px(10.))
+                    .cursor_pointer()
+                    .child("Chapters")
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.open_overlay(Overlay::Chapters(Box::new(track.clone())), window, cx);
+                    })),
+            );
         }
         if self.account.is_some() && self.page.editable {
             actions = actions
