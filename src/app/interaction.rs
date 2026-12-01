@@ -38,7 +38,8 @@ pub(in crate::app) const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Increase volume", "= or up arrow"),
             ("Decrease volume", "- or down arrow"),
             ("Toggle mute", "m"),
-            ("Toggle queue/expanded player", "q or ESC"),
+            ("Toggle queue/expanded player", "q"),
+            ("Close the top dialog or panel", "ESC"),
             ("Toggle full screen", "f"),
             ("Like current song", "+"),
             ("Dislike current song", "_"),
@@ -223,7 +224,7 @@ impl Music {
                 && (key == "tab" || (menu && matches!(key, "up" | "down" | "home" | "end")))
             {
                 if matches!(key, "home" | "end") {
-                    window.focus(self.focus_scope(), cx);
+                    window.focus(self.focus_scope(window), cx);
                 }
                 self.move_overlay_focus(modifiers.shift || matches!(key, "up" | "end"), window, cx);
                 cx.stop_propagation();
@@ -340,17 +341,17 @@ impl Music {
             ("f", false) => self.toggle_video_fullscreen(window, cx),
             ("q", false) => self.toggle_player_page(cx),
             ("escape", false) => {
-                if self.guide_drawer {
-                    self.guide_drawer = false;
-                    cx.notify();
-                    return;
-                }
                 if matches!(self.overlay, Some(Overlay::SettingChoices(..))) {
                     self.close_settings_menu(window, cx);
                     return;
                 }
                 if self.overlay.is_some() {
                     self.close_overlay(window, cx);
+                    return;
+                }
+                if self.guide_drawer {
+                    self.guide_drawer = false;
+                    cx.notify();
                     return;
                 }
                 if cx.stop_active_drag(window) || self.cancel_queue_drag() {

@@ -16,8 +16,50 @@ mod sync;
 
 use super::Music;
 use anyhow::{Context as _, Result, ensure};
-use gpui::{Pixels, Window, px};
+use gpui::{
+    AppContext, AsyncApp, Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, PlatformInput, Point, Window, WindowHandle, px,
+};
 use std::{fs, os::unix::fs::MetadataExt, path::PathBuf};
+
+/// Input dispatch must run outside an update of Music so its listeners can borrow the view.
+struct NativeWindow<'a> {
+    window: WindowHandle<Music>,
+    cx: &'a mut AsyncApp,
+}
+impl NativeWindow<'_> {
+    fn update<R>(
+        &mut self,
+        f: impl FnOnce(&mut Music, &mut Window, &mut Context<Music>) -> R,
+    ) -> R {
+        self.window.update(self.cx, f).unwrap()
+    }
+    fn dispatch(&mut self, events: impl IntoIterator<Item = PlatformInput>) {
+        self.cx
+            .update_window(self.window.into(), |_, win, cx| {
+                for event in events {
+                    win.dispatch_event(event, cx);
+                }
+            })
+            .unwrap();
+    }
+
+    fn click(&mut self, position: Point<Pixels>, button: MouseButton) {
+        self.dispatch(mouse_click(position, button));
+    }
+
+    async fn hover(&mut self, position: Point<Pixels>) {
+        self.dispatch([PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            ..Default::default()
+        })]);
+        self.frame().await;
+    }
+
+    async fn frame(&mut self) {
+        render::wait_for_presented_frame(self.window, self.cx).await;
+    }
+}
 
 /// The check owns the window and returns its foreground task. A timeout or
 /// early app exit must fail even if GPUI returned normally.
@@ -121,18 +163,21 @@ fn session_cursor(view: &Music, value: &str) -> crate::catalog::Continuation {
     .unwrap()
 }
 
-pub(in crate::app) fn left_click(position: gpui::Point<Pixels>) -> [gpui::PlatformInput; 2] {
-    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+pub(in crate::app) fn left_click(position: Point<Pixels>) -> [PlatformInput; 2] {
+    mouse_click(position, MouseButton::Left)
+}
+
+fn mouse_click(position: Point<Pixels>, button: MouseButton) -> [PlatformInput; 2] {
     [
         PlatformInput::MouseDown(MouseDownEvent {
-            button: MouseButton::Left,
+            button,
             position,
             click_count: 1,
             first_mouse: false,
             modifiers: Default::default(),
         }),
         PlatformInput::MouseUp(MouseUpEvent {
-            button: MouseButton::Left,
+            button,
             position,
             click_count: 1,
             modifiers: Default::default(),

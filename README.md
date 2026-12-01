@@ -118,7 +118,8 @@ Press ? for this list in the app. Escape also closes a dialog, fullscreen or sea
 | = or up arrow | Increase volume |
 | - or down arrow | Decrease volume |
 | m | Toggle mute |
-| q or ESC | Toggle queue/expanded player |
+| q | Toggle queue/expanded player |
+| ESC | Close the top dialog or panel |
 | f | Toggle full screen |
 | + | Like current song |
 | _ | Dislike current song |
