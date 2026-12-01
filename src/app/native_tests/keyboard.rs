@@ -1089,3 +1089,85 @@ fn the_guide_drawer_keeps_keyboard_focus_until_it_closes() -> anyhow::Result<()>
             .unwrap();
     })
 }
+
+#[test]
+#[ignore = "requires a private native desktop and D-Bus"]
+fn tab_reveals_links_in_long_episode_notes() -> anyhow::Result<()> {
+    use crate::app::sync::tests::response;
+    use crate::catalog::{EpisodeContext, Item};
+    use gpui::px;
+
+    check_cache_window(async |window, cx| {
+        window
+            .update(cx, |music, window, cx| {
+                music.account = None;
+                music.navigate(
+                    Route::Browse(BrowseLink::new("MPED00000000000", "Episode notes")),
+                    cx,
+                );
+                let first = "Björk";
+                let last = "日本語";
+                let description = format!(
+                    "{first}\n{}{last}\n",
+                    "More about this episode.\n".repeat(100)
+                );
+                let last_start = description.find(last).unwrap();
+                let mut page = response(&[("", vec![0])], None, false);
+                page.title = "Episode notes".into();
+                page.header = crate::catalog::parse_page(
+                    &serde_json::json!({"header": {"musicResponsiveHeaderRenderer": {
+                        "title": {"simpleText": "Episode notes"}
+                    }}, "contents": []}),
+                    "Episode notes",
+                )
+                .unwrap()
+                .header;
+                assert!(page.header.is_some());
+                let Item::Track(track) = &mut page.shelves[0].items[0] else {
+                    panic!("Expected an episode");
+                };
+                track.details.episode = Some(Box::new(EpisodeContext {
+                    description,
+                    description_links: vec![
+                        (0..first.len(), "https://example.com/first".parse().unwrap()),
+                        (
+                            last_start..last_start + last.len(),
+                            "https://example.com/last".parse().unwrap(),
+                        ),
+                    ],
+                    ..Default::default()
+                }));
+                super::navigation::reply(music, page, cx);
+                window.focus(&music.focus, cx);
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+
+        let scroll = |cx: &mut gpui::AsyncApp| {
+            window
+                .update(cx, |music, _, _| {
+                    -music.detail_list.state.scroll_px_offset_for_scrollbar().y
+                })
+                .unwrap()
+        };
+        for _ in 0..24 {
+            key(window, cx, "tab").await;
+            wait_for_presented_frame(window, cx).await;
+            if scroll(cx) > px(500.) {
+                break;
+            }
+        }
+        let before = scroll(cx);
+        assert!(
+            before > px(500.),
+            "Tab must reveal the last link: {before:?}"
+        );
+        key(window, cx, "shift-tab").await;
+        wait_for_presented_frame(window, cx).await;
+        let after = scroll(cx);
+        assert!(
+            after < px(100.),
+            "Shift+Tab must reveal the first link: {after:?}"
+        );
+    })
+}

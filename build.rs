@@ -15,8 +15,7 @@ fn main() {
     println!("cargo:rustc-env=REVIEWED_YTDLP={version}");
     println!("cargo:rerun-if-changed=src/ytdlp_account.py");
     let target = std::env::var("CARGO_CFG_TARGET_OS");
-    // Windows has no video yet. player.rs binds to libmpv-2.dll at run time
-    // there, so it needs no import library.
+    // Windows has no video renderer and loads libmpv-2.dll at runtime.
     if target.as_deref() == Ok("windows") {
         return;
     }

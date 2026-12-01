@@ -128,6 +128,11 @@ fn main() {
         eprintln!("Sign-in on this system is coming soon.");
         std::process::exit(1);
     }
+    #[cfg(windows)]
+    if let Err(error) = player::check_libmpv() {
+        eprintln!("{error:#}");
+        std::process::exit(1);
+    }
     if let Err(error) = video::initialize() {
         eprintln!("{error:#}");
         std::process::exit(1);
@@ -139,7 +144,6 @@ fn main() {
             std::process::exit(1);
         }
     };
-    #[cfg(unix)]
     let _library_lock = dirs::data().map(|directory| match library::lock_directory(&directory) {
         Ok(lock) => lock,
         Err(error) => {

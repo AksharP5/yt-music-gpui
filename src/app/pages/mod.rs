@@ -391,7 +391,7 @@ impl Music {
             self.prefetch_page(index.min(playlist_end), playlist_end, 8, cx);
         }
         if let Some(episode) = self.page_episode() {
-            return self.episode_notes(episode, inset);
+            return self.episode_notes(episode, inset, window, cx);
         }
         match self.list_rows[index] {
             ListRow::Featured { shelf, first } => {
@@ -693,9 +693,9 @@ impl Music {
             content = self.home_content(content, cx);
         } else {
             let grouped = self.grouped_rows();
-            let empty_stacked =
-                collection && stacked && self.list_rows.is_empty() && self.suggestions.is_none();
-            let list = if empty_stacked {
+            let empty_collection =
+                collection && self.list_rows.is_empty() && self.suggestions.is_none();
+            let list = if stacked && empty_collection {
                 div()
                     .flex_1()
                     .child(stacked_row(
@@ -752,7 +752,7 @@ impl Music {
                                 .flex()
                                 .justify_center()
                                 .child(div().w_full().max_w(px(500.)).child(heading).when(
-                                    view.rows.is_empty() && view.suggestions.is_none(),
+                                    empty_collection,
                                     |d| {
                                         d.child(
                                             div()
