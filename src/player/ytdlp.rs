@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs::{self, File},
     io::{self, ErrorKind, Read, Seek, Write},
     path::{Path, PathBuf},
@@ -108,15 +108,29 @@ pub(super) fn extractor_arguments(
     }
 }
 
-fn deno_arguments(command: &mut Command, _path: Option<&OsStr>) {
+fn deno_arguments(command: &mut Command, path: Option<&OsStr>) {
     // Only Deno: yt-dlp runs it without file, process or network permissions.
     // Bun and QuickJS get full access, and Node's permission model can still
     // be escaped by player code, so YouTube's player JavaScript never runs there.
-    command.args(["--js-runtimes", "deno"]);
-    if let Some(deno) = private_tool("deno") {
-        command
-            .arg("--js-runtimes")
-            .arg(format!("deno:{}", deno.display()));
+    let deno = if cfg!(windows) {
+        deno_on_path(path)
+    } else {
+        private_tool("deno")
+    };
+    match deno {
+        Some(deno) => {
+            let mut runtime = OsString::from("deno:");
+            runtime.push(deno);
+            command.arg("--js-runtimes").arg(runtime);
+        }
+        // yt-dlp's Windows lookup for its default runtime can choose a
+        // different executable than the one the app found on PATH.
+        None if cfg!(windows) => {
+            command.arg("--no-js-runtimes");
+        }
+        None => {
+            command.args(["--js-runtimes", "deno"]);
+        }
     }
 }
 
@@ -523,6 +537,18 @@ pub(crate) fn private_tool(_: &str) -> Option<PathBuf> {
     None
 }
 
+fn deno_on_path(path: Option<&OsStr>) -> Option<PathBuf> {
+    let name = format!("deno{}", std::env::consts::EXE_SUFFIX);
+    std::env::split_paths(path?)
+        .filter(|directory| directory.is_absolute())
+        .map(|directory| directory.join(&name))
+        .find(|path| path.is_file())
+}
+
+pub(crate) fn find_deno() -> Option<PathBuf> {
+    private_tool("deno").or_else(|| deno_on_path(std::env::var_os("PATH").as_deref()))
+}
+
 /// Lets a native test stand in for yt-dlp. The installer's private copy comes
 /// before PATH, so a test cannot rely on PATH to replace it.
 #[cfg(all(test, unix))]
@@ -644,7 +670,10 @@ pub(super) mod tests {
             .filter(|pair| pair[0] == "--js-runtimes")
             .map(|pair| pair[1].clone())
             .collect();
-        assert!(!runtimes.is_empty());
+        assert!(
+            !runtimes.is_empty()
+                || (cfg!(windows) && args.iter().any(|arg| arg == "--no-js-runtimes"))
+        );
         assert!(
             runtimes
                 .iter()
