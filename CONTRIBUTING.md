@@ -14,7 +14,7 @@ On Debian and Ubuntu, [the CI setup](.github/actions/setup/action.yml) lists the
 
 On macOS, install Xcode's command line tools and `brew install mpv yt-dlp deno`, then build with `cargo build --release --locked`. See [Release](#release) to package it as an app. Source builds use Homebrew's libmpv; the macOS app ships an LGPL libmpv built from source (see [Release](#release)). On macOS, sign-in runs the browser reader with Apple's `/usr/bin/python3` from the command line tools; the app uses its bundled Python. Media keys and Control Center's Now Playing work on macOS, and CI checks the build on Apple Silicon with macOS 15.
 
-On Windows, install Rust with the MSVC toolchain, build with `cargo build --release --locked`, and put `libmpv-2.dll` from mpv's release `libmpv-*-x86_64-w64-mingw32-lgpl.zip` next to the executable or on `PATH`; [the CI setup](.github/actions/setup/action.yml) pins the one CI uses. yt-dlp and Deno come from `PATH`. The Windows build also plays signed-out audio only, and CI checks it on Windows Server 2025.
+On Windows, install Rust with the MSVC toolchain, build with `cargo build --release --locked`, and put `libmpv-2.dll` from mpv's release `libmpv-*-x86_64-w64-mingw32-lgpl.zip` next to the executable or in an absolute directory on `PATH`. `--help` and `--version` work before the DLL is installed. [The CI setup](.github/actions/setup/action.yml) pins the DLL version CI uses. yt-dlp and Deno come from `PATH`. The Windows build plays signed-out audio only, and CI checks it on Windows Server 2025.
 
 ## Build and install from source
 
@@ -129,7 +129,9 @@ It fails when the binary grows past the budget in `bin/performance-budget.json` 
 
 ## Run an isolated instance
 
-The app allows one instance per runtime directory and per library directory. Set both `XDG_RUNTIME_DIR` and `XDG_DATA_HOME` to separate paths when running a development build next to your installed app. The private session bus also keeps the development build away from your saved account and media keys:
+On Windows, the app allows one instance per login session and locks `%LOCALAPPDATA%\yt-music-gpui\library.lock` to prevent two sessions from writing to the same library.
+
+On Linux, the app allows one instance per runtime directory and per library directory. Set both `XDG_RUNTIME_DIR` and `XDG_DATA_HOME` to separate paths when running a development build next to your installed app. The private session bus also keeps the development build away from your saved account and media keys:
 
 ```sh
 runtime=$(mktemp -d /tmp/yt-music-dev.XXXXXX)

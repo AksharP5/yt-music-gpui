@@ -1282,6 +1282,34 @@ fn collection_shuffle_refreshes_actions_only_when_the_account_changes() -> Resul
 }
 
 #[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playlist response only"]
+fn a_playlist_header_with_shuffle_selected_renders() -> Result<()> {
+    super::navigation::check_cache_window(async |window, cx| {
+        window
+            .update(cx, |view, _, cx| {
+                view.account = None;
+                view.navigate(
+                    Route::Browse(BrowseLink::new("VLPLshuffle", "Playlist")),
+                    cx,
+                );
+                let mut page = continuation_page(0..3, None);
+                page.header = crate::catalog::parse_page(
+                    &serde_json::json!({"header": {"musicResponsiveHeaderRenderer": {
+                        "title": {"simpleText": "Playlist"}
+                    }}, "contents": []}),
+                    "Playlist",
+                )
+                .unwrap()
+                .header;
+                page.header.as_mut().unwrap().collection.playlist_shuffle = Some(true);
+                super::navigation::reply(view, page, cx);
+            })
+            .unwrap();
+        super::render::wait_for_presented_frame(window, cx).await;
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playlist responses only"]
 fn collection_shuffle_toggles_pending_requests_and_ignores_stale_results() -> Result<()> {
     use crate::app::{

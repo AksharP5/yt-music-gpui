@@ -19,6 +19,8 @@ use std::{
 
 mod actor;
 mod mpv;
+#[cfg(windows)]
+pub(crate) use mpv::check_libmpv;
 mod native;
 mod stream;
 mod ytdlp;
