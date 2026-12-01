@@ -41,7 +41,7 @@ fetch() {
     shift 5
     local archive="$downloads/$sha256"
     if [[ ! -f "$archive" ]] || ! echo "$sha256  $archive" | shasum -a 256 -c - >/dev/null; then
-        curl -q --proto '=https' --tlsv1.2 -fsSL "$url" -o "$archive.part"
+        curl -q --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -fsSL "$url" -o "$archive.part"
         echo "$sha256  $archive.part" | shasum -a 256 -c -
         mv "$archive.part" "$archive"
     fi
