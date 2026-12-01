@@ -41,6 +41,7 @@ jobs:
           export XDG_RUNTIME_DIR=$(mktemp -d /dev/shm/yt-music-ci.XXXXXX)
           bin/test -- --ignored --exact \
             player::tests::plays_with_the_installed_libmpv \
+            player::tests::verifies_https_with_the_installed_libmpv \
             player::tests::high_resolution_video_shows_captions_only_during_the_cue \
             player::tests::playback_checks_the_account_version_once_when_needed \
             player::tests::idle_player_plays_the_restored_song_from_its_preparation \
@@ -73,7 +74,10 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: bin/test
       - name: Play through the app's libmpv
-        run: bin/test -- --ignored --exact player::tests::plays_with_the_installed_libmpv
+        run: >-
+          bin/test -- --ignored --exact
+          player::tests::plays_with_the_installed_libmpv
+          player::tests::verifies_https_with_the_installed_libmpv
 
       - name: Play with a TMPDIR too long for a macOS socket
         env:
@@ -96,7 +100,10 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: bin/test
       - name: Play through mpv's libmpv
-        run: bin/test -- --ignored --exact player::tests::plays_with_the_installed_libmpv
+        run: >-
+          bin/test -- --ignored --exact
+          player::tests::plays_with_the_installed_libmpv
+          player::tests::verifies_https_with_the_installed_libmpv
 
   performance:
     if: github.event_name == 'pull_request' || github.event_name == 'push'

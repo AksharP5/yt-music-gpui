@@ -2,7 +2,10 @@
 
 use super::super::*;
 use super::PageLayout;
-use crate::input::{InputEvent, SearchInput};
+use crate::{
+    catalog::EpisodeContext,
+    input::{InputEvent, SearchInput},
+};
 
 /// Find in playlist: the bar above a playlist's songs and its text.
 pub(in crate::app) struct PlaylistFind {
@@ -190,7 +193,7 @@ impl Music {
         let title = self.page.title.clone();
         let has_tracks = self.rows.iter().any(|item| matches!(item, Item::Track(_)));
         let collection = self.page_collection();
-        let podcast = matches!(&self.route, Route::Browse(link) if link.id.starts_with("MPSP"));
+        let podcast = self.route.is_podcast_show();
         let mut cover = None;
         let mut creator = None;
         let mut heading = div()
@@ -292,7 +295,13 @@ impl Music {
                         .text_size(px(text_size))
                         .line_height(relative(1.2))
                         .text_color(self.theme.muted)
-                        .when(!header.subtitle.is_empty(), |d| d.child(header.subtitle))
+                        .when(!header.subtitle.is_empty(), |d| {
+                            d.child(self.byline(
+                                header.collection.explicit,
+                                header.subtitle,
+                                text_size,
+                            ))
+                        })
                         .when(!header.stats.is_empty(), |d| d.child(header.stats)),
                 );
             }
@@ -448,6 +457,97 @@ impl Music {
         }
     }
 
+    pub(super) fn show_episode_row(
+        &mut self,
+        index: usize,
+        inset: f32,
+        track: &Track,
+        episode: &EpisodeContext,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let group = "show-episode";
+        let art = self.row_thumbnail(
+            track.thumbnail.as_deref(),
+            48.,
+            ArtworkShape::Square,
+            true,
+            group,
+        );
+        let play = div()
+            .id(("show-episode-play", index))
+            .keyboard_control(self.theme)
+            .cursor_pointer()
+            .child(art)
+            .on_click(cx.listener(move |view, _, _, cx| {
+                cx.stop_propagation();
+                view.play_item(index, cx);
+            }));
+        let link = BrowseLink::new(format!("MPED{}", track.id), track.title.clone());
+        let title = div()
+            .id(("show-episode-title", index))
+            .keyboard_control(self.theme)
+            .flex_1()
+            .min_w_0()
+            .line_clamp(2)
+            .text_ellipsis()
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .hover(|title| title.underline())
+            .child(track.title.clone())
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.navigate(Route::Browse(link.clone()), cx);
+            }));
+        let byline = [
+            track.details.byline.as_deref(),
+            Some(episode.duration_text.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" • ");
+        div()
+            .w_full()
+            .px(px(inset))
+            .child(
+                div()
+                    .id(("show-episode", index))
+                    .group(group)
+                    .border_b_1()
+                    .border_color(self.theme.border)
+                    .px(px(8.))
+                    .pt(px(12.))
+                    .pb(px(24.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .text_size(px(14.))
+                    .line_height(px(18.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(16.))
+                            .child(play)
+                            .child(title)
+                            .child(self.item_row_menu("show-episode-menu", index, group, cx)),
+                    )
+                    .when(!episode.description.is_empty(), |row| {
+                        row.child(
+                            div()
+                                .line_clamp(2)
+                                .text_ellipsis()
+                                .text_color(self.theme.muted)
+                                .child(episode.description.clone()),
+                        )
+                    })
+                    .when(!byline.is_empty(), |row| {
+                        row.child(div().mt(px(8.)).text_color(self.theme.muted).child(byline))
+                    }),
+            )
+            .into_any_element()
+    }
+
     fn play_all_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         div()
             .id("play-all")
@@ -525,16 +625,44 @@ impl Music {
     /// it. Editable playlists leave it out so a reorder never applies to a
     /// sorted view.
     pub(in crate::app) fn playlist_sort(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if self.page.editable || self.page.playlist_sort.is_empty() || self.rows.is_empty() {
+        let podcast = self.page.podcast.as_ref();
+        if self.page.editable
+            || self.page.playlist_sort.is_empty()
+            || (self.rows.is_empty() && podcast.is_none())
+        {
             return None;
         }
         let theme = self.theme;
         let text = rgb(0xf1f1f1);
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let measured = bounds.clone();
-        let button = div()
-            .id("playlist-sort")
-            .keyboard_control(theme)
+        let sort_name = podcast.and_then(|_| {
+            self.page
+                .playlist_sort
+                .iter()
+                .find(|choice| choice.selected)
+        });
+        let button = if let Some(sort_name) = sort_name {
+            menu_chip("playlist-sort", sort_name.label.clone(), theme)
+                .h(px(32.))
+                .px(px(12.))
+                .rounded(px(8.))
+        } else {
+            div()
+                .id("playlist-sort")
+                .keyboard_control(theme)
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(px(14.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(text)
+                .cursor_pointer()
+                .child(icon("sort", 24., text.into()))
+                .child("Sort")
+        };
+        let button = button
             .track_focus(&self.sort_focus)
             .relative()
             .child(
@@ -542,16 +670,6 @@ impl Music {
                     .absolute()
                     .inset_0(),
             )
-            .h(px(24.))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .text_size(px(14.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(text)
-            .cursor_pointer()
-            .child(icon("sort", 24., text.into()))
-            .child("Sort")
             .on_click(cx.listener(|view, _, window, cx| {
                 if matches!(view.overlay, Some(Overlay::PlaylistSort)) {
                     view.close_overlay(window, cx);
@@ -613,6 +731,30 @@ impl Music {
                     }),
                 );
             anchor = anchor.child(deferred(menu).with_priority(1));
+        }
+        if let Some(podcast) = podcast {
+            return Some(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(12.))
+                    .pb(px(16.))
+                    .child(anchor)
+                    .children(podcast.chips.iter().enumerate().map(|(index, chip)| {
+                        let reload = chip.reload.clone();
+                        filter_chip(
+                            ("podcast-filter", index),
+                            chip.label.clone(),
+                            chip.selected,
+                            theme,
+                        )
+                        .h(px(32.))
+                        .when(!chip.selected, |chip| chip.bg(gpui::white().opacity(0.1)))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.request(Query::Reload(reload.clone()), cx);
+                        }))
+                    })),
+            );
         }
         // The web lines the button up with the songs' thumbnails, 18px above them.
         Some(div().pl(px(16.)).pb(px(18.)).child(anchor))

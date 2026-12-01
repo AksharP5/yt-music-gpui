@@ -466,6 +466,36 @@ impl Music {
         } else if playable || !artist {
             art = art.child(hover);
         }
+        if let Some((url, owner)) = collection
+            .as_ref()
+            .and_then(|collection| collection.details.thumbnail_corner.as_deref())
+            && let Some(image) = self.artwork.get(url, size(px(24.), px(24.)))
+        {
+            let owner = owner.clone();
+            art = art.child(
+                div()
+                    .id(("card-creator", id))
+                    .keyboard_control(self.theme)
+                    .absolute()
+                    .left(px(8.))
+                    .bottom(px(8.))
+                    .size(px(24.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(gpui::white().opacity(0.5))
+                    .cursor_pointer()
+                    .child(
+                        img(image)
+                            .size_full()
+                            .rounded_full()
+                            .object_fit(ObjectFit::Cover),
+                    )
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        cx.stop_propagation();
+                        view.navigate(Route::Browse(owner.clone()), cx);
+                    })),
+            );
+        }
         div()
             .id(("card", id))
             .keyboard_control(self.theme)
@@ -573,6 +603,12 @@ impl Music {
                 .h(px(64.))
                 .px(px(inset))
                 .into_any_element();
+        }
+        if self.route.is_podcast_show()
+            && let Item::Track(track) = &item
+            && let Some(episode) = &track.details.episode
+        {
+            return self.show_episode_row(index, inset, track, episode, cx);
         }
         let page = self.page_layout(window);
         let text_size = page.text_size();
@@ -743,7 +779,20 @@ impl Music {
                     )
                     .child(column(artist))
                     .child(column(plays.unwrap_or_default().into_any_element()))
-                    .child(column(album)),
+                    .child(column(album))
+                    .relative()
+                    .when(explicit, |columns_row| {
+                        columns_row.child(
+                            div()
+                                .absolute()
+                                .left(px(columns * 0.4))
+                                .top_0()
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .child(icon("explicit", 16., self.theme.muted)),
+                        )
+                    }),
             )
         } else {
             row.child(
