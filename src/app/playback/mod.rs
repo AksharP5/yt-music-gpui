@@ -16,6 +16,9 @@ pub(in crate::app) enum PlaybackQuery {
     More(WatchContinuation),
 }
 
+/// Playback a reopened stream must make before another drop is retried.
+const RETRY_PROGRESS_SECONDS: f64 = 30.;
+
 impl PlaybackQuery {
     pub(in crate::app) fn mix(collection: &Collection) -> Option<Self> {
         let target = collection.details.mix.clone()?;
@@ -947,7 +950,12 @@ impl Music {
             {
                 self.pending_seek = None;
                 self.position = seconds;
-                if self.interruption_retry == self.active_id {
+                // Each retry needs real progress since the last one, so a stream that
+                // keeps failing at the same spot stops instead of looping.
+                let stalled = self.interruption_retry.is_some_and(|(id, at)| {
+                    Some(id) == self.active_id && seconds < at + RETRY_PROGRESS_SECONDS
+                });
+                if stalled {
                     // mpv may already have started the appended entry.
                     self.player_command(Player::stop);
                     self.playback_failed(
@@ -960,7 +968,9 @@ impl Music {
                         full_lookup: true,
                     };
                     match self.reload_stream() {
-                        Ok(()) => self.interruption_retry = self.active_id,
+                        Ok(()) => {
+                            self.interruption_retry = self.active_id.map(|id| (id, seconds));
+                        }
                         Err(error) => self.playback_failed(error.to_string()),
                     }
                 }
