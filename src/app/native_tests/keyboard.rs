@@ -614,12 +614,18 @@ fn mute_preserves_the_chosen_volume_and_slider_changes_unmute() -> anyhow::Resul
                 super::render::capture(window, "volume-unmuted");
                 assert!(music.set_volume(0., cx));
                 expect_volume(0.);
-                music.toggle_mute(cx);
-                assert!(!music.library.muted);
-                assert_eq!(music.library.effective_volume(), 60.);
-                expect_volume(60.);
+                window.focus(&music.focus, cx);
             })
             .unwrap();
+        key(window, cx, "m").await;
+        window
+            .update(cx, |music, _, _| {
+                assert!(!music.library.muted);
+                assert_eq!(music.library.effective_volume(), 20.);
+                expect_volume(20.);
+            })
+            .unwrap();
+        super::render::capture_frame(window, cx, "volume-unmuted-from-zero");
     })
 }
 
