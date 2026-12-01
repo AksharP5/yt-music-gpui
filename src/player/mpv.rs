@@ -468,6 +468,17 @@ impl PlaybackState {
             .retain(|_, id| Some(*id) == self.current || Some(*id) == self.desired);
     }
 
+    pub(super) fn replace_entry(&mut self, track_id: u64) {
+        // After EOF, mpv can start the prepared entry before its start-file
+        // event arrives. When we load it again, the old stop belongs to that
+        // entry even though both loads share the app's track ID.
+        self.entries.retain(|_, id| *id != track_id);
+        if self.current == Some(track_id) {
+            self.current = None;
+        }
+        self.loaded = false;
+    }
+
     pub(super) fn invalidate_seeks(&mut self) {
         self.seek = None;
         self.next_seek = None;
@@ -1994,5 +2005,35 @@ pub(super) mod tests {
                 Ok(PlayerEvent::Ended { track_id: 2 })
             ));
         }
+    }
+
+    #[test]
+    fn reloading_a_prepared_occurrence_ignores_its_old_stop() {
+        let (events, received) = async_channel::unbounded();
+        let mut state = PlaybackState {
+            current: Some(1),
+            desired: Some(2),
+            entries: HashMap::from([(8, 2)]),
+            ..Default::default()
+        };
+        state.replace_entry(2);
+
+        state.message(json!({"event":"start-file","playlist_entry_id":8}), &events);
+        state.message(
+            json!({"event":"end-file","playlist_entry_id":8,"reason":"stop"}),
+            &events,
+        );
+        assert!(received.is_empty());
+
+        state.message(
+            json!({"request_id":2,"error":"success","data":{"playlist_entry_id":9}}),
+            &events,
+        );
+        state.message(json!({"event":"start-file","playlist_entry_id":9}), &events);
+        state.message(json!({"event":"file-loaded"}), &events);
+        assert!(matches!(
+            received.try_recv(),
+            Ok(PlayerEvent::Started { track_id: 2, .. })
+        ));
     }
 }
