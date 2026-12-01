@@ -283,6 +283,8 @@ pub struct EpisodeContext {
     pub duration_text: String,
     pub chapters: Vec<Chapter>,
     #[serde(skip)]
+    pub(crate) description_links: Vec<(std::ops::Range<usize>, reqwest::Url)>,
+    #[serde(skip)]
     pub(crate) watch_params: Option<String>,
 }
 
@@ -1366,6 +1368,7 @@ pub(crate) fn episode_context(
         duration_text,
         chapters: Vec::new(),
         watch_params,
+        ..Default::default()
     })))
 }
 
@@ -1386,9 +1389,10 @@ pub(crate) fn episode_header(data: &Value, video_id: &str) -> Result<Track> {
             section.pointer("/musicDescriptionShelfRenderer/description")
         }));
     episode.description = description.map(text).unwrap_or_default();
-    episode.chapters = description
-        .map(|description| episode_chapters(description, video_id))
-        .unwrap_or_default();
+    if let Some(description) = description {
+        episode.description_links = episode_description_links(description);
+        episode.chapters = episode_chapters(description, video_id);
+    }
     let title = text(&header["title"]);
     ensure!(
         !title.trim().is_empty(),
@@ -1418,6 +1422,31 @@ pub(crate) fn episode_header(data: &Value, video_id: &str) -> Result<Track> {
         thumbnail: thumbnail(&header["thumbnail"]),
         details,
     })
+}
+
+fn episode_description_links(description: &Value) -> Vec<(std::ops::Range<usize>, reqwest::Url)> {
+    if description["simpleText"].is_string() {
+        return Vec::new();
+    }
+    let mut offset = 0;
+    entries(&description["runs"])
+        .filter_map(|run| {
+            let text = run["text"].as_str()?;
+            let start = offset;
+            offset += text.len();
+            let url = reqwest::Url::parse(
+                run.pointer("/navigationEndpoint/urlEndpoint/url")?
+                    .as_str()?,
+            )
+            .ok()?;
+            (!text.is_empty()
+                && matches!(url.scheme(), "http" | "https")
+                && url.host_str().is_some()
+                && url.username().is_empty()
+                && url.password().is_none())
+            .then_some((start..offset, url))
+        })
+        .collect()
 }
 
 fn episode_chapters(description: &Value, video_id: &str) -> Vec<Chapter> {
@@ -3733,6 +3762,21 @@ pub(crate) mod tests {
             track.details.episode.unwrap().show_id.as_deref(),
             Some("MPSPPLother")
         );
+    }
+
+    #[test]
+    fn episode_notes_link_the_service_url_from_the_correct_text() {
+        let description = json!({"runs":[
+            {"text":"Café "},
+            {"text":"local file", "navigationEndpoint":{"urlEndpoint":{"url":"file:///home/example"}}},
+            {"text":" · "},
+            {"text":"show...", "navigationEndpoint":{"urlEndpoint":{"url":"https://example.com/show/episode"}}}
+        ]});
+        let links = episode_description_links(&description);
+        assert_eq!(links.len(), 1);
+        let (range, url) = &links[0];
+        assert_eq!(text(&description).get(range.clone()), Some("show..."));
+        assert_eq!(url.as_str(), "https://example.com/show/episode");
     }
 
     #[test]
