@@ -1136,8 +1136,8 @@ fn playlist_reload_cannot_settle_an_edit_acknowledged_after_it_started() -> Resu
     check_playlist(|view, window, cx| {
         for (a, b) in [(0, 1), (1, 0)] {
             for shared_recording in [false, true] {
-                for new_rows in 0..=2 {
-                    let id = format!("reload-{a}-{shared_recording}-{new_rows}");
+                for (new_rows, reflects_move) in [(0, false), (1, false), (2, false), (0, true)] {
+                    let id = format!("reload-{a}-{shared_recording}-{new_rows}-{reflects_move}");
                     view.navigate(Route::Browse(BrowseLink::new(format!("VL{id}"), &id)), cx);
                     let fixture = |count| {
                         let mut page = playlist(count, false, &format!("{count} tracks"));
@@ -1162,7 +1162,9 @@ fn playlist_reload_cannot_settle_an_edit_acknowledged_after_it_started() -> Resu
                     let server = fixture(2 + new_rows);
                     let mut fresh = server.clone();
                     fresh.shelves[0].items.swap(0, 1);
-                    deliver(view, page_read, Ok(server), cx);
+                    // A response issued before the edit is too old even when the rows match.
+                    let reload = if reflects_move { fresh.clone() } else { server };
+                    deliver(view, page_read, Ok(reload), cx);
                     assert_eq!(
                         row_ids(&view.rows),
                         row_ids(&fresh.shelves[0].items),
