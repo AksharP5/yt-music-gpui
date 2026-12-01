@@ -34,7 +34,7 @@ pub(crate) use tests::{record_mpv_commands, record_play_requests};
 pub(crate) use ytdlp::TEST_YTDLP;
 #[cfg(target_os = "macos")]
 pub(crate) use ytdlp::app_python;
-pub(crate) use ytdlp::{find_ytdlp, private_tool};
+pub(crate) use ytdlp::{find_deno, find_ytdlp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "f64", into = "f64")]
