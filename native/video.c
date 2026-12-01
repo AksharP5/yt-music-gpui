@@ -342,6 +342,13 @@ static void *render_worker(void *data) {
                 }
                 if (!mapped) { XMapWindow(v->x_display, v->x_child); mapped = 1; }
                 XFlush(v->x_display);
+                // Mesa's software X11 surface can keep the old drawable size
+                // until EGL queries it, leaving the frame clipped after resize.
+                if (!eglQuerySurface(v->egl_display, v->egl_surface, EGL_WIDTH, &width) ||
+                    !eglQuerySurface(v->egl_display, v->egl_surface, EGL_HEIGHT, &height)) {
+                    status = -3;
+                    break;
+                }
             } else {
                 wl_egl_window_resize(v->window, width, height, 0, 0);
             }

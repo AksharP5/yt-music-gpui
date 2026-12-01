@@ -1630,7 +1630,7 @@ pub(crate) fn parse_item(value: &Value) -> Option<Item> {
 }
 
 fn explicit(row: &Value) -> bool {
-    ["badges", "subtitleBadges"]
+    ["badges", "subtitleBadges", "subtitleBadge"]
         .into_iter()
         .filter_map(|key| row[key].as_array())
         .flatten()
@@ -3136,6 +3136,22 @@ pub(crate) mod tests {
                 .more
                 .is_none()
         );
+    }
+
+    #[test]
+    fn album_header_keeps_explicit_badge_from_its_subtitle() {
+        let page = parse_page(
+            &json!({
+                "header":{"musicResponsiveHeaderRenderer":{
+                    "title":{"simpleText":"Explicit album"},
+                    "subtitleBadge":[{"musicInlineBadgeRenderer":{"icon":{"iconType":"MUSIC_EXPLICIT_BADGE"}}}]
+                }},
+                "contents":[]
+            }),
+            "Album",
+        )
+        .unwrap();
+        assert!(page.header.unwrap().collection.explicit);
     }
 
     #[test]
