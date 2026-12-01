@@ -55,6 +55,7 @@ impl Music {
         if self.queue_focus.reveal_pending(window)
             || self.sidebar_focus.reveal_pending(window)
             || self.comments_reveal_pending(window)
+            || self.detail_list.episode_focus.reveal_pending(window)
         {
             #[cfg(test)]
             eprintln!(
@@ -112,6 +113,9 @@ impl Music {
             let body = height - player_bar_height(width) - if fullscreen { 0. } else { 64. };
             self.player_page(width, sidebar_width, body, window, cx)
         } else {
+            if self.route.is_podcast_show() {
+                self.detail_list.retain_episode_focus(window);
+            }
             self.content(width, available, cx)
         };
         div()
