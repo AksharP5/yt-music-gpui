@@ -153,32 +153,38 @@ impl Music {
         } else {
             (page.shelf_width(layout), page.card_gap())
         };
-        let rows = match layout {
-            _ if navigation => 4,
-            ShelfLayout::Songs => 4,
-            ShelfLayout::Episodes => 3,
-            _ => 1,
-        };
+        let rows = shelf
+            .rows_per_column
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(match layout {
+                _ if navigation => 4,
+                ShelfLayout::Songs => 4,
+                ShelfLayout::Episodes => 3,
+                _ => 1,
+            })
+            .min(shelf.items.len().max(1));
+        let row_gap = if rows > 1 { 16. } else { 0. };
         // Include offscreen text when sizing the carousel so its height stays
         // steady when a longer title scrolls out of the rendered columns.
         let count = shelf.items.len().div_ceil(rows);
-        let card_height = if rows == 1 {
-            let size = ShelfSize::new(width, page.text_size(), layout, &self.route);
-            if let Some(cached) = self.shelf_heights.get(index).and_then(Option::as_ref)
-                && cached.size == size
-            {
-                cached.height
-            } else {
-                let height = measure_shelf_height(shelf, size, window);
-                if self.shelf_heights.len() <= index {
-                    self.shelf_heights.resize_with(index + 1, || None);
+        let card_height =
+            if !navigation && !matches!(layout, ShelfLayout::Songs | ShelfLayout::Episodes) {
+                let size = ShelfSize::new(width, page.text_size(), layout, &self.route);
+                if let Some(cached) = self.shelf_heights.get(index).and_then(Option::as_ref)
+                    && cached.size == size
+                {
+                    cached.height
+                } else {
+                    let height = measure_shelf_height(shelf, size, window);
+                    if self.shelf_heights.len() <= index {
+                        self.shelf_heights.resize_with(index + 1, || None);
+                    }
+                    self.shelf_heights[index] = Some(ShelfHeight { size, height });
+                    height
                 }
-                self.shelf_heights[index] = Some(ShelfHeight { size, height });
-                height
-            }
-        } else {
-            0.
-        };
+            } else {
+                0.
+            };
         let scroll = if let Some(index) = index.checked_sub(self.page.shelves.len())
             && let Some(suggestions) = &mut self.suggestions
         {
@@ -236,7 +242,12 @@ impl Music {
             if layout == ShelfLayout::Episodes {
                 self.episode_row(item, id, width, page, cx)
             } else {
-                self.card(item, id, width, layout, page, cx)
+                let card = self.card(item, id, width, layout, page, cx);
+                if rows > 1 && card_height > 0. {
+                    div().min_h(px(card_height)).child(card).into_any_element()
+                } else {
+                    card
+                }
             }
         });
         let columns = range
@@ -247,7 +258,7 @@ impl Music {
                     .flex_shrink_0()
                     .flex()
                     .flex_col()
-                    .gap(px(if rows > 1 { 16. } else { 0. }))
+                    .gap(px(row_gap))
                     .children(cards.by_ref().take(rows))
             })
             .collect::<Vec<_>>();
@@ -269,7 +280,7 @@ impl Music {
                     .flex_shrink_0()
                     .w(px(row_width))
                     .px(px(lead))
-                    .min_h(px(card_height))
+                    .min_h(px(card_height * rows as f32 + row_gap * (rows - 1) as f32))
                     .when(range.start > 0, |row| {
                         row.child(
                             div()

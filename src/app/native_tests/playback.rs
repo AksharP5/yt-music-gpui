@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+use super::NativeWindow;
 use crate::{
     app::{CatalogTarget, Music, Playback, Route, Startup},
     auth,
@@ -637,111 +639,70 @@ fn desktop_metadata_follows_stopped_queue_selection() -> Result<()> {
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playback only"]
 fn seek_drag_does_not_seek_a_replacement_song() -> Result<()> {
     use crate::{media_controls::Event, player::PlayerEvent};
-    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
 
     super::navigation::check_cache_window(async |window, cx| {
         let _connection = start_test_desktop_controls(window, cx).await;
-        window
-            .update(cx, |view, _, cx| {
-                view.account = None;
-                view.account_operation = None;
-                view.library.autoplay = false;
-                view.library
-                    .queue
-                    .replace(continuation_page(0..2, None).tracks(), 0);
-                view.active_id = Some(1);
-                view.playback = Playback::Loaded {
-                    paused: true,
-                    buffering: false,
-                };
-                view.measured_duration =
-                    Some((view.library.queue.current().unwrap().id.clone(), 100.));
-                view.position = 10.;
-                cx.notify();
-            })
-            .unwrap();
-        super::render::wait_for_presented_frame(window, cx).await;
+        let mut ui = NativeWindow { window, cx };
+        ui.update(|view, _, cx| {
+            view.account = None;
+            view.account_operation = None;
+            view.library.autoplay = false;
+            view.library
+                .queue
+                .replace(continuation_page(0..2, None).tracks(), 0);
+            view.active_id = Some(1);
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            view.measured_duration = Some((view.library.queue.current().unwrap().id.clone(), 100.));
+            view.position = 10.;
+            cx.notify();
+        });
+        ui.frame().await;
 
-        let position = window
-            .update(cx, |view, _, _| {
-                let bounds = view.seek_bounds.get();
-                point(bounds.center().x, bounds.center().y)
-            })
-            .unwrap();
-        let press = || {
-            PlatformInput::MouseDown(MouseDownEvent {
-                button: MouseButton::Left,
-                position,
-                modifiers: Default::default(),
-                click_count: 1,
-                first_mouse: false,
-            })
-        };
-        let release = || {
-            PlatformInput::MouseUp(MouseUpEvent {
-                button: MouseButton::Left,
-                position,
-                modifiers: Default::default(),
-                click_count: 1,
-            })
-        };
-        cx.update_window(window.into(), |_, window, cx| {
-            window.dispatch_event(press(), cx);
-            window.dispatch_event(release(), cx);
-        })
-        .unwrap();
-        window
-            .update(cx, |view, _, cx| {
-                assert_eq!(view.playback_position(), 50., "The displayed bar must seek");
-                let seek = view.pending_seek.unwrap();
-                view.player_event(
-                    PlayerEvent::SeekFinished {
-                        track_id: seek.track_id,
-                        revision: seek.revision,
-                        result: Ok(50.),
-                    },
-                    cx,
-                );
-            })
-            .unwrap();
-        super::render::wait_for_presented_frame(window, cx).await;
+        let position = ui.update(|view, _, _| view.seek_bounds.get().center());
+        let [press, release] = super::left_click(position);
+        ui.click(position, gpui::MouseButton::Left);
+        ui.update(|view, _, cx| {
+            assert_eq!(view.playback_position(), 50., "The displayed bar must seek");
+            let seek = view.pending_seek.unwrap();
+            view.player_event(
+                PlayerEvent::SeekFinished {
+                    track_id: seek.track_id,
+                    revision: seek.revision,
+                    result: Ok(50.),
+                },
+                cx,
+            );
+        });
+        ui.frame().await;
 
-        cx.update_window(window.into(), |_, window, cx| {
-            window.dispatch_event(press(), cx);
-        })
-        .unwrap();
-        window
-            .update(cx, |view, _, cx| {
-                // A stopped transport keeps selection local. Next changes the
-                // selected song and duration without resolving a remote track.
-                view.desktop_event(Event::Stop, cx);
-                view.desktop_event(Event::Next, cx);
-                assert_eq!(view.library.queue.index, Some(1));
-                view.active_id = Some(2);
-                view.playback = Playback::Loaded {
-                    paused: true,
-                    buffering: false,
-                };
-                view.measured_duration =
-                    Some((view.library.queue.current().unwrap().id.clone(), 80.));
-                view.position = 2.;
-                view.notify_playback(cx);
-            })
-            .unwrap();
-        super::render::wait_for_presented_frame(window, cx).await;
-        cx.update_window(window.into(), |_, window, cx| {
-            window.dispatch_event(release(), cx);
-        })
-        .unwrap();
-        window
-            .update(cx, |view, _, _| {
-                assert_eq!(
-                    view.playback_position(),
-                    2.,
-                    "Releasing an old seek drag must leave the replacement song alone"
-                );
-            })
-            .unwrap();
+        ui.dispatch([press]);
+        ui.update(|view, _, cx| {
+            // A stopped transport keeps selection local. Next changes the
+            // selected song and duration without resolving a remote track.
+            view.desktop_event(Event::Stop, cx);
+            view.desktop_event(Event::Next, cx);
+            assert_eq!(view.library.queue.index, Some(1));
+            view.active_id = Some(2);
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            view.measured_duration = Some((view.library.queue.current().unwrap().id.clone(), 80.));
+            view.position = 2.;
+            view.notify_playback(cx);
+        });
+        ui.frame().await;
+        ui.dispatch([release]);
+        ui.update(|view, _, _| {
+            assert_eq!(
+                view.playback_position(),
+                2.,
+                "Releasing an old seek drag must leave the replacement song alone"
+            );
+        });
     })
 }
 
@@ -753,22 +714,21 @@ fn desktop_previous_follows_the_restart_position() -> Result<()> {
 
     super::navigation::check_cache_window(async |window, cx| {
         let connection = start_test_desktop_controls(window, cx).await;
-        window
-            .update(cx, |view, _, _| {
-                view.account = None;
-                view.account_operation = None;
-                view.library
-                    .queue
-                    .replace(continuation_page(0..2, None).tracks(), 0);
-                view.active_id = Some(1);
-                view.playback = Playback::Loaded {
-                    paused: true,
-                    buffering: false,
-                };
-                view.position = 0.;
-                view.publish_desktop();
-            })
-            .unwrap();
+        let mut ui = NativeWindow { window, cx };
+        ui.update(|view, _, _| {
+            view.account = None;
+            view.account_operation = None;
+            view.library
+                .queue
+                .replace(continuation_page(0..2, None).tracks(), 0);
+            view.active_id = Some(1);
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            view.position = 0.;
+            view.publish_desktop();
+        });
         let properties = zbus::blocking::Proxy::new(
             &connection,
             DESKTOP_PLAYER_NAME,
@@ -783,8 +743,8 @@ fn desktop_previous_follows_the_restart_position() -> Result<()> {
             bool::try_from(value).unwrap()
         };
 
-        window.update(cx, |_, _, cx| cx.notify()).unwrap();
-        super::render::wait_for_presented_frame(window, cx).await;
+        ui.update(|_, _, cx| cx.notify());
+        ui.frame().await;
         let mut available = previous();
         for (seconds, expected) in [
             (2.75, false),
@@ -793,124 +753,88 @@ fn desktop_previous_follows_the_restart_position() -> Result<()> {
             (3., false),
             (3.25, true),
         ] {
-            let renders = window
-                .update(cx, |view, _, cx| view.player_bar.read(cx).renders)
-                .unwrap();
-            window
-                .update(cx, |view, _, cx| {
-                    view.player_event(
-                        PlayerEvent::Position {
-                            track_id: 1,
-                            seconds,
-                        },
-                        cx,
-                    );
-                })
-                .unwrap();
+            let renders = ui.update(|view, _, cx| view.player_bar.read(cx).renders);
+            ui.update(|view, _, cx| {
+                view.player_event(
+                    PlayerEvent::Position {
+                        track_id: 1,
+                        seconds,
+                    },
+                    cx,
+                );
+            });
             assert_eq!(previous(), expected, "Previous at {seconds} seconds");
-            super::render::wait_for_presented_frame(window, cx).await;
+            ui.frame().await;
             if available != expected {
-                window
-                    .update(cx, |view, _, cx| {
-                        assert!(
-                            view.player_bar.read(cx).renders > renders,
-                            "Previous must redraw when its availability changes at {seconds} seconds"
-                        );
-                    })
-                    .unwrap();
+                ui.update(|view, _, cx| {
+                    assert!(
+                        view.player_bar.read(cx).renders > renders,
+                        "Previous must redraw when its availability changes at {seconds} seconds"
+                    );
+                });
             }
             available = expected;
         }
 
-        window
-            .update(cx, |view, _, _| {
-                view.pending_seek = Some(SeekIntent {
-                    track_id: 1,
-                    revision: 2,
-                    seconds: 0.,
-                });
-                view.publish_desktop();
-            })
-            .unwrap();
+        ui.update(|view, _, _| {
+            view.pending_seek = Some(SeekIntent {
+                track_id: 1,
+                revision: 2,
+                seconds: 0.,
+            });
+            view.publish_desktop();
+        });
         assert!(
             !previous(),
             "The first queue row must use the pending seek position"
         );
 
-        window
-            .update(cx, |view, _, cx| {
-                view.player_event(
-                    PlayerEvent::SeekFinished {
-                        track_id: 1,
-                        revision: 2,
-                        result: Err("Synthetic seek failed".into()),
-                    },
-                    cx,
-                );
-            })
-            .unwrap();
+        ui.update(|view, _, cx| {
+            view.player_event(
+                PlayerEvent::SeekFinished {
+                    track_id: 1,
+                    revision: 2,
+                    result: Err("Synthetic seek failed".into()),
+                },
+                cx,
+            );
+        });
         assert!(previous(), "A rejected seek restores the prior capability");
 
-        window
-            .update(cx, |view, _, _| {
-                view.library.queue.select(1);
-                view.position = 0.;
-                view.publish_desktop();
-            })
-            .unwrap();
+        ui.update(|view, _, _| {
+            view.library.queue.select(1);
+            view.position = 0.;
+            view.publish_desktop();
+        });
         assert!(previous(), "A later queue row always has a previous row");
 
-        window
-            .update(cx, |view, window, cx| {
-                view.active_id = None;
-                view.playback = Playback::Stopped;
-                view.library.queue.select(0);
-                let restored = crate::library::LastPosition {
-                    track_id: view.library.queue.current().unwrap().id.clone(),
-                    seconds: 2.,
-                };
-                view.position = restored.seconds;
-                view.listening.restored = Some(restored.clone());
-                view.library.last_position = Some(restored);
-                view.publish_desktop();
-                window.focus(&view.focus, cx);
-                cx.notify();
-            })
-            .unwrap();
-        super::render::wait_for_presented_frame(window, cx).await;
+        ui.update(|view, window, cx| {
+            view.active_id = None;
+            view.playback = Playback::Stopped;
+            view.library.queue.select(0);
+            let restored = crate::library::LastPosition {
+                track_id: view.library.queue.current().unwrap().id.clone(),
+                seconds: 2.,
+            };
+            view.position = restored.seconds;
+            view.listening.restored = Some(restored.clone());
+            view.library.last_position = Some(restored);
+            view.publish_desktop();
+            window.focus(&view.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
         assert!(!previous());
-        super::render::key(window, cx, "k").await;
-        cx.update_window(window.into(), |_, window, cx| {
-            let position = point(px(26.), window.viewport_size().height - px(36.));
-            window.dispatch_event(
-                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                    button: gpui::MouseButton::Left,
-                    position,
-                    modifiers: Default::default(),
-                    click_count: 1,
-                    first_mouse: false,
-                }),
-                cx,
-            );
-            window.dispatch_event(
-                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-                    button: gpui::MouseButton::Left,
-                    position,
-                    modifiers: Default::default(),
-                    click_count: 1,
-                }),
-                cx,
-            );
-        })
-        .unwrap();
-        window
-            .update(cx, |view, _, _| {
-                assert_eq!(view.playback_position(), 2.);
-                assert_eq!(view.library.last_position.as_ref().unwrap().seconds, 2.);
-                assert_eq!(view.library.queue.index, Some(0));
-                assert!(!view.player_open);
-            })
-            .unwrap();
+        super::render::key(ui.window, ui.cx, "k").await;
+        let position =
+            ui.update(|_, window, _| point(px(26.), window.viewport_size().height - px(36.)));
+        ui.click(position, gpui::MouseButton::Left);
+        ui.update(|view, _, _| {
+            assert_eq!(view.playback_position(), 2.);
+            assert_eq!(view.library.last_position.as_ref().unwrap().seconds, 2.);
+            assert_eq!(view.library.queue.index, Some(0));
+            assert!(!view.player_open);
+        });
     })
 }
 
@@ -922,29 +846,27 @@ fn desktop_seek_past_end_uses_next_availability() -> Result<()> {
 
     super::navigation::check_cache_window(async |window, cx| {
         let connection = start_test_desktop_controls(window, cx).await;
-        let events = window
-            .update(cx, |view, _, _| {
-                view.account = None;
-                view.account_operation = None;
-                view.library.autoplay = false;
-                view.library.repeat = crate::library::Repeat::Off;
-                view.library
-                    .queue
-                    .replace(continuation_page(0..1, None).tracks(), 0);
-                view.watch_pending = None;
-                view.active_id = Some(1);
-                view.playback = Playback::Loaded {
-                    paused: false,
-                    buffering: false,
-                };
-                view.seekable = true;
-                view.measured_duration =
-                    Some((view.library.queue.current().unwrap().id.clone(), 30.));
-                view.position = 20.;
-                view.publish_desktop();
-                view.media_controls.as_ref().unwrap().events()
-            })
-            .unwrap();
+        let mut ui = NativeWindow { window, cx };
+        let events = ui.update(|view, _, _| {
+            view.account = None;
+            view.account_operation = None;
+            view.library.autoplay = false;
+            view.library.repeat = crate::library::Repeat::Off;
+            view.library
+                .queue
+                .replace(continuation_page(0..1, None).tracks(), 0);
+            view.watch_pending = None;
+            view.active_id = Some(1);
+            view.playback = Playback::Loaded {
+                paused: false,
+                buffering: false,
+            };
+            view.seekable = true;
+            view.measured_duration = Some((view.library.queue.current().unwrap().id.clone(), 30.));
+            view.position = 20.;
+            view.publish_desktop();
+            view.media_controls.as_ref().unwrap().events()
+        });
         let properties = zbus::blocking::Proxy::new(
             &connection,
             DESKTOP_PLAYER_NAME,
@@ -966,79 +888,51 @@ fn desktop_seek_past_end_uses_next_availability() -> Result<()> {
         let _: () = player.call("Next", &()).unwrap();
         assert!(events.is_empty());
 
-        window
-            .update(cx, |view, window, cx| window.focus(&view.focus, cx))
-            .unwrap();
-        super::render::key(window, cx, "j").await;
-        window
-            .update(cx, |view, _, _| {
-                assert_eq!(
-                    view.active_id,
-                    Some(1),
-                    "J must leave the last song playing"
-                );
-                assert_eq!(view.position, 20.);
-            })
-            .unwrap();
-        cx.update_window(window.into(), |_, window, cx| {
-            let next = point(px(138.), window.viewport_size().height - px(36.));
-            window.dispatch_event(
-                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                    button: gpui::MouseButton::Left,
-                    position: next,
-                    modifiers: Default::default(),
-                    click_count: 1,
-                    first_mouse: false,
-                }),
-                cx,
+        ui.update(|view, window, cx| window.focus(&view.focus, cx));
+        super::render::key(ui.window, ui.cx, "j").await;
+        ui.update(|view, _, _| {
+            assert_eq!(
+                view.active_id,
+                Some(1),
+                "J must leave the last song playing"
             );
-            window.dispatch_event(
-                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-                    button: gpui::MouseButton::Left,
-                    position: next,
-                    modifiers: Default::default(),
-                    click_count: 1,
-                }),
-                cx,
+            assert_eq!(view.position, 20.);
+        });
+        let next =
+            ui.update(|_, window, _| point(px(138.), window.viewport_size().height - px(36.)));
+        ui.click(next, gpui::MouseButton::Left);
+        ui.update(|view, _, _| {
+            assert_eq!(
+                view.active_id,
+                Some(1),
+                "Unavailable Next must leave playback alone"
             );
-        })
-        .unwrap();
-        window
-            .update(cx, |view, _, _| {
-                assert_eq!(
-                    view.active_id,
-                    Some(1),
-                    "Unavailable Next must leave playback alone"
-                );
-                assert!(!view.player_open);
-            })
-            .unwrap();
+            assert!(!view.player_open);
+        });
 
         let _: () = player.call("Seek", &(20_000_000_i64,)).unwrap();
         let event = events.try_recv().unwrap();
         assert!(matches!(event, Event::Seek { track_id: 1, offset } if offset == 20.));
 
-        window
-            .update(cx, |view, _, cx| {
-                view.desktop_event(event, cx);
-                assert_eq!(view.library.queue.index, Some(0));
-                assert_eq!(
-                    view.active_id,
-                    Some(1),
-                    "Next is unavailable at the end of the queue"
-                );
-                assert_eq!(
-                    view.playback,
-                    Playback::Loaded {
-                        paused: false,
-                        buffering: false
-                    }
-                );
-                assert_eq!(view.position, 20.);
-                view.player_event(crate::player::PlayerEvent::Ended { track_id: 1 }, cx);
-                assert_eq!(view.playback, Playback::Stopped);
-            })
-            .unwrap();
+        ui.update(|view, _, cx| {
+            view.desktop_event(event, cx);
+            assert_eq!(view.library.queue.index, Some(0));
+            assert_eq!(
+                view.active_id,
+                Some(1),
+                "Next is unavailable at the end of the queue"
+            );
+            assert_eq!(
+                view.playback,
+                Playback::Loaded {
+                    paused: false,
+                    buffering: false
+                }
+            );
+            assert_eq!(view.position, 20.);
+            view.player_event(crate::player::PlayerEvent::Ended { track_id: 1 }, cx);
+            assert_eq!(view.playback, Playback::Stopped);
+        });
     })
 }
 
