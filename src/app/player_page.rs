@@ -44,14 +44,14 @@ pub(in crate::app) struct PlayerPage {
     related: Option<Details>,
     comments: comments::State,
     related_list: ListState,
-    related_scroll: Vec<ScrollHandle>,
     pub(in crate::app) tabs_scroll: ScrollHandle,
     /// Focus handles for each shelf's items, so keyboard focus can scroll its carousel.
-    related_focus: Vec<Vec<FocusHandle>>,
+    related_controls: Vec<(ScrollHandle, Vec<FocusHandle>)>,
     pub(in crate::app) queue_scroll: UniformListScrollHandle,
     pub(in crate::app) queue_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Up next's Playing from and Autoplay header, measured on the last frame.
     pub(in crate::app) queue_header: Rc<Cell<Pixels>>,
+    pub(in crate::app) queue_error_height: Rc<Cell<Pixels>>,
     pub(in crate::app) reorder: Option<Reorder>,
     pub(in crate::app) hovered_row: Option<usize>,
     /// The pointer while reordering Up next, kept for edge auto-scroll between moves.
@@ -96,12 +96,12 @@ impl PlayerPage {
             related: None,
             comments: comments::State::new(),
             related_list: ListState::new(0, ListAlignment::Top, px(400.)),
-            related_scroll: Vec::new(),
             tabs_scroll: ScrollHandle::new(),
-            related_focus: Vec::new(),
+            related_controls: Vec::new(),
             queue_scroll: UniformListScrollHandle::new(),
             queue_bounds: Rc::new(Cell::new(Bounds::default())),
             queue_header: Rc::new(Cell::new(px(132.))),
+            queue_error_height: Default::default(),
             reorder: None,
             hovered_row: None,
             drag_pointer: Point::default(),
@@ -113,12 +113,12 @@ impl PlayerPage {
     }
 
     /// Store a finished request when it is still wanted by `session`'s account, returning
-    /// whether YouTube Music rejected that session.
+    /// the session rejection flag and the accepted result.
     fn complete(
         &mut self,
         event: song_text::Event,
         session: Option<&Arc<Session>>,
-    ) -> Option<bool> {
+    ) -> Option<(bool, &Result<SongText, String>)> {
         let slot = [&mut self.lyrics, &mut self.related]
             .into_iter()
             .flatten()
@@ -126,16 +126,7 @@ impl PlayerPage {
         if !same_session(slot.session.as_ref(), session) {
             return None;
         }
-        if let Ok(SongText::Related(related)) = &event.result {
-            self.related_scroll = related
-                .shelves
-                .iter()
-                .map(|_| ScrollHandle::new())
-                .collect();
-            self.related_list.reset(related.shelves.len());
-        }
-        slot.result = Some(event.result);
-        Some(event.session_rejected)
+        Some((event.session_rejected, slot.result.insert(event.result)))
     }
 
     /// Drop Lyrics, Comments and Related loaded or loading for an account that is no longer current.
@@ -144,17 +135,8 @@ impl PlayerPage {
         self.comments = comments::State::new();
         self.lyrics = None;
         self.related = None;
-        self.related_scroll.clear();
-        self.related_focus.clear();
+        self.related_controls.clear();
         self.related_list.reset(0);
-    }
-
-    fn details(&mut self, tab: PlayerTab) -> Option<&mut Option<Details>> {
-        match tab {
-            PlayerTab::UpNext | PlayerTab::Comments => None,
-            PlayerTab::Lyrics => Some(&mut self.lyrics),
-            PlayerTab::Related => Some(&mut self.related),
-        }
     }
 }
 
@@ -188,6 +170,12 @@ impl Spacing {
 const TOGGLE_HEIGHT: f32 = 56.;
 
 impl Music {
+    pub(super) fn visible_queue_error(&self) -> Option<&str> {
+        self.queue_source.error().filter(|_| {
+            self.player_page.tab == PlayerTab::UpNext && self.account_operation.is_none()
+        })
+    }
+
     pub(in crate::app) fn select_player_tab(&mut self, tab: PlayerTab, cx: &mut Context<Self>) {
         if self.player_page.tab != tab {
             self.cancel_queue_drag();
@@ -242,91 +230,30 @@ impl Music {
         self.watch_pending.is_some() && self.current_watch().is_none()
     }
 
-    fn tab_source(&self, tab: PlayerTab) -> Option<String> {
-        let watch = self.current_watch()?;
-        match tab {
-            PlayerTab::UpNext | PlayerTab::Comments => None,
-            PlayerTab::Lyrics => watch.lyrics.clone(),
-            PlayerTab::Related => watch.related.clone(),
-        }
-    }
-
-    /// Request the visible tab's details when the song changes or a request was superseded.
-    fn load_visible_tab(&mut self) {
-        let tab = self.player_page.tab;
-        if tab == PlayerTab::Comments {
-            self.load_comments();
-            return;
-        }
-        let Some(id) = self.tab_source(tab) else {
-            return;
-        };
-        let session = self.account.as_ref().map(|account| account.session.clone());
-        let latest = self.player_page.latest_request;
-        let current = self.player_page.details(tab).and_then(|slot| slot.as_ref());
-        if current.is_some_and(|loaded| {
-            loaded.id == id
-                && same_session(loaded.session.as_ref(), session.as_ref())
-                && (loaded.result.is_some() || loaded.request == latest)
-        }) {
-            return;
-        }
-        let query = match tab {
-            PlayerTab::Lyrics => TextQuery::Lyrics(id.clone()),
-            PlayerTab::Related => TextQuery::Related(id.clone()),
-            PlayerTab::UpNext | PlayerTab::Comments => return,
-        };
-        let details = match self.player_page.worker.load(query, session.clone()) {
-            Ok(request) => {
-                self.player_page.latest_request = request;
-                Details {
-                    id,
-                    session,
-                    request,
-                    result: None,
-                }
-            }
-            Err(error) => Details {
-                id,
-                session,
-                request: 0,
-                result: Some(Err(format!("{error:#}"))),
-            },
-        };
-        if let Some(slot) = self.player_page.details(tab) {
-            *slot = Some(details);
-        }
-    }
-
     fn player_details_loaded(&mut self, event: song_text::Event, cx: &mut Context<Self>) {
         if self.player_page.comments.pending_id() == Some(event.id) {
             self.comments_loaded(event, cx);
             return;
         }
         let session = self.account.as_ref().map(|account| &account.session);
-        let related =
-            (self.player_page.related.as_ref()).is_some_and(|slot| slot.request == event.id);
-        let Some(rejected) = self.player_page.complete(event, session) else {
+        let Some((rejected, result)) = self.player_page.complete(event, session) else {
             return;
         };
-        if related
-            && let Some(Ok(SongText::Related(page))) = self
-                .player_page
-                .related
-                .as_ref()
-                .and_then(|slot| slot.result.as_ref())
-        {
-            self.player_page.related_focus = page
+        if let Ok(SongText::Related(page)) = result {
+            let controls: Vec<_> = page
                 .shelves
                 .iter()
                 .map(|shelf| {
-                    shelf
+                    let focus = shelf
                         .items
                         .iter()
                         .map(|_| cx.focus_handle().tab_index(0).tab_stop(true))
-                        .collect()
+                        .collect();
+                    (ScrollHandle::new(), focus)
                 })
                 .collect();
+            self.player_page.related_list.reset(controls.len());
+            self.player_page.related_controls = controls;
         }
         if rejected {
             self.refresh_session(false, cx);
@@ -349,13 +276,13 @@ impl Music {
                 .size_full()
                 .into_any_element();
         }
-        self.load_visible_tab();
         let spacing = Spacing::for_width(width);
         let inner = width - sidebar - spacing.horizontal * 2.;
         // Stacking reserves room for the tabs, queue header, Autoplay and a song row.
+        let room_above_queue = height - spacing.vertical - 256.;
         let stacked_height = (width * 0.5625)
             .min(height * 0.5)
-            .min((height - spacing.vertical - 256.).max(TOGGLE_HEIGHT));
+            .min(room_above_queue.max(TOGGLE_HEIGHT));
         // Short windows can have enough width for both panes even when stacking
         // leaves almost no room for artwork or video above the queue.
         let stacked = width < 936. && (inner < 560. || stacked_height - TOGGLE_HEIGHT >= 96.);
@@ -365,7 +292,10 @@ impl Music {
         } else {
             inner - side - spacing.gap
         };
-        let main_height = if stacked {
+        let main_height = if stacked && self.visible_queue_error().is_some() {
+            let footer = f32::from(self.player_page.queue_error_height.get());
+            stacked_height.min((room_above_queue - footer).max(TOGGLE_HEIGHT))
+        } else if stacked {
             stacked_height
         } else {
             height - spacing.vertical * 2.
@@ -394,9 +324,7 @@ impl Music {
             .when_some(
                 self.error.clone().filter(|error| {
                     !matches!(self.overlay, Some(Overlay::SignIn { .. }))
-                        && !(self.player_page.tab == PlayerTab::UpNext
-                            && self.account_operation.is_none()
-                            && self.queue_source.error() == Some(error.as_str()))
+                        && self.visible_queue_error() != Some(error.as_str())
                 }),
                 |main, error| {
                     main.child(
@@ -431,12 +359,7 @@ impl Music {
                     .child(media),
             );
         let tabs = self.player_tabs(side, window, cx);
-        let body = match self.player_page.tab {
-            PlayerTab::UpNext => self.up_next(cx),
-            PlayerTab::Lyrics => self.lyrics_tab(),
-            PlayerTab::Comments => self.comments_tab(side, window, cx),
-            PlayerTab::Related => self.related_tab(width, side, cx),
-        };
+        let body = self.tab_body(width, side, window, cx);
         let side_panel = div()
             .w(px(side))
             .flex_shrink_0()
@@ -671,26 +594,77 @@ impl Music {
             .into_any_element()
     }
 
-    fn lyrics_tab(&self) -> AnyElement {
-        let loaded = self
-            .player_page
-            .lyrics
-            .as_ref()
-            .filter(|loaded| self.tab_source(PlayerTab::Lyrics).as_ref() == Some(&loaded.id));
+    fn tab_body(
+        &mut self,
+        width: f32,
+        side: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let watch = self.current_watch();
+        let pending = self.watch_pending.is_some() && watch.is_none();
+        let (id, slot, query, unavailable): (_, _, fn(String) -> TextQuery, _) =
+            match self.player_page.tab {
+                PlayerTab::UpNext => return self.up_next(cx),
+                PlayerTab::Comments => {
+                    self.load_comments();
+                    return self.comments_tab(side, window, cx);
+                }
+                PlayerTab::Lyrics => (
+                    watch.and_then(|w| w.lyrics.clone()),
+                    &mut self.player_page.lyrics,
+                    TextQuery::Lyrics,
+                    "Lyrics are not available for this song",
+                ),
+                PlayerTab::Related => (
+                    watch.and_then(|w| w.related.clone()),
+                    &mut self.player_page.related,
+                    TextQuery::Related,
+                    "Nothing related yet",
+                ),
+            };
         let message = |text: &str| related_message(text.to_owned(), self.theme);
-        let lyrics = match loaded.and_then(|loaded| loaded.result.as_ref()) {
-            Some(Ok(SongText::Lyrics(lyrics))) => lyrics,
-            Some(Err(error)) => return message(error),
-            None if loaded.is_some() || self.track_details_pending() => {
-                return message("Loading…");
-            }
-            Some(Ok(_)) | None => return message("Lyrics are not available for this song"),
+        let Some(id) = id else {
+            return message(if pending { "Loading…" } else { unavailable });
         };
+        let session = self.account.as_ref().map(|account| &account.session);
+        // A different tab can supersede a pending request. Keep completed results for both.
+        slot.take_if(|d| {
+            d.id != id
+                || !same_session(d.session.as_ref(), session)
+                || (d.result.is_none() && d.request != self.player_page.latest_request)
+        });
+        let loaded = slot.get_or_insert_with(|| {
+            let request = self
+                .player_page
+                .worker
+                .load(query(id.clone()), session.cloned());
+            let (request, result) = match request {
+                Ok(request) => {
+                    self.player_page.latest_request = request;
+                    (request, None)
+                }
+                Err(error) => (0, Some(Err(format!("{error:#}")))),
+            };
+            Details {
+                id,
+                session: session.cloned(),
+                request,
+                result,
+            }
+        });
+        match loaded.result.as_ref() {
+            None => message("Loading…"),
+            Some(Err(error)) => message(error),
+            Some(Ok(SongText::Lyrics(lyrics))) => Self::lyrics_tab(&loaded.id, lyrics, self.theme),
+            Some(Ok(SongText::Related(_))) => self.related_tab(width, side, cx),
+            Some(Ok(_)) => message(unavailable),
+        }
+    }
+
+    fn lyrics_tab(id: &str, lyrics: &song_text::Lyrics, theme: Theme) -> AnyElement {
         div()
-            .id(SharedString::from(format!(
-                "lyrics-{}",
-                loaded.map_or("", |l| &l.id)
-            )))
+            .id(SharedString::from(format!("lyrics-{id}")))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -700,7 +674,7 @@ impl Music {
             .line_height(px(19.6))
             .child(lyrics.text.clone())
             .when_some(lyrics.source.clone(), |body, source| {
-                body.child(div().my(px(16.)).text_color(self.theme.muted).child(source))
+                body.child(div().my(px(16.)).text_color(theme.muted).child(source))
             })
             .into_any_element()
     }
@@ -708,19 +682,6 @@ impl Music {
     /// Related shelves, rendered like the web's player-page carousels. Only shelves in
     /// view, and only the columns in view within each, are built.
     fn related_tab(&mut self, width: f32, side: f32, cx: &mut Context<Self>) -> AnyElement {
-        let loaded = self
-            .player_page
-            .related
-            .as_ref()
-            .filter(|loaded| self.tab_source(PlayerTab::Related).as_ref() == Some(&loaded.id));
-        match loaded.and_then(|loaded| loaded.result.as_ref()) {
-            Some(Ok(SongText::Related(_))) => {}
-            Some(Err(error)) => return related_message(error.clone(), self.theme),
-            None if loaded.is_some() || self.track_details_pending() => {
-                return related_message("Loading…".into(), self.theme);
-            }
-            Some(Ok(_)) | None => return related_message("Nothing related yet".into(), self.theme),
-        }
         list(
             self.player_page.related_list.clone(),
             cx.processor(move |view, index: usize, window, cx| {
@@ -755,22 +716,18 @@ impl Music {
         else {
             return div().into_any_element();
         };
-        let scroll = self
-            .player_page
-            .related_scroll
-            .get(index)
-            .cloned()
-            .unwrap_or_default();
+        let Some((scroll, focus)) = self.player_page.related_controls.get(index) else {
+            return div().into_any_element();
+        };
+        let scroll = scroll.clone();
         let songs = shelf.layout == ShelfLayout::Songs;
         let (column, gap) = related_columns(songs, width, side);
         let stride = column + gap;
         let rows = if songs { 4 } else { 1 };
         let count = shelf.items.len().div_ceil(rows);
-        let focus = self.player_page.related_focus.get(index).map(Vec::as_slice);
         // Tabbing onto a clipped column scrolls it into view, as a browser does.
         if window.last_input_was_keyboard()
-            && let Some(item) =
-                focus.and_then(|items| items.iter().position(|item| item.is_focused(window)))
+            && let Some(item) = focus.iter().position(|item| item.is_focused(window))
         {
             let left = (item / rows) as f32 * stride;
             let shown = -f32::from(scroll.offset().x);
@@ -790,16 +747,10 @@ impl Music {
         let visible = shelf
             .items
             .iter()
+            .zip(focus)
             .skip(range.start * rows)
             .take(range.len() * rows)
-            .cloned()
-            .collect::<Vec<_>>();
-        let handles = focus
-            .unwrap_or_default()
-            .iter()
-            .skip(range.start * rows)
-            .take(range.len() * rows)
-            .cloned()
+            .map(|(item, focus)| (item.clone(), focus.clone()))
             .collect::<Vec<_>>();
         let columns = visible
             .chunks(rows)
@@ -812,9 +763,8 @@ impl Music {
                     .flex()
                     .flex_col()
                     .gap(px(16.))
-                    .children(items.iter().enumerate().map(|(row, item)| {
+                    .children(items.iter().enumerate().map(|(row, (item, focus))| {
                         let id = (index, column_index * rows + row);
-                        let focus = handles.get(offset * rows + row).cloned();
                         if songs {
                             self.related_song(item, id, focus, cx)
                         } else {
@@ -824,16 +774,22 @@ impl Music {
                     .into_any_element()
             })
             .collect::<Vec<_>>();
-        let previous = scroll.clone();
-        let next = scroll.clone();
-        let theme = self.theme;
-        let arrow = move |id: (&'static str, usize), name: &'static str, enabled: bool| {
-            button(id, name, theme)
+        let arrow = |id: &'static str, name: &'static str, enabled: bool, step: f32| {
+            let scroll = scroll.clone();
+            button((id, index), name, self.theme)
                 .tab_stop(enabled)
                 .size(px(36.))
                 .border_1()
                 .border_color(gpui::white().opacity(0.2))
                 .opacity(if enabled { 1. } else { 0.35 })
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    let offset = scroll.offset();
+                    scroll.set_offset(point(
+                        (offset.x + px(step)).clamp(-scroll.max_offset().x, px(0.)),
+                        offset.y,
+                    ));
+                    cx.notify();
+                }))
         };
         div()
             .w_full()
@@ -862,41 +818,19 @@ impl Music {
                             .flex_shrink_0()
                             .flex()
                             .gap(px(16.))
-                            .child(
-                                arrow(
-                                    ("related-previous", index),
-                                    "back",
-                                    scroll.offset().x < px(-1.),
-                                )
-                                .on_click(cx.listener(
-                                    move |_, _, _, cx| {
-                                        let offset = previous.offset();
-                                        previous.set_offset(point(
-                                            (offset.x + px(stride)).min(px(0.)),
-                                            offset.y,
-                                        ));
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                arrow(
-                                    ("related-next", index),
-                                    "forward",
-                                    -f32::from(scroll.offset().x) + side + 1.
-                                        < count as f32 * stride - gap,
-                                )
-                                .on_click(cx.listener(
-                                    move |_, _, _, cx| {
-                                        let offset = next.offset();
-                                        next.set_offset(point(
-                                            (offset.x - px(stride)).max(-next.max_offset().x),
-                                            offset.y,
-                                        ));
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
+                            .child(arrow(
+                                "related-previous",
+                                "back",
+                                scroll.offset().x < px(-1.),
+                                stride,
+                            ))
+                            .child(arrow(
+                                "related-next",
+                                "forward",
+                                -f32::from(scroll.offset().x) + side + 1.
+                                    < count as f32 * stride - gap,
+                                -stride,
+                            )),
                     ),
             )
             .child(
@@ -932,7 +866,7 @@ impl Music {
         &mut self,
         item: &Item,
         id: (usize, usize),
-        focus: Option<FocusHandle>,
+        focus: &FocusHandle,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let art = self.art(item.thumbnail(), 48., ArtworkShape::Square);
@@ -943,7 +877,7 @@ impl Music {
         };
         div()
             .id(("related-song", id.0 * 1000 + id.1))
-            .when_some(focus, |row, focus| row.track_focus(&focus))
+            .track_focus(focus)
             .keyboard_control(self.theme)
             .h(px(48.))
             .px(px(8.))
@@ -992,7 +926,7 @@ impl Music {
         &mut self,
         item: &Item,
         id: (usize, usize),
-        focus: Option<FocusHandle>,
+        focus: &FocusHandle,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let artist =
@@ -1009,7 +943,7 @@ impl Music {
         let target = item.clone();
         div()
             .id(("related-card", id.0 * 1000 + id.1))
-            .when_some(focus, |card, focus| card.track_focus(&focus))
+            .track_focus(focus)
             .keyboard_control(self.theme)
             .w(px(RELATED_CARD))
             .flex_shrink_0()
@@ -1129,7 +1063,7 @@ mod tests {
     };
     use std::sync::Arc;
 
-    fn session(identity: &str) -> Arc<Session> {
+    pub(super) fn session(identity: &str) -> Arc<Session> {
         Arc::new(
             serde_json::from_value(serde_json::json!({
                 "cookie":"synthetic", "playback_cookie":"synthetic", "authuser":"0",
@@ -1164,20 +1098,23 @@ mod tests {
 
         // Renewed or switched session: the old request finishes after the change.
         page.lyrics = Some(pending());
-        assert_eq!(
-            page.complete(rejected_lyrics(7), Some(&session("second-account"))),
-            None
+        assert!(
+            page.complete(rejected_lyrics(7), Some(&session("second-account")))
+                .is_none()
         );
         assert!(page.lyrics.as_ref().unwrap().result.is_none());
 
         // Account replaced: the hook clears the request, so its completion matches nothing.
         page.reset_account();
-        assert_eq!(page.complete(rejected_lyrics(7), Some(&first)), None);
+        assert!(page.complete(rejected_lyrics(7), Some(&first)).is_none());
         assert!(page.lyrics.is_none());
 
         // The same account still receives its own result and rejection.
         page.lyrics = Some(pending());
-        assert_eq!(page.complete(rejected_lyrics(7), Some(&first)), Some(true));
+        assert!(matches!(
+            page.complete(rejected_lyrics(7), Some(&first)),
+            Some((true, Ok(Content::Lyrics(_))))
+        ));
         assert!(page.lyrics.as_ref().unwrap().result.is_some());
     }
 }

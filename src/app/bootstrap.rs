@@ -10,15 +10,21 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new_with_workers(startup, window, cx, account::start, |window, cx| {
-            CatalogRequests::start(window, cx, home)
-        })
+        Self::new_with_workers(
+            startup,
+            window,
+            cx,
+            Player::new,
+            account::start,
+            |window, cx| CatalogRequests::start(window, cx, home),
+        )
     }
 
     pub(in crate::app) fn new_with_workers(
         startup: Startup,
         window: &mut Window,
         cx: &mut Context<Self>,
+        start_player: impl FnOnce(PlayerOptions) -> anyhow::Result<Player>,
         start_account: impl FnOnce(
             SharedSession,
         ) -> (
@@ -93,7 +99,7 @@ impl Music {
                 Startup::Connect => true,
                 Startup::Guest => false,
             };
-        let (player, mut error) = match Player::new(PlayerOptions {
+        let (player, mut error) = match start_player(PlayerOptions {
             credentials: None,
             check_account_at_startup,
             initial_video: (library.video && crate::video::SUPPORTED)
@@ -442,7 +448,6 @@ impl Music {
             player_page: PlayerPage::start(window, cx),
             overlay: (startup == Startup::Connect).then_some(Overlay::SignIn { error: None }),
             settings_section: SettingsSection::General,
-            settings_menu: None,
             overlay_anchor: None,
             overlay_button: None,
             overlay_focus: cx.focus_handle(),

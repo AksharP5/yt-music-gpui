@@ -137,6 +137,7 @@ pub(super) fn run(
     events: &async_channel::Sender<PlayerEvent>,
     ytdlp: &Path,
     lookup: Option<native::Lookup>,
+    #[cfg(test)] test_socket: Option<IpcStream>,
 ) -> Result<()> {
     // mpv cannot bind a control socket path longer than 102 bytes on macOS,
     // and $TMPDIR can be far longer. /tmp is short and shared, so the folder
@@ -176,6 +177,12 @@ pub(super) fn run(
     {
         resolver.warm_up(credentials.as_ref());
     }
+    #[cfg(test)]
+    let socket = match test_socket {
+        Some(socket) => socket,
+        None => core.connect(&socket_path)?,
+    };
+    #[cfg(not(test))]
     let socket = core.connect(&socket_path)?;
     let mut actor = Actor {
         pending: Vec::new(),
@@ -803,7 +810,7 @@ fn stream_error(track_id: u64, events: &async_channel::Sender<PlayerEvent>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     #[cfg(unix)]
     use crate::player::stream::tests::resolver_target;
@@ -818,6 +825,98 @@ mod tests {
         io::{Read, Write},
         thread,
     };
+
+    #[cfg(unix)]
+    pub(crate) fn check_restored_video_seek(video: NativeVideo, seeking: bool) {
+        fn reply(mpv: &mut IpcStream, message: &Value, data: Value) {
+            let response =
+                json!({"request_id": message["request_id"], "error": "success", "data": data});
+            writeln!(mpv, "{response}").unwrap();
+        }
+
+        let video = Arc::new(video);
+        let (commands, received) = command_channel().unwrap();
+        let (events, _events) = async_channel::unbounded();
+        let (client, mut mpv) = IpcStream::pair().unwrap();
+        mpv.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        thread::scope(move |scope| {
+            let wake = commands.wake.clone();
+            let worker = scope.spawn(move || {
+                run(
+                    PlayerOptions {
+                        volume: 0.,
+                        audio_output: Some("null".into()),
+                        ..Default::default()
+                    },
+                    received,
+                    &wake,
+                    &events,
+                    Path::new("unused"),
+                    None,
+                    Some(client),
+                )
+            });
+            commands
+                .send(PlayerCommand::Play {
+                    track_id: 1,
+                    url: "/restored.mkv".into(),
+                    title: "Restored".into(),
+                    options: PlayOptions {
+                        start: 12.5,
+                        video: Some(VideoQuality::P720),
+                        ..Default::default()
+                    },
+                })
+                .unwrap();
+            let load = socket_message(&mut mpv);
+            assert_eq!(load["command"]["name"], "loadfile");
+            assert_eq!(load["command"]["options"]["start"], "12.5");
+            commands
+                .send(PlayerCommand::AttachVideo {
+                    video: video.clone(),
+                })
+                .unwrap();
+            // Send the load reply once the real renderer is ready. The peer
+            // controls whether the opening seek has settled.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !video.ready_for_player().unwrap() {
+                assert!(Instant::now() < deadline, "renderer did not start");
+                thread::sleep(Duration::from_millis(5));
+            }
+            reply(&mut mpv, &load, json!({"playlist_entry_id": 1}));
+            let enable = socket_message(&mut mpv);
+            assert_eq!(enable["command"], json!(["set_property", "vid", "auto"]));
+            // Quit runs on the next iteration, after all commands from enabling
+            // video. That gives the no-seek case a definite end on the same socket.
+            commands.send(PlayerCommand::Quit).unwrap();
+            reply(&mut mpv, &enable, Value::Null);
+            let mut seeks = Vec::new();
+            loop {
+                let message = socket_message(&mut mpv);
+                let command = &message["command"];
+                match command[0].as_str().unwrap() {
+                    "quit" => break,
+                    "seek" => seeks.push(command.clone()),
+                    "get_property" => {
+                        let data = match command[1].as_str().unwrap() {
+                            "seeking" => json!(seeking),
+                            "time-pos" => json!(12.5),
+                            other => panic!("unexpected property {other}"),
+                        };
+                        reply(&mut mpv, &message, data);
+                    }
+                    _ => panic!("unexpected command {command}"),
+                }
+            }
+            worker.join().unwrap().unwrap();
+            let expected = seeking.then(|| json!(["seek", 12.5, "absolute+exact"]));
+            assert_eq!(
+                seeks,
+                expected.as_slice(),
+                "opening seek pending = {seeking}"
+            );
+        });
+    }
 
     #[cfg(unix)]
     #[test]
@@ -975,6 +1074,7 @@ mod tests {
                 &wake,
                 &events,
                 &find_ytdlp().unwrap(),
+                None,
                 None,
             );
             finished.send(result).unwrap();

@@ -24,8 +24,12 @@ mod stream;
 mod ytdlp;
 
 use actor::run;
+#[cfg(all(test, unix))]
+pub(crate) use actor::tests::check_restored_video_seek;
 use mpv::SeekRequest;
 use stream::{PreparedTarget, ResolverLane, StreamKey};
+#[cfg(all(test, unix))]
+pub(crate) use tests::{record_mpv_commands, record_play_requests};
 #[cfg(all(test, unix))]
 pub(crate) use ytdlp::TEST_YTDLP;
 #[cfg(target_os = "macos")]
@@ -347,7 +351,7 @@ impl Player {
 
     #[cfg(test)]
     #[cfg(unix)]
-    fn with_extractor(options: PlayerOptions, ytdlp: PathBuf) -> Result<Self> {
+    pub(crate) fn with_extractor(options: PlayerOptions, ytdlp: PathBuf) -> Result<Self> {
         Self::with_lookup(options, ytdlp, None)
     }
 
@@ -363,7 +367,16 @@ impl Player {
         let worker = thread::Builder::new()
             .name("music-player".into())
             .spawn(move || {
-                if let Err(error) = run(options, receiver, &wake, &events, &ytdlp, lookup) {
+                if let Err(error) = run(
+                    options,
+                    receiver,
+                    &wake,
+                    &events,
+                    &ytdlp,
+                    lookup,
+                    #[cfg(test)]
+                    None,
+                ) {
                     let _ = events.send_blocking(PlayerEvent::Error {
                         track_id: None,
                         message: format!("{error:#}"),
@@ -776,7 +789,7 @@ impl Drop for VideoBinding {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::mpv::{MpvCore, load_command, read_message, write_command};
     #[cfg(target_os = "linux")]
     use super::stream::tests::synthetic_full_extractor;
@@ -801,18 +814,47 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    #[test]
-    fn prepared_occurrences_keep_their_reserved_identity_only_for_matching_plays() {
+    fn player_command_queue(first_id: u64) -> (Player, Receiver<PlayerCommand>) {
         let (commands, received) = command_channel().unwrap();
         let (_, events) = async_channel::unbounded();
         let player = Player {
             commands,
             events,
-            next_id: AtomicU64::new(1),
+            next_id: AtomicU64::new(first_id),
             next: Mutex::new(None),
             lookup: None,
             worker: None,
         };
+        (player, received)
+    }
+
+    #[cfg(unix)]
+    fn record_requests<T>(select: fn(PlayerCommand) -> Option<T>) -> (Player, impl Fn() -> Vec<T>) {
+        let (player, received) = player_command_queue(1);
+        (player, move || {
+            received.try_iter().filter_map(select).collect()
+        })
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn record_play_requests() -> (Player, impl Fn() -> Vec<(f64, bool)>) {
+        record_requests(|command| match command {
+            PlayerCommand::Play { options, .. } => Some((options.start, options.paused)),
+            _ => None,
+        })
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn record_mpv_commands() -> (Player, impl Fn() -> Vec<Value>) {
+        record_requests(|command| match command {
+            PlayerCommand::Json(command) => Some(command),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn prepared_occurrences_keep_their_reserved_identity_only_for_matching_plays() {
+        let (player, received) = player_command_queue(1);
         player
             .prepare_next(Some("abcdefghijk"), PlayOptions::default())
             .unwrap();
@@ -1009,16 +1051,7 @@ mod tests {
 
     #[test]
     fn seek_has_a_validated_track_bound_revision() {
-        let (commands, received) = command_channel().unwrap();
-        let (_, events) = async_channel::unbounded();
-        let player = Player {
-            commands,
-            events,
-            next_id: AtomicU64::new(2),
-            next: Mutex::new(None),
-            lookup: None,
-            worker: None,
-        };
+        let (player, received) = player_command_queue(2);
         for seconds in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert!(player.seek(1, seconds).is_err());
         }
@@ -1037,16 +1070,7 @@ mod tests {
 
     #[test]
     fn every_play_has_its_own_validated_options_and_track_id() {
-        let (commands, received) = command_channel().unwrap();
-        let (_, events) = async_channel::unbounded();
-        let player = Player {
-            commands,
-            events,
-            next_id: AtomicU64::new(1),
-            next: Mutex::new(None),
-            lookup: None,
-            worker: None,
-        };
+        let (player, received) = player_command_queue(1);
         for start in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.] {
             assert!(
                 player
@@ -1180,16 +1204,7 @@ assert all(choose(s, [progressive[1]]) is None for s in video_selectors)
 
     #[test]
     fn credential_responses_close_if_the_worker_cannot_handle_them() {
-        let (commands, received) = command_channel().unwrap();
-        let (_, events) = async_channel::unbounded();
-        let player = Player {
-            commands,
-            events,
-            next_id: AtomicU64::new(1),
-            next: Mutex::new(None),
-            lookup: None,
-            worker: None,
-        };
+        let (player, received) = player_command_queue(1);
         let cleared = player.clear_credentials().unwrap();
         let installed = player
             .set_credentials(synthetic_credentials("INVENTED_UNHANDLED"))
@@ -1837,6 +1852,111 @@ os.kill(os.getpid(), signal.SIGSTOP)
         );
     }
 
+    fn silent_mpv(directory: &Path) -> Result<(MpvCore, IpcStream)> {
+        let path = ipc_path(directory)?;
+        let options = PlayerOptions {
+            volume: 0.,
+            audio_output: Some("null".into()),
+            ..Default::default()
+        };
+        let core = MpvCore::new(&options, &path)?;
+        let socket = core.connect(&path)?;
+        Ok((core, socket))
+    }
+
+    #[test]
+    #[ignore = "requires libmpv with a PNG encoder; offline with null video and audio outputs"]
+    fn high_resolution_video_shows_captions_only_during_the_cue() -> Result<()> {
+        use super::mpv::{PlaybackState, request};
+
+        let dir = tempfile::tempdir()?;
+        let (_core, mut socket) = silent_mpv(dir.path())?;
+        let mut pending = Vec::new();
+        for (name, value) in [("vo", "null"), ("vid", "auto")] {
+            request(
+                &mut socket,
+                &mut pending,
+                json!(["set_property", name, value]),
+                |_| {},
+            )?;
+        }
+        // Read the first frame after a load or exact seek. A command reply alone
+        // can arrive before the requested frame is ready to capture.
+        let mut present = |socket: &mut IpcStream, command, capture: Option<&Path>| -> Result<()> {
+            write_command(socket, command, None)?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while read_message(socket, &mut pending, deadline)?["event"] != "playback-restart" {}
+            if let Some(path) = capture {
+                request(
+                    socket,
+                    &mut pending,
+                    json!(["screenshot-to-file", path, "subtitles"]),
+                    |_| {},
+                )?;
+            }
+            Ok(())
+        };
+        let captions = dir.path().join("english.vtt");
+        fs::write(
+            &captions,
+            "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHIGH RESOLUTION\n",
+        )?;
+        let image = dir.path().join("frame.png");
+        for height in [720, 1080, 1440] {
+            let width = height * 16 / 9;
+            let video = dir.path().join(format!("clip-{height}.y4m"));
+            let mut file = File::create(&video)?;
+            writeln!(file, "YUV4MPEG2 W{width} H{height} F1:1 Ip A1:1 C420jpeg")?;
+            for luma in [40, 72, 104] {
+                file.write_all(b"FRAME\n")?;
+                file.write_all(&vec![luma; width * height])?;
+                file.write_all(&vec![128; width * height / 2])?;
+            }
+            drop(file);
+            let options = PlayOptions {
+                paused: true,
+                ..Default::default()
+            };
+            let load = load_command(video.to_str().unwrap(), "Cue test", 0., options);
+            present(&mut socket, load, None)?;
+            let mut state = PlaybackState {
+                loaded: true,
+                current: Some(1),
+                captions: [(1, captions.to_str().unwrap().to_owned())].into(),
+                ..Default::default()
+            };
+            for (second, enabled) in [(0, true), (1, false), (1, true), (1, false), (2, true)] {
+                state.captions_enabled = enabled;
+                state.apply_captions(&mut socket)?;
+                present(
+                    &mut socket,
+                    json!(["seek", second, "absolute+exact"]),
+                    Some(&image),
+                )?;
+                let pixels = image::open(&image)?.to_rgb8();
+                assert_eq!(pixels.dimensions(), (width as u32, height as u32));
+                // Three grey frames, with white lettering only on the middle frame.
+                let grey = [28i16, 65, 102][second];
+                assert!((i16::from(pixels.get_pixel(4, 4)[0]) - grey).abs() <= 4);
+                let letters = pixels
+                    .rows()
+                    .skip(height * 3 / 4)
+                    .flatten()
+                    .filter(|p| p[0] > 200)
+                    .count();
+                if enabled && second == 1 {
+                    assert!(
+                        letters > 100,
+                        "{height}p cue is missing ({letters} white pixels)"
+                    );
+                } else {
+                    assert_eq!(letters, 0, "{height}p unexpected caption at {second}s");
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     #[ignore = "requires libmpv; uses local silent audio, null audio and no network"]
     fn plays_with_the_installed_libmpv() {
@@ -1848,32 +1968,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
         let path = silent_audio(directory.path(), 5)
             .to_string_lossy()
             .into_owned();
-        let socket_path = ipc_path(directory.path()).unwrap();
-        let _core = MpvCore::new(
-            &PlayerOptions {
-                volume: 0.,
-                audio_output: Some("null".into()),
-                ..Default::default()
-            },
-            &socket_path,
-        )
-        .unwrap();
-        // mpv creates its IPC socket on a thread of its own.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut socket = loop {
-            match IpcStream::connect(&socket_path) {
-                Ok(socket) => break socket,
-                Err(error) if Instant::now() < deadline => {
-                    use std::io::ErrorKind::{ConnectionRefused, NotFound};
-                    assert!(
-                        matches!(error.kind(), NotFound | ConnectionRefused),
-                        "{error}"
-                    );
-                    thread::sleep(Duration::from_millis(10));
-                }
-                Err(error) => panic!("{error}"),
-            }
-        };
+        let (_core, mut socket) = silent_mpv(directory.path()).unwrap();
         let mut pending = Vec::new();
         let mut next_id = 0;
         let mut request = |command: Value| {
@@ -2117,25 +2212,35 @@ printf 'file://%s\n' '{}'
     }
 
     #[cfg(unix)]
+    pub(crate) fn local_song_extractor(dir: &Path, songs: &[(&str, u32)]) -> PathBuf {
+        for (id, seconds) in songs {
+            let path = dir.join(format!("{id}.test-stream.wav"));
+            fs::rename(silent_audio(dir, *seconds), path).unwrap();
+        }
+        let extractor = dir.join("extractor");
+        fs::write(
+            &extractor,
+            r#"#!/bin/sh
+for url do :; done
+id=${url##*=}
+file="${0%/*}/$id.test-stream.wav"
+[ -f "$file" ] || exit 1
+echo "$id" >> "${0%/*}/calls"
+printf 'file://%s\n' "$file"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&extractor, fs::Permissions::from_mode(0o700)).unwrap();
+        extractor
+    }
+
+    #[cfg(unix)]
     #[test]
     #[ignore = "requires libmpv; uses a synthetic extractor, local silent audio, null audio and no network"]
     fn idle_player_plays_the_restored_song_from_its_preparation() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("restored.test-stream.wav");
-        fs::rename(silent_audio(directory.path(), 60), &path).unwrap();
-        // Each resolution appends a line, so a play that resolves again is caught.
+        let extractor = local_song_extractor(directory.path(), &[("abcdefghijk", 60)]);
         let calls = directory.path().join("calls");
-        let extractor = directory.path().join("extractor");
-        fs::write(
-            &extractor,
-            format!(
-                "#!/bin/sh\nif [ \"$3\" = --version ]; then echo 2026.11.23; exit; fi\necho >> '{}'\nprintf 'file://%s\\n' '{}'\n",
-                calls.display(),
-                path.display()
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&extractor, fs::Permissions::from_mode(0o700)).unwrap();
         let resolutions = || fs::read_to_string(&calls).map_or(0, |calls| calls.lines().count());
         // A new player each time, idle as at launch: the restored song from the
         // start, then one restored partway in.

@@ -38,8 +38,9 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some((_, opener)) = self.settings_menu.take() {
-            return_focus(opener, &self.overlay_focus, window, cx);
+        if let Some(Overlay::SettingChoices(_, opener)) = &mut self.overlay {
+            return_focus(opener.take(), &self.overlay_focus, window, cx);
+            self.overlay = Some(Overlay::Settings);
             cx.notify();
         }
     }
@@ -99,7 +100,7 @@ impl Music {
                         Transformation::rotate(Radians(-std::f32::consts::FRAC_PI_2)),
                     ))
                     .on_click(cx.listener(move |view, _, window, cx| {
-                        view.settings_menu = Some((kind, window.focused(cx)));
+                        view.overlay = Some(Overlay::SettingChoices(kind, window.focused(cx)));
                         window.focus(
                             if kind.selected_index(&view.library).is_some() {
                                 &view.settings_selection_focus
@@ -149,7 +150,7 @@ impl Music {
                     .child(label)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.settings_section = section;
-                        view.settings_menu = None;
+                        view.overlay = Some(Overlay::Settings);
                         cx.notify();
                     })),
             );
@@ -307,7 +308,7 @@ impl Music {
             .absolute()
             .inset_0()
             .child(self.backdrop(body.into_any_element(), cx));
-        if let Some((kind, _)) = self.settings_menu {
+        if let Some(Overlay::SettingChoices(kind, _)) = self.overlay {
             let selected = kind.selected_index(&self.library);
             let choices = match kind {
                 SettingMenu::Speed => PlaybackSpeed::ALL

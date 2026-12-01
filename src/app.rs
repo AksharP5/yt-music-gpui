@@ -198,8 +198,6 @@ pub struct Music {
     player_page: PlayerPage,
     overlay: Option<Overlay>,
     settings_section: SettingsSection,
-    /// A setting's open choices, with the field that opened them.
-    settings_menu: Option<(SettingMenu, Option<FocusHandle>)>,
     overlay_anchor: Option<Point<Pixels>>,
     /// The "More options" button whose menu is open, so the menu can align to it.
     overlay_button: Option<Bounds<Pixels>>,

@@ -2,9 +2,11 @@
 
 mod account;
 mod keyboard;
+pub(super) mod layout;
 mod navigation;
 mod performance;
 mod playback;
+mod preparation;
 pub(in crate::app) mod render;
 mod restart;
 mod resume;
@@ -119,7 +121,7 @@ fn session_cursor(view: &Music, value: &str) -> crate::catalog::Continuation {
     .unwrap()
 }
 
-fn left_click(position: gpui::Point<Pixels>) -> [gpui::PlatformInput; 2] {
+pub(in crate::app) fn left_click(position: gpui::Point<Pixels>) -> [gpui::PlatformInput; 2] {
     use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
     [
         PlatformInput::MouseDown(MouseDownEvent {

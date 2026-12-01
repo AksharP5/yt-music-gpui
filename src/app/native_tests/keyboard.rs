@@ -5,9 +5,7 @@ use super::render::{key, wait_for_presented_frame};
 use crate::app::{Overlay, Route};
 use crate::catalog::{BrowseChoice, BrowseLink};
 use crate::media_controls;
-use gpui::{
-    AppContext, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point,
-};
+use gpui::{AppContext, MouseMoveEvent, PlatformInput, point};
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
@@ -67,7 +65,10 @@ fn settings_dropdown_arrows_start_at_the_selected_option() -> anyhow::Result<()>
                 }
                 window
                     .update(cx, |view, _, _| {
-                        assert!(view.settings_menu.is_some(), "{label} menu is open");
+                        assert!(
+                            matches!(view.overlay, Some(Overlay::SettingChoices(..))),
+                            "{label} menu is open"
+                        );
                         assert_eq!(current(view), before, "{label} before Enter");
                     })
                     .unwrap();
@@ -75,7 +76,10 @@ fn settings_dropdown_arrows_start_at_the_selected_option() -> anyhow::Result<()>
                 window
                     .update(cx, |view, window, _| {
                         assert_eq!(current(view), after, "{label} after {keys:?} and Enter");
-                        assert!(view.settings_menu.is_none(), "{label} menu closed");
+                        assert!(
+                            matches!(view.overlay, Some(Overlay::Settings)),
+                            "{label} menu closed"
+                        );
                         assert!(opener.is_focused(window), "{label} focus returned");
                     })
                     .unwrap();
@@ -409,7 +413,7 @@ mod focus_return {
                 },
                 tabs: 5,
                 open: Input::Keys(&["enter"]),
-                opened: |view| view.settings_menu.is_some(),
+                opened: |view| matches!(view.overlay, Some(Overlay::SettingChoices(..))),
                 close: ESCAPE,
                 back: Back::Opener,
             },
@@ -517,8 +521,16 @@ mod focus_return {
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn mute_preserves_the_chosen_volume_and_slider_changes_unmute() -> anyhow::Result<()> {
     check_cache_window(async |window, cx| {
+        let (player, commands) = crate::player::record_mpv_commands();
+        let expect_volume = |percent: f64| {
+            assert_eq!(
+                commands(),
+                [serde_json::json!(["set_property", "volume", percent])]
+            );
+        };
         window
             .update(cx, |music, window, cx| {
+                music.player = Some(player);
                 let track = music.page.tracks()[0].clone();
                 music.library.queue.replace(vec![track], 0);
                 assert!(music.set_volume(25., cx));
@@ -526,6 +538,7 @@ fn mute_preserves_the_chosen_volume_and_slider_changes_unmute() -> anyhow::Resul
             })
             .unwrap();
         wait_for_presented_frame(window, cx).await;
+        expect_volume(25.);
         let slider = window
             .update(cx, |music, _, _| {
                 let bounds = music.volume_bounds.get();
@@ -533,17 +546,20 @@ fn mute_preserves_the_chosen_volume_and_slider_changes_unmute() -> anyhow::Resul
                 point(bounds.left() + bounds.size.width * 0.25, bounds.center().y)
             })
             .unwrap();
-        cx.update_window(window.into(), |_, window, cx| {
-            window.dispatch_event(
-                PlatformInput::MouseMove(MouseMoveEvent {
-                    position: slider,
-                    ..Default::default()
-                }),
-                cx,
-            );
-        })
-        .unwrap();
-        wait_for_presented_frame(window, cx).await;
+        let hover_slider = async |cx: &mut gpui::AsyncApp| {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: slider,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+            wait_for_presented_frame(window, cx).await;
+        };
+        hover_slider(cx).await;
         super::render::capture_frame(window, cx, "volume-before-mute");
 
         key(window, cx, "m").await;
@@ -552,6 +568,7 @@ fn mute_preserves_the_chosen_volume_and_slider_changes_unmute() -> anyhow::Resul
                 assert_eq!(music.library.volume, 25.);
                 assert!(music.library.muted);
                 assert_eq!(music.library.effective_volume(), 0.);
+                expect_volume(0.);
                 super::render::capture(window, "volume-muted");
             })
             .unwrap();
@@ -561,43 +578,22 @@ fn mute_preserves_the_chosen_volume_and_slider_changes_unmute() -> anyhow::Resul
                 assert_eq!(music.library.volume, 25.);
                 assert!(!music.library.muted);
                 assert_eq!(music.library.effective_volume(), 25.);
+                expect_volume(25.);
             })
             .unwrap();
 
         key(window, cx, "m").await;
+        expect_volume(0.);
         assert!(
             window
                 .update(cx, |music, _, _| music.library.muted)
                 .unwrap()
         );
+        hover_slider(cx).await;
         cx.update_window(window.into(), |_, window, cx| {
-            window.dispatch_event(
-                PlatformInput::MouseMove(MouseMoveEvent {
-                    position: slider,
-                    ..Default::default()
-                }),
-                cx,
-            );
-        })
-        .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        cx.update_window(window.into(), |_, window, cx| {
-            window.dispatch_event(
-                PlatformInput::MouseDown(MouseDownEvent {
-                    button: MouseButton::Left,
-                    position: slider,
-                    ..Default::default()
-                }),
-                cx,
-            );
-            window.dispatch_event(
-                PlatformInput::MouseUp(MouseUpEvent {
-                    button: MouseButton::Left,
-                    position: slider,
-                    ..Default::default()
-                }),
-                cx,
-            );
+            for event in super::left_click(slider) {
+                window.dispatch_event(event, cx);
+            }
         })
         .unwrap();
         wait_for_presented_frame(window, cx).await;
@@ -608,15 +604,20 @@ fn mute_preserves_the_chosen_volume_and_slider_changes_unmute() -> anyhow::Resul
                     !music.library.muted,
                     "Clicking the same slider value must unmute"
                 );
+                expect_volume(25.);
                 music.toggle_mute(cx);
+                expect_volume(0.);
                 music.desktop_event(media_controls::Event::Volume(25.), cx);
                 assert!(!music.library.muted, "Desktop volume must also unmute");
                 assert_eq!(music.library.effective_volume(), 25.);
+                expect_volume(25.);
                 super::render::capture(window, "volume-unmuted");
                 assert!(music.set_volume(0., cx));
+                expect_volume(0.);
                 music.toggle_mute(cx);
                 assert!(!music.library.muted);
                 assert_eq!(music.library.effective_volume(), 60.);
+                expect_volume(60.);
             })
             .unwrap();
     })

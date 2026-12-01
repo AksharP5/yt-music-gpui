@@ -4,28 +4,34 @@ use super::render::wait_for_presented_frame;
 use crate::{
     account::{self, Effect, Mutation, Section},
     app::{CatalogRequests, CatalogResult, CatalogTarget, Music, Query, Route, Search, Startup},
-    assets::Assets,
     catalog::{BrowseLink, Continuation, LibraryFilters, Page, Rating, SortChoice},
     search::{SearchFilter, SearchScope},
     track_state,
 };
-use anyhow::{Result, ensure};
-use gpui::{
-    AppContext, Bounds, Context, ScrollStrategy, Window, WindowBounds, WindowKind, WindowOptions,
-    point, px, size,
-};
+use anyhow::Result;
+use gpui::{AppContext, Context, ScrollStrategy, Window, point, px, size};
 use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
 
 pub(super) fn reply(view: &mut Music, page: Page, cx: &mut Context<Music>) -> Query {
-    let job = std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok())
+    let job = take_page_request(view);
+    deliver_page(view, job, Ok(page), cx)
+}
+
+pub(super) fn take_page_request(view: &Music) -> super::super::Job {
+    std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok())
         .find(|job| job.query.target() == CatalogTarget::Page)
-        .expect("Expected a page request");
+        .expect("Expected a page request")
+}
+
+pub(super) fn deliver_page(
+    view: &mut Music,
+    job: super::super::Job,
+    result: Result<Page, String>,
+    cx: &mut Context<Music>,
+) -> Query {
     let append = matches!(job.query, Query::More { .. });
     let revalidate = matches!(job.query, Query::Revalidate(_));
     view.catalog_result(
@@ -36,7 +42,7 @@ pub(super) fn reply(view: &mut Music, page: Page, cx: &mut Context<Music>) -> Qu
             history_generation: job.history_generation,
             append,
             revalidate,
-            result: Ok(page),
+            result,
             session_rejected: false,
             target: CatalogTarget::Page,
         },
@@ -107,71 +113,86 @@ fn check_cache(check: fn(&mut Music, &mut Window, &mut Context<Music>)) -> Resul
 pub(super) fn check_cache_window(
     check: impl AsyncFnOnce(gpui::WindowHandle<Music>, &mut gpui::AsyncApp) + 'static,
 ) -> Result<()> {
-    super::isolate()?;
-    let passed = Arc::new(AtomicBool::new(false));
-    let result = passed.clone();
-    gpui_platform::application()
-        .with_assets(Assets)
-        .run(move |cx| {
-            cx.text_system()
-                .add_fonts(vec![std::borrow::Cow::Borrowed(
-                    include_bytes!("../../../assets/fonts/Roboto.ttf").as_slice(),
-                )])
-                .unwrap();
-            crate::input::init(cx);
-            let window = cx
-                .open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                            point(px(40.), px(40.)),
-                            size(px(1280.), px(800.)),
-                        ))),
-                        kind: WindowKind::PopUp,
-                        focus: true,
-                        ..Default::default()
-                    },
-                    |window, cx| {
-                        cx.new(|cx| {
-                            let mut view = Music::new(Startup::Guest, None, window, cx);
-                            view.account_commands.close();
-                            view.account_worker.take().unwrap().finish().unwrap();
-                            for target in CatalogTarget::ALL {
-                                view.catalog_requests.cancel(target);
-                            }
-                            view.catalog_requests = CatalogRequests::new();
-                            for generation in view.catalog_requests.generations.iter() {
-                                generation.store(1000, Ordering::Relaxed);
-                            }
-                            view.track_state = track_state::Worker::idle();
-                            view.player = None;
-                            view.video = None;
-                            view.media_controls = None;
-                            view.store = None;
-                            view.library.volume = 0.;
-                            view.account = Some(connection(session("cache-regression")));
-                            view.clear_account_state(cx);
-                            view.navigate(Route::Explore, cx);
-                            reply(&mut view, page("Explore", "explore-tail"), cx);
-                            view
-                        })
-                    },
-                )
-                .unwrap();
-            cx.activate(true);
-            cx.spawn(async move |cx| {
-                wait_for_presented_frame(window, cx).await;
-                check(window, cx).await;
-                wait_for_presented_frame(window, cx).await;
-                result.store(true, Ordering::Relaxed);
-                cx.update(|cx| cx.quit());
-            })
-            .detach();
+    super::run_window_test("Cache regression check", None, move |cx| {
+        let window = navigation_window(cx, |view, cx| {
+            view.account = Some(connection(session("cache-regression")));
+            view.clear_account_state(cx);
+            view.navigate(Route::Explore, cx);
+            reply(view, page("Explore", "explore-tail"), cx);
         });
-    ensure!(
-        passed.load(Ordering::Relaxed),
-        "Cache regression check did not complete"
-    );
-    Ok(())
+        cx.spawn(async move |cx| {
+            wait_for_presented_frame(window, cx).await;
+            check(window, cx).await;
+            wait_for_presented_frame(window, cx).await;
+        })
+    })
+}
+
+fn navigation_window(
+    cx: &mut gpui::App,
+    prepare: fn(&mut Music, &mut Context<Music>),
+) -> gpui::WindowHandle<Music> {
+    let window = cx
+        .open_window(
+            super::popup(
+                point(px(40.), px(40.)),
+                size(px(1280.), px(800.)),
+                true,
+                None,
+            ),
+            |window, cx| {
+                cx.new(|cx| {
+                    let mut view = Music::new(Startup::Guest, None, window, cx);
+                    view.account_commands.close();
+                    view.account_worker.take().unwrap().finish().unwrap();
+                    for target in CatalogTarget::ALL {
+                        view.catalog_requests.cancel(target);
+                    }
+                    view.catalog_requests = CatalogRequests::new();
+                    for generation in view.catalog_requests.generations.iter() {
+                        generation.store(1000, Ordering::Relaxed);
+                    }
+                    view.track_state = track_state::Worker::idle();
+                    view.player = None;
+                    view.video = None;
+                    view.media_controls = None;
+                    view.store = None;
+                    view.library.volume = 0.;
+                    prepare(&mut view, cx);
+                    view
+                })
+            },
+        )
+        .unwrap();
+    cx.activate(true);
+    window
+}
+
+fn prefetch_songs(
+    view: &mut Music,
+    rows: impl Iterator<Item = usize>,
+    tail: Option<&str>,
+    editable: bool,
+    cx: &mut Context<Music>,
+) -> Query {
+    let loaded = view.rows.len();
+    view.prefetch_page(loaded, loaded, 0, cx);
+    reply(
+        view,
+        crate::app::sync::tests::response(&[("Songs", rows.collect())], tail, editable),
+        cx,
+    )
+}
+
+fn reply_if_loading(view: &mut Music, title: &str, tail: &str, cx: &mut Context<Music>) {
+    if view.catalog_requests.is_loading(CatalogTarget::Page) {
+        reply(view, page(title, tail), cx);
+    }
+}
+
+fn visit_explore(view: &mut Music, cx: &mut Context<Music>) {
+    view.navigate(Route::Explore, cx);
+    reply_if_loading(view, "Explore", "explore-tail", cx);
 }
 
 #[test]
@@ -351,16 +372,7 @@ fn stale_forward_revisit_replaces_loaded_tail_and_continuation() -> Result<()> {
         let route = Route::Browse(BrowseLink::new("VLexpired", "Expired playlist"));
         view.navigate(route.clone(), cx);
         reply(view, page("Playlist", "first-tail"), cx);
-        view.prefetch_page(100, 100, 0, cx);
-        reply(
-            view,
-            crate::app::sync::tests::response(
-                &[("Songs", (100..200).collect())],
-                Some("old-tail"),
-                true,
-            ),
-            cx,
-        );
+        prefetch_songs(view, 100..200, Some("old-tail"), true, cx);
         assert_eq!(view.rows.len(), 200);
         view.forward_page.as_mut().unwrap().fetched_at = Some(
             Instant::now()
@@ -385,14 +397,11 @@ fn stale_forward_revisit_replaces_loaded_tail_and_continuation() -> Result<()> {
             "fresh-tail"
         );
         assert!(!view.sync.page_coverage.continued);
-        view.prefetch_page(100, 100, 0, cx);
-        reply(
+        prefetch_songs(
             view,
-            crate::app::sync::tests::response(
-                &[("Songs", (100..200).filter(|index| *index != 149).collect())],
-                None,
-                true,
-            ),
+            (100..200).filter(|index| *index != 149),
+            None,
+            true,
             cx,
         );
         assert_eq!(view.rows.len(), 199);
@@ -506,16 +515,7 @@ fn history_buttons_restore_visited_pages() -> Result<()> {
             .update(cx, |view, _, cx| {
                 view.navigate(playlist.clone(), cx);
                 reply(view, page("Back target", "back-tail"), cx);
-                view.prefetch_page(100, 100, 0, cx);
-                reply(
-                    view,
-                    crate::app::sync::tests::response(
-                        &[("Songs", (100..200).collect())],
-                        Some("loaded-tail"),
-                        true,
-                    ),
-                    cx,
-                );
+                prefetch_songs(view, 100..200, Some("loaded-tail"), true, cx);
             })
             .unwrap();
         wait_for_presented_frame(window, cx).await;
@@ -907,33 +907,11 @@ fn edited_loaded_and_inflight_pages_are_not_recached() -> Result<()> {
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; set YT_MUSIC_NATIVE_TESTS=1; synthetic accounts only"]
 fn native_navigation_reuses_pages_and_preserves_account_isolation() -> Result<()> {
-    super::isolate()?;
-    let passed = Arc::new(AtomicBool::new(false));
-    let result = passed.clone();
-    gpui_platform::application().with_assets(Assets).run(move |cx| {
-        cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/Roboto.ttf").as_slice())]).unwrap();
-        crate::input::init(cx);
-        let window = cx.open_window(WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(40.), px(40.)), size(px(1280.), px(800.))))),
-            kind: WindowKind::PopUp, focus: true, ..Default::default()
-        }, |window, cx| cx.new(|cx| {
-            let mut view = Music::new(Startup::Guest, None, window, cx);
-            view.account_commands.close();
-            view.account_worker.take().unwrap().finish().unwrap();
-            for target in CatalogTarget::ALL { view.catalog_requests.cancel(target); }
-            view.catalog_requests = CatalogRequests::new();
-            for generation in view.catalog_requests.generations.iter() { generation.store(1000, Ordering::Relaxed); }
-            view.track_state = track_state::Worker::idle();
-            view.player = None;
-            view.video = None;
-            view.media_controls = None;
-            view.store = None;
-            view.library.volume = 0.;
+    super::run_window_test("Navigation checks", None, |cx| {
+        let window = navigation_window(cx, |view, cx| {
             view.navigate(Route::Home, cx);
-            reply(&mut view, page("Home recommendations", "home-tail"), cx);
-            view
-        })).unwrap();
-        cx.activate(true);
+            reply(view, page("Home recommendations", "home-tail"), cx);
+        });
         cx.spawn(async move |cx| {
             let playlist = Route::Browse(BrowseLink::new("VLcached", "Cached playlist"));
             wait_for_presented_frame(window, cx).await;
@@ -1087,15 +1065,8 @@ fn native_navigation_reuses_pages_and_preserves_account_isolation() -> Result<()
                 reply(view, page("Evicted page reloaded", "new-tail"), cx);
             }).unwrap();
             wait_for_presented_frame(window, cx).await;
-            result.store(true, Ordering::Relaxed);
-            cx.update(|cx| cx.quit());
-        }).detach();
-    });
-    ensure!(
-        passed.load(Ordering::Relaxed),
-        "Navigation checks did not complete"
-    );
-    Ok(())
+        })
+    })
 }
 
 #[test]
@@ -1105,16 +1076,7 @@ fn back_owns_each_visits_loaded_page_and_ignores_forward_cache() -> Result<()> {
         let route = Route::Browse(BrowseLink::new("VLsnapshots", "Snapshots"));
         view.navigate(route.clone(), cx);
         reply(view, page("First visit", "first-tail"), cx);
-        view.prefetch_page(100, 100, 0, cx);
-        reply(
-            view,
-            crate::app::sync::tests::response(
-                &[("Songs", (100..200).collect())],
-                Some("loaded-tail"),
-                true,
-            ),
-            cx,
-        );
+        prefetch_songs(view, 100..200, Some("loaded-tail"), true, cx);
         view.navigate(Route::Explore, cx);
         confirm(
             view,
@@ -1159,25 +1121,12 @@ fn back_owns_each_visits_loaded_page_and_ignores_forward_cache() -> Result<()> {
             view.page_cache.is_empty(),
             "Back never populates the forward cache"
         );
-        let job = view.catalog_requests.pending.try_recv().unwrap();
+        let job = take_page_request(view);
         assert!(
             matches!(job.query, Query::Revalidate(_)),
             "Signed-in Back always revalidates as on main"
         );
-        view.catalog_result(
-            CatalogResult {
-                id: job.id,
-                account_revision: job.account_revision,
-                account_generation: job.account_generation,
-                history_generation: job.history_generation,
-                append: false,
-                revalidate: true,
-                result: Err("Synthetic revalidation error".into()),
-                session_rejected: false,
-                target: CatalogTarget::Page,
-            },
-            cx,
-        );
+        deliver_page(view, job, Err("Synthetic revalidation error".into()), cx);
         view.navigate(Route::Explore, cx);
         view.go_back(cx);
         assert_eq!(
@@ -1219,36 +1168,534 @@ fn back_owns_each_visits_loaded_page_and_ignores_forward_cache() -> Result<()> {
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn refresh_after_back_supersedes_the_forward_cache_entry() -> Result<()> {
-    check_cache(|view, _, cx| {
-        let route = Route::Browse(BrowseLink::new("VLrefreshed", "Refreshed"));
-        view.navigate(route.clone(), cx);
-        reply(view, page("Original", "original-tail"), cx);
-        view.navigate(Route::Home, cx);
-        reply(view, page("Home", "home-tail"), cx);
-        view.go_back(cx);
-        reply(view, page("Refreshed", "refreshed-tail"), cx);
-        assert_eq!(view.page.title, "Refreshed");
-        view.navigate(Route::Home, cx);
-        view.navigate(route, cx);
-        assert_ne!(
-            view.page.title, "Original",
-            "An older forward entry must not undo content refreshed after Back"
-        );
-        assert!(view.catalog_requests.is_loading(CatalogTarget::Page));
-        reply(view, page("Current", "current-tail"), cx);
+    use super::render::key;
+    check_cache_window(async |window, cx| {
+        for leave_with_back in [false, true] {
+            let link = BrowseLink::new(format!("VLrefresh-{leave_with_back}"), "Playlist");
+            let route = Route::Browse(link.clone());
+            window
+                .update(cx, |view, _, cx| {
+                    assert!(matches!(view.route, Route::Explore));
+                    view.navigate(route.clone(), cx);
+                    reply(view, page("Original", "original-tail"), cx);
+                    view.navigate(Route::Home, cx);
+                    reply_if_loading(view, "Home", "home-tail", cx);
+                })
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+            key(window, cx, "alt-left").await;
+            window.update(cx, |view, _, cx| {
+                assert_eq!(view.page.title, "Original");
+                assert!(matches!(reply(view, page("Refreshed", "refreshed-tail"), cx),
+                    Query::Revalidate(query) if matches!(query.as_ref(), Query::Browse(target) if target == &link)));
+                assert_eq!(view.page.title, "Refreshed");
+            }).unwrap();
+            if leave_with_back {
+                wait_for_presented_frame(window, cx).await;
+                key(window, cx, "alt-left").await;
+            }
+            window
+                .update(cx, |view, _, cx| {
+                    if !leave_with_back {
+                        view.navigate(Route::Explore, cx);
+                    }
+                    view.navigate(route.clone(), cx);
+                    assert!(
+                        view.rows.is_empty(),
+                        "A newer Back response supersedes the old forward entry"
+                    );
+                    assert!(matches!(reply(view, page("Current", "current-tail"), cx),
+                    Query::Browse(target) if target == link));
 
-        // Leaving the refreshed page through Back must not resurrect an older entry either.
-        let playlist = Route::Browse(BrowseLink::new("VLrefreshed-back", "Refreshed"));
-        view.navigate(playlist.clone(), cx);
-        reply(view, page("Original", "original-tail"), cx);
-        view.navigate(Route::Explore, cx);
-        view.go_back(cx);
-        reply(view, page("Refreshed", "refreshed-tail"), cx);
-        view.go_back(cx);
-        view.navigate(playlist, cx);
-        assert_ne!(
-            view.page.title, "Original",
-            "Back must not leave an entry older than the content last shown"
+                    view.navigate(Route::Home, cx);
+                    view.navigate(route.clone(), cx);
+                    assert_eq!(
+                        view.page.title, "Current",
+                        "A newer forward visit can be reused"
+                    );
+                    assert_eq!(
+                        view.page.continuation.as_ref().unwrap().token(),
+                        "current-tail"
+                    );
+                    assert!(!view.catalog_requests.is_loading(CatalogTarget::Page));
+
+                    visit_explore(view, cx);
+                })
+                .unwrap();
+        }
+    })
+}
+
+const LIBRARY_SONGS: Route = Route::Library(Section::Songs);
+const ALPHABETICAL: &str = "A to Z";
+const SORT_CURSOR: &str = "alphabetical";
+const VISIT_HEAD_ROWS: usize = 64;
+
+fn song_visit_page(view: &Music, title: &str, rows: Vec<usize>, tail: &str, sorted: bool) -> Page {
+    let mut page = crate::app::sync::tests::response(&[("Songs", rows)], Some(tail), false);
+    page.title = title.into();
+    page.library = Some(LibraryFilters {
+        sort: vec![SortChoice {
+            label: ALPHABETICAL.into(),
+            selected: sorted,
+            reload: super::session_cursor(view, SORT_CURSOR),
+        }],
+        ..Default::default()
+    });
+    page
+}
+
+#[derive(Debug, PartialEq)]
+struct Viewport {
+    top_song: String,
+    offset_in_row: gpui::Pixels,
+}
+
+fn song_viewport(view: &Music) -> Viewport {
+    let scroll = view.list_scroll.0.borrow();
+    let height = scroll.last_item_size.unwrap().contents.height / view.rows.len() as f32;
+    let offset = -scroll.base_handle.offset().y;
+    let row = (f32::from(offset) / f32::from(height)).floor() as usize;
+    Viewport {
+        top_song: view.rows[row].id().into(),
+        offset_in_row: offset - height * row as f32,
+    }
+}
+
+struct SongVisit {
+    title: &'static str,
+    songs: Vec<usize>,
+    tail: String,
+    sorted: bool,
+    viewport: Viewport,
+}
+
+impl SongVisit {
+    fn check(&self, view: &Music) {
+        assert!(
+            view.route == LIBRARY_SONGS,
+            "{}: history destination",
+            self.title
+        );
+        assert_eq!(view.page.title, self.title, "visit title");
+        assert_song_rows(view, self.songs.iter().copied());
+        assert_eq!(
+            view.page.continuation.as_ref().map(Continuation::token),
+            Some(self.tail.as_str())
+        );
+        assert_eq!(
+            view.page.selected_sort().map(|sort| sort.label.as_str()),
+            self.sorted.then_some(ALPHABETICAL),
+            "{}: selected sort",
+            self.title,
+        );
+        let after = song_viewport(view);
+        assert_eq!(
+            after.top_song, self.viewport.top_song,
+            "{}: top visible song",
+            self.title
+        );
+        assert!(
+            f32::from(after.offset_in_row - self.viewport.offset_in_row).abs() < 1.,
+            "{}: viewport changed from {:?} to {after:?}",
+            self.title,
+            self.viewport,
+        );
+    }
+}
+
+fn assert_song_rows(view: &Music, songs: impl Iterator<Item = usize>) {
+    assert!(
+        view.rows
+            .iter()
+            .map(|item| item.id().parse::<usize>().unwrap())
+            .eq(songs),
+        "{}: visible songs must belong to this visit, including its continuation",
+        view.page.title,
+    );
+}
+
+async fn scroll_song_visit(
+    window: gpui::WindowHandle<Music>,
+    cx: &mut gpui::AsyncApp,
+    distance: f32,
+) -> Viewport {
+    cx.update_window(window.into(), |_, window, cx| {
+        window.dispatch_event(
+            gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+                position: point(window.viewport_size().width * 0.7, px(400.)),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-distance))),
+                modifiers: Default::default(),
+                touch_phase: gpui::TouchPhase::Moved,
+            }),
+            cx,
+        );
+    })
+    .unwrap();
+    wait_for_presented_frame(window, cx).await;
+    window.update(cx, |view, _, _| song_viewport(view)).unwrap()
+}
+
+fn acknowledge_unrelated_song_rating(
+    view: &mut Music,
+    window: &mut Window,
+    cx: &mut Context<Music>,
+) {
+    confirm(
+        view,
+        window,
+        Mutation::RateSong {
+            track: crate::app::sync::tests::page(1, false).tracks().remove(0),
+            rating: Rating::Like,
+        },
+        cx,
+    );
+}
+
+async fn load_song_visit(
+    window: gpui::WindowHandle<Music>,
+    cx: &mut gpui::AsyncApp,
+    title: &'static str,
+    rows: std::ops::Range<usize>,
+    sorted: bool,
+    distance: f32,
+) -> (SongVisit, u64) {
+    let first_tail = format!("{title}-next");
+    let loaded_tail = format!("{title}-loaded");
+    let head = rows.start..rows.start + VISIT_HEAD_ROWS;
+    let tail = head.end..rows.end;
+    let mut songs: Vec<_> = head.clone().collect();
+    let generation = window.update(cx, |view, _, cx| {
+        view.navigate(LIBRARY_SONGS, cx);
+        assert!(view.rows.is_empty(), "An older generation cannot supply a new visit");
+        let job = take_page_request(view);
+        assert!(matches!(job.query, Query::Library(Section::Songs)));
+        let generation = job.account_generation;
+        deliver_page(view, job, Ok(song_visit_page(view, title, songs.clone(), &first_tail, false)), cx);
+        if sorted {
+            songs.reverse();
+            view.request(Query::Reload(super::session_cursor(view, SORT_CURSOR)), cx);
+            let page = song_visit_page(view, title, songs.clone(), &first_tail, true);
+            assert!(matches!(reply(view, page, cx), Query::Reload(token) if token.token() == SORT_CURSOR));
+        }
+        let query = prefetch_songs(view, tail.clone(), Some(&loaded_tail), false, cx);
+        assert!(matches!(query, Query::More { token, .. } if token.token() == first_tail));
+        generation
+    }).unwrap();
+    wait_for_presented_frame(window, cx).await;
+    let viewport = scroll_song_visit(window, cx, distance).await;
+    assert!(
+        tail.contains(&viewport.top_song.parse().unwrap()),
+        "the wheel must reach a loaded continuation: {viewport:?}"
+    );
+    songs.extend(tail);
+    (
+        SongVisit {
+            title,
+            songs,
+            tail: loaded_tail,
+            sorted,
+            viewport,
+        },
+        generation,
+    )
+}
+
+fn revalidation_query(job: &super::super::Job) -> &Query {
+    let Query::Revalidate(query) = &job.query else {
+        panic!("Expected a revalidation request");
+    };
+    query
+}
+
+fn check_home_history_visit(view: &Music) {
+    assert!(view.route == Route::Home);
+    assert_eq!(view.page.title, "Between visits");
+    assert_song_rows(view, 0..100);
+    assert_eq!(
+        view.page.continuation.as_ref().map(Continuation::token),
+        Some("divider-tail")
+    );
+    assert!(view.page.selected_sort().is_none());
+    revalidation_query(&take_page_request(view));
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn history_restores_each_visit_while_reads_complete_out_of_order() -> Result<()> {
+    use super::render::key;
+    check_cache_window(async |window, cx| {
+        for (first_sorted, late_first) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let (mut earlier, earlier_generation) =
+                load_song_visit(window, cx, "Earlier songs", 1000..1108, first_sorted, 4217.).await;
+            window
+                .update(cx, |view, window, cx| {
+                    earlier.check(view);
+                    view.navigate(Route::Home, cx);
+                    acknowledge_unrelated_song_rating(view, window, cx);
+                    reply_if_loading(view, "Between visits", "divider-tail", cx);
+                })
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+
+            let (later, later_generation) =
+                load_song_visit(window, cx, "Later songs", 2000..2122, true, 4435.).await;
+            assert!(later_generation > earlier_generation);
+            window
+                .update(cx, |view, _, cx| {
+                    later.check(view);
+                    visit_explore(view, cx);
+                })
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+
+            key(window, cx, "alt-left").await;
+            let late = window
+                .update(cx, |view, _, _| {
+                    later.check(view);
+                    take_page_request(view)
+                })
+                .unwrap();
+            key(window, cx, "alt-left").await;
+            window
+                .update(cx, |view, _, _| check_home_history_visit(view))
+                .unwrap();
+
+            key(window, cx, "alt-left").await;
+            window
+                .update(cx, |view, _, cx| {
+                    earlier.check(view);
+                    let job = take_page_request(view);
+                    assert_eq!(job.account_generation, late.account_generation);
+                    assert!(
+                        match revalidation_query(&job) {
+                            Query::Reload(token) => earlier.sorted && token.token() == SORT_CURSOR,
+                            Query::Library(Section::Songs) => !earlier.sorted,
+                            _ => false,
+                        },
+                        "Back must revalidate the sort selected on this visit"
+                    );
+
+                    let stale = song_visit_page(
+                        view,
+                        "Late later visit",
+                        vec![9999],
+                        "wrong-tail",
+                        !earlier.sorted,
+                    );
+                    // The service inserted a row ahead of the already-loaded continuation.
+                    let head = std::iter::once(999)
+                        .chain(earlier.songs.iter().take(VISIT_HEAD_ROWS).copied())
+                        .collect();
+                    let fresh = song_visit_page(
+                        view,
+                        "Earlier songs refreshed",
+                        head,
+                        "revalidated-next",
+                        earlier.sorted,
+                    );
+                    if late_first {
+                        deliver_page(view, late, Ok(stale), cx);
+                        earlier.check(view);
+                        assert!(view.catalog_requests.is_loading(CatalogTarget::Page));
+                        deliver_page(view, job, Ok(fresh), cx);
+                    } else {
+                        deliver_page(view, job, Ok(fresh), cx);
+                        deliver_page(view, late, Ok(stale), cx);
+                    }
+                })
+                .unwrap();
+            earlier.title = "Earlier songs refreshed";
+            earlier.songs.insert(0, 999);
+            wait_for_presented_frame(window, cx).await;
+            window.update(cx, |view, _, _| earlier.check(view)).unwrap();
+
+            key(window, cx, "alt-right").await;
+            window
+                .update(cx, |view, _, _| check_home_history_visit(view))
+                .unwrap();
+            key(window, cx, "alt-right").await;
+            window
+                .update(cx, |view, _, cx| {
+                    later.check(view);
+                    revalidation_query(&take_page_request(view));
+                    visit_explore(view, cx);
+                })
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn an_earlier_generation_reply_cannot_enter_the_forward_cache() -> Result<()> {
+    check_cache(|view, window, cx| {
+        let songs = Route::Library(Section::Songs);
+        for append in [false, true] {
+            view.navigate(songs.clone(), cx);
+            if append {
+                reply(view, page("Before rating", "before-tail"), cx);
+                view.prefetch_page(100, 100, 0, cx);
+            }
+            let old_read = take_page_request(view);
+            assert_eq!(matches!(old_read.query, Query::More { .. }), append);
+            acknowledge_unrelated_song_rating(view, window, cx);
+            assert!(view.account_generation > old_read.account_generation);
+            let data = crate::app::sync::tests::response(
+                &[("Songs", (100..130).collect())],
+                Some("old-generation-tail"),
+                false,
+            );
+            deliver_page(view, old_read, Ok(data), cx);
+            assert_eq!(view.rows.len(), if append { 130 } else { 30 });
+            view.navigate(Route::Explore, cx);
+            // A separate guard also rejects older generations on lookup.
+            assert!(view.page_cache.iter().all(|entry| entry.route != songs));
+            view.navigate(songs.clone(), cx);
+            assert!(view.rows.is_empty());
+            assert!(matches!(
+                take_page_request(view).query,
+                Query::Library(Section::Songs)
+            ));
+            view.navigate(Route::Explore, cx);
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn default_order_revalidation_clears_the_sort_on_an_expired_revisit() -> Result<()> {
+    use super::render::key;
+    check_cache_window(async |window, cx| {
+        let songs = Route::Library(Section::Songs);
+        window
+            .update(cx, |view, _, cx| {
+                view.navigate(songs.clone(), cx);
+                let default =
+                    song_visit_page(view, "Default", (0..64).collect(), "default-tail", false);
+                reply(view, default.clone(), cx);
+                view.request(Query::Reload(super::session_cursor(view, SORT_CURSOR)), cx);
+                let sorted =
+                    song_visit_page(view, "Sorted", (100..164).collect(), "sorted-tail", true);
+                reply(view, sorted, cx);
+                assert_eq!(view.page.selected_sort().unwrap().label, ALPHABETICAL);
+
+                // The server stopped honoring the old sort and returned default order.
+                view.revalidate_page(cx);
+                assert!(matches!(reply(view, default, cx), Query::Revalidate(query)
+                if matches!(query.as_ref(), Query::Reload(token) if token.token() == SORT_CURSOR)));
+                assert!(view.page.selected_sort().is_none());
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        key(window, cx, "secondary-r").await;
+        window
+            .update(cx, |view, _, cx| {
+                let default = song_visit_page(
+                    view,
+                    "Default refreshed",
+                    (200..264).collect(),
+                    "new-tail",
+                    false,
+                );
+                assert!(matches!(reply(view, default, cx), Query::Revalidate(query)
+                if matches!(*query, Query::Library(Section::Songs))));
+                view.forward_page.as_mut().unwrap().fetched_at =
+                    Instant::now().checked_sub(Duration::from_secs(181));
+                view.navigate(Route::Home, cx);
+                view.navigate(songs, cx);
+                assert_eq!(view.page.title, "Default refreshed");
+                assert!(view.page.selected_sort().is_none());
+                assert_eq!(view.page.continuation.as_ref().unwrap().token(), "new-tail");
+                assert!(
+                    matches!(
+                        take_page_request(view).query,
+                        Query::Library(Section::Songs)
+                    ),
+                    "An expired visit must refresh in the last displayed order"
+                );
+            })
+            .unwrap();
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn library_selections_request_their_own_sections_and_open_the_saved_show() -> Result<()> {
+    use crate::catalog::{
+        Item, parse_page,
+        tests::{episode_row, library_page},
+    };
+    use serde_json::json;
+
+    check_cache(|view, _, cx| {
+        let categories = [
+            ("Podcasts", "FEmusic_library_non_music_audio_list"),
+            ("Channels", "FEmusic_library_non_music_audio_channels_list"),
+        ];
+        let landing = parse_page(&library_page(&categories, None), "Library").unwrap();
+        let chips = landing.library.unwrap().chips;
+        let collection = |id, title| {
+            json!({"musicTwoRowItemRenderer":{
+                "title":{"simpleText":title}, "navigationEndpoint":{"browseEndpoint":{"browseId":id}}
+            }})
+        };
+        for (section, row, item_id) in [
+            (
+                Section::Podcasts,
+                collection("MPSPPLshow", "Saved show"),
+                "MPSPPLshow",
+            ),
+            (Section::Episodes, episode_row(), "abcdefghijk"),
+            (
+                Section::Channels,
+                collection("UCchannel", "Channel"),
+                "UCchannel",
+            ),
+        ] {
+            let (route, id, params) = match section {
+                Section::Podcasts => (
+                    Route::library_chip(chips[0].target.clone()),
+                    categories[0].1,
+                    None,
+                ),
+                Section::Channels => (
+                    Route::library_chip(chips[1].target.clone()),
+                    categories[1].1,
+                    Some("ggMCCAQ%3D"),
+                ),
+                _ => (Route::Library(Section::Episodes), "VLSE", None),
+            };
+            view.navigate(route, cx);
+            let data = json!({"contents":[{"gridRenderer":{"items":[row]}}]});
+            let Query::Library(requested) =
+                reply(view, parse_page(&data, section.title()).unwrap(), cx)
+            else {
+                panic!("expected a library request for {section:?}");
+            };
+            assert_eq!(requested, section);
+            let link = requested.link();
+            assert_eq!((link.id.as_str(), link.params.as_deref()), (id, params));
+            assert_eq!(view.rows[0].id(), item_id);
+        }
+        // A fresh cached visit in the opposite order must restore that section's rows.
+        for (section, item) in [
+            (Section::Episodes, "abcdefghijk"),
+            (Section::Podcasts, "MPSPPLshow"),
+        ] {
+            view.navigate(Route::Library(section), cx);
+            assert_eq!(view.rows[0].id(), item);
+        }
+        let Item::Collection(show) = &view.rows[0] else {
+            panic!("expected a saved show")
+        };
+        assert!(view.is_saved(show));
+        view.play_item(0, cx);
+        assert!(
+            matches!(reply(view, page("Saved show", "next"), cx), Query::Browse(link) if link.id == "MPSPPLshow" && link.title == "Saved show")
         );
     })
 }
@@ -1257,13 +1704,13 @@ fn refresh_after_back_supersedes_the_forward_cache_entry() -> Result<()> {
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn library_refresh_keeps_the_selected_order_and_its_continuation() -> Result<()> {
     check_cache(|view, _, cx| {
-        let songs = Route::Library(Section::Songs);
+        let songs = LIBRARY_SONGS;
         let session = view.account.as_ref().unwrap().session.clone();
         let library = |selected, range: std::ops::Range<_>, tail| {
             let mut page =
                 crate::app::sync::tests::response(&[("Songs", range.collect())], Some(tail), false);
             page.library = Some(LibraryFilters {
-                sort: [("Recently saved", "saved"), ("A to Z", "alphabetical")]
+                sort: [("Recently saved", "saved"), (ALPHABETICAL, SORT_CURSOR)]
                     .into_iter()
                     .map(|(label, token)| SortChoice {
                         label: label.into(),
@@ -1302,26 +1749,14 @@ fn library_refresh_keeps_the_selected_order_and_its_continuation() -> Result<()>
         reply(view, tail.clone(), cx);
 
         view.revalidate_page(cx);
-        let job = view.catalog_requests.pending.try_recv().unwrap();
-        let alphabetic = matches!(&job.query, Query::Revalidate(query) if matches!(query.as_ref(), Query::Reload(token) if token.token() == "alphabetical"));
-        view.catalog_result(
-            CatalogResult {
-                id: job.id,
-                account_revision: job.account_revision,
-                account_generation: job.account_generation,
-                history_generation: job.history_generation,
-                append: false,
-                revalidate: true,
-                result: Ok(if alphabetic {
-                    sorted.clone()
-                } else {
-                    default.clone()
-                }),
-                session_rejected: false,
-                target: CatalogTarget::Page,
-            },
-            cx,
-        );
+        let job = take_page_request(view);
+        let alphabetic = matches!(revalidation_query(&job), Query::Reload(token) if token.token() == SORT_CURSOR);
+        let response = if alphabetic {
+            sorted.clone()
+        } else {
+            default.clone()
+        };
+        deliver_page(view, job, Ok(response), cx);
         let titles = view
             .page
             .tracks()
@@ -1348,17 +1783,17 @@ fn library_refresh_keeps_the_selected_order_and_its_continuation() -> Result<()>
             .unwrap();
         view.navigate(songs, cx);
         assert!(
-            matches!(reply(view, sorted.clone(), cx), Query::Reload(token) if token.token() == "alphabetical")
+            matches!(reply(view, sorted.clone(), cx), Query::Reload(token) if token.token() == SORT_CURSOR)
         );
 
         view.navigate(Route::Explore, cx);
         view.go_back(cx);
         assert!(
-            matches!(reply(view, sorted.clone(), cx), Query::Revalidate(query) if matches!(query.as_ref(), Query::Reload(token) if token.token() == "alphabetical"))
+            matches!(reply(view, sorted.clone(), cx), Query::Revalidate(query) if matches!(query.as_ref(), Query::Reload(token) if token.token() == SORT_CURSOR))
         );
         view.reload_current_page(cx);
         assert!(
-            matches!(reply(view, sorted.clone(), cx), Query::Revalidate(query) if matches!(query.as_ref(), Query::Reload(token) if token.token() == "alphabetical"))
+            matches!(reply(view, sorted.clone(), cx), Query::Revalidate(query) if matches!(query.as_ref(), Query::Reload(token) if token.token() == SORT_CURSOR))
         );
         view.request(
             Query::More {

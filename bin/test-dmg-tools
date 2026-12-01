@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""Check the DMG builder's child-process diagnostics without building a DMG."""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+repo = Path(__file__).resolve().parents[1]
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    for name in ("packaging/macos-dmg.py", "Cargo.toml", "src/ytdlp_account.py"):
+        dest = root / name
+        dest.parent.mkdir(exist_ok=True)
+        shutil.copyfile(repo / name, dest)
+    release = root / "target/release"
+    release.mkdir(parents=True)
+    (release / "yt-music-gpui").touch()
+    otool = root / "otool"
+    otool.write_text("""#!/bin/sh
+echo "$1 diagnostic" >&2
+echo "object:"
+if [ "$1" = -L ]; then
+    echo "/fixture.dylib (version 1)"
+    exit "$TOOL_EXIT"
+fi
+""")
+    otool.chmod(0o755)
+    for code in (0, 17, 42):
+        result = subprocess.run(
+            [sys.executable, root / "packaging/macos-dmg.py", root / "dist"],
+            env=dict(PATH=directory, TOOL_EXIT=str(code)), capture_output=True, text=True,
+        )
+        assert result.returncode != 0 and not result.stdout, result
+        assert "-D diagnostic" not in result.stderr, result
+        if code:
+            assert result.stderr.splitlines()[0] == "-L diagnostic", result
+            assert f"returned non-zero exit status {code}" in result.stderr, result
+        else:
+            # The next packaging check rejects the dependency read from successful stdout.
+            assert result.stderr.strip() == "The app must load only macOS and libmpv, not ['/fixture.dylib']", result
