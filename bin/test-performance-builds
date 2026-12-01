@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""Build distinguishable revisions through the benchmark's shared release target."""
+import os
+import runpy
+import subprocess
+import tempfile
+from pathlib import Path
+
+build = runpy.run_path(str(Path(__file__).with_name("check-performance")))["build"]
+with tempfile.TemporaryDirectory() as directory:
+    scratch = Path(directory)
+    artifacts = {}
+    for name, length in (("candidate", 65536), ("base", 16)):
+        tree = scratch / name
+        (tree / "src").mkdir(parents=True)
+        (tree / "Cargo.toml").write_text('[package]\nname = "yt-music-gpui"\nversion = "0.1.0"\nedition = "2024"\n')
+        source = tree / "src/main.rs"
+        source.write_text(f"""
+fn main() {{
+    println!("{name} {{}}", std::hint::black_box(&[1u8; {length}]).len());
+}}
+#[test] fn {name}_measurement() {{}}
+""")
+        # An older checkout must invalidate the newer executable even with older input times.
+        os.utime(source, (1, 1))
+        subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=tree, check=True)
+        artifacts[name] = build(tree, scratch / "target", name, scratch, name)
+
+    # Both saved executables must still work after the second build reused the target.
+    for name, (_, tests, app) in artifacts.items():
+        marker = subprocess.check_output([app], text=True).split()[0]
+        assert marker == name, (name, marker)
+        listed = subprocess.check_output([tests, "--list"], text=True).splitlines()
+        assert f"{name}_measurement: test" in listed, (name, listed)
+    assert artifacts["candidate"][0] - artifacts["base"][0] >= 32768, artifacts
