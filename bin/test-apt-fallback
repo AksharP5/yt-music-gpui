@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Run the Linux setup sequence with an isolated mirror list and simulated apt failures."""
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+script = Path(__file__).resolve().parents[1] / ".github/actions/setup/install-linux"
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    commands = root / "bin"
+    commands.mkdir()
+    for name in ("mktemp", "cp", "rm", "tee", "timeout", "sleep"):
+        (commands / name).symlink_to(shutil.which(name))
+    sudo = commands / "sudo"
+    sudo.write_text("""#!/bin/bash
+set -eu
+if [[ $1 == tee && $2 -ef mirrors ]]; then exec tee "$2"; fi
+if [[ $1 == timeout && $2 =~ ^--kill-after=[1-9][0-9]*s$ && $3 =~ ^[1-9][0-9]*[ms]$ ]]; then
+    shift 3
+    [[ $1 == apt-get ]]
+    export BOUNDED=yes
+    exec timeout --kill-after=1s 0.25s "$@"
+fi
+[[ $1 == apt-get ]]
+exec "$@"
+""")
+    sudo.chmod(0o755)
+    apt = commands / "apt-get"
+    apt.write_text("""#!/bin/bash
+set -eu
+case " $* " in
+    *" update "*) phase=update ;;
+    *" install "*" --download-only "*) phase=download ;;
+    *" install "*" --no-download "*) phase=install ;;
+    *) exit 2 ;;
+esac
+mirror=$(<mirrors)
+echo "$mirror $phase ${BOUNDED:-no}" >> trace
+if [[ $phase == "$FAIL_PHASE" && ( $mirror == preferred || $FAIL_BOTH == yes ) ]]; then exec sleep 2; fi
+""")
+    apt.chmod(0o755)
+    mirror = root / "mirrors"
+    trace = root / "trace"
+    archive = "https://archive.ubuntu.com/ubuntu/"
+    fetch = ["update yes", "download yes"]
+    for phase in ("none", "update", "download"):
+        for runner, both in (("github-hosted", "no"), ("github-hosted", "yes"), ("self-hosted", "no")):
+            mirror.write_text("preferred\n")
+            trace.write_text("")
+            result = subprocess.run(
+                ["/bin/bash", script, mirror], cwd=root, capture_output=True, text=True, timeout=5,
+                env=dict(PATH=str(commands), RUNNER_TEMP=directory, RUNNER_ENVIRONMENT=runner,
+                         FAIL_PHASE=phase, FAIL_BOTH=both),
+            )
+            failed = phase != "none"
+            steps = fetch[:1] if phase == "update" else fetch
+            expected = [f"preferred {step}" for step in steps]
+            if failed and runner == "github-hosted":
+                expected += [f"{archive} {step}" for step in (steps if both == "yes" else fetch)]
+            ok = not failed or (runner == "github-hosted" and both == "no")
+            if ok:
+                expected.append(f"{archive if failed else 'preferred'} install no")
+            observed = (result.returncode == 0, trace.read_text().splitlines(), mirror.read_bytes())
+            assert observed == (ok, expected, b"preferred\n"), (phase, runner, both, observed, result.stderr)
