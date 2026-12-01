@@ -1,6 +1,7 @@
 //! The player page: artwork or video beside the Up next, Lyrics, Comments and Related tabs.
 
 use super::*;
+use crate::catalog::CreditRun;
 use pages::shelves::visible_cards;
 use queue_panel::Reorder;
 
@@ -882,9 +883,15 @@ impl Music {
     ) -> AnyElement {
         let art = self.art(item.thumbnail(), 48., ArtworkShape::Square);
         let target = item.clone();
-        let (artist, album) = match item {
-            Item::Track(track) => (track.artist.clone(), track.album.clone()),
-            _ => (item.subtitle().to_owned(), None),
+        let (explicit, credits) = match item {
+            Item::Track(track) => (
+                track.details.explicit,
+                CreditRun::join(
+                    track.artist_runs(),
+                    [track.album.as_deref().map(|album| track.album_run(album))],
+                ),
+            ),
+            _ => (false, vec![CreditRun::Plain(item.subtitle().to_owned())]),
         };
         div()
             .id(("related-song", id.0 * 1000 + id.1))
@@ -914,17 +921,7 @@ impl Music {
                             .font_weight(FontWeight::MEDIUM)
                             .child(item.title().to_owned()),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .min_w_0()
-                            .text_color(gpui::white().opacity(0.7))
-                            .child(div().min_w_0().truncate().child(artist))
-                            .when_some(album.filter(|album| !album.is_empty()), |line, album| {
-                                line.child(div().flex_shrink_0().child("\u{a0}•\u{a0}"))
-                                    .child(div().min_w_0().truncate().child(album))
-                            }),
-                    ),
+                    .child(self.byline(explicit, self.linked_text(credits, cx), 14.)),
             )
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);
