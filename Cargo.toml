@@ -64,6 +64,9 @@ windows-sys = { version = "0.61", features = [
 [build-dependencies]
 cc = "1"
 
+[dev-dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
 [profile.dev]
 debug = 0
 

@@ -1,6 +1,7 @@
 //! The player page: artwork or video beside the Up next, Lyrics, Comments and Related tabs.
 
 use super::*;
+use crate::catalog::CreditRun;
 use pages::shelves::visible_cards;
 use queue_panel::Reorder;
 
@@ -276,16 +277,27 @@ impl Music {
                 .size_full()
                 .into_any_element();
         }
+        let show_toggle = self.library.queue.current().is_some_and(|track| {
+            track.details.wide_thumbnail
+                || track.details.episode.is_some()
+                || self
+                    .media_pair
+                    .as_ref()
+                    .is_some_and(|pair| pair.target(&track.id, true).is_some())
+                // The video error tells the listener they can switch back to audio.
+                || (video && self.video_error.is_some())
+        });
+        let toggle_height = if show_toggle { TOGGLE_HEIGHT } else { 0. };
         let spacing = Spacing::for_width(width);
         let inner = width - sidebar - spacing.horizontal * 2.;
         // Stacking reserves room for the tabs, queue header, Autoplay and a song row.
         let room_above_queue = height - spacing.vertical - 256.;
         let stacked_height = (width * 0.5625)
             .min(height * 0.5)
-            .min(room_above_queue.max(TOGGLE_HEIGHT));
+            .min(room_above_queue.max(toggle_height));
         // Short windows can have enough width for both panes even when stacking
         // leaves almost no room for artwork or video above the queue.
-        let stacked = width < 936. && (inner < 560. || stacked_height - TOGGLE_HEIGHT >= 96.);
+        let stacked = width < 936. && (inner < 560. || stacked_height - toggle_height >= 96.);
         let side = if stacked { inner } else { inner * spacing.side };
         let main_width = if stacked {
             inner
@@ -294,13 +306,13 @@ impl Music {
         };
         let main_height = if stacked && self.visible_queue_error().is_some() {
             let footer = f32::from(self.player_page.queue_error_height.get());
-            stacked_height.min((room_above_queue - footer).max(TOGGLE_HEIGHT))
+            stacked_height.min((room_above_queue - footer).max(toggle_height))
         } else if stacked {
             stacked_height
         } else {
             height - spacing.vertical * 2.
         };
-        let media_height = main_height - TOGGLE_HEIGHT;
+        let media_height = main_height - toggle_height;
         let media = if video {
             let video_width = main_width.min(media_height * 16. / 9.).max(0.);
             self.video_viewport(window, cx)
@@ -320,7 +332,7 @@ impl Music {
             .flex()
             .flex_col()
             .items_center()
-            .child(self.media_toggle(cx))
+            .children(show_toggle.then(|| self.media_toggle(cx)))
             .when_some(
                 self.error.clone().filter(|error| {
                     !matches!(self.overlay, Some(Overlay::SignIn { .. }))
@@ -871,9 +883,15 @@ impl Music {
     ) -> AnyElement {
         let art = self.art(item.thumbnail(), 48., ArtworkShape::Square);
         let target = item.clone();
-        let (artist, album) = match item {
-            Item::Track(track) => (track.artist.clone(), track.album.clone()),
-            _ => (item.subtitle().to_owned(), None),
+        let (explicit, credits) = match item {
+            Item::Track(track) => (
+                track.details.explicit,
+                CreditRun::join(
+                    track.artist_runs(),
+                    [track.album.as_deref().map(|album| track.album_run(album))],
+                ),
+            ),
+            _ => (false, vec![CreditRun::Plain(item.subtitle().to_owned())]),
         };
         div()
             .id(("related-song", id.0 * 1000 + id.1))
@@ -903,17 +921,7 @@ impl Music {
                             .font_weight(FontWeight::MEDIUM)
                             .child(item.title().to_owned()),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .min_w_0()
-                            .text_color(gpui::white().opacity(0.7))
-                            .child(div().min_w_0().truncate().child(artist))
-                            .when_some(album.filter(|album| !album.is_empty()), |line, album| {
-                                line.child(div().flex_shrink_0().child("\u{a0}•\u{a0}"))
-                                    .child(div().min_w_0().truncate().child(album))
-                            }),
-                    ),
+                    .child(self.byline(explicit, self.linked_text(credits, cx), 14.)),
             )
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);

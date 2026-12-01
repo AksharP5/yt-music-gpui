@@ -110,10 +110,12 @@ impl Music {
                     .gap(px(12.))
                     .child(
                         button("guide-toggle", "menu", self.theme)
+                            .track_focus(&self.guide_toggle)
                             .size(px(40.))
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 if f32::from(window.viewport_size().width) < GUIDE_DRAWER_BELOW {
                                     view.guide_drawer = true;
+                                    window.focus(&view.guide_focus, cx);
                                 } else {
                                     view.sidebar_collapsed = !compact;
                                 }

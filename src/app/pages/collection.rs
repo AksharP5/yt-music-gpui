@@ -292,7 +292,13 @@ impl Music {
                         .text_size(px(text_size))
                         .line_height(relative(1.2))
                         .text_color(self.theme.muted)
-                        .when(!header.subtitle.is_empty(), |d| d.child(header.subtitle))
+                        .when(!header.subtitle.is_empty(), |d| {
+                            d.child(self.byline(
+                                header.collection.explicit,
+                                header.subtitle,
+                                text_size,
+                            ))
+                        })
                         .when(!header.stats.is_empty(), |d| d.child(header.stats)),
                 );
             }
