@@ -129,7 +129,9 @@ It fails when the binary grows past the budget in `bin/performance-budget.json` 
 
 ## Run an isolated instance
 
-The app allows one instance per runtime directory and per library directory. Set both `XDG_RUNTIME_DIR` and `XDG_DATA_HOME` to separate paths when running a development build next to your installed app. The private session bus also keeps the development build away from your saved account and media keys:
+On Windows, the app allows one instance per login session and locks `%LOCALAPPDATA%\yt-music-gpui\library.lock` to prevent two sessions from writing to the same library.
+
+On Linux, the app allows one instance per runtime directory and per library directory. Set both `XDG_RUNTIME_DIR` and `XDG_DATA_HOME` to separate paths when running a development build next to your installed app. The private session bus also keeps the development build away from your saved account and media keys:
 
 ```sh
 runtime=$(mktemp -d /tmp/yt-music-dev.XXXXXX)

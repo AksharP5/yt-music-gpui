@@ -321,11 +321,21 @@ pub struct Store {
     path: PathBuf,
 }
 
-/// Hold the data directory itself across atomic replacements of library.json.
-#[cfg(unix)]
+/// Hold a lock that survives atomic replacements of library.json.
 pub(crate) fn lock_directory(directory: &std::path::Path) -> Result<fs::File> {
     fs::create_dir_all(directory).context("Could not create the music data directory")?;
+    #[cfg(unix)]
     let handle = fs::File::open(directory).context("Could not open the music data directory")?;
+    // Windows cannot lock a directory handle. Keep this file in place so every
+    // login session opens and locks the same file, even during a library save.
+    #[cfg(windows)]
+    let handle = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join("library.lock"))
+        .context("Could not open the music library lock")?;
     match handle.try_lock() {
         Ok(()) => Ok(handle),
         Err(fs::TryLockError::WouldBlock) => anyhow::bail!(
@@ -591,7 +601,6 @@ impl Drop for LibraryWriter {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn replacing_the_library_does_not_let_another_instance_use_it() {
         let directory = tempfile::tempdir().unwrap();

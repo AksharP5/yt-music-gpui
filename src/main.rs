@@ -144,7 +144,6 @@ fn main() {
             std::process::exit(1);
         }
     };
-    #[cfg(unix)]
     let _library_lock = dirs::data().map(|directory| match library::lock_directory(&directory) {
         Ok(lock) => lock,
         Err(error) => {
