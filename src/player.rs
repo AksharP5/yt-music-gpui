@@ -2074,7 +2074,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
         )?;
 
         let deadline = Instant::now() + Duration::from_secs(10);
-        let mut tcp = loop {
+        let tcp = loop {
             match listener.accept() {
                 Ok((tcp, _)) => break tcp,
                 Err(error)
@@ -2085,13 +2085,34 @@ os.kill(os.getpid(), signal.SIGSTOP)
                 Err(error) => return Err(error).context("mpv did not connect to the TLS fixture"),
             }
         };
+        // Winsock inherits nonblocking mode from the listener.
+        tcp.set_nonblocking(false)?;
         tcp.set_read_timeout(Some(Duration::from_secs(5)))?;
         tcp.set_write_timeout(Some(Duration::from_secs(5)))?;
-        let mut tls = ServerConnection::new(Arc::new(config))?;
-        if tls.complete_io(&mut tcp).is_ok() {
-            // Serve playable audio if verification regresses, so the assertion
-            // below observes the same file-loaded event as on a trusted stream.
-            let mut stream = BufReader::new(StreamOwned::new(tls, tcp));
+        let tls = ServerConnection::new(Arc::new(config))?;
+        let mut stream = BufReader::new(StreamOwned::new(tls, tcp));
+        let mut request = String::new();
+        // Some backends verify after the handshake and close before sending
+        // HTTP. An alert or a disconnect are both valid ways to reject TLS.
+        let sent_request = match stream.read_line(&mut request) {
+            Ok(bytes) => bytes > 0,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::InvalidData
+                        | ErrorKind::UnexpectedEof
+                        | ErrorKind::ConnectionAborted
+                        | ErrorKind::ConnectionReset
+                        | ErrorKind::BrokenPipe
+                ) =>
+            {
+                false
+            }
+            Err(error) => return Err(error).context("Could not read from the loopback TLS peer"),
+        };
+        if sent_request {
+            assert!(request.starts_with("GET /silence.wav "), "{request:?}");
+            // Serve playable audio so a regression can reach file-loaded.
             for line in stream.by_ref().lines() {
                 if line?.is_empty() {
                     break;
@@ -2106,6 +2127,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
             stream.write_all(&media)?;
             stream.flush()?;
         }
+        drop(stream);
         drop(listener);
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
@@ -2119,6 +2141,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
                 _ => {}
             }
         }
+        assert!(!sent_request, "mpv sent HTTP to an untrusted TLS peer");
         eprintln!("mpv refused the self-signed HTTPS stream");
 
         // Signed googlevideo URLs expire and YouTube blocks guest extraction
