@@ -321,16 +321,23 @@ pub struct Store {
     path: PathBuf,
 }
 
-/// Hold the data directory itself across atomic replacements of library.json.
-#[cfg(unix)]
-pub(crate) fn lock_directory(directory: Option<&std::path::Path>) -> Result<Option<fs::File>> {
-    let Some(directory) = directory else {
-        return Ok(None);
-    };
+/// Hold a lock that survives atomic replacements of library.json.
+pub(crate) fn lock_directory(directory: &std::path::Path) -> Result<fs::File> {
     fs::create_dir_all(directory).context("Could not create the music data directory")?;
+    #[cfg(unix)]
     let handle = fs::File::open(directory).context("Could not open the music data directory")?;
+    // Windows cannot lock a directory handle. Keep this file in place so every
+    // login session opens and locks the same file, even during a library save.
+    #[cfg(windows)]
+    let handle = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join("library.lock"))
+        .context("Could not open the music library lock")?;
     match handle.try_lock() {
-        Ok(()) => Ok(Some(handle)),
+        Ok(()) => Ok(handle),
         Err(fs::TryLockError::WouldBlock) => anyhow::bail!(
             "Another instance is using your music library at {}. Close its window and try again.",
             directory.display()
@@ -339,11 +346,6 @@ pub(crate) fn lock_directory(directory: Option<&std::path::Path>) -> Result<Opti
             Err(error).context("Could not lock the music data directory")
         }
     }
-}
-
-#[cfg(windows)]
-pub(crate) fn lock_directory(_: Option<&std::path::Path>) -> Result<Option<fs::File>> {
-    Ok(None)
 }
 
 impl Store {
@@ -593,17 +595,17 @@ mod tests {
     fn replacing_the_library_does_not_let_another_instance_use_it() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("library.json");
-        let owner = lock_directory(Some(directory.path())).unwrap();
+        let owner = lock_directory(directory.path()).unwrap();
         let (store, library) = Store::open(path).unwrap();
         store.save(&library).unwrap();
-        let error = lock_directory(Some(directory.path())).unwrap_err();
+        let error = lock_directory(directory.path()).unwrap_err();
         assert!(
             error
                 .to_string()
                 .contains("Another instance is using your music library")
         );
         drop(owner);
-        assert!(lock_directory(Some(directory.path())).unwrap().is_some());
+        assert!(lock_directory(directory.path()).is_ok());
     }
 
     #[test]
