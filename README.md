@@ -145,6 +145,8 @@ Adding, scheduling, or removing a queued song shows a confirmation, including in
 
 While searching, scroll through suggestions or use ↑ and ↓ to reveal and select them. Press Enter to open the selected suggestion.
 
+On a podcast show page, Tab and Shift+Tab move through the Play, title, and menu controls for each episode. The list scrolls to reveal the focused episode.
+
 In **Save to playlist**, use Tab and Shift+Tab to move through the destinations. The list scrolls to the focused playlist. Press Enter to choose it.
 
 While dragging a song in **Up next**, press Escape to cancel the move. Press Escape again to close the player page. Leaving Up next, shuffling, or replacing the queue also cancels the move.

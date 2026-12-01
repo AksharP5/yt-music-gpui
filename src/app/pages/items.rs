@@ -604,12 +604,6 @@ impl Music {
                 .px(px(inset))
                 .into_any_element();
         }
-        if self.route.is_podcast_show()
-            && let Item::Track(track) = &item
-            && let Some(episode) = &track.details.episode
-        {
-            return self.show_episode_row(index, inset, track, episode, cx);
-        }
         let page = self.page_layout(window);
         let text_size = page.text_size();
         let style = if self.route.is_artist() {

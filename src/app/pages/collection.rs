@@ -1,7 +1,7 @@
 //! Shared album/playlist headers, metadata, and collection actions.
 
 use super::super::*;
-use super::PageLayout;
+use super::{EPISODE_CONTROLS, PageLayout};
 use crate::{
     catalog::EpisodeContext,
     input::{InputEvent, SearchInput},
@@ -643,6 +643,7 @@ impl Music {
 
     pub(super) fn show_episode_row(
         &mut self,
+        row: usize,
         index: usize,
         inset: f32,
         track: &Track,
@@ -650,6 +651,11 @@ impl Music {
         cx: &Context<Self>,
     ) -> AnyElement {
         let group = "show-episode";
+        let [play_focus, title_focus, menu_focus] = std::array::from_fn(|control| {
+            self.detail_list
+                .episode_focus
+                .handle(row * EPISODE_CONTROLS + control, cx)
+        });
         let art = self.row_thumbnail(
             track.thumbnail.as_deref(),
             48.,
@@ -660,6 +666,7 @@ impl Music {
         let play = div()
             .id(("show-episode-play", index))
             .keyboard_control(self.theme)
+            .track_focus(&play_focus)
             .cursor_pointer()
             .child(art)
             .on_click(cx.listener(move |view, _, _, cx| {
@@ -670,6 +677,7 @@ impl Music {
         let title = div()
             .id(("show-episode-title", index))
             .keyboard_control(self.theme)
+            .track_focus(&title_focus)
             .flex_1()
             .min_w_0()
             .line_clamp(2)
@@ -714,7 +722,10 @@ impl Music {
                             .gap(px(16.))
                             .child(play)
                             .child(title)
-                            .child(self.item_row_menu("show-episode-menu", index, group, cx)),
+                            .child(
+                                self.item_row_menu("show-episode-menu", index, group, cx)
+                                    .track_focus(&menu_focus),
+                            ),
                     )
                     .when(!episode.description.is_empty(), |row| {
                         row.child(
@@ -730,6 +741,52 @@ impl Music {
                     }),
             )
             .into_any_element()
+    }
+
+    pub(in crate::app) fn move_episode_focus(
+        &mut self,
+        reverse: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(current) = self.detail_list.episode_focus.focused(window) else {
+            return false;
+        };
+        let next = if reverse {
+            current.checked_sub(1)
+        } else {
+            Some(current + 1)
+        };
+        let Some(next) = next else { return false };
+        let Some(ListRow::Item(index)) = self.list_rows.get(next / EPISODE_CONTROLS) else {
+            return false;
+        };
+        if !self.rows[*index]
+            .track()
+            .is_some_and(|track| track.details.episode.is_some())
+        {
+            return false;
+        }
+        self.detail_list.episode_focus.focus(next, window, cx);
+        self.reveal_episode_focus(window, cx);
+        true
+    }
+
+    pub(in crate::app) fn reveal_episode_focus(&self, window: &Window, cx: &mut Context<Self>) {
+        let Some(control) = self.detail_list.episode_focus.focused(window) else {
+            return;
+        };
+        let row = control / EPISODE_CONTROLS + usize::from(self.detail_list.inline_header);
+        let list = &self.detail_list.state;
+        if list.bounds_for_item(row).is_some() {
+            list.scroll_to_reveal_item(row);
+        } else {
+            list.scroll_to(ListOffset {
+                item_ix: row,
+                offset_in_item: px(0.),
+            });
+        }
+        cx.notify();
     }
 
     fn play_all_button(&self, compact: bool, cx: &mut Context<Self>) -> Stateful<Div> {

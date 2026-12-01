@@ -975,6 +975,76 @@ fn queue_menu_actions_show_the_first_song_without_starting_playback() -> anyhow:
 
 #[test]
 #[ignore = "requires a private native desktop and D-Bus"]
+fn tab_moves_past_the_visible_podcast_episodes() -> anyhow::Result<()> {
+    use crate::app::sync::tests::response;
+    use crate::catalog::{EpisodeContext, Item};
+    use gpui::px;
+
+    check_cache_window(async |window, cx| {
+        window
+            .update(cx, |music, window, cx| {
+                music.account = None;
+                music.navigate(
+                    Route::Browse(BrowseLink::new("MPSPPLshow", "A long podcast show")),
+                    cx,
+                );
+                let mut page = response(&[("", (0..80).collect())], None, false);
+                page.title = "A long podcast show".into();
+                page.header = crate::catalog::parse_page(
+                    &serde_json::json!({
+                        "header": {"musicResponsiveHeaderRenderer": {
+                            "title": {"simpleText": "A long podcast show"}
+                        }},
+                        "contents": []
+                    }),
+                    "A long podcast show",
+                )
+                .unwrap()
+                .header;
+                for item in &mut page.shelves[0].items {
+                    let Item::Track(track) = item else {
+                        panic!("Expected an episode");
+                    };
+                    track.details.episode = Some(Box::new(EpisodeContext {
+                        description: "More about this episode.".into(),
+                        duration_text: "40 min".into(),
+                        ..Default::default()
+                    }));
+                }
+                super::navigation::reply(music, page, cx);
+                window.focus(&music.focus, cx);
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+
+        let scroll = |cx: &mut gpui::AsyncApp| {
+            window
+                .update(cx, |music, _, _| {
+                    -music.detail_list.state.scroll_px_offset_for_scrollbar().y
+                })
+                .unwrap()
+        };
+        let mut tabs = 0;
+        while tabs < 48 && scroll(cx) < px(700.) {
+            key(window, cx, "tab").await;
+            tabs += 1;
+        }
+        assert!(
+            scroll(cx) >= px(700.),
+            "Tab must reach episodes below the first screen"
+        );
+        for _ in 0..tabs {
+            key(window, cx, "shift-tab").await;
+        }
+        assert!(
+            scroll(cx) < px(200.),
+            "Shift+Tab must return to the first episodes"
+        );
+    })
+}
+
+#[test]
+#[ignore = "requires a private native desktop and D-Bus"]
 fn the_guide_drawer_keeps_keyboard_focus_until_it_closes() -> anyhow::Result<()> {
     use gpui::{px, size};
 

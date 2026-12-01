@@ -85,17 +85,31 @@ impl ListRow {
 /// Space above stacked album and playlist columns: the old back-button row
 /// plus the web's 40px top padding.
 const STACKED_TOP: f32 = 64.;
+const DETAIL_OVERDRAW: f32 = 128.;
+const EPISODE_CONTROLS: usize = 3;
 
 pub(in crate::app) struct DetailList {
     pub(in crate::app) state: ListState,
     pub(in crate::app) inline_header: bool,
+    pub(in crate::app) episode_focus: VirtualListFocus,
 }
 impl DetailList {
     pub(in crate::app) fn new() -> Self {
         Self {
-            state: ListState::new(0, ListAlignment::Top, px(128.)),
+            state: ListState::new(0, ListAlignment::Top, px(DETAIL_OVERDRAW)),
             inline_header: false,
+            episode_focus: VirtualListFocus::default(),
         }
+    }
+
+    pub(in crate::app) fn retain_episode_focus(&mut self, window: &Window) {
+        let list = &self.state;
+        let header = usize::from(self.inline_header);
+        let bottom = list.viewport_bounds().bottom() + px(DETAIL_OVERDRAW);
+        self.episode_focus.retain_visible(window, |control| {
+            list.bounds_for_item(control / EPISODE_CONTROLS + header)
+                .is_some_and(|bounds| bounds.top() < bottom)
+        });
     }
     pub(in crate::app) fn reset_rows(&self, rows: usize) {
         let top = self.state.logical_scroll_top();
@@ -345,6 +359,7 @@ impl Music {
 
     pub(in crate::app) fn grouped_rows(&self) -> bool {
         self.page.header.is_some()
+            || self.route.is_podcast_show()
             || self.browse_sections()
             || self.history_groups()
             || matches!(self.route, Route::Search(_))
@@ -394,7 +409,15 @@ impl Music {
                 .font_weight(FontWeight::BOLD)
                 .child(self.page.shelves[shelf].title.clone())
                 .into_any_element(),
-            ListRow::Item(index) => self.row(index, inset, window, cx),
+            ListRow::Item(track_index) => {
+                if self.route.is_podcast_show()
+                    && let Some(track) = self.rows[track_index].track().cloned()
+                    && let Some(episode) = track.details.episode.as_deref()
+                {
+                    return self.show_episode_row(index, track_index, inset, &track, episode, cx);
+                }
+                self.row(track_index, inset, window, cx)
+            }
             ListRow::Shelf(index) => self.shelf(index, inset, window, cx),
             ListRow::EmptyPlaylist if self.playlist_find.is_some() => {
                 let query = self

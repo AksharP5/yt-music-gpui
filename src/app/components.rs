@@ -251,7 +251,9 @@ impl Music {
         if self.move_comments_focus(reverse, window, cx) {
             return;
         }
-        if self.move_suggestions_focus(reverse, window, cx) {
+        if self.move_suggestions_focus(reverse, window, cx)
+            || (self.route.is_podcast_show() && self.move_episode_focus(reverse, window, cx))
+        {
             return;
         }
         let sidebar_count = if self.account.is_some() {
@@ -300,6 +302,9 @@ impl Music {
                 .queue_scroll
                 .scroll_to_item(up_next.stop_row(index), ScrollStrategy::Nearest);
             cx.notify();
+        }
+        if self.route.is_podcast_show() {
+            self.reveal_episode_focus(window, cx);
         }
     }
 }
