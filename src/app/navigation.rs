@@ -580,6 +580,7 @@ impl Music {
         self.page.correction = None;
         self.page.library = None;
         self.page.playlist_sort.clear();
+        self.page.podcast = None;
         if self.overlay.as_ref().is_some_and(Overlay::in_page) {
             self.drop_overlay(cx);
         }
@@ -717,6 +718,15 @@ impl Music {
                 self.list_rows.push(ListRow::More(index));
             }
         }
+        if self.rows.is_empty()
+            && self
+                .page
+                .podcast
+                .as_ref()
+                .is_some_and(|podcast| podcast.empty.is_some())
+        {
+            self.list_rows.push(ListRow::EmptyPodcast);
+        }
         if self.history_groups() {
             self.list_rows.clear();
             let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
@@ -825,6 +835,7 @@ impl Music {
             correction: None,
             library,
             playlist_sort: Vec::new(),
+            podcast: None,
         };
         self.rebuild_rows();
     }

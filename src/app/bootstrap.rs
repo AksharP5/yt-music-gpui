@@ -378,6 +378,7 @@ impl Music {
                 correction: None,
                 library: None,
                 playlist_sort: Vec::new(),
+                podcast: None,
             },
             rows: Vec::new(),
             list_rows: Vec::new(),

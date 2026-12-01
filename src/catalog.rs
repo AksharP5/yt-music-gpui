@@ -849,6 +849,7 @@ pub struct Page {
     pub library: Option<LibraryFilters>,
     /// A playlist's Sort menu, such as Default ordering, Title and Artist.
     pub playlist_sort: Vec<SortChoice>,
+    pub podcast: Option<PodcastFilters>,
 }
 
 /// A library page's filter chips, sort menu and empty state.
@@ -861,6 +862,12 @@ pub struct LibraryFilters {
     pub sort: Vec<SortChoice>,
     /// The service's title and explanation for an empty page.
     pub empty: Option<(String, String)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PodcastFilters {
+    pub chips: Vec<SortChoice>,
+    pub empty: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -896,6 +903,11 @@ impl Page {
         }
         self.playlist_sort
             .retain_mut(|choice| choice.reload.renew_session(expected, next).is_ok());
+        if let Some(podcast) = &mut self.podcast {
+            podcast
+                .chips
+                .retain_mut(|choice| choice.reload.renew_session(expected, next).is_ok());
+        }
     }
 
     pub fn track_index(&self, item_index: usize) -> Option<usize> {
@@ -1067,7 +1079,12 @@ impl Catalog {
             .library
             .iter_mut()
             .flat_map(|filters| &mut filters.sort)
-            .chain(&mut page.playlist_sort);
+            .chain(&mut page.playlist_sort)
+            .chain(
+                page.podcast
+                    .iter_mut()
+                    .flat_map(|podcast| &mut podcast.chips),
+            );
         let mut tokens = page
             .continuation
             .iter_mut()
@@ -1507,7 +1524,16 @@ fn associate_show(page: &mut Page, show_id: &str, title: &str) {
             track.artist = title.to_owned();
         }
     }
-    if let Some(continuation) = &mut page.continuation {
+    let reloads = page.playlist_sort.iter_mut().chain(
+        page.podcast
+            .iter_mut()
+            .flat_map(|podcast| &mut podcast.chips),
+    );
+    for continuation in page
+        .continuation
+        .iter_mut()
+        .chain(reloads.map(|choice| &mut choice.reload))
+    {
         continuation.show = Some((show_id.to_owned(), title.to_owned()));
     }
 }
@@ -2177,6 +2203,10 @@ pub fn parse_page(data: &Value, fallback_title: &str) -> Result<Page> {
     if shelves.is_empty() && find(data, "contents").is_none() {
         bail!("YouTube Music returned no music. Try again or open a different collection.");
     }
+    let (playlist_sort, podcast) = podcast_controls(data).map_or_else(
+        || (playlist_sort(data, playlist_shelf), None),
+        |(sort, filters)| (sort, Some(filters)),
+    );
     let mut page = Page {
         title,
         header: header.map(|header| PageHeader {
@@ -2286,7 +2316,8 @@ pub fn parse_page(data: &Value, fallback_title: &str) -> Result<Page> {
             .filter(|privacy| matches!(*privacy, "PRIVATE" | "UNLISTED" | "PUBLIC"))
             .map(str::to_owned),
         library: library_filters(data),
-        playlist_sort: playlist_sort(data, playlist_shelf),
+        playlist_sort,
+        podcast,
         ..Default::default()
     };
     if let Some((raw, header)) = header.zip(page.header.as_ref())
@@ -2466,6 +2497,69 @@ fn playlist_sort(data: &Value, playlist_shelf: Option<&Value>) -> Vec<SortChoice
             })
         })
         .collect()
+}
+
+fn podcast_controls(data: &Value) -> Option<(Vec<SortChoice>, PodcastFilters)> {
+    let section = data
+        .pointer(SECONDARY_SECTIONS)
+        .or_else(|| data.pointer("/continuationContents/sectionListContinuation"))?;
+    let chips = || {
+        entries(&section["header"]["chipCloudRenderer"]["chips"])
+            .filter_map(|chip| chip.get("chipCloudChipRenderer"))
+    };
+    let reload = |command: &Value| {
+        let endpoint = command.get("browseSectionListReloadEndpoint")?;
+        if !valid_show_id(endpoint["targetId"].as_str()?.strip_prefix("browse-feed")?) {
+            return None;
+        }
+        let token = endpoint
+            .pointer("/continuation/reloadContinuationData/continuation")?
+            .as_str()?;
+        (!token.is_empty()).then(|| Continuation::new(token))
+    };
+    let (sort, menu) = chips().find_map(|chip| {
+        Some((
+            text(&chip["text"]),
+            chip.pointer("/navigationEndpoint/openPopupAction/popup/menuPopupRenderer/items")?,
+        ))
+    })?;
+    let sort_choices = entries(menu)
+        .filter_map(|entry| {
+            let item = entry.get("menuNavigationItemRenderer")?;
+            let label = text(&item["text"]);
+            (!label.is_empty()).then_some(SortChoice {
+                selected: label == sort,
+                label,
+                reload: reload(&item["navigationEndpoint"])?,
+            })
+        })
+        .collect::<Vec<_>>();
+    if sort_choices.is_empty() {
+        return None;
+    }
+    let chips = chips()
+        .filter_map(|chip| {
+            let selected = chip["isSelected"].as_bool()?;
+            let label = text(&chip["text"]);
+            let command = if selected {
+                "onDeselectedCommand"
+            } else {
+                "navigationEndpoint"
+            };
+            (!label.is_empty()).then_some(SortChoice {
+                label,
+                selected,
+                reload: reload(&chip[command])?,
+            })
+        })
+        .collect();
+    let contents = data
+        .pointer("/continuationContents/musicShelfContinuation/contents")
+        .unwrap_or(&section["contents"]);
+    let empty = find(contents, "messageRenderer")
+        .map(|message| text(&message["text"]))
+        .filter(|message| !message.is_empty());
+    Some((sort_choices, PodcastFilters { chips, empty }))
 }
 
 pub(crate) fn parse_home(data: &Value, title: &str) -> Result<Page> {
@@ -4522,6 +4616,50 @@ pub(crate) mod tests {
                 "navigationEndpoint":{"browseEndpoint":{"browseId":"VLLM"}}
             }}],"itemSize":"COLLECTION_STYLE_ITEM_SIZE_SMALL"}}]
         }}}}]}}})
+    }
+
+    #[test]
+    fn podcast_reload_keeps_sort_and_can_clear_an_empty_filter() {
+        let reload = |token: &str| {
+            json!({
+                "browseSectionListReloadEndpoint":{
+                    "targetId":"browse-feedMPSPPLshow",
+                    "continuation":{"reloadContinuationData":{"continuation":token}}
+                }
+            })
+        };
+        let page = parse_page(&json!({"continuationContents":{"sectionListContinuation":{
+            "header":{"chipCloudRenderer":{"chips":[
+                {"chipCloudChipRenderer":{
+                    "text":{"simpleText":"Oldest"},
+                    "navigationEndpoint":{"openPopupAction":{"popup":{"menuPopupRenderer":{"items":[
+                        {"menuNavigationItemRenderer":{
+                            "text":{"runs":[{"text":"Oldest"}]},
+                            "navigationEndpoint":reload("oldest")
+                        }}
+                    ]}}}}
+                }},
+                {"chipCloudChipRenderer":{
+                    "text":{"simpleText":"In progress"},
+                    "isSelected":true,
+                    "navigationEndpoint":reload("apply-filter"),
+                    "onDeselectedCommand":reload("clear-filter")
+                }}
+            ]}}
+        },
+        "musicShelfContinuation":{"contents":[
+            {"messageRenderer":{"text":{"runs":[{"text":"No episodes match the filters you applied."}]}}}
+        ]}}}), "More music").unwrap();
+
+        assert!(page.playlist_sort[0].selected);
+        assert_eq!(page.playlist_sort[0].label, "Oldest");
+        let podcast = page.podcast.unwrap();
+        assert_eq!(
+            podcast.empty.as_deref(),
+            Some("No episodes match the filters you applied.")
+        );
+        assert!(podcast.chips[0].selected);
+        assert_eq!(podcast.chips[0].reload.token(), "clear-filter");
     }
 
     #[test]

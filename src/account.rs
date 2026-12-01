@@ -1042,6 +1042,7 @@ mod tests {
             countries: Vec::new(),
             country_divider: None,
             playlist_sort: Vec::new(),
+            podcast: None,
             search_filters: Vec::new(),
             correction: None,
             library: None,
