@@ -1117,6 +1117,7 @@ pub(crate) mod tests {
         }
         let mut page = crate::catalog::parse_page(&response, "Test playlist").unwrap();
         page.shelves = vec![Shelf {
+            rows_per_column: None,
             strapline: String::new(),
             layout: crate::catalog::ShelfLayout::Songs,
             more: None,

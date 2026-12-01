@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     fmt,
+    num::NonZeroUsize,
     sync::{Arc, LazyLock},
     time::Duration,
 };
@@ -648,6 +649,7 @@ pub struct Shelf {
     pub title: String,
     pub items: Vec<Item>,
     pub layout: ShelfLayout,
+    pub rows_per_column: Option<NonZeroUsize>,
     pub more: Option<BrowseLink>,
 }
 
@@ -1481,11 +1483,9 @@ fn apply_episode_page(page: &mut Page, data: &Value, browse_id: &str) -> Result<
             .description
             .clone();
         page.shelves = vec![Shelf {
-            strapline: String::new(),
-            title: String::new(),
             items: vec![Item::Track(track)],
             layout: ShelfLayout::Songs,
-            more: None,
+            ..Default::default()
         }];
         page.continuation = None;
         page.editable = false;
@@ -1944,6 +1944,9 @@ fn parse_shelf(wrapper: &Value, kind: &str, shelf: &Value) -> Option<Shelf> {
         title,
         items,
         layout,
+        rows_per_column: shelf["numItemsPerColumn"]
+            .as_str()
+            .and_then(|rows| rows.parse().ok()),
         more,
         strapline: text(&carousel["strapline"]).to_uppercase(),
     })
@@ -3070,6 +3073,25 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(list.shelves[0].layout, ShelfLayout::Songs);
+    }
+
+    #[test]
+    fn carousel_keeps_the_service_column_height() {
+        let page = parse_page(
+            &json!({"contents":[{"musicCarouselShelfRenderer":{
+                "numItemsPerColumn":"5",
+                "contents":[{"musicResponsiveListItemRenderer":{
+                    "title":{"simpleText":"Song"},
+                    "playlistItemData":{"videoId":"abcdefghijk"}
+                }}]
+            }}]}),
+            "Bollywood & Indian",
+        )
+        .unwrap();
+        assert_eq!(
+            page.shelves[0].rows_per_column.map(NonZeroUsize::get),
+            Some(5)
+        );
     }
 
     #[test]
