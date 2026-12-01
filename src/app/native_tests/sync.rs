@@ -18,33 +18,60 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn playlist(rows: usize, continued: bool, stats: &str) -> Page {
-    let mut page = page(rows, continued);
-    page.header = crate::catalog::parse_page(
+fn playlist_header(stats: &str, owner: Option<&str>) -> Option<crate::catalog::PageHeader> {
+    crate::catalog::parse_page(
         &json!({"header":{"musicResponsiveHeaderRenderer":{
         "title":{"simpleText":"Sync validation playlist"}, "secondSubtitle":{"simpleText":stats},
-        "facepile":{"avatarStackViewModel":{"text":{"content":"Fixture owner"}}}
+        "facepile":owner.map(|owner| json!({"avatarStackViewModel":{"text":{"content":owner}}}))
     }},"contents":[]}),
         "Playlist",
     )
     .unwrap()
-    .header;
+    .header
+}
+
+fn playlist(rows: usize, continued: bool, stats: &str) -> Page {
+    let mut page = page(rows, continued);
+    page.header = playlist_header(stats, Some("Fixture owner"));
     page
 }
 
-fn load_two_pages(view: &mut Music, cx: &mut Context<Music>) {
-    reply(view, playlist(50, true, "150 tracks"), cx);
+fn open_two_page_playlist(
+    view: &mut Music,
+    id: &str,
+    title: &str,
+    [first, second]: [Page; 2],
+    cx: &mut Context<Music>,
+) {
+    view.navigate(Route::Browse(BrowseLink::new(format!("VL{id}"), title)), cx);
+    assert!(matches!(reply(view, first, cx), Query::Browse(_)));
     view.prefetch_page(50, 50, 0, cx);
-    reply(
-        view,
-        response(&[("Songs", (50..100).collect())], Some("page-three"), true),
-        cx,
-    );
+    assert!(matches!(reply(view, second, cx), Query::More { .. }));
 }
 
-fn check_playlist(check: fn(&mut Music, &mut gpui::Window, &mut Context<Music>)) -> Result<()> {
+fn check_playlist(
+    check: impl FnOnce(&mut Music, &mut gpui::Window, &mut Context<Music>) + 'static,
+) -> Result<()> {
     check_cache_window(async move |window, cx| {
         window.update(cx, check).unwrap();
+    })
+}
+
+fn check_two_page_playlist(
+    check: fn(&mut Music, &mut gpui::Window, &mut Context<Music>),
+) -> Result<()> {
+    check_playlist(move |view, window, cx| {
+        open_two_page_playlist(
+            view,
+            "alpha",
+            "Alpha",
+            [
+                playlist(50, true, "150 tracks"),
+                response(&[("Songs", (50..100).collect())], Some("page-three"), true),
+            ],
+            cx,
+        );
+        check(view, window, cx);
     })
 }
 
@@ -279,12 +306,11 @@ fn playlist_confirmed_edits_survive_overlapping_page_details_and_guide() -> Resu
                     for old_fails in [false, true] {
                         let id = format!("overlap-{variant}-{order_index}-{old_fails}");
                         let step = |detail| (variant, order, old_fails, detail);
-                        let mut model = PlaylistModel { rows: initial[..50].to_vec() };
-                        view.navigate(Route::Browse(BrowseLink::new(format!("VL{id}"), "Overlapping playlist edits")), cx);
-                        reply(view, playlist_snapshot(&model.rows, initial.len(), true), cx);
-                        view.prefetch_page(50, 50, 0, cx);
-                        model.rows.extend_from_slice(&initial[50..]);
-                        reply(view, playlist_snapshot(&initial[50..], initial.len(), false), cx);
+                        let mut model = PlaylistModel { rows: initial.clone() };
+                        open_two_page_playlist(view, &id, "Overlapping playlist edits", [
+                            playlist_snapshot(&initial[..50], initial.len(), true),
+                            playlist_snapshot(&initial[50..], initial.len(), false),
+                        ], cx);
                         view.request(Query::SidebarPlaylists, cx);
                         let sidebar = view.catalog_requests.pending.try_recv().unwrap();
                         deliver(view, sidebar, Ok(guide(&id, "Guide owner • 100 tracks")), cx);
@@ -634,16 +660,10 @@ fn playlist_revalidation_keeps_pages_loaded_after_an_edit() -> Result<()> {
             let id = if failed { "failed" } else { "pending" };
             let (metadata, model) = window
                 .update(cx, |view, window, cx| {
-                    view.navigate(Route::Browse(BrowseLink::new(format!("VL{id}"), id)), cx);
-                    reply(
-                        view,
-                        playlist_snapshot(&(0..50).collect::<Vec<_>>(), 150, true),
-                        cx,
-                    );
-                    view.prefetch_page(50, 50, 0, cx);
+                    let first = playlist_snapshot(&(0..50).collect::<Vec<_>>(), 150, true);
                     let mut second = playlist_snapshot(&(50..100).collect::<Vec<_>>(), 150, true);
                     second.continuation = response(&[], Some("page-three"), true).continuation;
-                    reply(view, second, cx);
+                    open_two_page_playlist(view, id, id, [first, second], cx);
                     let mut model = PlaylistModel {
                         rows: (0..100).collect(),
                     };
@@ -722,21 +742,15 @@ fn playlist_revalidation_keeps_pages_loaded_after_an_edit() -> Result<()> {
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_move_across_a_page_boundary_keeps_the_displaced_song() -> Result<()> {
-    check_playlist(|view, window, cx| {
-        view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
-        load_two_pages(view, cx);
+    check_two_page_playlist(|view, window, cx| {
         confirm(view, window, move_before("alpha", 50, 49), cx);
         let metadata = view.catalog_requests.pending.try_recv().unwrap();
-        let mut fresh = playlist(49, true, "150 tracks");
-        let moved = view
-            .page
-            .tracks()
-            .into_iter()
-            .find(|track| track.details.set_video_id.as_deref() == Some("occurrence-50"))
-            .unwrap();
-        fresh.shelves[0]
-            .items
-            .push(crate::catalog::Item::Track(moved.clone()));
+        let mut fresh = response(
+            &[("Songs", (0..49).chain([50]).collect())],
+            Some("next"),
+            true,
+        );
+        fresh.header = playlist_header("150 tracks", Some("Fixture owner"));
         deliver(view, metadata, Ok(fresh.clone()), cx);
         view.revalidate_page(cx);
         let first_page = view.catalog_requests.pending.try_recv().unwrap();
@@ -754,9 +768,7 @@ fn playlist_move_across_a_page_boundary_keeps_the_displaced_song() -> Result<()>
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_move_revalidation_keeps_loaded_page_boundaries() -> Result<()> {
-    check_playlist(|view, window, cx| {
-        view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
-        load_two_pages(view, cx);
+    check_two_page_playlist(|view, window, cx| {
         assert_eq!(view.rows.len(), 100);
         confirm(view, window, move_before("alpha", 1, 0), cx);
         let metadata = view.catalog_requests.pending.try_recv().unwrap();
@@ -783,9 +795,7 @@ fn playlist_move_revalidation_keeps_loaded_page_boundaries() -> Result<()> {
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_reload_cannot_settle_a_move_beyond_its_first_page() -> Result<()> {
-    check_playlist(|view, window, cx| {
-        view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
-        load_two_pages(view, cx);
+    check_two_page_playlist(|view, window, cx| {
         view.detail_list.state.scroll_to(ListOffset {
             item_ix: 76,
             offset_in_item: px(8.),
@@ -1446,10 +1456,7 @@ fn playlist_edits_refresh_details_without_replacing_loaded_songs() -> Result<()>
             view.account_commands = sender;
             view.navigate(Route::Browse(BrowseLink::new("VLsynthetic", "Sync validation playlist")), cx);
             let mut initial = page(1, false);
-            initial.header = crate::catalog::parse_page(&json!({"header":{"musicResponsiveHeaderRenderer":{
-                "title":{"simpleText":"Sync validation playlist"},
-                "secondSubtitle":{"simpleText":"1 track • 2 minutes, 17 seconds"}
-            }},"contents":[]}), "Playlist").unwrap().header;
+            initial.header = playlist_header("1 track • 2 minutes, 17 seconds", None);
             reply(view, initial.clone(), cx);
             view.sidebar_playlists = vec![
                 serde_json::from_value(json!({"id":"VLprefix", "title":"First loaded playlist", "subtitle":"10 tracks"})).unwrap(),
@@ -1464,10 +1471,7 @@ fn playlist_edits_refresh_details_without_replacing_loaded_songs() -> Result<()>
             let removal = Mutation::RemoveFromPlaylist { id:"synthetic".into(), video_id:track.id, set_video_id:"occurrence-0".into() };
             assert!(view.mutate(removal.clone(), cx));
             assert!(matches!(commands.try_recv().unwrap(), account::Command::Apply { .. }));
-            view.account_event(account::Event::Applied {
-                session:view.account.as_ref().unwrap().session.clone(), mutation:Box::new(removal),
-                result:Ok(Effect::Changed), session_rejected:false,
-            }, window, cx);
+            confirm(view, window, removal, cx);
             assert!(view.rows.is_empty(), "Confirmed removal immediately removes the row");
             let job = view.catalog_requests.pending.try_recv().expect("Confirmed removal refreshes the playlist details");
             assert!(matches!(&job.query, Query::PlaylistMetadata(refresh) if refresh.id=="synthetic" && refresh.removals==["occurrence-0"]));
@@ -1475,37 +1479,23 @@ fn playlist_edits_refresh_details_without_replacing_loaded_songs() -> Result<()>
             // Keep an old row in this response to prove that metadata publication
             // cannot undo the confirmed edit, even if service reads disagree.
             fresh.header.as_mut().unwrap().stats = "0 tracks".into();
-            view.catalog_result(CatalogResult {
-                id:job.id, account_revision:job.account_revision, account_generation:job.account_generation,
-                history_generation:job.history_generation, append:false, revalidate:false,
-                result:Ok(fresh), session_rejected:false, target:job.query.target(),
-            }, cx);
+            deliver(view, job, Ok(fresh), cx);
             assert!(view.rows.is_empty());
             assert_eq!(view.page.header.as_ref().unwrap().stats, "0 tracks");
-            view.catalog_result(CatalogResult {
-                id:older_page.id, account_revision:older_page.account_revision, account_generation:older_page.account_generation,
-                history_generation:older_page.history_generation, append:false, revalidate:true,
-                result:Ok(initial), session_rejected:false, target:CatalogTarget::Page,
-            }, cx);
+            deliver(view, older_page, Ok(initial), cx);
             assert!(view.rows.is_empty(), "An older page response must keep the confirmed removal");
             assert_eq!(view.page.header.as_ref().unwrap().stats, "0 tracks", "An older page response must keep verified totals");
             let job = older_guide;
             assert!(job.query.target() == CatalogTarget::Sidebar);
             let mut guide = page(0, true);
             guide.shelves[0].items.push(crate::catalog::Item::Collection(view.sidebar_playlists[0].clone()));
-            view.catalog_result(CatalogResult {
-                id:job.id, account_revision:job.account_revision, account_generation:job.account_generation,
-                history_generation:job.history_generation, append:false, revalidate:true,
-                result:Ok(guide), session_rejected:false, target:CatalogTarget::Sidebar,
-            }, cx);
+            deliver(view, job, Ok(guide), cx);
             assert_eq!(view.sidebar_playlists[1].subtitle, "0 tracks", "A playlist in the loaded guide tail must update without scanning it again");
             assert!(view.error.is_none());
             assert!(view.catalog_requests.pending.is_empty());
 
             view.page = page(500, true);
-            view.page.header = crate::catalog::parse_page(&json!({"header":{"musicResponsiveHeaderRenderer":{
-                "title":{"simpleText":"Sync validation playlist"}, "secondSubtitle":{"simpleText":"500 tracks"}
-            }},"contents":[]}), "Playlist").unwrap().header;
+            view.page.header = playlist_header("500 tracks", None);
             view.rebuild_rows();
             view.detail_list.state.scroll_to(ListOffset { item_ix:451, offset_in_item:px(8.) });
             cx.notify();
@@ -1517,22 +1507,11 @@ fn playlist_edits_refresh_details_without_replacing_loaded_songs() -> Result<()>
             let anchor = view.rows[450].id().to_owned();
             view.request(Query::Revalidate(Box::new(Query::SidebarPlaylists)), cx);
             let older_guide = view.catalog_requests.pending.try_recv().unwrap();
-            let track = view.page.tracks()[0].clone();
-            view.account_event(account::Event::Applied {
-                session:view.account.as_ref().unwrap().session.clone(),
-                mutation:Box::new(Mutation::RemoveFromPlaylist { id:"synthetic".into(), video_id:track.id, set_video_id:"occurrence-0".into() }),
-                result:Ok(Effect::Changed), session_rejected:false,
-            }, window, cx);
+            confirm(view, window, remove_row("synthetic", 0), cx);
             let job = view.catalog_requests.pending.try_recv().unwrap();
             let mut fresh = page(50, true);
-            fresh.header = crate::catalog::parse_page(&json!({"header":{"musicResponsiveHeaderRenderer":{
-                "title":{"simpleText":"Sync validation playlist"}, "secondSubtitle":{"simpleText":"499 tracks"}
-            }},"contents":[]}), "Playlist").unwrap().header;
-            view.catalog_result(CatalogResult {
-                id:job.id, account_revision:job.account_revision, account_generation:job.account_generation,
-                history_generation:job.history_generation, append:false, revalidate:false,
-                result:Ok(fresh), session_rejected:false, target:job.query.target(),
-            }, cx);
+            fresh.header = playlist_header("499 tracks", None);
+            deliver(view, job, Ok(fresh), cx);
             assert_eq!(view.rows.len(), 499, "Refreshing details must retain all loaded songs");
             assert_eq!(view.rows[449].id(), anchor);
             assert_eq!(view.page.header.as_ref().unwrap().stats, "499 tracks");
@@ -1543,11 +1522,7 @@ fn playlist_edits_refresh_details_without_replacing_loaded_songs() -> Result<()>
             let job = older_guide;
             let mut guide = page(0, false);
             guide.shelves[0].items.push(crate::catalog::Item::Collection(serde_json::from_value(json!({"id":"VLsynthetic", "title":"Sync validation playlist", "subtitle":"500 tracks"})).unwrap()));
-            view.catalog_result(CatalogResult {
-                id:job.id, account_revision:job.account_revision, account_generation:job.account_generation,
-                history_generation:job.history_generation, append:false, revalidate:true,
-                result:Ok(guide), session_rejected:false, target:job.query.target(),
-            }, cx);
+            deliver(view, job, Ok(guide), cx);
             assert_eq!(view.sidebar_playlists[0].subtitle, "499 tracks", "A lagging guide reply must keep verified totals");
             cx.notify();
         }).unwrap();
