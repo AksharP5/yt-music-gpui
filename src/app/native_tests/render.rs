@@ -1,7 +1,8 @@
-use crate::app::{CatalogTarget, Music, Overlay, Playback, Startup, player_page::PlayerTab};
+use super::NativeWindow;
+use crate::app::{CatalogTarget, Music, Overlay, Playback, Route, Startup, player_page::PlayerTab};
 use crate::player::PlayerEvent;
 use anyhow::Result;
-use gpui::{App, AppContext, AsyncApp, Focusable, WindowHandle, point, px, size};
+use gpui::{App, AppContext, AsyncApp, Context, Focusable, Window, WindowHandle, point, px, size};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     cell::Cell,
@@ -1393,7 +1394,33 @@ async fn artist_revisit_shows_hero(window: WindowHandle<Music>, cx: &mut AsyncAp
     );
 }
 
-async fn home_chips_and_narrow_error(window: WindowHandle<Music>, cx: &mut AsyncApp) {
+fn resize_for_render(
+    ui: &mut NativeWindow<'_>,
+    (width, height): (f32, f32),
+    prepare: impl FnOnce(&mut Music, &mut Window, &mut Context<Music>),
+) {
+    ui.update(|music, window, cx| {
+        window.resize(size(px(width), px(height)));
+        prepare(music, window, cx);
+        cx.notify();
+    });
+}
+
+fn set_responsive_page(music: &mut Music, route: Route, page: crate::catalog::Page, compact: bool) {
+    music.sidebar_collapsed = compact;
+    music.account = None;
+    music.catalog_requests = crate::app::CatalogRequests::new();
+    music.player_open = false;
+    music.library.queue = Default::default();
+    music.route = route;
+    music.page = page;
+    music.error = None;
+    music.notice = None;
+    music.detail_list = crate::app::DetailList::new();
+    music.rebuild_rows();
+}
+
+async fn home_chips_and_narrow_error(ui: &mut NativeWindow<'_>) {
     let chip = |label, selected, params| {
         serde_json::json!({"chipCloudChipRenderer": {
             "text":{"simpleText":label}, "isSelected":selected,
@@ -1406,8 +1433,7 @@ async fn home_chips_and_narrow_error(window: WindowHandle<Music>, cx: &mut Async
             chip("Relax", true, "relax-filter"), chip("Focus", false, "focus-filter")
         ]}}}
     }}}]}}});
-    window.update(cx, |music, window, cx| {
-        window.resize(size(px(956.), px(1050.)));
+    resize_for_render(ui, (956., 1050.), |music, _, _| {
         music.player_open = false;
         music.playback = Playback::Stopped;
         music.route = crate::app::Route::Home;
@@ -1416,107 +1442,86 @@ async fn home_chips_and_narrow_error(window: WindowHandle<Music>, cx: &mut Async
         assert_eq!(music.page.chips.len(), 2);
         music.page.shelves = crate::app::sync::tests::page(1, false).shelves;
         music.rebuild_rows();
-        music.detail_list.state.scroll_to(gpui::ListOffset::default());
+        music
+            .detail_list
+            .state
+            .scroll_to(gpui::ListOffset::default());
         music.notice = None;
         music.error = Some("Could not load Home: error sending request for url (https://music.youtube.com/youtubei/v1/browse): client error (Connect): dns error: failed to lookup address information".into());
-        cx.notify();
-    }).unwrap();
-    wait_for_presented_frame(window, cx).await;
-    capture_frame(window, cx, "home-chips-network-error-956");
+    });
+    ui.frame().await;
+    capture_frame(ui.window, ui.cx, "home-chips-network-error-956");
     // The dismiss control stays at the right of the constrained content column.
-    let position = window
-        .update(cx, |music, window, _| {
-            let layout = music.page_layout(window);
-            point(
-                window.viewport_size().width - px(layout.inset + 20.),
-                px(84.),
-            )
-        })
-        .unwrap();
-    cx.update_window(window.into(), |_, window, cx| {
-        for event in super::left_click(position) {
-            window.dispatch_event(event, cx);
-        }
-    })
-    .unwrap();
-    wait_for_presented_frame(window, cx).await;
-    window
-        .update(cx, |music, window, cx| {
-            assert!(
-                music.error.is_none(),
-                "The visible dismiss button must accept a click at 956px"
-            );
-            capture(window, "home-chips-dismissed-956");
-            // This browse row used to add a second hover style to navigation().
-            music.route = crate::app::Route::Browse(crate::catalog::BrowseLink::new(
-                "FEmusic_moods_and_genres",
-                "Moods",
+    let position = ui.update(|music, window, _| {
+        let layout = music.page_layout(window);
+        point(
+            window.viewport_size().width - px(layout.inset + 20.),
+            px(84.),
+        )
+    });
+    ui.click(position, gpui::MouseButton::Left);
+    ui.frame().await;
+    ui.update(|music, window, cx| {
+        assert!(
+            music.error.is_none(),
+            "The visible dismiss button must accept a click at 956px"
+        );
+        capture(window, "home-chips-dismissed-956");
+        // This browse row used to add a second hover style to navigation().
+        music.route = crate::app::Route::Browse(crate::catalog::BrowseLink::new(
+            "FEmusic_moods_and_genres",
+            "Moods",
+        ));
+        music.page = crate::app::sync::tests::page(0, false);
+        music.page.shelves[0]
+            .items
+            .push(crate::catalog::Item::Navigation(
+                crate::catalog::BrowseLink::new("FEmusic_home", "Home"),
             ));
-            music.page = crate::app::sync::tests::page(0, false);
-            music.page.shelves[0]
-                .items
-                .push(crate::catalog::Item::Navigation(
-                    crate::catalog::BrowseLink::new("FEmusic_home", "Home"),
-                ));
-            music.rebuild_rows();
-            cx.notify();
-            println!("DEBUG_HOME_CHIPS rendered=true narrow_error_dismissed=true");
-        })
-        .unwrap();
-    wait_for_presented_frame(window, cx).await;
+        music.rebuild_rows();
+        cx.notify();
+        println!("DEBUG_HOME_CHIPS rendered=true narrow_error_dismissed=true");
+    });
+    ui.frame().await;
 }
 
-async fn search_song_rows(window: WindowHandle<Music>, cx: &mut AsyncApp) {
+async fn search_song_rows(ui: &mut NativeWindow<'_>) {
+    let route = Route::Search(crate::app::Search {
+        query: "Synthetic search".into(),
+        filter: crate::search::SearchFilter::Songs,
+        scope: crate::search::SearchScope::Catalog,
+        params: None,
+    });
+    let mut page = crate::app::sync::tests::page(3, false);
+    for item in &mut page.shelves[0].items {
+        if let crate::catalog::Item::Track(track) = item {
+            track.duration = Some(266);
+            track.details.byline = Some("Synthetic artist • Album • 4:26".into());
+        }
+    }
     for (width, left, column) in [(956., 296, 592), (1920., 644, 860)] {
-        window
-            .update(cx, |music, window, cx| {
-                window.resize(size(px(width), px(1050.)));
-                music.sidebar_collapsed = false;
-                music.account = None;
-                music.catalog_requests = crate::app::CatalogRequests::new();
-                music.player_open = false;
-                music.library.queue = Default::default();
-                music.route = crate::app::Route::Search(crate::app::Search {
-                    query: "Synthetic search".into(),
-                    filter: crate::search::SearchFilter::Songs,
-                    scope: crate::search::SearchScope::Catalog,
-                    params: None,
-                });
-                music.page = crate::app::sync::tests::page(3, false);
-                for item in &mut music.page.shelves[0].items {
-                    if let crate::catalog::Item::Track(track) = item {
-                        track.duration = Some(266);
-                        track.details.byline = Some("Synthetic artist • Album • 4:26".into());
-                    }
-                }
-                music.error = None;
-                music.notice = None;
-                music.detail_list = crate::app::DetailList::new();
-                music.rebuild_rows();
-                window.focus(&music.focus, cx);
-                cx.notify();
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        let baseline = capture_frame(window, cx, &format!("search-songs-{width}"));
+        resize_for_render(ui, (width, 1050.), |music, window, cx| {
+            set_responsive_page(music, route.clone(), page.clone(), false);
+            window.focus(&music.focus, cx);
+        });
+        ui.frame().await;
+        let baseline = capture_frame(ui.window, ui.cx, &format!("search-songs-{width}"));
         // The web starts its first 80px row at y=172, then adds a 1px divider.
         for y in [252, 333, 414] {
             let separator = baseline.get_pixel(left, y);
             assert!(separator.0[0] > baseline.get_pixel(left, y - 1).0[0] + 15);
             assert!((left..left + column).all(|x| baseline.get_pixel(x, y) == separator));
         }
-        window
-            .update(cx, |music, _, cx| {
-                let crate::catalog::Item::Track(track) = &mut music.rows[0] else {
-                    panic!("Expected a song search result");
-                };
-                // Only the byline should display duration in search results.
-                track.duration = Some(600);
-                cx.notify();
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        let changed = capture_frame(window, cx, &format!("search-duration-{width}"));
+        ui.update(|music, _, cx| {
+            let crate::catalog::Item::Track(track) = &mut music.rows[0] else {
+                panic!("Expected a song search result");
+            };
+            // Only the byline should display duration in search results.
+            track.duration = Some(600);
+            cx.notify();
+        });
+        ui.frame().await;
+        let changed = capture_frame(ui.window, ui.cx, &format!("search-duration-{width}"));
         // Filter-chip hover can settle between frames; compare all song-row pixels.
         assert!(
             (172..415).all(|y| {
@@ -1528,63 +1533,91 @@ async fn search_song_rows(window: WindowHandle<Music>, cx: &mut AsyncApp) {
     println!("SEARCH_ROWS widths=956,1920 first_row=172 pitch=81 duration=byline_only");
 }
 
-async fn responsive_search(window: WindowHandle<Music>, cx: &mut AsyncApp) {
-    use crate::app::{Route, Search};
+async fn responsive_search(ui: &mut NativeWindow<'_>) {
+    use crate::app::Search;
     use crate::catalog::{Item, ShelfLayout};
     use crate::search::{SearchFilter, SearchScope};
+    let route = Route::Search(Search {
+        query: "daft punk".into(),
+        filter: SearchFilter::All,
+        scope: SearchScope::Catalog,
+        params: None,
+    });
+    let mut page = crate::app::sync::tests::page(3, false);
+    let artist = crate::catalog::parse_page(&serde_json::json!({"contents":[{"musicCardShelfRenderer":{
+        "title":{"runs":[{"text":"Daft Punk","navigationEndpoint":{"browseEndpoint":{"browseId":"UCartist"}}}]},
+        "subtitle":{"simpleText":"Artist • 67.4M monthly audience"},
+        "buttons":[
+            {"buttonRenderer":{"icon":{"iconType":"MUSIC_SHUFFLE"},"command":{"watchPlaylistEndpoint":{"playlistId":"RDAOshuffle"}}}},
+            {"buttonRenderer":{"icon":{"iconType":"MIX"},"command":{"watchPlaylistEndpoint":{"playlistId":"RDEMmix"}}}}
+        ]
+    }}]}), "Top result").unwrap().shelves.remove(0).items.remove(0);
+    assert!(matches!(&artist, Item::Collection(_)));
+    page.shelves[0].items.insert(0, artist);
+    page.shelves[0].layout = ShelfLayout::Featured;
+    // A top result's shelf is titled by its related heading; this one has none.
+    page.shelves[0].title.clear();
     for (width, compact, left, column, height) in [
         (956., false, 302, 592, 396),
         (956., true, 154, 720, 396),
         (1280., false, 330, 860, 232),
         (1920., false, 650, 860, 232),
     ] {
-        window.update(cx, |music, window, cx| {
-            window.resize(size(px(width), px(900.)));
-            music.sidebar_collapsed = compact;
-            music.account = None;
-            music.catalog_requests = crate::app::CatalogRequests::new();
-            music.player_open = false;
-            music.library.queue = Default::default();
-            music.route = Route::Search(Search { query: "daft punk".into(), filter: SearchFilter::All, scope: SearchScope::Catalog, params: None });
-            music.search.update(cx, |search, cx| search.set_query("daft punk".into(), cx));
-            let mut page = crate::app::sync::tests::page(3, false);
-            let artist = crate::catalog::parse_page(&serde_json::json!({"contents":[{"musicCardShelfRenderer":{
-                "title":{"runs":[{"text":"Daft Punk","navigationEndpoint":{"browseEndpoint":{"browseId":"UCartist"}}}]},
-                "subtitle":{"simpleText":"Artist • 67.4M monthly audience"},
-                "buttons":[
-                    {"buttonRenderer":{"icon":{"iconType":"MUSIC_SHUFFLE"},"command":{"watchPlaylistEndpoint":{"playlistId":"RDAOshuffle"}}}},
-                    {"buttonRenderer":{"icon":{"iconType":"MIX"},"command":{"watchPlaylistEndpoint":{"playlistId":"RDEMmix"}}}}
-                ]
-            }}]}), "Top result").unwrap().shelves.remove(0).items.remove(0);
-            assert!(matches!(&artist, Item::Collection(_)));
-            page.shelves[0].items.insert(0, artist);
-            page.shelves[0].layout = ShelfLayout::Featured;
-            // A top result's shelf is titled by its related heading; this one has none.
-            page.shelves[0].title.clear();
-            music.page = page;
-            music.error = None;
-            music.notice = None;
-            music.detail_list = crate::app::DetailList::new();
-            music.rebuild_rows();
+        resize_for_render(ui, (width, 900.), |music, window, cx| {
+            set_responsive_page(music, route.clone(), page.clone(), compact);
+            music
+                .search
+                .update(cx, |search, cx| search.set_query("daft punk".into(), cx));
             window.focus(&music.focus, cx);
-            cx.notify();
-        }).unwrap();
-        wait_for_presented_frame(window, cx).await;
-        window.update(cx, |_, window, _| {
-            let image = capture(window, &format!("responsive-search-{width}-{compact}"));
-            // The guest's 44px filter row starts directly below the header.
-            let x = left + column / 2;
-            assert!(image.get_pixel(x, 112).0[0] > 3, "Top-result background must span the search column");
-            assert!(image.get_pixel(x, 108 + height - 4).0[0] > 3, "Top-result card must use the web's height");
-            assert_eq!(image.get_pixel(x, 108 + height + 2).0[0], 3, "Top-result card must end at the web's height");
-            println!("RESPONSIVE_SEARCH width={width} mini={compact} left={left} column={column} card_height={height}");
-        }).unwrap();
+        });
+        ui.frame().await;
+        let image = capture_frame(
+            ui.window,
+            ui.cx,
+            &format!("responsive-search-{width}-{compact}"),
+        );
+        // The guest's 44px filter row starts directly below the header.
+        let x = left + column / 2;
+        assert!(
+            image.get_pixel(x, 112).0[0] > 3,
+            "Top-result background must span the search column"
+        );
+        assert!(
+            image.get_pixel(x, 108 + height - 4).0[0] > 3,
+            "Top-result card must use the web's height"
+        );
+        assert_eq!(
+            image.get_pixel(x, 108 + height + 2).0[0],
+            3,
+            "Top-result card must end at the web's height"
+        );
+        println!(
+            "RESPONSIVE_SEARCH width={width} mini={compact} left={left} column={column} card_height={height}"
+        );
     }
 }
 
-async fn responsive_explore(window: WindowHandle<Music>, cx: &mut AsyncApp) {
-    use crate::app::Route;
+async fn responsive_explore(ui: &mut NativeWindow<'_>) {
     use crate::catalog::{BrowseLink, Item, Shelf, ShelfLayout};
+    let mut page = crate::app::sync::tests::page(6, false);
+    page.shelves.insert(
+        0,
+        Shelf {
+            strapline: String::new(),
+            title: String::new(),
+            items: [
+                ("FEmusic_new_releases", "New releases"),
+                ("FEmusic_charts", "Charts"),
+                ("FEmusic_moods_and_genres", "Moods & genres"),
+                ("FEmusic_podcasts", "Podcasts"),
+            ]
+            .into_iter()
+            .map(|(id, title)| Item::Navigation(BrowseLink::new(id, title)))
+            .collect(),
+            layout: ShelfLayout::Cards,
+            more: None,
+        },
+    );
     for (width, left, top, tile_width, height) in [
         (935., 134, 96, 361, 88),
         (936., 302, 96, 131, 103),
@@ -1594,88 +1627,52 @@ async fn responsive_explore(window: WindowHandle<Music>, cx: &mut AsyncApp) {
         (1280., 346, 96, 189, 110),
         (1920., 346, 104, 349, 132),
     ] {
-        window
-            .update(cx, |music, window, cx| {
-                window.resize(size(px(width), px(900.)));
-                music.sidebar_collapsed = false;
-                music.player_open = false;
-                music.route = Route::Explore;
-                music.page = crate::app::sync::tests::page(6, false);
-                music.page.shelves.insert(
-                    0,
-                    Shelf {
-                        strapline: String::new(),
-                        title: String::new(),
-                        items: [
-                            ("FEmusic_new_releases", "New releases"),
-                            ("FEmusic_charts", "Charts"),
-                            ("FEmusic_moods_and_genres", "Moods & genres"),
-                            ("FEmusic_podcasts", "Podcasts"),
-                        ]
-                        .into_iter()
-                        .map(|(id, title)| Item::Navigation(BrowseLink::new(id, title)))
-                        .collect(),
-                        layout: ShelfLayout::Cards,
-                        more: None,
-                    },
-                );
-                music.detail_list = crate::app::DetailList::new();
-                music.rebuild_rows();
-                cx.notify();
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        window.update(cx, |_, window, _| {
-            let image = capture(window, &format!("responsive-explore-{width}"));
-            let x = left + tile_width / 2;
-            assert_eq!(image.get_pixel(x, top - 1).0[0], 3);
-            assert!(image.get_pixel(x, top).0[0] > 3);
-            assert!(image.get_pixel(x, top + height - 1).0[0] > 3);
-            assert_eq!(image.get_pixel(x, top + height + 1).0[0], 3, "Tile height must follow the longest wrapped label");
-            println!("RESPONSIVE_EXPLORE width={width} left={left} top={top} tile_width={tile_width} height={height}");
-        }).unwrap();
+        resize_for_render(ui, (width, 900.), |music, _, _| {
+            set_responsive_page(music, Route::Explore, page.clone(), false);
+        });
+        ui.frame().await;
+        let image = capture_frame(ui.window, ui.cx, &format!("responsive-explore-{width}"));
+        let x = left + tile_width / 2;
+        assert_eq!(image.get_pixel(x, top - 1).0[0], 3);
+        assert!(image.get_pixel(x, top).0[0] > 3);
+        assert!(
+            image.get_pixel(x, top + height - 1).0[0] > 3,
+            "Explore tile must reach y={} at {width}px",
+            top + height - 1
+        );
+        assert_eq!(
+            image.get_pixel(x, top + height + 1).0[0],
+            3,
+            "Tile height must follow the longest wrapped label"
+        );
+        println!(
+            "RESPONSIVE_EXPLORE width={width} left={left} top={top} tile_width={tile_width} height={height}"
+        );
     }
 }
 
 const HOME_BACKGROUND_URL: &str = "https://i.ytimg.com/vi/native-home-background/cover.png";
 
-async fn home_background(window: WindowHandle<Music>, cx: &mut AsyncApp) {
-    use crate::app::Route;
-
+async fn home_background(ui: &mut NativeWindow<'_>) {
     let url = HOME_BACKGROUND_URL;
-    window
-        .update(cx, |music, window, cx| {
-            window.resize(size(px(1280.), px(800.)));
-            music.sidebar_collapsed = false;
-            music.account = None;
-            music.catalog_requests = crate::app::CatalogRequests::new();
-            music.player_open = false;
-            music.library.queue = Default::default();
-            music.route = Route::Home;
-            music.page = crate::catalog::parse_home(
-                &serde_json::json!({"contents":[],"background":{"musicThumbnailRenderer":{
-                    "thumbnail":{"thumbnails":[{"url":url,"width":1280,"height":720}]}
-                }}}),
-                "Home",
-            )
-            .unwrap();
-            let shelves = crate::app::sync::tests::page(6, false).shelves;
-            music.page.shelves = vec![shelves[0].clone(); 8];
-            music.error = None;
-            music.notice = None;
-            music.detail_list = crate::app::DetailList::new();
-            music.rebuild_rows();
-            music.artwork.get(url, size(px(1280.), px(392.)));
-            cx.notify();
-        })
-        .unwrap();
-    wait_for_quiescence(window, cx).await;
-    let baseline = window
-        .update(cx, |music, window, _| {
-            assert!(music.artwork.get(url, size(px(1280.), px(392.))).is_some());
-            capture(window, "home-background-top")
-        })
-        .unwrap();
+    let mut page = crate::catalog::parse_home(
+        &serde_json::json!({"contents":[],"background":{"musicThumbnailRenderer":{
+            "thumbnail":{"thumbnails":[{"url":url,"width":1280,"height":720}]}
+        }}}),
+        "Home",
+    )
+    .unwrap();
+    let shelves = crate::app::sync::tests::page(6, false).shelves;
+    page.shelves = vec![shelves[0].clone(); 8];
+    resize_for_render(ui, (1280., 800.), |music, _, _| {
+        set_responsive_page(music, Route::Home, page, false);
+        music.artwork.get(url, size(px(1280.), px(392.)));
+    });
+    wait_for_quiescence(ui.window, ui.cx).await;
+    let baseline = ui.update(|music, window, _| {
+        assert!(music.artwork.get(url, size(px(1280.), px(392.))).is_some());
+        capture(window, "home-background-top")
+    });
     let bg = image::Rgba([3, 3, 3, 255]);
     assert_eq!(
         *baseline.get_pixel(100, 4),
@@ -1691,134 +1688,96 @@ async fn home_background(window: WindowHandle<Music>, cx: &mut AsyncApp) {
         "Home art keeps its sharp edge"
     );
     assert_eq!(*baseline.get_pixel(1220, 400), bg, "Home art ends at 49vh");
-    cx.update_window(window.into(), |_, window, cx| {
-        window.dispatch_event(
-            gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
-                position: point(px(1220.), px(500.)),
-                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-260.))),
-                modifiers: Default::default(),
-                touch_phase: gpui::TouchPhase::Moved,
-            }),
-            cx,
+    ui.dispatch([gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+        position: point(px(1220.), px(500.)),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-260.))),
+        modifiers: Default::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+    })]);
+    ui.frame().await;
+    ui.update(|music, window, cx| {
+        let offset = music.detail_list.state.scroll_px_offset_for_scrollbar().y;
+        assert!(
+            (f32::from(offset) + 260.).abs() < 1.,
+            "The Home feed scrolls 260px"
         );
-    })
-    .unwrap();
-    wait_for_presented_frame(window, cx).await;
-    window
-        .update(cx, |music, window, cx| {
-            let offset = music.detail_list.state.scroll_px_offset_for_scrollbar().y;
-            assert!(
-                (f32::from(offset) + 260.).abs() < 1.,
-                "The Home feed scrolls 260px"
-            );
-            let scrolled = capture(window, "home-background-scrolled");
+        let scrolled = capture(window, "home-background-scrolled");
+        assert_eq!(
+            *scrolled.get_pixel(1220, 20),
+            bg,
+            "Scrolled header stays solid"
+        );
+        assert_eq!(
+            *scrolled.get_pixel(1220, 180),
+            bg,
+            "Home art scrolls with the feed"
+        );
+        music
+            .detail_list
+            .state
+            .scroll_to(gpui::ListOffset::default());
+        music.navigate(Route::Saved, cx);
+        assert!(music.page.background.is_none());
+    });
+    ui.frame().await;
+    ui.update(|music, window, cx| {
+        let library = capture(window, "home-background-library");
+        assert_eq!(*library.get_pixel(1220, 20), bg);
+        music.go_back(cx);
+        assert_eq!(music.page.background.as_deref(), Some(url));
+    });
+    ui.frame().await;
+    ui.update(|music, window, cx| {
+        let restored = capture(window, "home-background-restored");
+        assert_eq!(restored.get_pixel(1220, 75), baseline.get_pixel(1220, 75));
+        music.page =
+            crate::catalog::parse_home(&serde_json::json!({"contents":[]}), "Home").unwrap();
+        music.rebuild_rows();
+        music.detail_list = crate::app::DetailList::new();
+        cx.notify();
+    });
+    ui.frame().await;
+    ui.update(|_, window, _| {
+        let empty = capture(window, "home-background-absent");
+        for y in [20, 75, 200] {
             assert_eq!(
-                *scrolled.get_pixel(1220, 20),
+                *empty.get_pixel(1220, y),
                 bg,
-                "Scrolled header stays solid"
+                "Home without artwork uses the page color"
             );
-            assert_eq!(
-                *scrolled.get_pixel(1220, 180),
-                bg,
-                "Home art scrolls with the feed"
-            );
-            music
-                .detail_list
-                .state
-                .scroll_to(gpui::ListOffset::default());
-            music.navigate(Route::Saved, cx);
-            assert!(music.page.background.is_none());
-        })
-        .unwrap();
-    wait_for_presented_frame(window, cx).await;
-    window
-        .update(cx, |music, window, cx| {
-            let library = capture(window, "home-background-library");
-            assert_eq!(*library.get_pixel(1220, 20), bg);
-            music.go_back(cx);
-            assert_eq!(music.page.background.as_deref(), Some(url));
-        })
-        .unwrap();
-    wait_for_presented_frame(window, cx).await;
-    window
-        .update(cx, |music, window, cx| {
-            let restored = capture(window, "home-background-restored");
-            assert_eq!(restored.get_pixel(1220, 75), baseline.get_pixel(1220, 75));
-            music.page =
-                crate::catalog::parse_home(&serde_json::json!({"contents":[]}), "Home").unwrap();
-            music.rebuild_rows();
-            music.detail_list = crate::app::DetailList::new();
-            cx.notify();
-        })
-        .unwrap();
-    wait_for_presented_frame(window, cx).await;
-    window
-        .update(cx, |_, window, _| {
-            let empty = capture(window, "home-background-absent");
-            for y in [20, 75, 200] {
-                assert_eq!(
-                    *empty.get_pixel(1220, y),
-                    bg,
-                    "Home without artwork uses the page color"
-                );
-            }
-        })
-        .unwrap();
+        }
+    });
     println!("HOME_BACKGROUND loaded=passed scroll=passed navigation=passed absent=passed");
 }
 
-async fn guide_chrome(window: WindowHandle<Music>, cx: &mut AsyncApp) {
+async fn guide_chrome(ui: &mut NativeWindow<'_>) {
+    let mut page = crate::app::sync::tests::page(6, false);
+    page.shelves = vec![page.shelves[0].clone(); 8];
     for width in [956., 1920.] {
-        for home in [true, false] {
+        for (route, page_name) in [(Route::Home, "home"), (Route::Explore, "explore")] {
             for scrolled in [false, true] {
-                window
-                    .update(cx, |music, window, cx| {
-                        window.resize(size(px(width), px(1050.)));
-                        music.sidebar_collapsed = false;
-                        music.catalog_requests = crate::app::CatalogRequests::new();
-                        music.player_open = false;
-                        music.library.queue = Default::default();
-                        music.route = if home {
-                            crate::app::Route::Home
-                        } else {
-                            crate::app::Route::Explore
-                        };
-                        music.page = crate::app::sync::tests::page(6, false);
-                        music.page.shelves = vec![music.page.shelves[0].clone(); 8];
-                        music.error = None;
-                        music.notice = None;
-                        music.rebuild_rows();
-                        music.detail_list = crate::app::DetailList::new();
-                        cx.notify();
-                    })
-                    .unwrap();
-                wait_for_presented_frame(window, cx).await;
+                resize_for_render(ui, (width, 1050.), |music, _, _| {
+                    set_responsive_page(music, route.clone(), page.clone(), false);
+                });
+                ui.frame().await;
                 if scrolled {
-                    window
-                        .update(cx, |music, _, cx| {
-                            music.detail_list.state.scroll_to(gpui::ListOffset {
-                                item_ix: 2,
-                                offset_in_item: px(0.),
-                            });
-                            cx.notify();
-                        })
-                        .unwrap();
-                    wait_for_presented_frame(window, cx).await;
+                    ui.update(|music, _, cx| {
+                        music.detail_list.state.scroll_to(gpui::ListOffset {
+                            item_ix: 2,
+                            offset_in_item: px(0.),
+                        });
+                        cx.notify();
+                    });
+                    ui.frame().await;
                 }
                 let automatic = width < 936.;
                 for compact in [automatic, !automatic] {
                     if compact != automatic {
-                        cx.update_window(window.into(), |_, window, cx| {
-                            let position = point(px(36.), px(32.));
-                            for event in super::left_click(position) {
-                                window.dispatch_event(event, cx);
-                            }
-                        })
-                        .unwrap();
-                        wait_for_presented_frame(window, cx).await;
+                        ui.click(point(px(36.), px(32.)), gpui::MouseButton::Left);
+                        ui.frame().await;
                     }
-                    window
-                        .update(cx, |music, window, _| {
+                    ui.window
+                        .update(ui.cx, |music, window, _| {
                             assert_eq!(
                                 music.sidebar_compact(width),
                                 compact,
@@ -1828,7 +1787,7 @@ async fn guide_chrome(window: WindowHandle<Music>, cx: &mut AsyncApp) {
                             let name = format!(
                                 "guide-{}-{}-{}-{}",
                                 if compact { "mini" } else { "expanded" },
-                                if home { "home" } else { "explore" },
+                                page_name,
                                 if scrolled { "scroll" } else { "top" },
                                 width as u32
                             );
@@ -1856,7 +1815,7 @@ async fn guide_chrome(window: WindowHandle<Music>, cx: &mut AsyncApp) {
                                 );
                             }
                             if scrolled {
-                                if home {
+                                if route == Route::Home {
                                     assert_eq!(
                                         pixel(width as u32 - 2, 200),
                                         bg,
@@ -2428,12 +2387,13 @@ fn position_samples_only_render_the_player_bar() -> Result<()> {
                 keyboard_survives_replacement_and_scrolls_lists(window, cx).await;
                 library_sort_and_compact_layouts(window, cx).await;
                 inline_links_follow_row_order(window, cx).await;
-                home_chips_and_narrow_error(window, cx).await;
-                search_song_rows(window, cx).await;
-                responsive_search(window, cx).await;
-                responsive_explore(window, cx).await;
-                home_background(window, cx).await;
-                guide_chrome(window, cx).await;
+                let mut ui = NativeWindow { window, cx };
+                home_chips_and_narrow_error(&mut ui).await;
+                search_song_rows(&mut ui).await;
+                responsive_search(&mut ui).await;
+                responsive_explore(&mut ui).await;
+                home_background(&mut ui).await;
+                guide_chrome(&mut ui).await;
                 player_chrome(window, cx).await;
             })
         },
@@ -2444,38 +2404,33 @@ fn position_samples_only_render_the_player_bar() -> Result<()> {
 #[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
 fn short_player_window_keeps_video_and_queue_visible() -> Result<()> {
     super::navigation::check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
         for (width, height, side_by_side) in [(914., 481., true), (850., 700., false)] {
-            window
-                .update(cx, |music, window, cx| {
-                    let songs = music.page.tracks();
-                    music.library.queue.replace(songs, 0);
-                    music.library.video = true;
-                    music.player_open = true;
-                    window.resize(size(px(width), px(height)));
-                    cx.notify();
-                })
-                .unwrap();
-            wait_for_presented_frame(window, cx).await;
-            window
-                .update(cx, |music, window, _| {
-                    assert_eq!(window.viewport_size(), size(px(width), px(height)));
-                    let video = music.player_page.video_bounds.get().unwrap();
-                    let queue = music.player_page.queue_bounds.get();
-                    assert!(
-                        video.size.width >= px(240.),
-                        "Video must be legible at {width}x{height}: {video:?}"
-                    );
-                    assert!(
-                        queue.size.height >= px(57.),
-                        "Up next must show a complete song row: {queue:?}"
-                    );
-                    if side_by_side {
-                        assert!(video.right() <= queue.left());
-                    } else {
-                        assert!(video.bottom() <= queue.top());
-                    }
-                })
-                .unwrap();
+            resize_for_render(&mut ui, (width, height), |music, _, _| {
+                let songs = music.page.tracks();
+                music.library.queue.replace(songs, 0);
+                music.library.video = true;
+                music.player_open = true;
+            });
+            ui.frame().await;
+            ui.update(|music, window, _| {
+                assert_eq!(window.viewport_size(), size(px(width), px(height)));
+                let video = music.player_page.video_bounds.get().unwrap();
+                let queue = music.player_page.queue_bounds.get();
+                assert!(
+                    video.size.width >= px(240.),
+                    "Video must be legible at {width}x{height}: {video:?}"
+                );
+                assert!(
+                    queue.size.height >= px(57.),
+                    "Up next must show a complete song row: {queue:?}"
+                );
+                if side_by_side {
+                    assert!(video.right() <= queue.left());
+                } else {
+                    assert!(video.bottom() <= queue.top());
+                }
+            });
         }
     })
 }
@@ -2486,7 +2441,12 @@ fn song_and_video_select_the_requested_mode_and_escape_dismisses_help_first() ->
     super::navigation::check_cache_window(async |window, cx| {
         window
             .update(cx, |music, _, cx| {
-                music.library.queue.replace(music.page.tracks(), 0);
+                let tracks = music.page.tracks();
+                music.media_pair = Some(Box::new(crate::watch::MediaPair {
+                    song: tracks[0].clone(),
+                    video: tracks[1].clone(),
+                }));
+                music.library.queue.replace(tracks, 1);
                 music.library.video = true;
                 music.toggle_player_page(cx);
             })
@@ -2517,6 +2477,31 @@ fn song_and_video_select_the_requested_mode_and_escape_dismisses_help_first() ->
                 video
             );
         }
+        window
+            .update(cx, |music, _, cx| {
+                let unpaired_song = music.page.tracks()[2].clone();
+                music.library.queue.replace(vec![unpaired_song.clone()], 0);
+                music.library.video = false;
+                music.now_playing = Some(watch_without_panels(unpaired_song));
+                cx.notify();
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        cx.update_window(window.into(), |_, window, cx| {
+            for event in super::left_click(point(center.x + px(30.), center.y)) {
+                window.dispatch_event(event, cx);
+            }
+        })
+        .unwrap();
+        window
+            .update(cx, |music, _, _| {
+                assert!(
+                    !music.library.video,
+                    "An unpaired song should have no Video button"
+                );
+            })
+            .unwrap();
+
         for (input, help, open) in [
             ("?", true, true),
             ("escape", false, true),
