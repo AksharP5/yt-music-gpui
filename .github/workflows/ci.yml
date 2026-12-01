@@ -107,6 +107,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
       - uses: ./.github/actions/setup
+      - run: bin/test-performance-builds
       # Startup is timed in a virtual display with Mesa's software Vulkan.
       - name: Install a virtual display
         run: sudo apt-get install -y --no-install-recommends xvfb xauth mesa-vulkan-drivers dbus
