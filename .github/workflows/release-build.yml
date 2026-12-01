@@ -87,7 +87,7 @@ jobs:
           NFPM_VERSION: 2.49.0
           NFPM_SHA256: 2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7
         run: |
-          get() { curl -q --proto '=https' --tlsv1.2 -fsSL "$1" -o "$2"; echo "$3  $2" | sha256sum -c; }
+          get() { curl -q --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -fsSL "$1" -o "$2"; echo "$3  $2" | sha256sum -c; }
           pin() { jq -r ".$1" dist/stage/runtime-pins.json; }
           mkdir -p dist/helpers dist/licenses tools
           get "https://github.com/goreleaser/nfpm/releases/download/v$NFPM_VERSION/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz" tools/nfpm.tar.gz "$NFPM_SHA256"
