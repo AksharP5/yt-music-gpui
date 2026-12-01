@@ -2673,20 +2673,22 @@ pub(crate) fn playlist_metadata_visible(
     )
 }
 
-pub(crate) fn playlist_occurrences_visible(
-    page: &Page,
-    additions: &[String],
-    removals: &[String],
-) -> bool {
-    let occurrences: HashSet<_> = page
-        .shelves
+fn playlist_occurrences(page: &Page) -> impl Iterator<Item = &str> {
+    page.shelves
         .iter()
         .flat_map(|shelf| &shelf.items)
         .filter_map(|item| match item {
             Item::Track(track) => track.details.set_video_id.as_deref(),
             _ => None,
         })
-        .collect();
+}
+
+pub(crate) fn playlist_occurrences_visible(
+    page: &Page,
+    additions: &[String],
+    removals: &[String],
+) -> bool {
+    let occurrences: HashSet<_> = playlist_occurrences(page).collect();
     !removals
         .iter()
         .any(|removed| occurrences.contains(removed.as_str()))
@@ -2697,34 +2699,16 @@ pub(crate) fn playlist_occurrences_visible(
 
 /// Compare retained row order. A matching short prefix cannot verify the loaded order.
 pub(crate) fn playlist_order_visible(page: &Page, order: &Page) -> Option<bool> {
-    fn occurrences(page: &Page) -> Vec<&str> {
-        page.shelves
-            .iter()
-            .flat_map(|shelf| &shelf.items)
-            .filter_map(|item| match item {
-                Item::Track(track) => track.details.set_video_id.as_deref(),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    }
-    let expected = occurrences(order);
+    let expected: Vec<_> = playlist_occurrences(order).collect();
     let known: HashSet<_> = expected.iter().copied().collect();
-    let visible: Vec<_> = occurrences(page)
-        .into_iter()
-        .filter(|id| known.contains(id))
-        .collect();
-    if visible.is_empty() {
-        return None;
+    let mut matched = 0;
+    for id in playlist_occurrences(page).filter(|id| known.contains(id)) {
+        if expected.get(matched) != Some(&id) {
+            return Some(false);
+        }
+        matched += 1;
     }
-    if !expected
-        .iter()
-        .copied()
-        .take(visible.len())
-        .eq(visible.iter().copied())
-    {
-        return Some(false);
-    }
-    (expected.len() == visible.len()).then_some(true)
+    (matched != 0 && matched == expected.len()).then_some(true)
 }
 
 #[cfg(test)]
@@ -2790,6 +2774,7 @@ pub(crate) mod tests {
             (&["450", "0"], true, None),
             (&["999", "450", "0"], true, None),
             (&["999", "450", "0", "1", "2"], false, Some(true)),
+            (&["450", "0", "1", "2", "450"], false, Some(false)),
             (&["998", "999"], true, None),
         ] {
             let page = playlist_page(occurrences, partial);
