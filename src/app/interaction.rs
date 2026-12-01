@@ -340,17 +340,17 @@ impl Music {
             ("f", false) => self.toggle_video_fullscreen(window, cx),
             ("q", false) => self.toggle_player_page(cx),
             ("escape", false) => {
-                if self.guide_drawer {
-                    self.guide_drawer = false;
-                    cx.notify();
-                    return;
-                }
                 if matches!(self.overlay, Some(Overlay::SettingChoices(..))) {
                     self.close_settings_menu(window, cx);
                     return;
                 }
                 if self.overlay.is_some() {
                     self.close_overlay(window, cx);
+                    return;
+                }
+                if self.guide_drawer {
+                    self.guide_drawer = false;
+                    cx.notify();
                     return;
                 }
                 if cx.stop_active_drag(window) || self.cancel_queue_drag() {
