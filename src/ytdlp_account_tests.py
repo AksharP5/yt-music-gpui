@@ -275,7 +275,8 @@ if zipapp:
     sys.path.insert(0, zipapp)
 import yt_dlp
 from yt_dlp.extractor.youtube import YoutubeIE
-from yt_dlp.utils import DownloadError
+from yt_dlp.networking.exceptions import TransportError
+from yt_dlp.utils import DownloadError, ExtractorError
 
 def no_network(*args, **kwargs):
     raise AssertionError('offline contract attempted a network request')
@@ -307,6 +308,9 @@ def extract(self, url):
     assert self._account['data_sync_id'] == 'brand||user'
     assert any(cookie.value == 'INVENTED_COOKIE' for cookie in self.cookiejar)
     assert not self._server_identity_confirmed, 'identity confirmation leaked across requests'
+    if url.endswith('unreachable'):
+        raise ExtractorError('Could not reach YouTube',
+                             cause=TransportError('INVENTED_PRIVATE_DIAGNOSTIC'))
     if url.endswith('badbadbad00'):
         self._verify_server_identity({'DATASYNC_ID': 'other||account'})
     if not url.endswith('unconfirmed'):
@@ -348,6 +352,7 @@ exec(sys.argv.pop(1))
             {'url': 'https://music.youtube.com/watch?v=abcdefghijk', 'format': 'bestaudio'},
             {'url': 'https://music.youtube.com/watch?v=badbadbad00', 'format': 'bestaudio'},
             {'url': 'https://music.youtube.com/watch?v=unconfirmed', 'format': 'bestaudio'},
+            {'url': 'https://music.youtube.com/watch?v=unreachable', 'format': 'bestaudio'},
             {'url': 'https://music.youtube.com/watch?v=abcdefghijk', 'format': 'bestvideo+bestaudio'},
         ]
         stdout, stderr = server.communicate(self.ACCOUNT + ''.join(json.dumps(request) + '\n' for request in requests), timeout=15)
@@ -360,11 +365,13 @@ exec(sys.argv.pop(1))
                                              'languageCode': 'en', 'kind': None}],
                           'audioTracks': [{'defaultCaptionTrackIndex': 0}]}},
             {'urls': None}, {'urls': None},
-            {'urls': ['https://rr1.googlevideo.com/video', 'https://rr1.googlevideo.com/audio?itag=251&call=4'],
+            {'urls': None, 'connection_failed': True},
+            {'urls': ['https://rr1.googlevideo.com/video', 'https://rr1.googlevideo.com/audio?itag=251&call=5'],
              'loudness': None, 'captions': None},
         ])
         self.assertNotIn('INVENTED_COOKIE', stdout)
         self.assertNotIn('other||account', stdout)
+        self.assertNotIn('INVENTED_PRIVATE_DIAGNOSTIC', stdout)
 
     def test_warm_server_refuses_startup_without_the_account_plugin(self):
         server = self.server(disabled=True)

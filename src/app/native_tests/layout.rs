@@ -1,60 +1,17 @@
 //! Input and geometry regressions for horizontally clipped controls and collection pages.
 use super::navigation::check_cache_window;
-use super::render::{capture, key, wait_for_presented_frame};
+use super::{
+    NativeWindow,
+    render::{capture, key},
+};
 use crate::app::{Music, Overlay, Playback, Route, sync::tests::page};
 use crate::catalog::{BrowseChoice, BrowseLink, ShelfLayout};
 use crate::theme::Theme;
 use gpui::{
-    App, AppContext, AsyncApp, Context, FocusHandle, Global, InputEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollHandle,
-    ScrollWheelEvent, SharedString, TextRun, Window, WindowHandle, font, point, px, size,
+    App, AsyncApp, FocusHandle, Global, MouseButton, Pixels, PlatformInput, Point, ScrollDelta,
+    ScrollHandle, ScrollWheelEvent, SharedString, TextRun, Window, WindowHandle, font, point, px,
+    size,
 };
-
-/// Input dispatch must run outside an update of Music so its listeners can borrow the view.
-struct NativeWindow<'a> {
-    window: WindowHandle<Music>,
-    cx: &'a mut AsyncApp,
-}
-impl NativeWindow<'_> {
-    fn update<R>(
-        &mut self,
-        f: impl FnOnce(&mut Music, &mut Window, &mut Context<Music>) -> R,
-    ) -> R {
-        self.window.update(self.cx, f).unwrap()
-    }
-    fn input(&mut self, event: impl InputEvent) {
-        self.cx
-            .update_window(self.window.into(), |_, win, cx| {
-                win.dispatch_event(event.to_platform_input(), cx)
-            })
-            .unwrap();
-    }
-    fn click(&mut self, position: Point<Pixels>, button: MouseButton) {
-        self.input(MouseDownEvent {
-            position,
-            button,
-            click_count: 1,
-            ..Default::default()
-        });
-        self.input(MouseUpEvent {
-            position,
-            button,
-            click_count: 1,
-            ..Default::default()
-        });
-    }
-    async fn hover(&mut self, position: Point<Pixels>) {
-        self.input(MouseMoveEvent {
-            position,
-            ..Default::default()
-        });
-        self.frame().await;
-    }
-
-    async fn frame(&mut self) {
-        wait_for_presented_frame(self.window, self.cx).await;
-    }
-}
 
 struct QueueError {
     message: gpui::TextLayout,
@@ -333,12 +290,12 @@ fn collection_columns_share_extra_width_and_scroll_from_either_side() -> anyhow:
             }
             for x in [header.center().x, list.right() - px(20.)] {
                 let before = ui.update(|view, _, _| view.detail_list.state.logical_scroll_top());
-                ui.input(ScrollWheelEvent {
+                ui.dispatch([PlatformInput::ScrollWheel(ScrollWheelEvent {
                     position: point(x, list.center().y),
                     delta: ScrollDelta::Pixels(point(px(0.), px(-180.))),
                     touch_phase: gpui::TouchPhase::Moved,
                     ..Default::default()
-                });
+                })]);
                 ui.frame().await;
                 ui.update(|view, _, _| {
                     assert!(

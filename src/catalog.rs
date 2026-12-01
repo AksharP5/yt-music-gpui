@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     fmt,
+    num::NonZeroUsize,
     sync::{Arc, LazyLock},
     time::Duration,
 };
@@ -397,6 +398,8 @@ pub struct CollectionDetails {
     #[serde(skip)]
     pub explicit: bool,
     #[serde(skip)]
+    pub(crate) thumbnail_corner: Option<Arc<(String, BrowseLink)>>,
+    #[serde(skip)]
     pub card: CardControls,
     #[serde(skip)]
     pub rank: Option<ChartRank>,
@@ -646,6 +649,7 @@ pub struct Shelf {
     pub title: String,
     pub items: Vec<Item>,
     pub layout: ShelfLayout,
+    pub rows_per_column: Option<NonZeroUsize>,
     pub more: Option<BrowseLink>,
 }
 
@@ -1496,11 +1500,9 @@ fn apply_episode_page(page: &mut Page, data: &Value, browse_id: &str) -> Result<
             .description
             .clone();
         page.shelves = vec![Shelf {
-            strapline: String::new(),
-            title: String::new(),
             items: vec![Item::Track(track)],
             layout: ShelfLayout::Songs,
-            more: None,
+            ..Default::default()
         }];
         page.continuation = None;
         page.editable = false;
@@ -1648,13 +1650,13 @@ pub(crate) fn parse_item(value: &Value) -> Option<Item> {
             .map(|v| text(v))
             .find(|s| !s.is_empty())
             .unwrap_or_default(),
-        thumbnail: thumbnail(row),
+        thumbnail: thumbnail(row.get("thumbnailRenderer").unwrap_or(row)),
         details: collection_details(row, id),
     }))
 }
 
 fn explicit(row: &Value) -> bool {
-    ["badges", "subtitleBadges"]
+    ["badges", "subtitleBadges", "subtitleBadge"]
         .into_iter()
         .filter_map(|key| row[key].as_array())
         .flatten()
@@ -1737,6 +1739,11 @@ fn collection_details(row: &Value, browse_id: &str) -> CollectionDetails {
         saved: subscribed.or_else(|| item_rating(row).map(|rating| rating == Rating::Like)),
         explicit: explicit(row),
         rank: ChartRank::from_row(row),
+        thumbnail_corner: row.pointer("/thumbnailCornerOverlay/musicThumbnailRenderer").and_then(|overlay| {
+            let title = overlay.pointer("/accessibilityData/accessibilityData/label")?.as_str()?;
+            let owner = BrowseLink::from_endpoint(overlay.pointer("/onTap/browseEndpoint")?, title.to_owned())?;
+            Some(Arc::new((thumbnail(&overlay["thumbnail"])?, owner)))
+        }),
         editable: browse_id.strip_prefix("VL").filter(|id| !id.is_empty()).is_some_and(|id| {
             entries(&menu["items"])
                 .any(|item| {
@@ -1963,6 +1970,9 @@ fn parse_shelf(wrapper: &Value, kind: &str, shelf: &Value) -> Option<Shelf> {
         title,
         items,
         layout,
+        rows_per_column: shelf["numItemsPerColumn"]
+            .as_str()
+            .and_then(|rows| rows.parse().ok()),
         more,
         strapline: text(&carousel["strapline"]).to_uppercase(),
     })
@@ -3160,6 +3170,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn carousel_keeps_the_service_column_height() {
+        let page = parse_page(
+            &json!({"contents":[{"musicCarouselShelfRenderer":{
+                "numItemsPerColumn":"5",
+                "contents":[{"musicResponsiveListItemRenderer":{
+                    "title":{"simpleText":"Song"},
+                    "playlistItemData":{"videoId":"abcdefghijk"}
+                }}]
+            }}]}),
+            "Bollywood & Indian",
+        )
+        .unwrap();
+        assert_eq!(
+            page.shelves[0].rows_per_column.map(NonZeroUsize::get),
+            Some(5)
+        );
+    }
+
+    #[test]
     fn home_shelves_keep_their_straplines() {
         // Headers as the Energize filter returned them on 2026-11-21.
         let shelf = |header: Value| {
@@ -3223,6 +3252,47 @@ pub(crate) mod tests {
                 .more
                 .is_none()
         );
+    }
+
+    #[test]
+    fn album_header_keeps_explicit_badge_from_its_subtitle() {
+        let page = parse_page(
+            &json!({
+                "header":{"musicResponsiveHeaderRenderer":{
+                    "title":{"simpleText":"Explicit album"},
+                    "subtitleBadge":[{"musicInlineBadgeRenderer":{"icon":{"iconType":"MUSIC_EXPLICIT_BADGE"}}}]
+                }},
+                "contents":[]
+            }),
+            "Album",
+        )
+        .unwrap();
+        assert!(page.header.unwrap().collection.explicit);
+    }
+
+    #[test]
+    fn playlist_card_keeps_its_cover_and_linked_creator_avatar() {
+        let Item::Collection(card) = parse_item(&json!({"musicTwoRowItemRenderer":{
+            "title":{"simpleText":"Community playlist"},
+            "navigationEndpoint":{"browseEndpoint":{"browseId":"VLPLplaylist"}},
+            "thumbnailRenderer":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[
+                {"url":"https://example.com/cover","width":360}
+            ]}}},
+            "thumbnailCornerOverlay":{"musicThumbnailRenderer":{
+                "thumbnail":{"thumbnails":[{"url":"https://example.com/avatar","width":96}]},
+                "accessibilityData":{"accessibilityData":{"label":"Playlist creator"}},
+                "onTap":{"browseEndpoint":{"browseId":"UCcreator","params":"issued%3D"}}
+            }}
+        }}))
+        .unwrap() else {
+            panic!("Expected a playlist card");
+        };
+        assert_eq!(card.thumbnail.as_deref(), Some("https://example.com/cover"));
+        let (url, owner) = card.details.thumbnail_corner.as_deref().unwrap();
+        assert_eq!(url, "https://example.com/avatar");
+        assert_eq!(owner.title, "Playlist creator");
+        assert_eq!(owner.id, "UCcreator");
+        assert_eq!(owner.params.as_deref(), Some("issued%3D"));
     }
 
     #[test]

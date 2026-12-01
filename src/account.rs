@@ -1019,6 +1019,7 @@ mod tests {
             description: "Updated description".into(),
             privacy: Some("PRIVATE".into()),
             shelves: vec![crate::catalog::Shelf {
+                rows_per_column: None,
                 strapline: String::new(),
                 layout: crate::catalog::ShelfLayout::Songs,
                 title: "Songs".into(),

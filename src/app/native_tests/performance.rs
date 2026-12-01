@@ -9,6 +9,7 @@ use std::time::Duration;
 
 fn cards(count: usize) -> Shelf {
     Shelf {
+        rows_per_column: None,
         strapline: String::new(),
         title: "Albums".into(),
         layout: ShelfLayout::Cards,

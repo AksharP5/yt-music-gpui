@@ -69,7 +69,7 @@ impl Music {
         {
             self.focus_restores += 1;
         }
-        window.focus(self.focus_scope(), cx);
+        window.focus(self.focus_scope(window), cx);
     }
 
     /// Mark when the first frame, and the first frame showing Home, reach the screen.
@@ -191,8 +191,8 @@ impl Render for Music {
             ..Default::default()
         });
         let player = has_player.then(|| self.player_bar.clone());
-        let drawer =
-            (self.guide_drawer && width < GUIDE_DRAWER_BELOW).then(|| self.guide_drawer(cx));
+        self.guide_drawer &= width < GUIDE_DRAWER_BELOW;
+        let drawer = self.guide_drawer.then(|| self.guide_drawer(cx));
         let overlay = match &self.overlay {
             Some(Overlay::Account) => Some(self.account_popup(window, cx)),
             Some(Overlay::SongText { content, .. }) => {
