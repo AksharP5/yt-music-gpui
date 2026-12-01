@@ -573,6 +573,10 @@ impl DiskCache {
     fn write(&mut self, key: &str, bytes: &[u8]) {
         if let Some(directory) = &self.directory {
             let result = (|| -> std::io::Result<()> {
+                // tempfile passes the paths directly to Win32 when it persists
+                // the file, so use the extended-length paths on Windows.
+                #[cfg(windows)]
+                let directory = &directory.canonicalize()?;
                 let mut file = tempfile::NamedTempFile::new_in(directory)?;
                 file.write_all(bytes)?;
                 file.persist(directory.join(key))
@@ -727,6 +731,22 @@ mod tests {
             SystemTime::now() - DISK_MAX_AGE - Duration::from_secs(1);
         assert!(disk.read(&a).is_none());
         assert!(!directory.path().join(a).exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn persists_artwork_with_a_long_windows_path() {
+        let profile = tempfile::tempdir().unwrap();
+        let directory = profile
+            .path()
+            .join("Répertoire de musique ".repeat(7) + "data")
+            .join("local application data ".repeat(7) + "artwork");
+        let key = "a".repeat(40);
+        DiskCache::new(Some(directory.clone())).write(&key, b"saved artwork");
+        assert_eq!(
+            DiskCache::new(Some(directory)).read(&key).unwrap(),
+            b"saved artwork"
+        );
     }
 
     #[test]

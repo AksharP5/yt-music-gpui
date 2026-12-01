@@ -377,6 +377,16 @@ pub(in crate::app) fn tinted_button(
     color: impl Into<Hsla>,
     theme: Theme,
 ) -> Stateful<Div> {
+    tinted_button_with_hover(id, name, color, theme.raised, theme)
+}
+
+pub(in crate::app) fn tinted_button_with_hover(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    color: impl Into<Hsla>,
+    hover: Hsla,
+    theme: Theme,
+) -> Stateful<Div> {
     let label = match name {
         "menu" => "Toggle sidebar",
         "more" => "More options",
@@ -413,7 +423,7 @@ pub(in crate::app) fn tinted_button(
         "history" => "History",
         _ => "Open",
     };
-    icon_button(id, name, color, theme)
+    icon_button(id, name, color, hover, theme)
         .tooltip(move |_, cx| cx.new(|_| Hint { text: label, theme }).into())
 }
 /// A round icon button without a tooltip.
@@ -421,6 +431,7 @@ fn icon_button(
     id: impl Into<ElementId>,
     name: &'static str,
     color: impl Into<Hsla>,
+    hover: Hsla,
     theme: Theme,
 ) -> Stateful<Div> {
     div()
@@ -435,7 +446,7 @@ fn icon_button(
         .justify_center()
         .text_color(theme.text)
         .cursor_pointer()
-        .hover(move |d| d.bg(theme.raised))
+        .hover(move |d| d.bg(hover))
         .child(icon(name, 24., color.into()))
 }
 impl Music {
@@ -454,7 +465,7 @@ impl Music {
             self.overlay,
             Some(Overlay::Track { .. } | Overlay::Collection(_) | Overlay::Selection)
         );
-        icon_button(id, "more", theme.text, theme)
+        icon_button(id, "more", theme.text, theme.raised, theme)
             .when(!menu_open, |button| {
                 button.tooltip(move |_, cx| {
                     cx.new(|_| Hint {
