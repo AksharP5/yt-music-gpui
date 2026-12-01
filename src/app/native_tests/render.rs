@@ -1020,6 +1020,7 @@ async fn scrolled_artist_survives_tab(
             });
             for title in ["Albums", "Singles & EPs", "Videos"] {
                 music.page.shelves.push(Shelf {
+                    rows_per_column: None,
                     strapline: String::new(),
                     title: title.into(),
                     layout: ShelfLayout::Cards,
@@ -1604,6 +1605,7 @@ async fn responsive_explore(window: WindowHandle<Music>, cx: &mut AsyncApp) {
                 music.page.shelves.insert(
                     0,
                     Shelf {
+                        rows_per_column: None,
                         strapline: String::new(),
                         title: String::new(),
                         items: [

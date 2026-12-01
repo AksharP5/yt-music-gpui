@@ -183,6 +183,7 @@ mod focus_return {
         view.page.editable = true;
         view.page.privacy = Some("PRIVATE".into());
         view.page.shelves = vec![Shelf {
+            rows_per_column: None,
             strapline: String::new(),
             title: String::new(),
             items: vec![Item::Track(track)],
