@@ -30,13 +30,17 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: bin/test
+      - name: Check CLI output with open and closed pipes
+        run: cargo build --locked && bin/test-cli target/debug/yt-music-gpui
       - run: bin/test-install
+      - run: bin/test-dmg-tools
       # Ubuntu 24.04 ships the oldest libmpv the packages accept (0.37).
       - name: Play through the distro libmpv
         run: |
           export XDG_RUNTIME_DIR=$(mktemp -d /dev/shm/yt-music-ci.XXXXXX)
           bin/test -- --ignored --exact \
             player::tests::plays_with_the_installed_libmpv \
+            player::tests::high_resolution_video_shows_captions_only_during_the_cue \
             player::tests::playback_checks_the_account_version_once_when_needed \
             player::tests::idle_player_plays_the_restored_song_from_its_preparation \
             player::tests::streams_open_only_once_youtube_serves_them
@@ -63,10 +67,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/libmpv-macos
+      - name: Check that GPUI draws the interface font on macOS
+        run: cargo run --locked --example check-macos-text
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: bin/test
       - name: Play through the app's libmpv
         run: bin/test -- --ignored --exact player::tests::plays_with_the_installed_libmpv
+
+      - name: Play with a TMPDIR too long for a macOS socket
+        env:
+          TMPDIR: ${{ runner.temp }}/yt-music-gpui/playback-tests/TemporaryItems/session-with-a-long-private-directory-for-restored-playback
+        run: |
+          mkdir -p -m 700 "$TMPDIR"
+          bin/test -- --ignored --exact player::tests::idle_player_plays_the_restored_song_from_its_preparation
 
   # Builds and plays audio on Windows. Sign-in and video are not supported there yet.
   windows:

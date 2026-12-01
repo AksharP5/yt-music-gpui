@@ -113,24 +113,43 @@ fn now_playing_keeps_artist_links_missing_from_watch_details() -> Result<()> {
                     BrowseLink::new("UCsecond", "Second Artist"),
                 ];
                 let album = BrowseLink::new("MPREalbum", "Album");
-                let mut queued = continuation_page(0..1, None).tracks().remove(0);
-                queued.artist = "First Artist & Second Artist".into();
-                queued.details.artist_id = Some(artists[0].id.clone());
-                queued.details.links = artists.to_vec();
+                use crate::app::playback::queue::artist_links::{run, search, watch};
+                use serde_json::json;
+                let queued = search(&[
+                    run("First Artist", "UCfirst", "catalog"),
+                    json!({"text":" & "}),
+                    run("Second Artist", "UCsecond", "catalog"),
+                ]);
                 for known in [&artists[..0], &artists[..1], &artists[1..]] {
                     let mut expected = artists.to_vec();
-                    let mut issued = queued.clone();
-                    issued.details.artist_id = known.first().map(|artist| artist.id.clone());
-                    issued.details.links = known.to_vec();
-                    if let Some(explicit) = issued.details.links.first_mut() {
-                        explicit.params = Some("from-watch".into());
-                        let position = usize::from(explicit.id == artists[1].id);
-                        expected[position] = explicit.clone();
+                    let issued_artist = |artist: &BrowseLink| {
+                        if known.contains(artist) {
+                            run(&artist.title, &artist.id, "from-watch")
+                        } else {
+                            json!({"text":artist.title})
+                        }
+                    };
+                    let issued = watch(&[
+                        issued_artist(&artists[0]),
+                        json!({"text":" & "}),
+                        issued_artist(&artists[1]),
+                        json!({"text":" • "}),
+                        run("Album", "MPREalbum", "album"),
+                        json!({"text":" • 2024"}),
+                    ]);
+                    for link in &mut expected {
+                        link.params = Some(
+                            if known.contains(link) {
+                                "from-watch"
+                            } else {
+                                "catalog"
+                            }
+                            .into(),
+                        );
                     }
-                    issued.details.links.push(album.clone());
-                    expected.push(album.clone());
-                    issued.details.byline =
-                        Some("First Artist & Second Artist • Album • 2024".into());
+                    let mut album = album.clone();
+                    album.params = Some("album".into());
+                    expected.push(album);
                     view.library.queue.replace(vec![queued.clone()], 0);
                     view.playback_result(
                         PlaybackResult::Watch {
@@ -156,12 +175,26 @@ fn now_playing_keeps_artist_links_missing_from_watch_details() -> Result<()> {
                         },
                         cx,
                     );
-                    let issued = view.current_watch().unwrap().current.as_ref().unwrap();
-                    assert_eq!(issued.details.links, expected);
-                    assert_eq!(
-                        view.library.queue.current().unwrap().details.links,
-                        expected
+                    let scratch = tempfile::tempdir().unwrap();
+                    let file = scratch.path().join("library.json");
+                    let (store, _) = crate::library::Store::open(file.clone()).unwrap();
+                    store.save(&view.library).unwrap();
+                    let (_, restored) = crate::library::Store::open(file).unwrap();
+                    let restored = restored.queue.current().unwrap();
+                    assert_eq!(restored.album.as_deref(), Some("Album"));
+                    let saved = crate::catalog::CreditRun::join(
+                        restored.artist_runs(),
+                        [Some(restored.album_run("Album"))],
                     );
+                    let issued = view.current_watch().unwrap().current.as_ref().unwrap();
+                    for runs in [issued.visible_runs(), saved] {
+                        assert_eq!(
+                            runs.into_iter()
+                                .filter_map(|r| r.link().cloned())
+                                .collect::<Vec<_>>(),
+                            expected
+                        );
+                    }
                 }
             })
             .unwrap();
@@ -200,6 +233,81 @@ fn restored_song_preparation_preserves_the_player_startup_error() -> Result<()> 
 
                 reply(view, page, cx);
                 assert_eq!(view.error.as_deref(), Some(error));
+            })
+            .unwrap();
+    })
+}
+
+/// The UI may already display the requested position before the actor gets the load.
+#[test]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn play_requests_use_the_latest_listening_position() -> Result<()> {
+    use crate::{
+        library::LastPosition,
+        player::{AudioQuality, PlayerEvent, record_play_requests},
+    };
+
+    super::navigation::check_cache_window(async |window, cx| {
+        window
+            .update(cx, |view, _, cx| {
+                super::isolate_playback(view);
+                view.account = None;
+                view.account_operation = None;
+                let (player, requests) = record_play_requests();
+                view.player = Some(player);
+                let ids = ["aaaaaaaaaaa", "bbbbbbbbbbb"];
+                let mut songs = crate::queue_source::tests::watch(&ids, None, None).queue;
+                let episode = &mut songs[1];
+                episode.details.episode = Some(Default::default());
+                episode.duration = Some(100);
+                view.library
+                    .positions
+                    .set("guest", episode, 24., 100., false);
+                view.library.queue.replace(songs, 0);
+
+                for seek in [None, Some(0.), Some(13.)] {
+                    for stop in [false, true] {
+                        view.stop_playback(cx);
+                        let checkpoint = LastPosition {
+                            track_id: ids[0].into(),
+                            seconds: 7.,
+                        };
+                        view.position = checkpoint.seconds;
+                        view.listening.restored = Some(checkpoint.clone());
+                        view.library.last_position = Some(checkpoint);
+                        if let Some(seconds) = seek {
+                            view.seek_current(seconds, cx);
+                        }
+                        if stop {
+                            view.stop_playback(cx);
+                        }
+                        view.toggle_play(cx);
+                        let start = if stop { 0. } else { seek.unwrap_or(7.) };
+                        assert_eq!(requests(), [(start, false)], "seek={seek:?}, stop={stop}");
+                    }
+                }
+
+                view.desktop_event(crate::media_controls::Event::Pause, cx);
+                view.skip_next(cx);
+                assert_eq!(requests(), [(24., false)]);
+
+                view.player_event(
+                    PlayerEvent::Started {
+                        track_id: view.active_id.unwrap(),
+                        paused: false,
+                        captions: false,
+                    },
+                    cx,
+                );
+                view.desktop_event(crate::media_controls::Event::Pause, cx);
+                view.seek_current(32., cx);
+                view.set_audio_quality(AudioQuality::Low, cx);
+                assert_eq!(requests(), [(32., true)]);
+
+                // An episode has its own checkpoint. A song checkpoint would take
+                // precedence over fresher episode progress at the next launch.
+                view.finish_listening(false);
+                assert!(view.library.last_position.is_none());
             })
             .unwrap();
     })
@@ -1494,7 +1602,6 @@ fn natural_advancement_retries_a_failed_prefetch_and_continues_the_queue() -> Re
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic queue and local connection failures only"]
 fn queue_retry_keeps_the_next_intent_and_a_stopped_retry_cannot_play() -> Result<()> {
-    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
     super::navigation::check_cache_window(async |window, cx| {
         let client = reqwest::blocking::Client::builder()
             .no_proxy()
@@ -1503,13 +1610,13 @@ fn queue_retry_keeps_the_next_intent_and_a_stopped_retry_cannot_play() -> Result
         let mut calls = 0;
         let (source, events) = crate::queue_source::Worker::with_page_loader(move || {
             calls += 1;
-            if calls <= 3 {
-                return Err(client
+            if calls <= 4 {
+                let error = client
                     .get("http://127.0.0.1:0")
                     .send()
                     .unwrap_err()
-                    .without_url()
-                    .into());
+                    .without_url();
+                return Err(error).context("The continuation request for the remaining playlist tracks failed before the next page arrived");
             }
             Ok(continuation_page(1..2, None))
         });
@@ -1522,7 +1629,7 @@ fn queue_retry_keeps_the_next_intent_and_a_stopped_retry_cannot_play() -> Result
                     &mut view.library.queue,
                     &continuation_page(0..1, Some("tail")),
                     0,
-                    PageRequest::Browse,
+                    PageRequest::Collection("VLqueue-retry".into()),
                     None,
                 );
                 view.playback = Playback::Loaded {
@@ -1565,35 +1672,7 @@ fn queue_retry_keeps_the_next_intent_and_a_stopped_retry_cannot_play() -> Result
                 assert_eq!(view.library.queue.index, Some(0));
             })
             .unwrap();
-        super::render::wait_for_presented_frame(window, cx).await;
-        let position = window
-            .update(cx, |view, window, _| {
-                super::render::capture(window, "queue-continuation-retry");
-                let bounds = view.player_page.queue_bounds.get();
-                point(bounds.right() - px(36.), bounds.bottom() + px(28.))
-            })
-            .unwrap();
-        for event in [
-            PlatformInput::MouseDown(MouseDownEvent {
-                button: MouseButton::Left,
-                position,
-                modifiers: Default::default(),
-                click_count: 1,
-                first_mouse: false,
-            }),
-            PlatformInput::MouseUp(MouseUpEvent {
-                button: MouseButton::Left,
-                position,
-                modifiers: Default::default(),
-                click_count: 1,
-            }),
-        ] {
-            cx.update_window(window.into(), |_, window, cx| {
-                window.dispatch_event(event, cx)
-            })
-            .unwrap();
-            super::render::wait_for_presented_frame(window, cx).await;
-        }
+        super::layout::retry_compact_queue(window, cx, &events).await;
         window
             .update(cx, |view, _, cx| {
                 assert!(

@@ -1193,9 +1193,9 @@ impl Music {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::session;
     use super::{Load, Pending, PlayerPage, State};
-    use crate::{auth::Session, song_text};
-    use std::sync::Arc;
+    use crate::song_text;
     // The native window check needs an isolated Linux desktop; see CONTRIBUTING.md.
     #[cfg(unix)]
     use {
@@ -1204,29 +1204,19 @@ mod tests {
             app::{
                 CatalogTarget, Music, Overlay, Startup,
                 native_tests::{
-                    isolate,
-                    render::{capture, wait_for_presented_frame},
+                    isolate, left_click,
+                    render::{capture, key, wait_for_presented_frame},
                 },
             },
             song_text::Content as SongText,
         },
         anyhow::{Context as _, Result, ensure},
         gpui::{
-            AppContext, AsyncApp, Bounds, KeyUpEvent, Keystroke, PlatformInput, TitlebarOptions,
-            WindowBounds, WindowHandle, WindowKind, WindowOptions, point, px, size,
+            AppContext, AsyncApp, Bounds, TitlebarOptions, WindowBounds, WindowHandle, WindowKind,
+            WindowOptions, point, px, size,
         },
         std::time::{Duration, Instant},
     };
-
-    fn session(identity: &str) -> Arc<Session> {
-        Arc::new(
-            serde_json::from_value(serde_json::json!({
-                "cookie":"synthetic", "playback_cookie":"synthetic", "authuser":"0",
-                "data_sync_id":identity, "client_version":"synthetic"
-            }))
-            .unwrap(),
-        )
-    }
 
     #[test]
     fn account_reset_cancels_comments_and_discards_their_controls_and_tokens() {
@@ -1308,17 +1298,6 @@ mod tests {
         state.apply(page(), Load::More);
         assert_eq!(state.roots.len(), 2);
         assert!(state.continuation.is_none());
-    }
-
-    #[cfg(unix)]
-    async fn key(window: WindowHandle<Music>, cx: &mut AsyncApp, key: &str) {
-        cx.update_window(window.into(), |_, window, cx| {
-            let keystroke = Keystroke::parse(key).unwrap();
-            window.dispatch_keystroke(keystroke.clone(), cx);
-            window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
-        })
-        .unwrap();
-        wait_for_presented_frame(window, cx).await;
     }
 
     #[cfg(unix)]
@@ -1474,19 +1453,9 @@ mod tests {
                         music.player_page.comments.sort_bounds.get().center()
                     })?;
                     cx.update_window(window.into(), |_, window, cx| {
-                        window.dispatch_event(gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                            button: gpui::MouseButton::Left,
-                            position,
-                            modifiers: Default::default(),
-                            click_count: 1,
-                            first_mouse: false,
-                        }), cx);
-                        window.dispatch_event(gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-                            button: gpui::MouseButton::Left,
-                            position,
-                            modifiers: Default::default(),
-                            click_count: 1,
-                        }), cx);
+                        for event in left_click(position) {
+                            window.dispatch_event(event, cx);
+                        }
                     })?;
                     wait_for_presented_frame(window, cx).await;
                     window.update(cx, |music, window, _| {
