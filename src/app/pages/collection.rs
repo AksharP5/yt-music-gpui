@@ -415,25 +415,29 @@ impl Music {
             .mt(px(8.))
             .justify_center();
         if let Some(shuffled) = playlist_shuffle {
+            let theme = self.theme;
             actions = actions.child(self.play_all_button(true, cx)).child(
-                button("playlist-shuffle", "shuffle", self.theme)
-                    .bg(if shuffled {
-                        self.theme.text
-                    } else {
-                        self.theme.panel
-                    })
-                    .when(shuffled, |button| button.text_color(self.theme.bg))
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        if let Some(shuffled) = view
-                            .page
-                            .header
-                            .as_mut()
-                            .and_then(|header| header.collection.playlist_shuffle.as_mut())
-                        {
-                            *shuffled = !*shuffled;
-                            cx.notify();
-                        }
-                    })),
+                tinted_button(
+                    "playlist-shuffle",
+                    "shuffle",
+                    if shuffled { theme.bg } else { theme.text },
+                    theme,
+                )
+                .bg(theme.panel)
+                .when(shuffled, |button| {
+                    button.bg(theme.text).hover(|style| style.bg(rgb(0xe0e0e0)))
+                })
+                .on_click(cx.listener(|view, _, _, cx| {
+                    if let Some(shuffled) = view
+                        .page
+                        .header
+                        .as_mut()
+                        .and_then(|header| header.collection.playlist_shuffle.as_mut())
+                    {
+                        *shuffled = !*shuffled;
+                        cx.notify();
+                    }
+                })),
             );
         }
         if let Some(collection) = collection.as_ref() {
