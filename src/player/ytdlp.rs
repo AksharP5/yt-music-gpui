@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::{
+    ffi::OsStr,
     fs::{self, File},
     io::{self, ErrorKind, Read, Seek, Write},
     path::{Path, PathBuf},
@@ -80,15 +81,7 @@ pub(super) fn extractor_arguments(
         // Extraction must not persist account data or signed URLs in a disk cache.
         "--no-cache-dir",
     ]);
-    // Only Deno: yt-dlp runs it without file, process or network permissions.
-    // Bun and QuickJS get full access, and Node's permission model can still
-    // be escaped by player code, so YouTube's player JavaScript never runs there.
-    command.args(["--js-runtimes", "deno"]);
-    if let Some(deno) = private_tool("deno") {
-        command
-            .arg("--js-runtimes")
-            .arg(format!("deno:{}", deno.display()));
-    }
+    deno_arguments(command, std::env::var_os("PATH").as_deref());
     // TV clients' streams can wait for a pre-roll ad (see AVAILABLE_AT_PRINT).
     // Signed out, the default tv_samsung would make every play wait, while
     // VISIONOS needs none (#246). Signed in, tv_downgraded has the formats the
@@ -112,6 +105,18 @@ pub(super) fn extractor_arguments(
             .arg("--plugin-dirs")
             .arg(&credentials.plugin_dir)
             .args(["--use-extractors", "^ytmusicaccount$"]);
+    }
+}
+
+fn deno_arguments(command: &mut Command, _path: Option<&OsStr>) {
+    // Only Deno: yt-dlp runs it without file, process or network permissions.
+    // Bun and QuickJS get full access, and Node's permission model can still
+    // be escaped by player code, so YouTube's player JavaScript never runs there.
+    command.args(["--js-runtimes", "deno"]);
+    if let Some(deno) = private_tool("deno") {
+        command
+            .arg("--js-runtimes")
+            .arg(format!("deno:{}", deno.display()));
     }
 }
 
@@ -646,6 +651,29 @@ pub(super) mod tests {
                 .all(|runtime| runtime == "deno" || runtime.starts_with("deno:")),
             "{runtimes:?}"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_extraction_uses_the_deno_installed_on_path() {
+        let directory = tempfile::Builder::new()
+            .prefix("Deno de Sofia é-")
+            .tempdir()
+            .unwrap();
+        let deno = directory.path().join("deno.exe");
+        fs::write(&deno, []).unwrap();
+
+        let mut command = Command::new("yt-dlp");
+        deno_arguments(&mut command, Some(directory.path().as_os_str()));
+        let expected = format!("deno:{}", deno.display());
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["--js-runtimes", &expected]
+        );
+
+        let mut command = Command::new("yt-dlp");
+        deno_arguments(&mut command, None);
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["--no-js-runtimes"]);
     }
 
     #[test]
