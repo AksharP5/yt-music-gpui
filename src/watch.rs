@@ -2,8 +2,8 @@ use crate::{
     auth::Session,
     catalog::{
         Catalog, PODCAST_EPISODE, PlaybackActions, PlaylistTarget, Track, WatchTarget, duration,
-        episode_context, episode_header, text, thumbnail, track_details, valid_service_params,
-        valid_video_id, wide_thumbnail,
+        entries, episode_context, episode_header, text, thumbnail, track_details,
+        valid_service_params, valid_video_id, wide_thumbnail,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -138,14 +138,14 @@ pub enum WatchMode {
 
 impl Catalog {
     pub(crate) fn watch_target(&self, target: &crate::catalog::WatchTarget) -> Result<Watch> {
-        let mut request = target.body();
-        request["enablePersistentPlaylistPanel"] = json!(true);
-        request["isAudioOnly"] = json!(true);
-        let response = self.request("next", request.clone())?;
-        parse_playlist_watch(&response, request, self.session.clone())
+        self.watch_issued(target.body())
     }
+
     pub fn watch_playlist(&self, target: &PlaylistTarget) -> Result<Watch> {
-        let mut request = target.request();
+        self.watch_issued(target.request())
+    }
+
+    fn watch_issued(&self, mut request: Value) -> Result<Watch> {
         request["enablePersistentPlaylistPanel"] = json!(true);
         request["isAudioOnly"] = json!(true);
         let response = self.request("next", request.clone())?;
@@ -177,7 +177,7 @@ impl Catalog {
         };
         let request = watch_request(track, mode)?;
         let response = self.request("next", request.clone())?;
-        parse_watch(&response, track, request, self.session.clone(), mode)
+        parse_watch(&response, Some(track), request, self.session.clone(), mode)
     }
 
     /// The mix a chip filters to, continuing from `current` as on the web.
@@ -193,7 +193,7 @@ impl Catalog {
         let response = self.request("next", request.clone())?;
         parse_watch(
             &response,
-            current,
+            Some(current),
             request,
             self.session.clone(),
             WatchMode::Issued,
@@ -215,15 +215,6 @@ impl Catalog {
     }
 }
 
-fn playlist_panel(response: &Value) -> Result<&Value> {
-    response.pointer("/contents/singleColumnMusicWatchNextResultsRenderer/tabbedRenderer/watchNextTabbedResultsRenderer/tabs")
-        .and_then(Value::as_array)
-        .context("YouTube Music returned no playback details")?
-        .iter()
-        .find_map(|tab| tab.pointer("/tabRenderer/content/musicQueueRenderer/content/playlistPanelRenderer"))
-        .context("YouTube Music returned no playback queue")
-}
-
 fn playlist_row(item: &Value) -> Option<&Value> {
     item.get("playlistPanelVideoRenderer").or_else(|| {
         item.pointer(
@@ -232,38 +223,36 @@ fn playlist_row(item: &Value) -> Option<&Value> {
     })
 }
 
+fn counterpart_rows(wrapper: &Value) -> impl Iterator<Item = &Value> {
+    entries(&wrapper["counterpart"])
+        .filter_map(|entry| entry.pointer("/counterpartRenderer/playlistPanelVideoRenderer"))
+}
+
 pub(crate) fn parse_playlist_watch(
     response: &Value,
     request: Value,
     session: Option<Arc<Session>>,
 ) -> Result<Watch> {
-    let contents = playlist_panel(response)?["contents"]
-        .as_array()
-        .context("YouTube Music returned an unreadable playback queue")?;
-    let selected = contents
+    parse_watch(response, None, request, session, WatchMode::Issued)
+}
+
+fn playlist_seed(contents: &[Value]) -> Option<Track> {
+    let parse_seed = |row: &Value| parse_track(row, row["videoId"].as_str()?);
+    contents
         .iter()
         .flat_map(|item| {
-            playlist_row(item).into_iter().chain(
-                item.pointer("/playlistPanelVideoWrapperRenderer/counterpart")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|entry| {
-                        entry.pointer("/counterpartRenderer/playlistPanelVideoRenderer")
-                    }),
-            )
+            playlist_row(item)
+                .into_iter()
+                .chain(counterpart_rows(&item["playlistPanelVideoWrapperRenderer"]))
         })
         .filter(|row| row["selected"] == true)
-        .find_map(|row| parse_track(row, row["videoId"].as_str()?));
-    let seed = selected
+        .find_map(parse_seed)
         .or_else(|| {
             contents
                 .iter()
                 .filter_map(playlist_row)
-                .find_map(|row| parse_track(row, row["videoId"].as_str()?))
+                .find_map(parse_seed)
         })
-        .context("YouTube Music returned no playable songs in this playlist")?;
-    parse_watch(response, &seed, request, session, WatchMode::Issued)
 }
 
 fn watch_request(track: &Track, mode: WatchMode) -> Result<Value> {
@@ -325,7 +314,7 @@ fn watch_request(track: &Track, mode: WatchMode) -> Result<Value> {
 
 fn parse_watch(
     response: &Value,
-    seed: &Track,
+    seed: Option<&Track>,
     request: Value,
     session: Option<Arc<Session>>,
     mode: WatchMode,
@@ -334,10 +323,24 @@ fn parse_watch(
         .pointer("/contents/singleColumnMusicWatchNextResultsRenderer/tabbedRenderer/watchNextTabbedResultsRenderer/tabs")
         .and_then(Value::as_array)
         .context("YouTube Music returned no playback details")?;
-    let panel = playlist_panel(response)?;
+    let panel = tabs
+        .iter()
+        .find_map(|tab| {
+            tab.pointer("/tabRenderer/content/musicQueueRenderer/content/playlistPanelRenderer")
+        })
+        .context("YouTube Music returned no playback queue")?;
     let contents = panel["contents"]
         .as_array()
         .context("YouTube Music returned an unreadable playback queue")?;
+    let issued_seed;
+    let seed = match seed {
+        Some(seed) => seed,
+        None => {
+            issued_seed = playlist_seed(contents)
+                .context("YouTube Music returned no playable songs in this playlist")?;
+            &issued_seed
+        }
+    };
     let (mut queue, current_index, mut alternatives) = parse_queue(contents, &seed.id);
     ensure!(
         !queue.is_empty(),
@@ -472,31 +475,24 @@ fn parse_queue(
     let mut first_match = None;
     let mut selected_match = None;
     for item in contents {
-        let row = playlist_row(item);
-        let Some(row) = row else { continue };
+        let Some(row) = playlist_row(item) else {
+            continue;
+        };
         let Some(track) = parse_track(row, current_id) else {
             continue;
         };
-        let pair = item
-            .get("playlistPanelVideoWrapperRenderer")
-            .and_then(|wrapper| media_pair(wrapper, &track, current_id));
+        let wrapper = &item["playlistPanelVideoWrapperRenderer"];
+        let pair = media_pair(wrapper, &track, current_id);
         if track.id == current_id || pair.is_some() {
-            first_match.get_or_insert_with(|| (queue.len(), pair.clone()));
             let selected = row["selected"] == true
                 || (pair.is_some()
-                    && item
-                        .pointer("/playlistPanelVideoWrapperRenderer/counterpart")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|entry| {
-                            entry.pointer("/counterpartRenderer/playlistPanelVideoRenderer")
-                        })
-                        .any(|row| {
-                            row["videoId"].as_str() == Some(current_id) && row["selected"] == true
-                        }));
+                    && counterpart_rows(wrapper).any(|row| {
+                        row["videoId"].as_str() == Some(current_id) && row["selected"] == true
+                    }));
             if selected {
                 selected_match.get_or_insert((queue.len(), pair));
+            } else {
+                first_match.get_or_insert((queue.len(), pair));
             }
         }
         queue.push(track);
@@ -522,10 +518,7 @@ fn media_pair(wrapper: &Value, primary: &Track, current_id: &str) -> Option<Box<
         return None;
     }
     let primary_type = music_video_type(primary_row)?;
-    let mut pairs = wrapper["counterpart"]
-        .as_array()?
-        .iter()
-        .filter_map(|entry| entry.pointer("/counterpartRenderer/playlistPanelVideoRenderer"))
+    let mut pairs = counterpart_rows(wrapper)
         .filter(|row| primary.id == current_id || row["videoId"].as_str() == Some(current_id))
         .filter_map(|row| {
             let counterpart_type = music_video_type(row)?;
@@ -693,7 +686,7 @@ mod tests {
             request["context"] = json!({"user":{"authuser":"private-account"}});
             let watch = parse_watch(
                 &watch_response(json!([row("abcdefghijk", true), row("lmnopqrstuv", false)])),
-                &track("abcdefghijk"),
+                Some(&track("abcdefghijk")),
                 request,
                 None,
                 mode,
@@ -923,7 +916,7 @@ mod tests {
         ]}});
         let watch = parse_watch(
             &response,
-            &track("abcdefghijk"),
+            Some(&track("abcdefghijk")),
             json!({"videoId":"abcdefghijk"}),
             None,
             WatchMode::Details,
@@ -1023,7 +1016,7 @@ mod tests {
                 for current in ["abcdefghijk", "lmnopqrstuv"] {
                     let watch = parse_watch(
                         &response,
-                        &track(current),
+                        Some(&track(current)),
                         json!({}),
                         None,
                         WatchMode::Details,
@@ -1077,7 +1070,7 @@ mod tests {
             let response = watch_response(json!([first, row("vwxyzABCDEF", false), selected]));
             let watch = parse_watch(
                 &response,
-                &track("lmnopqrstuv"),
+                Some(&track("lmnopqrstuv")),
                 json!({}),
                 None,
                 WatchMode::Details,
@@ -1132,7 +1125,7 @@ mod tests {
                 .unwrap() = value;
             let watch = parse_watch(
                 &watch_response(json!([invalid])),
-                &track("abcdefghijk"),
+                Some(&track("abcdefghijk")),
                 json!({}),
                 None,
                 WatchMode::Details,
@@ -1158,7 +1151,7 @@ mod tests {
             assert!(
                 parse_watch(
                     &watch_response(json!([invalid])),
-                    &track("abcdefghijk"),
+                    Some(&track("abcdefghijk")),
                     json!({}),
                     None,
                     WatchMode::Details
@@ -1171,7 +1164,7 @@ mod tests {
         let response = watch_response(json!([wrapper.clone()]));
         let unrelated = parse_watch(
             &response,
-            &track("vwxyzABCDEF"),
+            Some(&track("vwxyzABCDEF")),
             json!({}),
             None,
             WatchMode::Details,
@@ -1181,7 +1174,7 @@ mod tests {
         let response = watch_response(json!([row("abcdefghijk", true), wrapper]));
         let selected = parse_watch(
             &response,
-            &track("abcdefghijk"),
+            Some(&track("abcdefghijk")),
             json!({}),
             None,
             WatchMode::Details,
@@ -1204,7 +1197,7 @@ mod tests {
         ]));
         let watch = parse_watch(
             &response,
-            &track("abcdefghijk"),
+            Some(&track("abcdefghijk")),
             watch_request(&track("abcdefghijk"), WatchMode::Details).unwrap(),
             None,
             WatchMode::Details,
@@ -1253,7 +1246,7 @@ mod tests {
         tabs[2]["tabRenderer"]["unselectable"] = json!(true);
         let watch = parse_watch(
             &response,
-            &track("abcdefghijk"),
+            Some(&track("abcdefghijk")),
             watch_request(&track("abcdefghijk"), WatchMode::Details).unwrap(),
             None,
             WatchMode::Details,
@@ -1279,7 +1272,7 @@ mod tests {
         ] {
             let error = parse_watch(
                 &watch_response(rows),
-                &seed,
+                Some(&seed),
                 watch_request(&seed, WatchMode::Issued).unwrap(),
                 None,
                 WatchMode::Issued,
@@ -1294,7 +1287,7 @@ mod tests {
         }
         let watch = parse_watch(
             &watch_response(json!([row("lmnopqrstuv", false), row("abcdefghijk", true)])),
-            &seed,
+            Some(&seed),
             watch_request(&seed, WatchMode::Issued).unwrap(),
             None,
             WatchMode::Issued,
@@ -1328,7 +1321,7 @@ mod tests {
         ]));
         let watch = parse_watch(
             &response,
-            &seed,
+            Some(&seed),
             watch_request(&seed, WatchMode::Details).unwrap(),
             None,
             WatchMode::Details,
@@ -1347,7 +1340,7 @@ mod tests {
             other.show_id.is_none() && other.description.is_empty() && other.watch_params.is_none()
         );
         let mismatch = watch_response(json!([row("lmnopqrstuv", true)]));
-        assert!(parse_watch(&mismatch, &seed, json!({}), None, WatchMode::Details).is_err());
+        assert!(parse_watch(&mismatch, Some(&seed), json!({}), None, WatchMode::Details).is_err());
     }
 
     #[test]
@@ -1358,7 +1351,7 @@ mod tests {
             json!([{"nextRadioContinuationData":{"continuation":"first-token"}}]);
         let watch = parse_watch(
             &response,
-            &track("abcdefghijk"),
+            Some(&track("abcdefghijk")),
             watch_request(&track("abcdefghijk"), WatchMode::Radio).unwrap(),
             None,
             WatchMode::Radio,
@@ -1431,7 +1424,7 @@ mod tests {
         assert!(
             parse_watch(
                 &json!({}),
-                &track("abcdefghijk"),
+                Some(&track("abcdefghijk")),
                 watch_request(&track("abcdefghijk"), WatchMode::Details).unwrap(),
                 None,
                 WatchMode::Details
