@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     fmt,
+    num::NonZeroUsize,
     sync::{Arc, LazyLock},
     time::Duration,
 };
@@ -397,6 +398,8 @@ pub struct CollectionDetails {
     #[serde(skip)]
     pub explicit: bool,
     #[serde(skip)]
+    pub(crate) thumbnail_corner: Option<Arc<(String, BrowseLink)>>,
+    #[serde(skip)]
     pub card: CardControls,
     #[serde(skip)]
     pub rank: Option<ChartRank>,
@@ -646,6 +649,7 @@ pub struct Shelf {
     pub title: String,
     pub items: Vec<Item>,
     pub layout: ShelfLayout,
+    pub rows_per_column: Option<NonZeroUsize>,
     pub more: Option<BrowseLink>,
 }
 
@@ -845,6 +849,7 @@ pub struct Page {
     pub library: Option<LibraryFilters>,
     /// A playlist's Sort menu, such as Default ordering, Title and Artist.
     pub playlist_sort: Vec<SortChoice>,
+    pub podcast: Option<PodcastFilters>,
 }
 
 /// A library page's filter chips, sort menu and empty state.
@@ -857,6 +862,12 @@ pub struct LibraryFilters {
     pub sort: Vec<SortChoice>,
     /// The service's title and explanation for an empty page.
     pub empty: Option<(String, String)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PodcastFilters {
+    pub chips: Vec<SortChoice>,
+    pub empty: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -892,6 +903,11 @@ impl Page {
         }
         self.playlist_sort
             .retain_mut(|choice| choice.reload.renew_session(expected, next).is_ok());
+        if let Some(podcast) = &mut self.podcast {
+            podcast
+                .chips
+                .retain_mut(|choice| choice.reload.renew_session(expected, next).is_ok());
+        }
     }
 
     pub fn track_index(&self, item_index: usize) -> Option<usize> {
@@ -1063,7 +1079,12 @@ impl Catalog {
             .library
             .iter_mut()
             .flat_map(|filters| &mut filters.sort)
-            .chain(&mut page.playlist_sort);
+            .chain(&mut page.playlist_sort)
+            .chain(
+                page.podcast
+                    .iter_mut()
+                    .flat_map(|podcast| &mut podcast.chips),
+            );
         let mut tokens = page
             .continuation
             .iter_mut()
@@ -1479,11 +1500,9 @@ fn apply_episode_page(page: &mut Page, data: &Value, browse_id: &str) -> Result<
             .description
             .clone();
         page.shelves = vec![Shelf {
-            strapline: String::new(),
-            title: String::new(),
             items: vec![Item::Track(track)],
             layout: ShelfLayout::Songs,
-            more: None,
+            ..Default::default()
         }];
         page.continuation = None;
         page.editable = false;
@@ -1505,7 +1524,16 @@ fn associate_show(page: &mut Page, show_id: &str, title: &str) {
             track.artist = title.to_owned();
         }
     }
-    if let Some(continuation) = &mut page.continuation {
+    let reloads = page.playlist_sort.iter_mut().chain(
+        page.podcast
+            .iter_mut()
+            .flat_map(|podcast| &mut podcast.chips),
+    );
+    for continuation in page
+        .continuation
+        .iter_mut()
+        .chain(reloads.map(|choice| &mut choice.reload))
+    {
         continuation.show = Some((show_id.to_owned(), title.to_owned()));
     }
 }
@@ -1622,13 +1650,13 @@ pub(crate) fn parse_item(value: &Value) -> Option<Item> {
             .map(|v| text(v))
             .find(|s| !s.is_empty())
             .unwrap_or_default(),
-        thumbnail: thumbnail(row),
+        thumbnail: thumbnail(row.get("thumbnailRenderer").unwrap_or(row)),
         details: collection_details(row, id),
     }))
 }
 
 fn explicit(row: &Value) -> bool {
-    ["badges", "subtitleBadges"]
+    ["badges", "subtitleBadges", "subtitleBadge"]
         .into_iter()
         .filter_map(|key| row[key].as_array())
         .flatten()
@@ -1711,6 +1739,11 @@ fn collection_details(row: &Value, browse_id: &str) -> CollectionDetails {
         saved: subscribed.or_else(|| item_rating(row).map(|rating| rating == Rating::Like)),
         explicit: explicit(row),
         rank: ChartRank::from_row(row),
+        thumbnail_corner: row.pointer("/thumbnailCornerOverlay/musicThumbnailRenderer").and_then(|overlay| {
+            let title = overlay.pointer("/accessibilityData/accessibilityData/label")?.as_str()?;
+            let owner = BrowseLink::from_endpoint(overlay.pointer("/onTap/browseEndpoint")?, title.to_owned())?;
+            Some(Arc::new((thumbnail(&overlay["thumbnail"])?, owner)))
+        }),
         editable: browse_id.strip_prefix("VL").filter(|id| !id.is_empty()).is_some_and(|id| {
             entries(&menu["items"])
                 .any(|item| {
@@ -1937,6 +1970,9 @@ fn parse_shelf(wrapper: &Value, kind: &str, shelf: &Value) -> Option<Shelf> {
         title,
         items,
         layout,
+        rows_per_column: shelf["numItemsPerColumn"]
+            .as_str()
+            .and_then(|rows| rows.parse().ok()),
         more,
         strapline: text(&carousel["strapline"]).to_uppercase(),
     })
@@ -2167,6 +2203,10 @@ pub fn parse_page(data: &Value, fallback_title: &str) -> Result<Page> {
     if shelves.is_empty() && find(data, "contents").is_none() {
         bail!("YouTube Music returned no music. Try again or open a different collection.");
     }
+    let (playlist_sort, podcast) = podcast_controls(data).map_or_else(
+        || (playlist_sort(data, playlist_shelf), None),
+        |(sort, filters)| (sort, Some(filters)),
+    );
     let mut page = Page {
         title,
         header: header.map(|header| PageHeader {
@@ -2276,7 +2316,8 @@ pub fn parse_page(data: &Value, fallback_title: &str) -> Result<Page> {
             .filter(|privacy| matches!(*privacy, "PRIVATE" | "UNLISTED" | "PUBLIC"))
             .map(str::to_owned),
         library: library_filters(data),
-        playlist_sort: playlist_sort(data, playlist_shelf),
+        playlist_sort,
+        podcast,
         ..Default::default()
     };
     if let Some((raw, header)) = header.zip(page.header.as_ref())
@@ -2456,6 +2497,69 @@ fn playlist_sort(data: &Value, playlist_shelf: Option<&Value>) -> Vec<SortChoice
             })
         })
         .collect()
+}
+
+fn podcast_controls(data: &Value) -> Option<(Vec<SortChoice>, PodcastFilters)> {
+    let section = data
+        .pointer(SECONDARY_SECTIONS)
+        .or_else(|| data.pointer("/continuationContents/sectionListContinuation"))?;
+    let chips = || {
+        entries(&section["header"]["chipCloudRenderer"]["chips"])
+            .filter_map(|chip| chip.get("chipCloudChipRenderer"))
+    };
+    let reload = |command: &Value| {
+        let endpoint = command.get("browseSectionListReloadEndpoint")?;
+        if !valid_show_id(endpoint["targetId"].as_str()?.strip_prefix("browse-feed")?) {
+            return None;
+        }
+        let token = endpoint
+            .pointer("/continuation/reloadContinuationData/continuation")?
+            .as_str()?;
+        (!token.is_empty()).then(|| Continuation::new(token))
+    };
+    let (sort, menu) = chips().find_map(|chip| {
+        Some((
+            text(&chip["text"]),
+            chip.pointer("/navigationEndpoint/openPopupAction/popup/menuPopupRenderer/items")?,
+        ))
+    })?;
+    let sort_choices = entries(menu)
+        .filter_map(|entry| {
+            let item = entry.get("menuNavigationItemRenderer")?;
+            let label = text(&item["text"]);
+            (!label.is_empty()).then_some(SortChoice {
+                selected: label == sort,
+                label,
+                reload: reload(&item["navigationEndpoint"])?,
+            })
+        })
+        .collect::<Vec<_>>();
+    if sort_choices.is_empty() {
+        return None;
+    }
+    let chips = chips()
+        .filter_map(|chip| {
+            let selected = chip["isSelected"].as_bool()?;
+            let label = text(&chip["text"]);
+            let command = if selected {
+                "onDeselectedCommand"
+            } else {
+                "navigationEndpoint"
+            };
+            (!label.is_empty()).then_some(SortChoice {
+                label,
+                selected,
+                reload: reload(&chip[command])?,
+            })
+        })
+        .collect();
+    let contents = data
+        .pointer("/continuationContents/musicShelfContinuation/contents")
+        .unwrap_or(&section["contents"]);
+    let empty = find(contents, "messageRenderer")
+        .map(|message| text(&message["text"]))
+        .filter(|message| !message.is_empty());
+    Some((sort_choices, PodcastFilters { chips, empty }))
 }
 
 pub(crate) fn parse_home(data: &Value, title: &str) -> Result<Page> {
@@ -3066,6 +3170,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn carousel_keeps_the_service_column_height() {
+        let page = parse_page(
+            &json!({"contents":[{"musicCarouselShelfRenderer":{
+                "numItemsPerColumn":"5",
+                "contents":[{"musicResponsiveListItemRenderer":{
+                    "title":{"simpleText":"Song"},
+                    "playlistItemData":{"videoId":"abcdefghijk"}
+                }}]
+            }}]}),
+            "Bollywood & Indian",
+        )
+        .unwrap();
+        assert_eq!(
+            page.shelves[0].rows_per_column.map(NonZeroUsize::get),
+            Some(5)
+        );
+    }
+
+    #[test]
     fn home_shelves_keep_their_straplines() {
         // Headers as the Energize filter returned them on 2026-11-21.
         let shelf = |header: Value| {
@@ -3129,6 +3252,47 @@ pub(crate) mod tests {
                 .more
                 .is_none()
         );
+    }
+
+    #[test]
+    fn album_header_keeps_explicit_badge_from_its_subtitle() {
+        let page = parse_page(
+            &json!({
+                "header":{"musicResponsiveHeaderRenderer":{
+                    "title":{"simpleText":"Explicit album"},
+                    "subtitleBadge":[{"musicInlineBadgeRenderer":{"icon":{"iconType":"MUSIC_EXPLICIT_BADGE"}}}]
+                }},
+                "contents":[]
+            }),
+            "Album",
+        )
+        .unwrap();
+        assert!(page.header.unwrap().collection.explicit);
+    }
+
+    #[test]
+    fn playlist_card_keeps_its_cover_and_linked_creator_avatar() {
+        let Item::Collection(card) = parse_item(&json!({"musicTwoRowItemRenderer":{
+            "title":{"simpleText":"Community playlist"},
+            "navigationEndpoint":{"browseEndpoint":{"browseId":"VLPLplaylist"}},
+            "thumbnailRenderer":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[
+                {"url":"https://example.com/cover","width":360}
+            ]}}},
+            "thumbnailCornerOverlay":{"musicThumbnailRenderer":{
+                "thumbnail":{"thumbnails":[{"url":"https://example.com/avatar","width":96}]},
+                "accessibilityData":{"accessibilityData":{"label":"Playlist creator"}},
+                "onTap":{"browseEndpoint":{"browseId":"UCcreator","params":"issued%3D"}}
+            }}
+        }}))
+        .unwrap() else {
+            panic!("Expected a playlist card");
+        };
+        assert_eq!(card.thumbnail.as_deref(), Some("https://example.com/cover"));
+        let (url, owner) = card.details.thumbnail_corner.as_deref().unwrap();
+        assert_eq!(url, "https://example.com/avatar");
+        assert_eq!(owner.title, "Playlist creator");
+        assert_eq!(owner.id, "UCcreator");
+        assert_eq!(owner.params.as_deref(), Some("issued%3D"));
     }
 
     #[test]
@@ -4452,6 +4616,50 @@ pub(crate) mod tests {
                 "navigationEndpoint":{"browseEndpoint":{"browseId":"VLLM"}}
             }}],"itemSize":"COLLECTION_STYLE_ITEM_SIZE_SMALL"}}]
         }}}}]}}})
+    }
+
+    #[test]
+    fn podcast_reload_keeps_sort_and_can_clear_an_empty_filter() {
+        let reload = |token: &str| {
+            json!({
+                "browseSectionListReloadEndpoint":{
+                    "targetId":"browse-feedMPSPPLshow",
+                    "continuation":{"reloadContinuationData":{"continuation":token}}
+                }
+            })
+        };
+        let page = parse_page(&json!({"continuationContents":{"sectionListContinuation":{
+            "header":{"chipCloudRenderer":{"chips":[
+                {"chipCloudChipRenderer":{
+                    "text":{"simpleText":"Oldest"},
+                    "navigationEndpoint":{"openPopupAction":{"popup":{"menuPopupRenderer":{"items":[
+                        {"menuNavigationItemRenderer":{
+                            "text":{"runs":[{"text":"Oldest"}]},
+                            "navigationEndpoint":reload("oldest")
+                        }}
+                    ]}}}}
+                }},
+                {"chipCloudChipRenderer":{
+                    "text":{"simpleText":"In progress"},
+                    "isSelected":true,
+                    "navigationEndpoint":reload("apply-filter"),
+                    "onDeselectedCommand":reload("clear-filter")
+                }}
+            ]}}
+        },
+        "musicShelfContinuation":{"contents":[
+            {"messageRenderer":{"text":{"runs":[{"text":"No episodes match the filters you applied."}]}}}
+        ]}}}), "More music").unwrap();
+
+        assert!(page.playlist_sort[0].selected);
+        assert_eq!(page.playlist_sort[0].label, "Oldest");
+        let podcast = page.podcast.unwrap();
+        assert_eq!(
+            podcast.empty.as_deref(),
+            Some("No episodes match the filters you applied.")
+        );
+        assert!(podcast.chips[0].selected);
+        assert_eq!(podcast.chips[0].reload.token(), "clear-filter");
     }
 
     #[test]

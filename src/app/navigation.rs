@@ -57,6 +57,11 @@ impl Route {
     pub(in crate::app) fn is_artist(&self) -> bool {
         matches!(self, Self::Browse(link) if link.id.starts_with("UC"))
     }
+
+    pub(in crate::app) fn is_podcast_show(&self) -> bool {
+        matches!(self, Self::Browse(link) if link.id.starts_with("MPSP"))
+    }
+
     pub(in crate::app) fn is_home(&self) -> bool {
         matches!(self, Self::Home)
             || matches!(self, Self::Browse(link) if link.id == "FEmusic_home")
@@ -575,6 +580,7 @@ impl Music {
         self.page.correction = None;
         self.page.library = None;
         self.page.playlist_sort.clear();
+        self.page.podcast = None;
         if self.overlay.as_ref().is_some_and(Overlay::in_page) {
             self.drop_overlay(cx);
         }
@@ -668,6 +674,7 @@ impl Music {
         self.list_rows.truncate(start);
         self.shelf_heights.truncate(first_shelf);
         let sectioned = self.page.header.is_some();
+        let podcast_show = self.route.is_podcast_show();
         let browse_sections = self.browse_sections();
         let search_all =
             matches!(&self.route, Route::Search(search) if search.filter == SearchFilter::All);
@@ -680,14 +687,14 @@ impl Music {
             let carousel = (browse_sections
                 && (!shelf.title.is_empty() || shelf.layout == ShelfLayout::Grid))
                 || sectioned
-                    && matches!(
-                        shelf.layout,
+                    && match shelf.layout {
                         ShelfLayout::Cards
-                            | ShelfLayout::SmallCards
-                            | ShelfLayout::Videos
-                            | ShelfLayout::Episodes
-                            | ShelfLayout::Grid
-                    );
+                        | ShelfLayout::SmallCards
+                        | ShelfLayout::Videos
+                        | ShelfLayout::Grid => true,
+                        ShelfLayout::Episodes => !podcast_show,
+                        _ => false,
+                    };
             if featured {
                 if shelf.items.is_empty() {
                     continue;
@@ -710,6 +717,15 @@ impl Music {
             if sectioned && !carousel && shelf.more.is_some() {
                 self.list_rows.push(ListRow::More(index));
             }
+        }
+        if self.rows.is_empty()
+            && self
+                .page
+                .podcast
+                .as_ref()
+                .is_some_and(|podcast| podcast.empty.is_some())
+        {
+            self.list_rows.push(ListRow::EmptyPodcast);
         }
         if self.history_groups() {
             self.list_rows.clear();
@@ -787,6 +803,7 @@ impl Music {
             header: None,
             background: None,
             shelves: vec![Shelf {
+                rows_per_column: None,
                 strapline: String::new(),
                 layout: ShelfLayout::Cards,
                 title: String::new(),
@@ -804,6 +821,7 @@ impl Music {
             correction: None,
             library,
             playlist_sort: Vec::new(),
+            podcast: None,
         };
         self.rebuild_rows();
     }

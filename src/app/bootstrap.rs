@@ -304,6 +304,15 @@ impl Music {
                 SearchBoxEvent::Collapse => view.close_narrow_search(cx),
             });
         let activation = cx.observe_window_activation(window, Self::window_activated);
+        #[cfg(target_os = "linux")]
+        let visibility = cx.observe_window_visibility(window, |view, visibility, _, cx| {
+            if let Some(video) = &view.video {
+                video.set_hidden(!visibility.is_visible());
+            }
+            if visibility.is_visible() && view.player_open && view.library.video {
+                cx.notify();
+            }
+        });
         let focus_lost = cx.on_focus_lost(window, Self::restore_keyboard_focus);
         // A display change rescales the window and redraws every view.
         let rescale = cx.observe_window_bounds(window, |view, window, _| {
@@ -378,6 +387,7 @@ impl Music {
                 correction: None,
                 library: None,
                 playlist_sort: Vec::new(),
+                podcast: None,
             },
             rows: Vec::new(),
             list_rows: Vec::new(),
@@ -391,6 +401,8 @@ impl Music {
             detail_list: DetailList::new(),
             sidebar_collapsed: false,
             guide_drawer: false,
+            guide_focus: cx.focus_handle(),
+            guide_toggle: cx.focus_handle().tab_index(0).tab_stop(true),
             sidebar_playlists: Vec::new(),
             sidebar_error: None,
             sidebar_scroll: UniformListScrollHandle::new(),
@@ -437,6 +449,7 @@ impl Music {
             video_error: None,
             video_click: None,
             active_id: None,
+            interruption_retry: None,
             startup_settled: false,
             history_track: None,
             listening: playback::listening::ListeningState::default(),
@@ -462,7 +475,14 @@ impl Music {
             drag: None,
             seek_bounds: Rc::new(Cell::new(Bounds::default())),
             volume_bounds: Rc::new(Cell::new(Bounds::default())),
-            _subscriptions: vec![subscription, activation, focus_lost, rescale],
+            _subscriptions: vec![
+                subscription,
+                activation,
+                #[cfg(target_os = "linux")]
+                visibility,
+                focus_lost,
+                rescale,
+            ],
         };
         view.listening.restored = restored;
         view.notify_playback(cx);

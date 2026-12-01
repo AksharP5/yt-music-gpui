@@ -243,6 +243,7 @@ enum RowAnchor {
     SuggestionsHeading,
     SuggestionsFooter,
     EmptyPlaylist,
+    EmptyPodcast,
 }
 
 pub(super) struct PageAnchor {
@@ -461,6 +462,7 @@ pub(super) fn patch_page(page: &mut Page, route: &Route, mutation: &Mutation) {
     {
         if page.shelves.is_empty() {
             page.shelves.push(Shelf {
+                rows_per_column: None,
                 strapline: String::new(),
                 title: String::new(),
                 layout: ShelfLayout::Songs,
@@ -570,6 +572,7 @@ fn append_added(page: &mut Page, route: &Route, id: &str, sources: &[Track]) -> 
     };
     if page.shelves.is_empty() {
         page.shelves.push(Shelf {
+            rows_per_column: None,
             strapline: String::new(),
             title: String::new(),
             layout: ShelfLayout::Songs,
@@ -671,6 +674,7 @@ impl Music {
                 .map(|row| match *row {
                     ListRow::Item(index) => RowAnchor::Item(owned_item_key(&self.rows[index])),
                     ListRow::EmptyPlaylist => RowAnchor::EmptyPlaylist,
+                    ListRow::EmptyPodcast => RowAnchor::EmptyPodcast,
                     ListRow::SuggestionsHeading => RowAnchor::SuggestionsHeading,
                     ListRow::SuggestionsFooter => RowAnchor::SuggestionsFooter,
                     ListRow::Suggestion(index) => RowAnchor::Suggestion(
@@ -773,6 +777,7 @@ impl Music {
                 .iter()
                 .position(|row| match (anchor, row) {
                     (RowAnchor::EmptyPlaylist, ListRow::EmptyPlaylist)
+                    | (RowAnchor::EmptyPodcast, ListRow::EmptyPodcast)
                     | (RowAnchor::SuggestionsHeading, ListRow::SuggestionsHeading)
                     | (RowAnchor::SuggestionsFooter, ListRow::SuggestionsFooter) => true,
                     (RowAnchor::Suggestion(id), ListRow::Suggestion(index)) => self
@@ -1389,7 +1394,7 @@ pub(super) mod tests {
 
     pub(in crate::app) fn page(count: usize, continuation: bool) -> Page {
         let mut page = crate::catalog::parse_page(&json!({"contents":[],"nextContinuationData":if continuation { json!({"continuation":"next"}) } else { serde_json::Value::Null }}), "Playlist").unwrap();
-        page.shelves.push(Shelf { strapline: String::new(), title: "Songs".into(), layout: ShelfLayout::Songs, more: None, items:(0..count).map(|index| {
+        page.shelves.push(Shelf { rows_per_column: None, strapline: String::new(), title: "Songs".into(), layout: ShelfLayout::Songs, more: None, items:(0..count).map(|index| {
             let mut track: Track = serde_json::from_value(json!({"id":format!("{index:011}"),"title":format!("Song {}",index+1),"artist":"Synthetic artist"})).unwrap();
             track.details.set_video_id = Some(format!("occurrence-{index}")); Item::Track(track)
         }).collect() });

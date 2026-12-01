@@ -39,6 +39,8 @@ Account playback uses an extractor (`src/ytdlp_account.py`) reviewed against one
 
 Playback sockets and the extractor live in a private directory under `$XDG_RUNTIME_DIR` (`/tmp` on macOS, where `$TMPDIR` can be too long for a socket path; `%LOCALAPPDATA%\yt-music-gpui\runtime` on Windows), removed on normal shutdown, SIGTERM and SIGINT. The queue, preferences and guest library live in `${XDG_DATA_HOME:-~/.local/share}/yt-music-gpui/library.json` (`%LOCALAPPDATA%\yt-music-gpui\library.json` on Windows).
 
+libmpv can report a truncated download as the end of a track. When playback stops well before the measured duration, the app requests a fresh stream once and resumes the same track at its last confirmed position.
+
 New queue entries save the artist runs with their public browse destinations. An empty `details.credits` means the field had no links. Older entries have only `details.links`, which also includes secondary columns. A lone Alex link could have come from the visible subtitle or from a hidden field. Both inputs produced the same file, so Alex stays plain until playback supplies a fresh credit.
 
 For older files, the player restores a multi-artist credit when all valid artist IDs have distinct titles and their ordered titles cover the entire artist field, separated by ` & `, `, `, ` feat. `, ` and `, or ` x `. This preserves both links in “Björk feat. Arca”. It assumes those links belong to the displayed credit. Even a complete list could have come from a secondary column in the old format. Album links require a single matching album destination.
@@ -74,7 +76,7 @@ bin/test -- --ignored --exact player::tests::embedded_extractor_binds_the_select
 No test signs in to a real Google account. Do not add one that does. Use synthetic cookies and accounts, as the existing tests do.
 
 - **yt-dlp contracts** (`quality_selectors_respect_audio_classes_and_video_caps`, `embedded_extractor_binds_the_selected_account`) run offline but need a Python with the yt-dlp version pinned in `src/ytdlp_account.py`. Set `YT_DLP_TEST_PYTHON` to that interpreter if `python3` has a different version, or `YT_DLP_TEST_ZIPAPP` to an absolute path of the official zipapp to test that instead of a pip install. CI runs both on every pull request.
-- **libmpv** (`plays_with_the_installed_libmpv`) checks the player's options against the installed libmpv with a short silent file. The Linux CI job also renders a local timed caption at 720p, 1080p and 1440p with CC on and off. That check needs a libmpv build with a PNG encoder.
+- **libmpv** (`plays_with_the_installed_libmpv`) checks the player's options against the installed libmpv with a short silent file. On all three platforms, `verifies_https_with_the_installed_libmpv` checks that it rejects a self-signed loopback server and plays a public Google audio sample over HTTPS. The Linux CI job also renders a local timed caption at 720p, 1080p and 1440p with CC on and off. That check needs a libmpv build with a PNG encoder.
 - **`live_*` tests** call public YouTube Music endpoints as a guest. The one exception is `catalog::tests::live_owned_playlist_suggestions`, which reads with your saved account and needs `YT_MUSIC_LIVE_PLAYLIST` set to an editable playlist's `VLPL…` browse ID. It sends no edits and does not save refreshed credentials.
 - **Keyring and browser tests** (`live_keyring_removal_is_idempotent`, `live_default_browser_profile_resolves_omarchy_launcher`) use your desktop session. They create only a synthetic keyring entry and read only browser profile metadata.
 - **macOS Keychain** (`live_keychain_saves_reads_and_forgets_the_account`) saves, reads and removes a synthetic account under the app's real item name, so it refuses to run unless `HOME` is a scratch home that holds every keychain on its search list. Create one with `HOME=$scratch security create-keychain -p PASSWORD $scratch/Library/Keychains/login.keychain`, which becomes that home's default, then run `CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup" HOME="$scratch" bin/test -- --ignored --exact auth::tests::live_keychain_saves_reads_and_forgets_the_account` and remove the folder afterwards.
@@ -127,7 +129,7 @@ It fails when the binary grows past the budget in `bin/performance-budget.json` 
 
 ## Run an isolated instance
 
-The app allows one instance per `XDG_RUNTIME_DIR`, and it keeps its library under `XDG_DATA_HOME`. To run a development build next to your installed app without touching your library, saved account or media keys:
+The app allows one instance per runtime directory and per library directory. Set both `XDG_RUNTIME_DIR` and `XDG_DATA_HOME` to separate paths when running a development build next to your installed app. The private session bus also keeps the development build away from your saved account and media keys:
 
 ```sh
 runtime=$(mktemp -d /tmp/yt-music-dev.XXXXXX)
