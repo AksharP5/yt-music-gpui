@@ -224,7 +224,7 @@ impl Music {
                 && (key == "tab" || (menu && matches!(key, "up" | "down" | "home" | "end")))
             {
                 if matches!(key, "home" | "end") {
-                    window.focus(self.focus_scope(), cx);
+                    window.focus(self.focus_scope(window), cx);
                 }
                 self.move_overlay_focus(modifiers.shift || matches!(key, "up" | "end"), window, cx);
                 cx.stop_propagation();

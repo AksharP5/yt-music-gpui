@@ -971,3 +971,50 @@ fn queue_menu_actions_show_the_first_song_without_starting_playback() -> anyhow:
         );
     })
 }
+
+#[test]
+#[ignore = "requires a private native desktop and D-Bus"]
+fn the_guide_drawer_keeps_keyboard_focus_until_it_closes() -> anyhow::Result<()> {
+    use gpui::{px, size};
+
+    check_cache_window(async |window, cx| {
+        window
+            .update(cx, |music, window, cx| {
+                music.account = None;
+                window.resize(size(px(900.), px(800.)));
+                window.focus(&music.focus, cx);
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        key(window, cx, "tab").await;
+        let opener = window
+            .update(cx, |_, window, cx| window.focused(cx).unwrap())
+            .unwrap();
+        key(window, cx, "enter").await;
+        for _ in 0..10 {
+            key(window, cx, "tab").await;
+            window
+                .update(cx, |music, window, cx| {
+                    assert!(music.guide_drawer);
+                    assert!(music.guide_focus.contains_focused(window, cx));
+                })
+                .unwrap();
+        }
+        key(window, cx, "escape").await;
+        window
+            .update(cx, |music, window, _| {
+                assert!(!music.guide_drawer);
+                assert!(opener.is_focused(window));
+            })
+            .unwrap();
+        key(window, cx, "enter").await;
+        key(window, cx, "tab").await;
+        key(window, cx, "enter").await;
+        window
+            .update(cx, |music, window, _| {
+                assert!(!music.guide_drawer, "Tab reached the Close button");
+                assert!(opener.is_focused(window));
+            })
+            .unwrap();
+    })
+}
