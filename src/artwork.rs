@@ -729,6 +729,22 @@ mod tests {
         assert!(!directory.path().join(a).exists());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn persists_artwork_with_a_long_windows_path() {
+        let profile = tempfile::tempdir().unwrap();
+        let directory = profile
+            .path()
+            .join("Répertoire de musique ".repeat(7) + "data")
+            .join("local application data ".repeat(7) + "artwork");
+        let key = "a".repeat(40);
+        DiskCache::new(Some(directory.clone())).write(&key, b"saved artwork");
+        assert_eq!(
+            DiskCache::new(Some(directory)).read(&key).unwrap(),
+            b"saved artwork"
+        );
+    }
+
     #[test]
     #[ignore = "downloads three public thumbnails; warm restart has networking disabled"]
     fn live_artwork_warm_restart_avoids_downloads() {
