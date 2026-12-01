@@ -315,6 +315,51 @@ fn play_requests_use_the_latest_listening_position() -> Result<()> {
     })
 }
 
+/// A long stream can drop more than once. Each drop after real progress reopens it.
+#[test]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn interrupted_streams_reopen_after_progress_but_not_in_place() -> Result<()> {
+    use crate::player::{PlayerEvent, record_play_requests};
+
+    super::navigation::check_cache_window(async |window, cx| {
+        window
+            .update(cx, |view, _, cx| {
+                super::isolate_playback(view);
+                view.account = None;
+                view.account_operation = None;
+                let (player, requests) = record_play_requests();
+                view.player = Some(player);
+                let songs = crate::queue_source::tests::watch(&["aaaaaaaaaaa"], None, None).queue;
+                view.library.queue.replace(songs, 0);
+                view.toggle_play(cx);
+                requests();
+                for (seconds, reopened) in [(600., true), (1800., true), (1805., false)] {
+                    let track_id = view.active_id.unwrap();
+                    view.player_event(
+                        PlayerEvent::Started {
+                            track_id,
+                            paused: false,
+                            captions: false,
+                        },
+                        cx,
+                    );
+                    view.player_event(PlayerEvent::StreamInterrupted { track_id, seconds }, cx);
+                    if reopened {
+                        assert_eq!(requests(), [(seconds, false)], "drop at {seconds}s");
+                        assert_eq!(view.error, None);
+                    } else {
+                        assert_eq!(requests(), []);
+                        assert_eq!(
+                            view.error.as_deref(),
+                            Some("The stream stopped early. Press Play to try again.")
+                        );
+                    }
+                }
+            })
+            .unwrap();
+    })
+}
+
 fn collection_source() -> CollectionPlayback {
     let details = crate::catalog::parse_page(&serde_json::json!({
         "header":{"musicResponsiveHeaderRenderer":{"title":{"simpleText":"Synthetic playlist"},"buttons":[
