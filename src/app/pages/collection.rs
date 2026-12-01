@@ -2,7 +2,10 @@
 
 use super::super::*;
 use super::PageLayout;
-use crate::input::{InputEvent, SearchInput};
+use crate::{
+    catalog::EpisodeContext,
+    input::{InputEvent, SearchInput},
+};
 
 /// Find in playlist: the bar above a playlist's songs and its text.
 pub(in crate::app) struct PlaylistFind {
@@ -190,7 +193,7 @@ impl Music {
         let title = self.page.title.clone();
         let has_tracks = self.rows.iter().any(|item| matches!(item, Item::Track(_)));
         let collection = self.page_collection();
-        let podcast = matches!(&self.route, Route::Browse(link) if link.id.starts_with("MPSP"));
+        let podcast = self.route.is_podcast_show();
         let mut cover = None;
         let mut creator = None;
         let mut heading = div()
@@ -452,6 +455,97 @@ impl Music {
                 .child(heading)
                 .into_any_element(),
         }
+    }
+
+    pub(super) fn show_episode_row(
+        &mut self,
+        index: usize,
+        inset: f32,
+        track: &Track,
+        episode: &EpisodeContext,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let group = "show-episode";
+        let art = self.row_thumbnail(
+            track.thumbnail.as_deref(),
+            48.,
+            ArtworkShape::Square,
+            true,
+            group,
+        );
+        let play = div()
+            .id(("show-episode-play", index))
+            .keyboard_control(self.theme)
+            .cursor_pointer()
+            .child(art)
+            .on_click(cx.listener(move |view, _, _, cx| {
+                cx.stop_propagation();
+                view.play_item(index, cx);
+            }));
+        let link = BrowseLink::new(format!("MPED{}", track.id), track.title.clone());
+        let title = div()
+            .id(("show-episode-title", index))
+            .keyboard_control(self.theme)
+            .flex_1()
+            .min_w_0()
+            .line_clamp(2)
+            .text_ellipsis()
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .hover(|title| title.underline())
+            .child(track.title.clone())
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.navigate(Route::Browse(link.clone()), cx);
+            }));
+        let byline = [
+            track.details.byline.as_deref(),
+            Some(episode.duration_text.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" • ");
+        div()
+            .w_full()
+            .px(px(inset))
+            .child(
+                div()
+                    .id(("show-episode", index))
+                    .group(group)
+                    .border_b_1()
+                    .border_color(self.theme.border)
+                    .px(px(8.))
+                    .pt(px(12.))
+                    .pb(px(24.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .text_size(px(14.))
+                    .line_height(px(18.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(16.))
+                            .child(play)
+                            .child(title)
+                            .child(self.item_row_menu("show-episode-menu", index, group, cx)),
+                    )
+                    .when(!episode.description.is_empty(), |row| {
+                        row.child(
+                            div()
+                                .line_clamp(2)
+                                .text_ellipsis()
+                                .text_color(self.theme.muted)
+                                .child(episode.description.clone()),
+                        )
+                    })
+                    .when(!byline.is_empty(), |row| {
+                        row.child(div().mt(px(8.)).text_color(self.theme.muted).child(byline))
+                    }),
+            )
+            .into_any_element()
     }
 
     fn play_all_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
