@@ -186,7 +186,8 @@ impl Music {
         if self.library.effective_volume() == 0. {
             self.library.muted = false;
             if self.library.volume == 0. {
-                self.library.volume = 60.;
+                // YouTube Music unmutes to 20% when the slider was at zero.
+                self.library.volume = 20.;
             }
         } else {
             self.library.muted = true;
