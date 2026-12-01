@@ -321,11 +321,21 @@ pub struct Store {
     path: PathBuf,
 }
 
-/// Hold the data directory itself across atomic replacements of library.json.
-#[cfg(unix)]
+/// Hold a lock that survives atomic replacements of library.json.
 pub(crate) fn lock_directory(directory: &std::path::Path) -> Result<fs::File> {
     fs::create_dir_all(directory).context("Could not create the music data directory")?;
+    #[cfg(unix)]
     let handle = fs::File::open(directory).context("Could not open the music data directory")?;
+    // Windows cannot lock a directory handle. Keep this file in place so every
+    // login session opens and locks the same file, even during a library save.
+    #[cfg(windows)]
+    let handle = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join("library.lock"))
+        .context("Could not open the music library lock")?;
     match handle.try_lock() {
         Ok(()) => Ok(handle),
         Err(fs::TryLockError::WouldBlock) => anyhow::bail!(
@@ -375,6 +385,16 @@ impl Store {
     pub fn save(&self, library: &Library) -> Result<()> {
         let directory = self.path.parent().context("Missing data directory")?;
         fs::create_dir_all(directory).context("Could not create the music data directory")?;
+        // tempfile passes both paths directly to Win32 when it replaces the file.
+        // Canonicalizing the directory gives both paths the extended-length prefix.
+        #[cfg(windows)]
+        let directory = directory
+            .canonicalize()
+            .context("Could not resolve the music data directory")?;
+        #[cfg(windows)]
+        let path = directory.join(self.path.file_name().context("Missing library file name")?);
+        #[cfg(unix)]
+        let path = &self.path;
         let mut file = tempfile::NamedTempFile::new_in(directory)?;
         {
             let mut writer = BufWriter::new(&mut file);
@@ -383,7 +403,7 @@ impl Store {
             writer.flush()?;
         }
         file.as_file().sync_all()?;
-        file.persist(&self.path)
+        file.persist(path)
             .context("Could not save your music library")?;
         Ok(())
     }
@@ -581,7 +601,6 @@ impl Drop for LibraryWriter {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn replacing_the_library_does_not_let_another_instance_use_it() {
         let directory = tempfile::tempdir().unwrap();
@@ -647,6 +666,23 @@ mod tests {
             thumbnail: None,
             details: Default::default(),
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn saves_and_reopens_a_library_with_a_long_windows_path() {
+        let profile = tempfile::tempdir().unwrap();
+        let directory = profile
+            .path()
+            .join("Répertoire de musique ".repeat(7) + "data")
+            .join("local application data ".repeat(7) + "library");
+        let path = directory.join("library.json");
+        let (store, mut library) = Store::open(path.clone()).unwrap();
+        store.save(&library).unwrap();
+        library.volume = 15.;
+        store.save(&library).unwrap();
+        let (_, restored) = Store::open(path).unwrap();
+        assert_eq!(restored.volume, 15.);
     }
 
     #[test]
