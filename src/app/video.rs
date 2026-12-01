@@ -25,6 +25,8 @@ impl Music {
             && self.playback != Playback::Stopped
             && self.video_error.is_none()
             && self.video.is_some();
+        #[cfg(target_os = "linux")]
+        let native = native && window.is_visible();
         let ready = native
             && self
                 .video

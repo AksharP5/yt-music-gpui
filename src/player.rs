@@ -674,6 +674,13 @@ enum VideoState {
 }
 
 impl VideoAttachment {
+    #[cfg(target_os = "linux")]
+    pub fn set_hidden(&self, hidden: bool) {
+        if let VideoState::Attached(binding) = &*self.binding.borrow() {
+            binding.video.set_hidden(hidden);
+        }
+    }
+
     pub fn status(&self) -> VideoStatus {
         match &*self.binding.borrow() {
             VideoState::Detached => VideoStatus::Detached,

@@ -44,6 +44,7 @@ struct video {
     pthread_cond_t condition;
     pthread_t worker;
     int started, stop, status, wake, geometry_dirty, x11, notify_fd;
+    int hidden;
     int x, y, width, height, pixel_width, pixel_height;
     /* X11 only: window rectangles of dialogs and menus drawn over the video. */
     XRectangle cutouts[VIDEO_CUTOUTS];
@@ -193,6 +194,17 @@ int video_resize(struct video *v, int x, int y, int width, int height, int pixel
     return 1;
 }
 
+void video_set_hidden(struct video *v, int hidden) {
+    pthread_mutex_lock(&v->mutex);
+    if (v->hidden != hidden) {
+        v->hidden = hidden;
+        /* Redraw even a paused frame when the window is shown again. */
+        if (!hidden) v->geometry_dirty = 1;
+        pthread_cond_signal(&v->condition);
+    }
+    pthread_mutex_unlock(&v->mutex);
+}
+
 /* An X11 child window covers its parent, so the app's dialogs and menus over the video
    are cut out of it. A Wayland subsurface sits below the window and needs none.
    `rects` holds x, y, width and height in window pixels for each cutout. */
@@ -317,7 +329,7 @@ static void *render_worker(void *data) {
         pthread_mutex_lock(&v->mutex);
         while (!v->wake && !v->geometry_dirty && !v->stop)
             pthread_cond_wait(&v->condition, &v->mutex);
-        int stop = v->stop, dirty = v->geometry_dirty;
+        int stop = v->stop, dirty = v->geometry_dirty, hidden = v->hidden;
         int width = v->pixel_width, height = v->pixel_height;
         int x = v->x, y = v->y;
         XRectangle cutouts[VIDEO_CUTOUTS];
@@ -328,7 +340,7 @@ static void *render_worker(void *data) {
         pthread_mutex_unlock(&v->mutex);
         if (stop) { status = 3; break; }
         if (width < 1 || height < 1) continue;
-        if (dirty) {
+        if (dirty && !hidden) {
             if (v->x_display) {
                 XMoveResizeWindow(v->x_display, v->x_child, x, y, width, height);
                 if (cutout_count) {
@@ -353,12 +365,15 @@ static void *render_worker(void *data) {
             mpv_render_param params[] = {
                 {MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
                 {MPV_RENDER_PARAM_FLIP_Y, &flip},
+                {MPV_RENDER_PARAM_SKIP_RENDERING, &hidden},
                 {MPV_RENDER_PARAM_INVALID, NULL}
             };
             error = mpv_render_context_render(render, params);
             if (error < 0) { status = -2; break; }
-            if (!eglSwapBuffers(v->egl_display, v->egl_surface)) { status = -3; break; }
+            if (!hidden && !eglSwapBuffers(v->egl_display, v->egl_surface)) { status = -3; break; }
+            /* mpv expects the timing report even for skipped frames. */
             mpv_render_context_report_swap(render);
+            if (hidden) continue;
             set_status(v, 2);
             if (v->x_display) {
                 XFlush(v->x_display);
