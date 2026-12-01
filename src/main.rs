@@ -54,9 +54,12 @@ fn shutdown_on_signal(cx: &mut App) -> std::io::Result<()> {
     Ok(())
 }
 
-fn absolute_paths(path: &std::ffi::OsStr) -> std::ffi::OsString {
-    std::env::join_paths(std::env::split_paths(path).filter(|directory| directory.is_absolute()))
-        .unwrap_or_default()
+fn absolute_paths(path: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
+    let path = std::env::join_paths(
+        std::env::split_paths(path).filter(|directory| directory.is_absolute()),
+    )
+    .ok()?;
+    (!path.is_empty()).then_some(path)
 }
 
 fn main() {
@@ -69,9 +72,13 @@ fn main() {
     }
     // yt-dlp, its Python shebang and Deno are found through PATH and receive the
     // account. An empty or relative entry resolves against the launch directory,
-    // so a yt-dlp in an untrusted folder would run. Set before any thread starts.
+    // so a yt-dlp in an untrusted folder would run. An empty PATH means the same,
+    // so drop it and let lookups use the system's default. Set before any thread starts.
     if let Some(path) = std::env::var_os("PATH") {
-        unsafe { std::env::set_var("PATH", absolute_paths(&path)) };
+        match absolute_paths(&path) {
+            Some(path) => unsafe { std::env::set_var("PATH", path) },
+            None => unsafe { std::env::remove_var("PATH") },
+        }
     }
     if os::disable_core_dumps().is_err() {
         eprintln!("Could not disable credential-bearing crash dumps.");
@@ -197,8 +204,9 @@ mod tests {
     #[test]
     fn path_lookups_ignore_the_launch_directory() {
         assert_eq!(
-            super::absolute_paths("/usr/bin::.:bin:/bin:".as_ref()),
-            "/usr/bin:/bin"
+            super::absolute_paths("/usr/bin::.:bin:/bin:".as_ref()).as_deref(),
+            Some("/usr/bin:/bin".as_ref())
         );
+        assert_eq!(super::absolute_paths(".:bin:".as_ref()), None);
     }
 }
