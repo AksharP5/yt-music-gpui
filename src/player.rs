@@ -260,6 +260,10 @@ pub enum PlayerEvent {
     Ended {
         track_id: u64,
     },
+    StreamInterrupted {
+        track_id: u64,
+        seconds: f64,
+    },
     /// The paused song's stream URL is about to expire before mpv buffered
     /// the rest of it. Reload it in place before playback resumes.
     StreamExpiring {
