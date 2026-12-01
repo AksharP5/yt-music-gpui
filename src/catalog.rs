@@ -397,6 +397,8 @@ pub struct CollectionDetails {
     #[serde(skip)]
     pub explicit: bool,
     #[serde(skip)]
+    pub(crate) thumbnail_corner: Option<Arc<(String, BrowseLink)>>,
+    #[serde(skip)]
     pub card: CardControls,
     #[serde(skip)]
     pub rank: Option<ChartRank>,
@@ -1622,7 +1624,7 @@ pub(crate) fn parse_item(value: &Value) -> Option<Item> {
             .map(|v| text(v))
             .find(|s| !s.is_empty())
             .unwrap_or_default(),
-        thumbnail: thumbnail(row),
+        thumbnail: thumbnail(row.get("thumbnailRenderer").unwrap_or(row)),
         details: collection_details(row, id),
     }))
 }
@@ -1711,6 +1713,11 @@ fn collection_details(row: &Value, browse_id: &str) -> CollectionDetails {
         saved: subscribed.or_else(|| item_rating(row).map(|rating| rating == Rating::Like)),
         explicit: explicit(row),
         rank: ChartRank::from_row(row),
+        thumbnail_corner: row.pointer("/thumbnailCornerOverlay/musicThumbnailRenderer").and_then(|overlay| {
+            let title = overlay.pointer("/accessibilityData/accessibilityData/label")?.as_str()?;
+            let owner = BrowseLink::from_endpoint(overlay.pointer("/onTap/browseEndpoint")?, title.to_owned())?;
+            Some(Arc::new((thumbnail(&overlay["thumbnail"])?, owner)))
+        }),
         editable: browse_id.strip_prefix("VL").filter(|id| !id.is_empty()).is_some_and(|id| {
             entries(&menu["items"])
                 .any(|item| {
@@ -3144,6 +3151,31 @@ pub(crate) mod tests {
                 .more
                 .is_none()
         );
+    }
+
+    #[test]
+    fn playlist_card_keeps_its_cover_and_linked_creator_avatar() {
+        let Item::Collection(card) = parse_item(&json!({"musicTwoRowItemRenderer":{
+            "title":{"simpleText":"Community playlist"},
+            "navigationEndpoint":{"browseEndpoint":{"browseId":"VLPLplaylist"}},
+            "thumbnailRenderer":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[
+                {"url":"https://example.com/cover","width":360}
+            ]}}},
+            "thumbnailCornerOverlay":{"musicThumbnailRenderer":{
+                "thumbnail":{"thumbnails":[{"url":"https://example.com/avatar","width":96}]},
+                "accessibilityData":{"accessibilityData":{"label":"Playlist creator"}},
+                "onTap":{"browseEndpoint":{"browseId":"UCcreator","params":"issued%3D"}}
+            }}
+        }}))
+        .unwrap() else {
+            panic!("Expected a playlist card");
+        };
+        assert_eq!(card.thumbnail.as_deref(), Some("https://example.com/cover"));
+        let (url, owner) = card.details.thumbnail_corner.as_deref().unwrap();
+        assert_eq!(url, "https://example.com/avatar");
+        assert_eq!(owner.title, "Playlist creator");
+        assert_eq!(owner.id, "UCcreator");
+        assert_eq!(owner.params.as_deref(), Some("issued%3D"));
     }
 
     #[test]
