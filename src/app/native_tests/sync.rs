@@ -147,6 +147,13 @@ fn reload_jobs(view: &mut Music, cx: &mut Context<Music>) -> (Job, Job) {
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadbackTiming {
+    BeforeReload,
+    BeforePage,
+    AfterPage,
+}
+
 fn guide(id: &str, stats: &str) -> Page {
     let mut page = page(0, false);
     page.shelves[0].items.push(crate::catalog::Item::Collection(
@@ -453,41 +460,85 @@ fn playlist_reopen_keeps_edits_acknowledged_away_from_loaded_rows() -> Result<()
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
-fn playlist_reload_cannot_restore_confirmed_removed_rows() -> Result<()> {
+fn playlist_reload_verifies_confirmed_removals() -> Result<()> {
+    use ReadbackTiming::*;
+    const FAILURE: &str = "Older playlist details failed";
+
     check_cache_window(async |window, cx| {
-        window
-            .update(cx, |view, window, cx| {
-                for (id, metadata_first) in [("page-first", false), ("metadata-first", true)] {
-                    view.navigate(Route::Browse(BrowseLink::new(format!("VL{id}"), id)), cx);
-                    reply(view, playlist(1, false, "1 track"), cx);
-                    confirm(view, window, remove_row(id, 0), cx);
-                    let mut metadata = Some(view.catalog_requests.pending.try_recv().unwrap());
-                    let (page_read, guide_read) = reload_jobs(view, cx);
-                    if metadata_first {
-                        deliver(
-                            view,
-                            metadata.take().unwrap(),
-                            Ok(playlist(0, false, "0 tracks")),
-                            cx,
-                        );
-                    }
-                    deliver(view, page_read, Ok(playlist(1, false, "1 track")), cx);
-                    assert!(
-                        view.rows.is_empty(),
-                        "A lagging Reload must not undo the confirmed removal: {id}"
-                    );
-                    if let Some(metadata) = metadata {
-                        deliver(view, metadata, Ok(playlist(0, false, "0 tracks")), cx);
-                    }
-                    deliver(view, guide_read, Ok(guide(id, "1 track")), cx);
-                    assert!(view.rows.is_empty());
-                    assert_eq!(view.page.header.as_ref().unwrap().stats, "0 tracks");
-                    assert_eq!(view.sidebar_playlists[0].subtitle, "0 tracks");
+        let succeeded = [AfterPage, BeforePage]
+            .into_iter()
+            .map(|timing| (timing, false, "stale", 1, "1 track", Ok("0 tracks")));
+        let failed = [BeforeReload, BeforePage, AfterPage]
+            .into_iter()
+            .flat_map(|timing| {
+                [
+                    (timing, true, "fresh", 0, "0 tracks", Ok("0 tracks")),
+                    (timing, true, "stale", 1, "1 track", Err(FAILURE)),
+                ]
+            });
+        for (timing, readback_failed, snapshot, rows, server_count, expected) in
+            succeeded.chain(failed)
+        {
+            let id = &format!("remove-{timing:?}-{readback_failed}-{snapshot}");
+            window.update(cx, |view, window, cx| {
+                view.error = None;
+                let route = Route::Browse(BrowseLink::new(format!("VL{id}"), id));
+                view.navigate(route.clone(), cx);
+                reply(view, playlist(1, false, "1 track"), cx);
+                if readback_failed {
+                    view.sidebar_playlists = vec![serde_json::from_value(
+                        json!({"id":format!("VL{id}"),"title":id,"subtitle":"1 track"}),
+                    ).unwrap()];
                 }
-            })
-            .unwrap();
-        super::render::wait_for_presented_frame(window, cx).await;
-        super::render::capture_frame(window, cx, "playlist-empty-after-stale-reload");
+                confirm(view, window, remove_row(id, 0), cx);
+                let job = view.catalog_requests.pending.try_recv().unwrap();
+                let result = if readback_failed { Err(FAILURE.into()) } else { Ok(playlist(0, false, "0 tracks")) };
+                let mut readback = Some((job, result));
+                let mut finish_readback = |view: &mut Music, cx: &mut Context<Music>| {
+                    let (job, result) = readback.take().unwrap();
+                    deliver(view, job, result, cx);
+                };
+                if timing == BeforeReload {
+                    finish_readback(view, cx);
+                }
+                let (page_read, guide_read) = reload_jobs(view, cx);
+                if timing == BeforeReload {
+                    assert!(view.sync.playlist_metadata_error.is_some(), "Reload keeps the readback error until its response verifies the removal: {id}");
+                }
+                if timing == BeforePage {
+                    finish_readback(view, cx);
+                }
+                deliver(view, page_read, Ok(playlist(rows, false, server_count)), cx);
+                assert!(view.rows.is_empty(), "Reload must retain the confirmed removal: {id}");
+                if timing == AfterPage {
+                    finish_readback(view, cx);
+                }
+                deliver(view, guide_read, Ok(guide(id, "1 track")), cx);
+                assert!(view.rows.is_empty(), "The guide reply must retain the confirmed removal: {id}");
+
+                match expected {
+                    Ok(count) => {
+                        assert!(view.error.is_none(), "Verified readback clears stale feedback: {id}: {:?}", view.error);
+                        assert_eq!(view.page.header.as_ref().unwrap().stats, count, "{id}");
+                        assert_eq!(view.sidebar_playlists[0].subtitle, count, "{id}");
+                    }
+                    Err(error) => {
+                        assert_eq!(view.error.as_deref(), Some(error), "A lagging Reload must leave the readback error visible: {id}");
+                        view.navigate(Route::Explore, cx);
+                        if view.catalog_requests.is_loading(CatalogTarget::Page) {
+                            reply(view, page(1, false), cx);
+                        }
+                        view.navigate(route, cx);
+                        assert!(view.catalog_requests.is_loading(CatalogTarget::Page), "A lagging Reload must not enter the forward cache: {id}");
+                        reply(view, playlist(0, false, "0 tracks"), cx);
+                    }
+                }
+            }).unwrap();
+            if !readback_failed && timing == BeforePage {
+                super::render::wait_for_presented_frame(window, cx).await;
+                super::render::capture_frame(window, cx, "playlist-empty-after-stale-reload");
+            }
+        }
     })
 }
 
@@ -831,66 +882,83 @@ fn playlist_reload_cannot_settle_a_move_beyond_its_first_page() -> Result<()> {
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_reload_keeps_a_known_added_row_when_readback_fails() -> Result<()> {
-    check_cache_window(async |window, cx| {
+    use ReadbackTiming::*;
+    let fail = || Err("Readback failed; refresh the playlist".into());
+    check_cache_window(async move |window, cx| {
         window
             .update(cx, |view, window, cx| {
-                for (id, partial, order) in [
-                    ("complete", false, "page-first"),
-                    ("partial", true, "page-first"),
-                    ("metadata-first", true, "metadata-first"),
-                    ("already-failed", true, "already-failed"),
+                for (timing, first_rows, stale_count, expected_rows, verified) in [
+                    (AfterPage, 1, "1 track", 2, false),
+                    (AfterPage, 50, "100 tracks", 101, false),
+                    (BeforePage, 50, "100 tracks", 101, true),
+                    (BeforeReload, 50, "101 tracks", 101, true),
                 ] {
+                    let id = &format!("append-{first_rows}-{timing:?}");
+                    let partial = first_rows == 50;
                     view.navigate(Route::Browse(BrowseLink::new(format!("VL{id}"), id)), cx);
-                    let original = if partial { 100 } else { 1 };
+                    reply(
+                        view,
+                        playlist(
+                            first_rows,
+                            partial,
+                            if partial { "100 tracks" } else { "1 track" },
+                        ),
+                        cx,
+                    );
                     if partial {
-                        reply(view, playlist(50, true, "100 tracks"), cx);
                         view.prefetch_page(50, 50, 0, cx);
                         reply(
                             view,
                             response(&[("Songs", (50..100).collect())], None, true),
                             cx,
                         );
-                    } else {
-                        reply(view, playlist(1, false, "1 track"), cx);
                     }
-                    view.account_event(added_row(view, id, "00000000000", "acknowledged-append", true), window, cx);
+                    view.account_event(
+                        added_row(view, id, "00000000000", "acknowledged-append", true),
+                        window,
+                        cx,
+                    );
                     let mut metadata = Some(view.catalog_requests.pending.try_recv().unwrap());
-                    assert_eq!(view.rows.len(), original + 1);
-                    if order == "already-failed" {
-                        deliver(view, metadata.take().unwrap(), Err("Readback failed; refresh the playlist".into()), cx);
+                    assert_eq!(view.rows.len(), expected_rows);
+                    if timing == BeforeReload {
+                        deliver(view, metadata.take().unwrap(), fail(), cx);
                     }
                     let (page_read, guide_read) = reload_jobs(view, cx);
-                    if order == "metadata-first" {
-                        deliver(view, metadata.take().unwrap(), Ok(playlist(50, true, "101 tracks")), cx);
+                    if timing == BeforePage {
+                        deliver(
+                            view,
+                            metadata.take().unwrap(),
+                            Ok(playlist(50, true, "101 tracks")),
+                            cx,
+                        );
                     }
-                    let stale = if partial {
-                        playlist(50, true, if order == "already-failed" { "101 tracks" } else { "100 tracks" })
-                    } else {
-                        playlist(1, false, "1 track")
-                    };
-                    deliver(view, page_read, Ok(stale), cx);
+                    deliver(
+                        view,
+                        page_read,
+                        Ok(playlist(first_rows, partial, stale_count)),
+                        cx,
+                    );
                     assert_eq!(
                         view.rows.len(),
-                        original + 1,
-                        "A stale Reload must retain the acknowledged added row, partial={partial}, order={order}"
+                        expected_rows,
+                        "Reload must retain the acknowledged added row: {id}"
                     );
                     if let Some(metadata) = metadata {
-                        deliver(view, metadata, Err("Readback failed; refresh the playlist".into()), cx);
+                        deliver(view, metadata, fail(), cx);
                     }
                     deliver(view, guide_read, Ok(guide(id, "1 track")), cx);
-                    assert_eq!(view.rows.len(), original + 1);
+                    assert_eq!(view.rows.len(), expected_rows, "{id}");
+                    let tracks = view.page.tracks();
                     assert_eq!(
-                        view.page
-                            .tracks()
-                            .last()
-                            .unwrap()
-                            .details
-                            .set_video_id
-                            .as_deref(),
-                        Some("acknowledged-append")
+                        tracks.last().unwrap().details.set_video_id.as_deref(),
+                        Some("acknowledged-append"),
+                        "{id}"
                     );
-                    assert!(view.forward_page.as_ref().unwrap().fetched_at.is_none());
-                    if order != "page-first" {
+                    assert!(
+                        view.forward_page.as_ref().unwrap().fetched_at.is_none(),
+                        "{id}"
+                    );
+                    if verified {
                         assert_eq!(view.page.header.as_ref().unwrap().stats, "101 tracks");
                         assert_eq!(view.sidebar_playlists[0].subtitle, "101 tracks");
                         assert!(view.error.is_none());
@@ -996,10 +1064,15 @@ fn failed_move_readback_can_adopt_a_later_server_order_on_reload() -> Result<()>
 fn failed_long_playlist_readback_can_recover_through_reload() -> Result<()> {
     check_cache_window(async |window, cx| {
         window.update(cx, |view, window, cx| {
-            for id in ["removal", "append"] {
+            let mut removed = playlist(51, true, "499 tracks");
+            removed.shelves[0].items.remove(0);
+            for (id, server_page, count) in [
+                ("removal", removed, "499 tracks"),
+                ("append", playlist(50, true, "501 tracks"), "501 tracks"),
+            ] {
                 view.navigate(Route::Browse(BrowseLink::new(format!("VL{id}"), id)), cx);
                 reply(view, playlist(50, true, "500 tracks"), cx);
-                if id=="removal" {
+                if id == "removal" {
                     confirm(view, window, remove_row(id, 0), cx);
                 } else {
                     view.account_event(added_row(view, id, "00000000000", "tail-append", true), window, cx);
@@ -1007,11 +1080,7 @@ fn failed_long_playlist_readback_can_recover_through_reload() -> Result<()> {
                 let metadata = view.catalog_requests.pending.try_recv().unwrap();
                 deliver(view, metadata, Err("Readback failed; refresh the playlist".into()), cx);
                 let (page_read, guide_read) = reload_jobs(view, cx);
-                let count = if id=="removal" { "499 tracks" } else { "501 tracks" };
-                let mut fresh = playlist(51, true, count);
-                if id=="removal" { fresh.shelves[0].items.remove(0); }
-                else { fresh.shelves[0].items.pop(); }
-                deliver(view, page_read, Ok(fresh), cx);
+                deliver(view, page_read, Ok(server_page), cx);
                 deliver(view, guide_read, Ok(guide(id, "500 tracks")), cx);
                 assert!(view.error.is_none(), "A failed long-playlist readback must recover through a post-acknowledgement Reload: {id}");
                 assert_eq!(view.page.header.as_ref().unwrap().stats, count);
@@ -1056,106 +1125,6 @@ fn playlist_metadata_cannot_make_an_older_page_cacheable() -> Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
-fn playlist_reload_supersedes_older_readback_failures() -> Result<()> {
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    enum FailurePhase {
-        BeforeReload,
-        BeforePageReply,
-        AfterPageReply,
-    }
-    use FailurePhase::*;
-    check_playlist(|view, window, cx| {
-        for phase in [BeforeReload, BeforePageReply, AfterPageReply] {
-            for fresh in [true, false] {
-                let id = format!("{phase:?}-fresh-{fresh}");
-                view.error = None;
-                let route = Route::Browse(BrowseLink::new(format!("VL{id}"), &id));
-                view.navigate(route.clone(), cx);
-                reply(view, playlist(1, false, "1 track"), cx);
-                view.sidebar_playlists = vec![
-                    serde_json::from_value(
-                        json!({"id":format!("VL{id}"),"title":id,"subtitle":"1 track"}),
-                    )
-                    .unwrap(),
-                ];
-                confirm(view, window, remove_row(&id, 0), cx);
-                let metadata = view.catalog_requests.pending.try_recv().unwrap();
-                let fail = |view: &mut Music, cx: &mut Context<Music>| {
-                    deliver(
-                        view,
-                        metadata,
-                        Err("Older playlist details failed".into()),
-                        cx,
-                    );
-                };
-                let reply_page = |view: &mut Music, job, cx: &mut Context<Music>| {
-                    let page = if fresh {
-                        playlist(0, false, "0 tracks")
-                    } else {
-                        playlist(1, false, "1 track")
-                    };
-                    deliver(view, job, Ok(page), cx);
-                };
-                let guide_read = match phase {
-                    BeforeReload => {
-                        fail(view, cx);
-                        let (page, guide) = reload_jobs(view, cx);
-                        assert!(
-                            view.sync.playlist_metadata_error.is_some(),
-                            "Reload must retain failed occurrence checks until its response is verified: {id}"
-                        );
-                        reply_page(view, page, cx);
-                        guide
-                    }
-                    BeforePageReply => {
-                        let (page, guide) = reload_jobs(view, cx);
-                        fail(view, cx);
-                        reply_page(view, page, cx);
-                        guide
-                    }
-                    AfterPageReply => {
-                        let (page, guide) = reload_jobs(view, cx);
-                        reply_page(view, page, cx);
-                        fail(view, cx);
-                        guide
-                    }
-                };
-                deliver(view, guide_read, Ok(guide(&id, "1 track")), cx);
-                if fresh {
-                    assert!(
-                        view.error.is_none(),
-                        "A successful Reload must supersede older readback feedback: {id}: {:?}",
-                        view.error
-                    );
-                    assert_eq!(view.page.header.as_ref().unwrap().stats, "0 tracks");
-                    assert_eq!(
-                        view.sidebar_playlists[0].subtitle, "0 tracks",
-                        "A verified Reload must update the guide even after readback already failed"
-                    );
-                } else {
-                    assert_eq!(
-                        view.error.as_deref(),
-                        Some("Older playlist details failed"),
-                        "A lagging Reload must not hide an unresolved readback failure"
-                    );
-                    view.navigate(Route::Explore, cx);
-                    if view.catalog_requests.is_loading(CatalogTarget::Page) {
-                        reply(view, page(1, false), cx);
-                    }
-                    view.navigate(route, cx);
-                    assert!(
-                        view.catalog_requests.is_loading(CatalogTarget::Page),
-                        "A known-lagging Reload must not enter the forward cache"
-                    );
-                    reply(view, playlist(0, false, "0 tracks"), cx);
-                }
-            }
-        }
-    })
-}
-
-#[test]
-#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_reload_cannot_settle_an_edit_acknowledged_after_it_started() -> Result<()> {
     use crate::catalog::Item;
 
@@ -1177,8 +1146,8 @@ fn playlist_reload_cannot_settle_an_edit_acknowledged_after_it_started() -> Resu
     check_playlist(|view, window, cx| {
         for (a, b) in [(0, 1), (1, 0)] {
             for shared_recording in [false, true] {
-                for new_rows in 0..=2 {
-                    let id = format!("reload-{a}-{shared_recording}-{new_rows}");
+                for (new_rows, reflects_move) in [(0, false), (1, false), (2, false), (0, true)] {
+                    let id = format!("reload-{a}-{shared_recording}-{new_rows}-{reflects_move}");
                     view.navigate(Route::Browse(BrowseLink::new(format!("VL{id}"), &id)), cx);
                     let fixture = |count| {
                         let mut page = playlist(count, false, &format!("{count} tracks"));
@@ -1203,7 +1172,9 @@ fn playlist_reload_cannot_settle_an_edit_acknowledged_after_it_started() -> Resu
                     let server = fixture(2 + new_rows);
                     let mut fresh = server.clone();
                     fresh.shelves[0].items.swap(0, 1);
-                    deliver(view, page_read, Ok(server), cx);
+                    // A response issued before the edit is too old even when the rows match.
+                    let reload = if reflects_move { fresh.clone() } else { server };
+                    deliver(view, page_read, Ok(reload), cx);
                     assert_eq!(
                         row_ids(&view.rows),
                         row_ids(&fresh.shelves[0].items),
