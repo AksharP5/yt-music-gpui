@@ -392,6 +392,8 @@ pub struct CollectionDetails {
     #[serde(skip)]
     pub shuffle: Option<Arc<PlaylistTarget>>,
     #[serde(skip)]
+    pub(crate) playlist_shuffle: Option<bool>,
+    #[serde(skip)]
     pub mix: Option<Arc<PlaylistTarget>>,
     pub playlist_id: Option<String>,
     pub saved: Option<bool>,
@@ -994,6 +996,16 @@ impl Catalog {
         } else {
             parse_page(&data, &link.title)?
         };
+        // Older public playlist headers issue the shuffled destination from
+        // the menu instead of the toggle.
+        if link.id.starts_with("VL")
+            && !page.editable
+            && let Some(details) = page.header.as_mut().map(|header| &mut header.collection)
+            && let (Some(play), Some(shuffle)) = (&details.play, &details.shuffle)
+            && play.0.playlist_id == shuffle.0.playlist_id
+        {
+            details.playlist_shuffle.get_or_insert(false);
+        }
         if matches!(link.id.as_str(), "FEmusic_home" | "FEmusic_explore") {
             page.continuation = data
                 .pointer("/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer")
@@ -1763,6 +1775,7 @@ fn collection_details(row: &Value, browse_id: &str) -> CollectionDetails {
             .map(Arc::new),
         shuffle: collection_action(row, "MUSIC_SHUFFLE")
             .or_else(|| card_action(row, "MUSIC_SHUFFLE").map(Arc::new)),
+        playlist_shuffle: None,
         mix: collection_action(row, "MIX").or_else(|| card_action(row, "MIX").map(Arc::new)),
         playlist_id: playlist_id.map(str::to_owned),
         saved: subscribed.or_else(|| item_rating(row).map(|rating| rating == Rating::Like)),
@@ -2241,6 +2254,13 @@ pub fn parse_page(data: &Value, fallback_title: &str) -> Result<Page> {
         header: header.map(|header| PageHeader {
             collection: {
                 let mut details = collection_details(header, "");
+                if editable_header.is_none()
+                    && let Some((shuffled, play, shuffle)) = playlist_header_playback(data, header)
+                {
+                    details.play = Some(Arc::new(play));
+                    details.shuffle = Some(Arc::new(shuffle));
+                    details.playlist_shuffle = Some(shuffled);
+                }
                 let save_button = entries(&header["buttons"])
                     .filter_map(|button| button.get("toggleButtonRenderer"))
                     .find(|button| {
@@ -2489,6 +2509,57 @@ fn library_filters(data: &Value) -> Option<LibraryFilters> {
     Some(filters)
 }
 
+fn command_entities(update: &Value) -> HashMap<&str, &Value> {
+    entries(&update["entityBatchUpdate"]["mutations"])
+        .filter_map(|mutation| {
+            Some((
+                mutation["entityKey"].as_str()?,
+                mutation.pointer("/payload/commandEntity/command")?,
+            ))
+        })
+        .collect()
+}
+
+fn playlist_header_playback(
+    data: &Value,
+    header: &Value,
+) -> Option<(bool, PlaylistTarget, PlaylistTarget)> {
+    let buttons = &header["buttons"];
+    let play_key = find(buttons, "musicPlayButtonRenderer")?["onTapCommandEntityKey"].as_str()?;
+    let toggle = entries(buttons)
+        .filter_map(|button| button.get("toggleButtonRenderer"))
+        .find(|button| {
+            button
+                .pointer("/defaultIcon/iconType")
+                .and_then(Value::as_str)
+                == Some("MUSIC_SHUFFLE")
+        })?;
+    let shuffled = toggle["isToggled"].as_bool()?;
+    let change = &toggle[if shuffled {
+        "toggledServiceEndpoint"
+    } else {
+        "defaultServiceEndpoint"
+    }];
+    let toggle_key =
+        entries(&change["commandExecutorCommand"]["commands"]).find_map(|command| {
+            command
+                .pointer("/executeEntityCommand/commandEntityKey")?
+                .as_str()
+        })?;
+    let commands = command_entities(&data["frameworkUpdates"]);
+    let normal = PlaylistTarget::from_navigation(commands.get(play_key)?)?;
+    let mutations = command_entities(commands.get(toggle_key)?.get("entityUpdateCommand")?);
+    let alternate = PlaylistTarget::from_navigation(mutations.get(play_key)?)?;
+    if normal.0.playlist_id.is_none() || normal.0.playlist_id != alternate.0.playlist_id {
+        return None;
+    }
+    Some(if shuffled {
+        (shuffled, alternate, normal)
+    } else {
+        (shuffled, normal, alternate)
+    })
+}
+
 /// A playlist's Sort options. Each one names a command entity sent alongside
 /// the page, and that entity holds the continuation that reloads the songs.
 fn playlist_sort(data: &Value, playlist_shelf: Option<&Value>) -> Vec<SortChoice> {
@@ -2498,14 +2569,7 @@ fn playlist_sort(data: &Value, playlist_shelf: Option<&Value>) -> Vec<SortChoice
     else {
         return Vec::new();
     };
-    let commands = entries(&data["frameworkUpdates"]["entityBatchUpdate"]["mutations"])
-        .filter_map(|mutation| {
-            Some((
-                mutation["entityKey"].as_str()?,
-                mutation.pointer("/payload/commandEntity/command")?,
-            ))
-        })
-        .collect::<HashMap<_, _>>();
+    let commands = command_entities(&data["frameworkUpdates"]);
     entries(&menu["subMenuItems"])
         .filter_map(|item| {
             let label = item["title"].as_str()?.trim();
@@ -4660,6 +4724,44 @@ pub(crate) mod tests {
                 "navigationEndpoint":{"browseEndpoint":{"browseId":"VLLM"}}
             }}],"itemSize":"COLLECTION_STYLE_ITEM_SIZE_SMALL"}}]
         }}}}]}}})
+    }
+
+    #[test]
+    fn playlist_header_uses_the_play_command_bound_to_its_shuffle_toggle() {
+        let entity = |key: &str, command: Value| {
+            json!({
+                "entityKey":key,"payload":{"commandEntity":{"command":command}}
+            })
+        };
+        let change = |params: &str| {
+            json!({"entityUpdateCommand":{"entityBatchUpdate":{"mutations":[
+                entity("unrelated", json!({"watchPlaylistEndpoint":{"playlistId":"PLwrong"}})),
+                entity("play", json!({"watchPlaylistEndpoint":{"playlistId":"PLplaylist","params":params}}))
+            ]}}})
+        };
+        let mut header = json!({"buttons":[
+            {"musicPlayButtonRenderer":{"onTapCommandEntityKey":"play"}},
+            {"toggleButtonRenderer":{
+                "defaultIcon":{"iconType":"MUSIC_SHUFFLE"},
+                "isToggled":false,
+                "defaultServiceEndpoint":{"commandExecutorCommand":{"commands":[
+                    {"executeEntityCommand":{"commandEntityKey":"shuffle"}}
+                ]}}
+            }}
+        ]});
+        let data = json!({"frameworkUpdates":{"entityBatchUpdate":{"mutations":[
+            entity("play", json!({"watchEndpoint":{"videoId":"abcdefghijk","playlistId":"PLplaylist"}})),
+            entity("shuffle", change("shuffled"))
+        ]}}});
+
+        let (shuffled, play, shuffle) = playlist_header_playback(&data, &header).unwrap();
+        assert!(!shuffled);
+        assert_eq!(play.request()["videoId"], "abcdefghijk");
+        assert_eq!(shuffle.request()["playlistId"], "PLplaylist");
+        assert_eq!(shuffle.request()["params"], "shuffled");
+
+        header["buttons"][0]["musicPlayButtonRenderer"]["onTapCommandEntityKey"] = json!("wrong");
+        assert!(playlist_header_playback(&data, &header).is_none());
     }
 
     #[test]

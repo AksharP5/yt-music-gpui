@@ -404,13 +404,38 @@ impl Music {
             // Extra measured width avoids GPUI wrapping a line that fits on the web.
             heading = heading.child(div().w_full().flex().child(description));
         }
+        let playlist_shuffle = collection
+            .as_ref()
+            .and_then(|collection| collection.details.playlist_shuffle);
         let mut actions = div()
             .flex()
             .items_center()
             .flex_wrap()
-            .gap(px(32.))
+            .gap(px(if playlist_shuffle.is_some() { 16. } else { 32. }))
             .mt(px(8.))
             .justify_center();
+        if let Some(shuffled) = playlist_shuffle {
+            actions = actions.child(self.play_all_button(true, cx)).child(
+                button("playlist-shuffle", "shuffle", self.theme)
+                    .bg(if shuffled {
+                        self.theme.text
+                    } else {
+                        self.theme.panel
+                    })
+                    .when(shuffled, |button| button.text_color(self.theme.bg))
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        if let Some(shuffled) = view
+                            .page
+                            .header
+                            .as_mut()
+                            .and_then(|header| header.collection.playlist_shuffle.as_mut())
+                        {
+                            *shuffled = !*shuffled;
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
         if let Some(collection) = collection.as_ref() {
             let selected = collection.clone();
             let saved = self.is_saved(collection);
@@ -433,8 +458,8 @@ impl Music {
                 ),
             );
         }
-        if has_tracks && !podcast {
-            actions = actions.child(self.play_all_button(cx));
+        if has_tracks && !podcast && playlist_shuffle.is_none() {
+            actions = actions.child(self.play_all_button(false, cx));
         }
         if let Some(collection) = collection {
             actions = actions.child(
@@ -628,21 +653,32 @@ impl Music {
             .into_any_element()
     }
 
-    fn play_all_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn play_all_button(&self, compact: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (edge, glyph, background, foreground) = if compact {
+            (36., 24., self.theme.panel, self.theme.text)
+        } else {
+            (64., 32., self.theme.text, self.theme.bg)
+        };
         div()
             .id("play-all")
             .keyboard_control(self.theme)
-            .size(px(64.))
+            .size(px(edge))
             .rounded_full()
-            .bg(self.theme.text)
-            .text_color(self.theme.bg)
+            .bg(background)
+            .text_color(foreground)
             .flex()
             .items_center()
             .justify_center()
             .gap(px(8.))
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
-            .hover(|style| style.bg(rgb(0xe0e0e0)))
+            .hover(|style| {
+                style.bg(if compact {
+                    self.theme.raised
+                } else {
+                    rgb(0xe0e0e0).into()
+                })
+            })
             .tooltip(|_, cx| {
                 cx.new(|_| Hint {
                     text: "Play",
@@ -650,8 +686,18 @@ impl Music {
                 })
                 .into()
             })
-            .child(icon("play", 32., self.theme.bg))
-            .on_click(cx.listener(|view, _, _, cx| view.replace_page_queue(0, cx)))
+            .child(icon("play", glyph, foreground))
+            .on_click(cx.listener(|view, _, _, cx| {
+                if let Some(collection) = view.page_collection()
+                    && collection.details.playlist_shuffle == Some(true)
+                    && let Some(query) =
+                        PlaybackQuery::collection(&collection, PlaybackOrder::Shuffled)
+                {
+                    view.start_queue(query, cx);
+                } else {
+                    view.replace_page_queue(0, cx);
+                }
+            }))
     }
 
     /// The title of a page without a collection header, such as Charts with
@@ -681,7 +727,9 @@ impl Music {
                     .font_weight(FontWeight::BOLD)
                     .child(self.page.title.clone()),
             )
-            .when(play, |heading| heading.child(self.play_all_button(cx)))
+            .when(play, |heading| {
+                heading.child(self.play_all_button(false, cx))
+            })
             .when_some(country, |heading, country| {
                 let bounds = Rc::new(Cell::new(Bounds::default()));
                 let measured = bounds.clone();
