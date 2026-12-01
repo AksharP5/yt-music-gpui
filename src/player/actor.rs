@@ -4,8 +4,8 @@ use super::mpv::{
 };
 use super::native;
 use super::stream::{
-    NativeResolver, PreparedTarget, ResolvedStream, ResolverLane, StreamKey, StreamResolver,
-    stream_refresh_time,
+    ConnectionFailed, NativeResolver, PreparedTarget, ResolvedStream, ResolverLane, StreamKey,
+    StreamResolver, stream_refresh_time,
 };
 use super::ytdlp::{
     ExtractorCredentials, account_credentials, account_playback_supported, write_account_extractor,
@@ -428,13 +428,9 @@ impl Actor<'_> {
             options,
             stream: None,
         });
-        if self
-            .resolver
-            .start(target, self.credentials.as_ref())
-            .is_err()
-        {
+        if let Err(error) = self.resolver.start(target, self.credentials.as_ref()) {
             self.pending_play = None;
-            stream_error(track_id, self.events);
+            stream_error(track_id, &error, self.events);
         }
         Ok(())
     }
@@ -564,10 +560,10 @@ impl Actor<'_> {
                     play.stream = Some(stream);
                     self.load_opened()?;
                 }
-                Err(_) => {
+                Err(error) => {
                     self.pending_play = None;
                     self.next_target = None;
-                    stream_error(target.track_id, self.events);
+                    stream_error(target.track_id, &error, self.events);
                 }
             }
         } else if self
@@ -801,11 +797,14 @@ impl Actor<'_> {
     }
 }
 
-fn stream_error(track_id: u64, events: &async_channel::Sender<PlayerEvent>) {
+fn stream_error(track_id: u64, error: &anyhow::Error, events: &async_channel::Sender<PlayerEvent>) {
+    let message = match error.downcast_ref::<ConnectionFailed>() {
+        Some(connection) => connection.to_string(),
+        None => "YouTube could not provide this stream. Try another track or update yt-dlp.".into(),
+    };
     let _ = events.send_blocking(PlayerEvent::Error {
         track_id: Some(track_id),
-        message: "YouTube could not provide this stream. Try another track or update yt-dlp."
-            .into(),
+        message,
     });
 }
 
