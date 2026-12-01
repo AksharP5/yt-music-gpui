@@ -260,6 +260,10 @@ pub enum PlayerEvent {
     Ended {
         track_id: u64,
     },
+    StreamInterrupted {
+        track_id: u64,
+        seconds: f64,
+    },
     /// The paused song's stream URL is about to expire before mpv buffered
     /// the rest of it. Reload it in place before playback resumes.
     StreamExpiring {
@@ -2036,6 +2040,139 @@ os.kill(os.getpid(), signal.SIGSTOP)
         }
         let loudness = if levelled { "applied" } else { "unsupported" };
         eprintln!("{version}: start, pause, title and append applied; loudness {loudness}");
+    }
+
+    #[test]
+    #[ignore = "requires libmpv, loopback TLS and a public Google audio sample; null audio output"]
+    fn verifies_https_with_the_installed_libmpv() -> Result<()> {
+        use rustls::{
+            ServerConfig, ServerConnection, StreamOwned,
+            pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
+        };
+        use std::{
+            io::{BufRead, BufReader, ErrorKind, Read},
+            net::{Ipv4Addr, TcpListener},
+            sync::Arc,
+        };
+
+        let directory = tempfile::tempdir()?;
+        let media = fs::read(silent_audio(directory.path(), 5))?;
+        let (_core, mut socket) = silent_mpv(directory.path())?;
+        let mut pending = Vec::new();
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        listener.set_nonblocking(true)?;
+        // This public fixture key is only for the self-signed loopback server.
+        let cert =
+            CertificateDer::from_pem_slice(include_bytes!("player/fixtures/loopback-cert.pem"))?;
+        let key =
+            PrivateKeyDer::from_pem_slice(include_bytes!("player/fixtures/loopback-key.pem"))?;
+        let config = ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)?;
+        let url = format!("https://{}/silence.wav", listener.local_addr()?);
+        write_command(
+            &mut socket,
+            load_command(&url, "Untrusted TLS", 0., PlayOptions::default()),
+            None,
+        )?;
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let tcp = loop {
+            match listener.accept() {
+                Ok((tcp, _)) => break tcp,
+                Err(error)
+                    if error.kind() == ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => return Err(error).context("mpv did not connect to the TLS fixture"),
+            }
+        };
+        // Winsock inherits nonblocking mode from the listener.
+        tcp.set_nonblocking(false)?;
+        tcp.set_read_timeout(Some(Duration::from_secs(5)))?;
+        tcp.set_write_timeout(Some(Duration::from_secs(5)))?;
+        let tls = ServerConnection::new(Arc::new(config))?;
+        let mut stream = BufReader::new(StreamOwned::new(tls, tcp));
+        let mut request = String::new();
+        // Some backends verify after the handshake and close before sending
+        // HTTP. An alert or a disconnect are both valid ways to reject TLS.
+        let sent_request = match stream.read_line(&mut request) {
+            Ok(bytes) => bytes > 0,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::InvalidData
+                        | ErrorKind::UnexpectedEof
+                        | ErrorKind::ConnectionAborted
+                        | ErrorKind::ConnectionReset
+                        | ErrorKind::BrokenPipe
+                ) =>
+            {
+                false
+            }
+            Err(error) => return Err(error).context("Could not read from the loopback TLS peer"),
+        };
+        if sent_request {
+            assert!(request.starts_with("GET /silence.wav "), "{request:?}");
+            // Serve playable audio so a regression can reach file-loaded.
+            for line in stream.by_ref().lines() {
+                if line?.is_empty() {
+                    break;
+                }
+            }
+            let stream = stream.get_mut();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                media.len()
+            )?;
+            stream.write_all(&media)?;
+            stream.flush()?;
+        }
+        drop(stream);
+        drop(listener);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let event = read_message(&mut socket, &mut pending, deadline)?;
+            match event["event"].as_str() {
+                Some("file-loaded") => panic!("mpv opened audio from an untrusted TLS peer"),
+                Some("end-file") => {
+                    assert_eq!(event["reason"], "error", "{event}");
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(!sent_request, "mpv sent HTTP to an untrusted TLS peer");
+        eprintln!("mpv refused the self-signed HTTPS stream");
+
+        // Signed googlevideo URLs expire and YouTube blocks guest extraction
+        // on GitHub runners. This public sample checks the system trust store.
+        let url = "https://actions.google.com/sounds/v1/alarms/alarm_clock.ogg";
+        write_command(
+            &mut socket,
+            load_command(url, "Trusted TLS", 0., PlayOptions::default()),
+            None,
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let event = read_message(&mut socket, &mut pending, deadline)?;
+            match event["event"].as_str() {
+                Some("property-change") if event["name"] == "time-pos" => {
+                    if event["data"].as_f64().is_some_and(|position| position > 0.) {
+                        break;
+                    }
+                }
+                Some("end-file") => {
+                    panic!("mpv did not play publicly trusted HTTPS audio: {event}")
+                }
+                _ => {}
+            }
+        }
+        eprintln!("mpv played publicly trusted HTTPS audio");
+        Ok(())
     }
 
     #[cfg(unix)]
