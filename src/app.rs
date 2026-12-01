@@ -184,6 +184,7 @@ pub struct Music {
     video_error: Option<String>,
     video_click: Option<Task<()>>,
     active_id: Option<u64>,
+    interruption_retry: Option<u64>,
     /// The first page has loaded, so playback lookups no longer compete with startup.
     startup_settled: bool,
     history_track: Option<u64>,

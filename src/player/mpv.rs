@@ -355,6 +355,8 @@ pub(super) struct PlaybackState {
     pub(super) current: Option<u64>,
     pub(super) entries: HashMap<u64, u64>,
     pub(super) loaded: bool,
+    pub(super) position: Option<f64>,
+    pub(super) duration: Option<f64>,
     pub(super) seekable: bool,
     pub(super) paused: bool,
     pub(super) pause_target: Option<bool>,
@@ -593,6 +595,8 @@ impl PlaybackState {
             Some("start-file") => {
                 self.file_active = true;
                 self.seekable = false;
+                self.position = None;
+                self.duration = None;
                 self.current = value["playlist_entry_id"]
                     .as_u64()
                     .and_then(|id| self.entries.get(&id).copied());
@@ -628,8 +632,16 @@ impl PlaybackState {
                     .as_u64()
                     .and_then(|id| self.entries.remove(&id));
                 if let Some(track_id) = track_id.filter(|id| Some(*id) == self.desired) {
+                    let reason = value["reason"].as_str();
+                    let interrupted = self.interrupted_at(reason);
                     self.fail_seeks(events);
-                    match value["reason"].as_str() {
+                    match reason {
+                        _ if let Some(seconds) = interrupted => {
+                            let _ = events.send_blocking(PlayerEvent::StreamInterrupted {
+                                track_id,
+                                seconds,
+                            });
+                        }
                         Some("eof") => {
                             let _ = events.send_blocking(PlayerEvent::Ended { track_id });
                         }
@@ -651,6 +663,24 @@ impl PlaybackState {
             }
             Some("property-change") => self.property_change(&value, events),
             _ => {}
+        }
+    }
+
+    fn interrupted_at(&self, reason: Option<&str>) -> Option<f64> {
+        if !self.loaded {
+            return None;
+        }
+        let position = self.position?;
+        let requested = self
+            .next_seek
+            .or_else(|| self.seek.as_ref().map(|seek| seek.request));
+        let end_position = requested.map_or(position, |seek| position.max(seek.seconds));
+        match reason {
+            Some("error") => Some(position),
+            // libmpv also calls a truncated download EOF. Leave room for
+            // duration rounding and a user's seek to the end of the track.
+            Some("eof") if end_position + 5. < self.duration? => Some(position),
+            _ => None,
         }
     }
 
@@ -691,6 +721,7 @@ impl PlaybackState {
                     && let Some(seconds) =
                         value["data"].as_f64().filter(|seconds| seconds.is_finite())
                 {
+                    self.duration = Some(seconds);
                     let _ = events.send_blocking(PlayerEvent::Duration { track_id, seconds });
                 }
             }
@@ -793,6 +824,9 @@ impl PlaybackState {
                 .as_f64()
                 .filter(|seconds| seconds.is_finite() && *seconds >= 0.)
                 .ok_or_else(|| "mpv could not confirm the seek position.".into());
+            if let Ok(seconds) = result {
+                self.position = Some(seconds);
+            }
             Self::seek_finished(seek.request, result, events);
             return;
         }
@@ -860,6 +894,11 @@ impl PlaybackState {
             _ => None,
         };
         if let Some(event) = event {
+            match event {
+                PlayerEvent::Position { seconds, .. } => self.position = Some(seconds),
+                PlayerEvent::Duration { seconds, .. } => self.duration = Some(seconds),
+                _ => {}
+            }
             let _ = events.send_blocking(event);
         }
     }
@@ -873,6 +912,46 @@ pub(super) mod tests {
         stream::{ResolvedStream, StreamKey},
     };
     use std::time::SystemTime;
+
+    #[test]
+    fn a_premature_stream_end_preserves_the_last_played_position() {
+        for (target, interrupted) in [(170., true), (240., false)] {
+            let (events, received) = async_channel::unbounded();
+            let mut state = PlaybackState {
+                desired: Some(1),
+                entries: HashMap::from([(42, 1)]),
+                ..PlaybackState::default()
+            };
+            for message in [
+                json!({"event":"start-file", "playlist_entry_id":42}),
+                json!({"event":"file-loaded"}),
+                json!({"event":"property-change", "name":"duration", "data":240.}),
+                json!({"event":"property-change", "name":"time-pos", "id":1, "data":60.}),
+            ] {
+                state.message(message, &events);
+            }
+            while received.try_recv().is_ok() {}
+            state.queue_seek(seek_request(2, target), &events);
+            state.message(
+                json!({"event":"end-file", "reason":"eof", "playlist_entry_id":42}),
+                &events,
+            );
+            assert!(matches!(
+                received.try_recv(),
+                Ok(PlayerEvent::SeekFinished { result: Err(_), .. })
+            ));
+            match received.try_recv().unwrap() {
+                PlayerEvent::StreamInterrupted {
+                    track_id: 1,
+                    seconds,
+                } if interrupted => {
+                    assert_eq!(seconds, 60.);
+                }
+                PlayerEvent::Ended { track_id: 1 } if !interrupted => {}
+                event => panic!("unexpected event at {target}s: {event:?}"),
+            }
+        }
+    }
 
     #[test]
     fn preparing_another_song_during_adoption_keeps_start_and_position_events() {

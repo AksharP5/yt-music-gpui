@@ -437,6 +437,7 @@ impl Music {
             video_error: None,
             video_click: None,
             active_id: None,
+            interruption_retry: None,
             startup_settled: false,
             history_track: None,
             listening: playback::listening::ListeningState::default(),
