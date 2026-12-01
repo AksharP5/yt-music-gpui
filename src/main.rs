@@ -136,6 +136,11 @@ fn main() {
         eprintln!("Sign-in on this system is coming soon.");
         std::process::exit(1);
     }
+    #[cfg(windows)]
+    if let Err(error) = player::check_libmpv() {
+        eprintln!("{error:#}");
+        std::process::exit(1);
+    }
     if let Err(error) = video::initialize() {
         eprintln!("{error:#}");
         std::process::exit(1);

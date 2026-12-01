@@ -22,9 +22,8 @@ struct MpvEvent {
     data: *mut c_void,
 }
 
-// Windows binds to the DLL at run time, so no import library is needed.
-#[cfg_attr(not(windows), link(name = "mpv"))]
-#[cfg_attr(windows, link(name = "libmpv-2", kind = "raw-dylib"))]
+#[cfg(not(windows))]
+#[link(name = "mpv")]
 unsafe extern "C" {
     fn mpv_create() -> *mut c_void;
     fn mpv_set_option_string(
@@ -37,13 +36,98 @@ unsafe extern "C" {
     fn mpv_terminate_destroy(handle: *mut c_void);
 }
 
-pub(super) struct MpvCore(pub(super) NonNull<c_void>);
+struct MpvApi {
+    create: unsafe extern "C" fn() -> *mut c_void,
+    set_option_string: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int,
+    initialize: unsafe extern "C" fn(*mut c_void) -> c_int,
+    wait_event: unsafe extern "C" fn(*mut c_void, f64) -> *const MpvEvent,
+    terminate_destroy: unsafe extern "C" fn(*mut c_void),
+    #[cfg(windows)]
+    _library: libloading::os::windows::Library,
+}
+
+#[cfg(not(windows))]
+fn api() -> Result<&'static MpvApi> {
+    static API: MpvApi = MpvApi {
+        create: mpv_create,
+        set_option_string: mpv_set_option_string,
+        initialize: mpv_initialize,
+        wait_event: mpv_wait_event,
+        terminate_destroy: mpv_terminate_destroy,
+    };
+    Ok(&API)
+}
+
+#[cfg(windows)]
+fn api() -> Result<&'static MpvApi> {
+    static API: std::sync::OnceLock<Result<MpvApi, String>> = std::sync::OnceLock::new();
+    API.get_or_init(|| MpvApi::load().map_err(|error| format!("{error:#}")))
+        .as_ref()
+        .map_err(|message| anyhow::anyhow!(message.clone()))
+}
+
+#[cfg(windows)]
+impl MpvApi {
+    fn load() -> Result<Self> {
+        use libloading::os::windows::{
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, Library,
+        };
+        use std::env;
+
+        const DLL: &str = "libmpv-2.dll";
+        let beside_app = env::current_exe()?.with_file_name(DLL);
+        let path = env::var_os("PATH").unwrap_or_default();
+        let dll = std::iter::once(beside_app)
+            .chain(
+                env::split_paths(&path)
+                    .filter(|directory| directory.is_absolute())
+                    .map(|directory| directory.join(DLL)),
+            )
+            .find(|candidate| candidate.is_file())
+            .context("Could not find libmpv-2.dll. Put the Windows libmpv DLL next to yt-music-gpui.exe or in a directory on PATH.")?
+            .canonicalize()
+            .context("Could not resolve the path to libmpv-2.dll")?;
+        // Use named install locations for libmpv, and the DLL's directory
+        // and System32 for its dependencies.
+        let library = unsafe {
+            Library::load_with_flags(
+                &dll,
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        }
+        .with_context(|| format!("Could not load {}", dll.display()))?;
+        // These are libmpv's public C declarations. The library stays loaded
+        // as long as the function pointers are available.
+        let api = unsafe {
+            Self {
+                create: *library.get(b"mpv_create\0")?,
+                set_option_string: *library.get(b"mpv_set_option_string\0")?,
+                initialize: *library.get(b"mpv_initialize\0")?,
+                wait_event: *library.get(b"mpv_wait_event\0")?,
+                terminate_destroy: *library.get(b"mpv_terminate_destroy\0")?,
+                _library: library,
+            }
+        };
+        Ok(api)
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn check_libmpv() -> Result<()> {
+    api().map(|_| ())
+}
+
+pub(super) struct MpvCore(pub(super) NonNull<c_void>, &'static MpvApi);
 
 const MPV_ERROR_OPTION_NOT_FOUND: c_int = -5;
 
 impl MpvCore {
     pub(super) fn new(options: &PlayerOptions, socket: &Path) -> Result<Self> {
-        let core = Self(NonNull::new(unsafe { mpv_create() }).context("Could not create mpv")?);
+        let api = api()?;
+        let core = Self(
+            NonNull::new(unsafe { (api.create)() }).context("Could not create mpv")?,
+            api,
+        );
         for (name, value) in [
             (c"terminal", "no"),
             (c"config", "no"),
@@ -112,7 +196,7 @@ impl MpvCore {
             core.set_option(c"ao", ao)?;
         }
         ensure!(
-            unsafe { mpv_initialize(core.0.as_ptr()) } >= 0,
+            unsafe { (api.initialize)(core.0.as_ptr()) } >= 0,
             "Could not initialize mpv"
         );
         Ok(core)
@@ -121,7 +205,7 @@ impl MpvCore {
     /// Set an option that older mpv releases may not have.
     fn set_optional(&self, name: &CStr, value: &CStr) -> Result<()> {
         let result =
-            unsafe { mpv_set_option_string(self.0.as_ptr(), name.as_ptr(), value.as_ptr()) };
+            unsafe { (self.1.set_option_string)(self.0.as_ptr(), name.as_ptr(), value.as_ptr()) };
         ensure!(
             result >= 0 || result == MPV_ERROR_OPTION_NOT_FOUND,
             "Could not set mpv startup option {} ({result})",
@@ -133,7 +217,7 @@ impl MpvCore {
     fn set_option(&self, name: &CStr, value: &str) -> Result<()> {
         let value = CString::new(value).context("Invalid mpv startup option")?;
         let result =
-            unsafe { mpv_set_option_string(self.0.as_ptr(), name.as_ptr(), value.as_ptr()) };
+            unsafe { (self.1.set_option_string)(self.0.as_ptr(), name.as_ptr(), value.as_ptr()) };
         ensure!(
             result >= 0,
             "Could not set mpv startup option {} ({result})",
@@ -182,7 +266,7 @@ impl MpvCore {
 
     pub(super) fn is_shutdown(&self) -> bool {
         loop {
-            let event = unsafe { mpv_wait_event(self.0.as_ptr(), 0.) };
+            let event = unsafe { (self.1.wait_event)(self.0.as_ptr(), 0.) };
             match unsafe { (*event).event_id } {
                 0 => return false,
                 1 => return true,
@@ -194,7 +278,7 @@ impl MpvCore {
 
 impl Drop for MpvCore {
     fn drop(&mut self) {
-        unsafe { mpv_terminate_destroy(self.0.as_ptr()) };
+        unsafe { (self.1.terminate_destroy)(self.0.as_ptr()) };
     }
 }
 
