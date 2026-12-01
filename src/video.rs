@@ -18,6 +18,7 @@ unsafe extern "C" {
     fn video_create(display: *mut c_void, parent: *mut c_void) -> *mut c_void;
     fn video_create_x11(parent: c_ulong) -> *mut c_void;
     fn video_set_cutouts(video: *mut c_void, rects: *const i32, count: i32) -> i32;
+    fn video_set_hidden(video: *mut c_void, hidden: i32);
 }
 
 #[cfg(target_os = "macos")]
@@ -256,6 +257,13 @@ impl NativeVideo {
             "Could not resize the video surface"
         );
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn set_hidden(&self, hidden: bool) {
+        if let Some(handle) = *self.handle.lock().unwrap_or_else(PoisonError::into_inner) {
+            unsafe { video_set_hidden(handle.as_ptr(), i32::from(hidden)) };
+        }
     }
 
     /// X11 draws the video window above the app, so it leaves out the given window
