@@ -147,14 +147,13 @@ fn main() {
             std::process::exit(1);
         }
     };
-    #[cfg(unix)]
-    let _library_lock = dirs::data().map(|directory| match library::lock_directory(&directory) {
+    let _library_lock = match library::lock_directory(dirs::data().as_deref()) {
         Ok(lock) => lock,
         Err(error) => {
             eprintln!("{error:#}");
             std::process::exit(1);
         }
-    });
+    };
     // Before the window opens, which takes hundreds of milliseconds.
     let home = app::HomePrefetch::start(startup);
     gpui_platform::application()

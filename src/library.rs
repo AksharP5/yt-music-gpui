@@ -323,11 +323,14 @@ pub struct Store {
 
 /// Hold the data directory itself across atomic replacements of library.json.
 #[cfg(unix)]
-pub(crate) fn lock_directory(directory: &std::path::Path) -> Result<fs::File> {
+pub(crate) fn lock_directory(directory: Option<&std::path::Path>) -> Result<Option<fs::File>> {
+    let Some(directory) = directory else {
+        return Ok(None);
+    };
     fs::create_dir_all(directory).context("Could not create the music data directory")?;
     let handle = fs::File::open(directory).context("Could not open the music data directory")?;
     match handle.try_lock() {
-        Ok(()) => Ok(handle),
+        Ok(()) => Ok(Some(handle)),
         Err(fs::TryLockError::WouldBlock) => anyhow::bail!(
             "Another instance is using your music library at {}. Close its window and try again.",
             directory.display()
@@ -336,6 +339,11 @@ pub(crate) fn lock_directory(directory: &std::path::Path) -> Result<fs::File> {
             Err(error).context("Could not lock the music data directory")
         }
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn lock_directory(_: Option<&std::path::Path>) -> Result<Option<fs::File>> {
+    Ok(None)
 }
 
 impl Store {
@@ -581,22 +589,21 @@ impl Drop for LibraryWriter {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn replacing_the_library_does_not_let_another_instance_use_it() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("library.json");
-        let owner = lock_directory(directory.path()).unwrap();
+        let owner = lock_directory(Some(directory.path())).unwrap();
         let (store, library) = Store::open(path).unwrap();
         store.save(&library).unwrap();
-        let error = lock_directory(directory.path()).unwrap_err();
+        let error = lock_directory(Some(directory.path())).unwrap_err();
         assert!(
             error
                 .to_string()
                 .contains("Another instance is using your music library")
         );
         drop(owner);
-        assert!(lock_directory(directory.path()).is_ok());
+        assert!(lock_directory(Some(directory.path())).unwrap().is_some());
     }
 
     #[test]
