@@ -208,14 +208,7 @@ impl Music {
                     .font_weight(FontWeight::BOLD)
                     .child(title),
             )
-            .child(
-                div()
-                    .truncate()
-                    .text_size(px(14.))
-                    .line_height(relative(1.2))
-                    .text_color(self.theme.muted)
-                    .child(subtitle),
-            );
+            .child(self.byline(item.explicit(), subtitle, 14.));
         // Cards with a page end in a chevron to it; songs, videos and radios
         // end in their menu.
         let end = if matches!(&item, Item::Collection(collection) if collection.details.card.chevron)
