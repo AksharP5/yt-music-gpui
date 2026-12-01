@@ -181,6 +181,52 @@ impl Music {
         })
     }
 
+    pub(super) fn page_episode(&self) -> Option<&Track> {
+        if let Route::Browse(link) = &self.route
+            && link.id.starts_with("MPED")
+            && let [Item::Track(track)] = self.rows.as_slice()
+            && track.details.episode.is_some()
+        {
+            Some(track)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn episode_notes(&self, track: &Track, inset: f32) -> AnyElement {
+        let Some(episode) = &track.details.episode else {
+            return div().into_any_element();
+        };
+        let highlights = episode.description_links.iter().map(|(range, _)| {
+            (
+                range.clone(),
+                HighlightStyle {
+                    color: Some(self.theme.text),
+                    ..Default::default()
+                },
+            )
+        });
+        let text = StyledText::new(episode.description.clone()).with_highlights(highlights);
+        let (ranges, links): (Vec<_>, Vec<_>) = episode.description_links.iter().cloned().unzip();
+        div()
+            .w_full()
+            .px(px(inset))
+            .pb(px(40.))
+            .whitespace_normal()
+            .text_size(px(14.))
+            .line_height(px(20.))
+            .text_color(self.theme.muted)
+            .child(InteractiveText::new("episode-notes", text).on_click(
+                ranges,
+                move |index, _, cx| {
+                    if let Some(url) = links.get(index) {
+                        cx.open_url(url.as_str());
+                    }
+                },
+            ))
+            .into_any_element()
+    }
+
     /// An album, playlist or podcast header: cover, title, metadata and actions.
     pub(in crate::app) fn page_heading(
         &mut self,
@@ -193,6 +239,7 @@ impl Music {
         let title = self.page.title.clone();
         let has_tracks = self.rows.iter().any(|item| matches!(item, Item::Track(_)));
         let collection = self.page_collection();
+        let episode = self.page_episode().cloned();
         let podcast = self.route.is_podcast_show();
         let mut cover = None;
         let mut creator = None;
@@ -235,19 +282,45 @@ impl Music {
                 }
             });
             if let Some(url) = header.thumbnail {
-                cover = Some(match self.artwork.get(&url, size(px(edge), px(edge))) {
+                let width = if episode.is_some() { edge + 24. } else { edge };
+                let height = if episode.is_some() {
+                    width * 9. / 16.
+                } else {
+                    edge
+                };
+                let size = size(px(width), px(height));
+                cover = Some(match self.artwork.get(&url, size) {
                     Some(image) => img(image)
-                        .size(px(edge))
+                        .w(size.width)
+                        .h(size.height)
                         .flex_shrink_0()
                         .rounded(px(12.))
                         .object_fit(ObjectFit::Cover)
                         .into_any_element(),
                     None => div()
-                        .size(px(edge))
+                        .w(size.width)
+                        .h(size.height)
                         .rounded(px(12.))
                         .bg(self.theme.raised)
                         .into_any_element(),
                 });
+            }
+            if let Some(episode) = episode
+                .as_ref()
+                .and_then(|track| track.details.episode.as_ref())
+            {
+                let stats = [&episode.subtitle, &episode.duration_text]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" • ");
+                heading = heading.child(
+                    div()
+                        .text_size(px(text_size))
+                        .text_color(self.theme.muted)
+                        .child(stats),
+                );
             }
             // Roboto sets about 8% wider than the web's YouTube Sans, so the
             // title gets that much more room to wrap at the same words.
@@ -286,7 +359,7 @@ impl Music {
                         .child(header.owner),
                 );
             }
-            if !header.subtitle.is_empty() || !header.stats.is_empty() {
+            if episode.is_none() && (!header.subtitle.is_empty() || !header.stats.is_empty()) {
                 heading = heading.child(
                     div()
                         .flex()
@@ -306,7 +379,7 @@ impl Music {
                 );
             }
         }
-        if !self.page.description.is_empty() {
+        if episode.is_none() && !self.page.description.is_empty() {
             let description = div()
                 .id("page-description")
                 .keyboard_control(self.theme)
@@ -371,7 +444,14 @@ impl Music {
                 .bg(self.theme.panel),
             );
         }
-        if let [Item::Track(track)] = self.rows.as_slice()
+        if let Some(track) = episode {
+            actions = actions.child(
+                self.menu_button("episode-menu", cx, move |view, window, cx| {
+                    view.open_track_menu(track.clone(), None, window, cx);
+                })
+                .bg(self.theme.panel),
+            );
+        } else if let [Item::Track(track)] = self.rows.as_slice()
             && track
                 .details
                 .episode
