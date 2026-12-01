@@ -580,6 +580,7 @@ impl Music {
         self.page.correction = None;
         self.page.library = None;
         self.page.playlist_sort.clear();
+        self.page.podcast = None;
         if self.overlay.as_ref().is_some_and(Overlay::in_page) {
             self.drop_overlay(cx);
         }
@@ -717,6 +718,15 @@ impl Music {
                 self.list_rows.push(ListRow::More(index));
             }
         }
+        if self.rows.is_empty()
+            && self
+                .page
+                .podcast
+                .as_ref()
+                .is_some_and(|podcast| podcast.empty.is_some())
+        {
+            self.list_rows.push(ListRow::EmptyPodcast);
+        }
         if self.history_groups() {
             self.list_rows.clear();
             let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
@@ -778,26 +788,12 @@ impl Music {
             ),
             Route::Saved => (
                 "Library",
-                std::iter::once(Item::Collection(Collection {
-                    id: "VLLM".into(),
-                    title: "Liked Music".into(),
-                    subtitle: "Auto playlist".into(),
-                    thumbnail: Some(LIKED_MUSIC_ART.into()),
-                    details: Default::default(),
-                }))
-                .chain(self.library.saved.iter().cloned().map(Item::Collection))
-                .collect(),
+                local_library_items(&self.library.saved, None),
                 Some(local_library_filters(None)),
             ),
             Route::Library(section) => (
                 section.title(),
-                self.library
-                    .saved
-                    .iter()
-                    .filter(|collection| local_section(&collection.id) == section)
-                    .cloned()
-                    .map(Item::Collection)
-                    .collect(),
+                local_library_items(&self.library.saved, Some(section)),
                 Some(local_library_filters(Some(section))),
             ),
             _ => return,
@@ -825,6 +821,7 @@ impl Music {
             correction: None,
             library,
             playlist_sort: Vec::new(),
+            podcast: None,
         };
         self.rebuild_rows();
     }
@@ -1415,6 +1412,26 @@ fn local_section(id: &str) -> Section {
     }
 }
 
+fn local_library_items(saved: &[Collection], section: Option<Section>) -> Vec<Item> {
+    let liked = matches!(section, None | Some(Section::Playlists)).then(|| Collection {
+        id: "VLLM".into(),
+        title: "Liked Music".into(),
+        subtitle: "Auto playlist".into(),
+        thumbnail: Some(LIKED_MUSIC_ART.into()),
+        details: Default::default(),
+    });
+    liked
+        .into_iter()
+        .chain(
+            saved
+                .iter()
+                .filter(|collection| section.is_none_or(|s| local_section(&collection.id) == s))
+                .cloned(),
+        )
+        .map(Item::Collection)
+        .collect()
+}
+
 /// The guest library's chips, shaped like the web's: every section on the
 /// landing page, or only the selected one beside a clear chip.
 fn local_library_filters(selected: Option<Section>) -> LibraryFilters {
@@ -1448,8 +1465,8 @@ fn local_library_filters(selected: Option<Section>) -> LibraryFilters {
 #[cfg(test)]
 mod tests {
     use super::{
-        BrowseLink, CatalogRequests, Duration, LOCAL_SECTIONS, Query, Route, Section,
-        local_library_filters, local_section, sync,
+        BrowseLink, CatalogRequests, Duration, Item, LOCAL_SECTIONS, Query, Route, Section,
+        local_library_filters, local_library_items, local_section, sync,
     };
     use std::sync::mpsc;
 
@@ -1473,6 +1490,13 @@ mod tests {
         ] {
             assert_eq!(local_section(id), section);
         }
+    }
+
+    #[test]
+    fn liked_music_remains_in_the_guest_playlists_filter() {
+        let items = local_library_items(&[], Some(Section::Playlists));
+        assert!(matches!(&items[..], [Item::Collection(liked)] if liked.id == "VLLM"));
+        assert!(local_library_items(&[], Some(Section::Albums)).is_empty());
     }
 
     #[test]

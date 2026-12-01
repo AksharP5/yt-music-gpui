@@ -243,6 +243,7 @@ enum RowAnchor {
     SuggestionsHeading,
     SuggestionsFooter,
     EmptyPlaylist,
+    EmptyPodcast,
 }
 
 pub(super) struct PageAnchor {
@@ -673,6 +674,7 @@ impl Music {
                 .map(|row| match *row {
                     ListRow::Item(index) => RowAnchor::Item(owned_item_key(&self.rows[index])),
                     ListRow::EmptyPlaylist => RowAnchor::EmptyPlaylist,
+                    ListRow::EmptyPodcast => RowAnchor::EmptyPodcast,
                     ListRow::SuggestionsHeading => RowAnchor::SuggestionsHeading,
                     ListRow::SuggestionsFooter => RowAnchor::SuggestionsFooter,
                     ListRow::Suggestion(index) => RowAnchor::Suggestion(
@@ -775,6 +777,7 @@ impl Music {
                 .iter()
                 .position(|row| match (anchor, row) {
                     (RowAnchor::EmptyPlaylist, ListRow::EmptyPlaylist)
+                    | (RowAnchor::EmptyPodcast, ListRow::EmptyPodcast)
                     | (RowAnchor::SuggestionsHeading, ListRow::SuggestionsHeading)
                     | (RowAnchor::SuggestionsFooter, ListRow::SuggestionsFooter) => true,
                     (RowAnchor::Suggestion(id), ListRow::Suggestion(index)) => self

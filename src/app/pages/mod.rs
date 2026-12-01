@@ -62,6 +62,7 @@ pub(in crate::app) enum ListRow {
     Shelf(usize),
     More(usize),
     EmptyPlaylist,
+    EmptyPodcast,
     SuggestionsHeading,
     Suggestion(usize),
     SuggestionsFooter,
@@ -421,6 +422,18 @@ impl Music {
                 .text_color(self.theme.muted)
                 .child("No songs here yet.")
                 .into_any_element(),
+            ListRow::EmptyPodcast => div()
+                .px(px(inset + 8.))
+                .py(px(24.))
+                .text_color(self.theme.muted)
+                .child(
+                    self.page
+                        .podcast
+                        .as_ref()
+                        .and_then(|podcast| podcast.empty.clone())
+                        .unwrap_or_default(),
+                )
+                .into_any_element(),
             ListRow::SuggestionsHeading => div()
                 .h(px(96.))
                 .px(px(inset))
@@ -658,7 +671,7 @@ impl Music {
         } else {
             let grouped = self.grouped_rows();
             let empty_stacked =
-                collection && stacked && self.rows.is_empty() && self.suggestions.is_none();
+                collection && stacked && self.list_rows.is_empty() && self.suggestions.is_none();
             let list = if empty_stacked {
                 div()
                     .flex_1()
