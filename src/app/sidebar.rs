@@ -45,6 +45,14 @@ impl Music {
             }))
     }
 
+    pub(super) fn close_guide_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.guide_drawer = false;
+        if self.guide_focus.contains_focused(window, cx) {
+            window.focus(&self.guide_toggle, cx);
+        }
+        cx.notify();
+    }
+
     /// The full guide drawn over the dimmed window, as the web opens it below 936px.
     pub(in crate::app) fn guide_drawer(&self, cx: &Context<Self>) -> AnyElement {
         div()
@@ -55,15 +63,17 @@ impl Music {
             .bg(gpui::black().opacity(0.5))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|view, _, _, cx| {
+                cx.listener(|view, _, window, cx| {
                     cx.stop_propagation();
-                    view.guide_drawer = false;
-                    cx.notify();
+                    view.close_guide_drawer(window, cx);
                 }),
             )
             .child(
                 div()
                     .id("guide-drawer-panel")
+                    .track_focus(&self.guide_focus)
+                    .tab_group()
+                    .tab_stop(false)
                     .absolute()
                     .top_0()
                     .bottom_0()
@@ -75,6 +85,14 @@ impl Music {
                     .border_r_1()
                     .border_color(self.theme.border)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape"
+                            && event.keystroke.modifiers == Modifiers::default()
+                        {
+                            view.close_guide_drawer(window, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
                     .child(
                         div()
                             .h(px(HEADER_HEIGHT))
@@ -84,9 +102,8 @@ impl Music {
                             .items_center()
                             .gap(px(12.))
                             .child(button("guide-close", "close", self.theme).on_click(
-                                cx.listener(|view, _, _, cx| {
-                                    view.guide_drawer = false;
-                                    cx.notify();
+                                cx.listener(|view, _, window, cx| {
+                                    view.close_guide_drawer(window, cx);
                                 }),
                             ))
                             .child(self.brand_home("drawer-brand-home", cx)),
