@@ -327,10 +327,15 @@ impl Music {
         self.menu_scroll = ScrollHandle::new();
     }
 
-    pub(in crate::app) fn focus_scope(&self) -> &FocusHandle {
+    pub(in crate::app) fn focus_scope(&self, window: &Window) -> &FocusHandle {
         match self.overlay {
             Some(Overlay::SettingChoices(..)) => &self.settings_focus,
             Some(_) => &self.overlay_focus,
+            None if self.guide_drawer
+                && f32::from(window.viewport_size().width) < GUIDE_DRAWER_BELOW =>
+            {
+                &self.guide_focus
+            }
             None => &self.focus,
         }
     }
@@ -354,7 +359,7 @@ impl Music {
         {
             return;
         }
-        let root = self.focus_scope();
+        let root = self.focus_scope(window);
         let current = window.focused(cx);
         // Only tab stops inside the dialog participate. Keep this derived from the
         // rendered controls so conditional menu actions cannot leave stale indices.

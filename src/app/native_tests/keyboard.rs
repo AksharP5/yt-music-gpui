@@ -183,6 +183,7 @@ mod focus_return {
         view.page.editable = true;
         view.page.privacy = Some("PRIVATE".into());
         view.page.shelves = vec![Shelf {
+            rows_per_column: None,
             strapline: String::new(),
             title: String::new(),
             items: vec![Item::Track(track)],
@@ -614,12 +615,18 @@ fn mute_preserves_the_chosen_volume_and_slider_changes_unmute() -> anyhow::Resul
                 super::render::capture(window, "volume-unmuted");
                 assert!(music.set_volume(0., cx));
                 expect_volume(0.);
-                music.toggle_mute(cx);
-                assert!(!music.library.muted);
-                assert_eq!(music.library.effective_volume(), 60.);
-                expect_volume(60.);
+                window.focus(&music.focus, cx);
             })
             .unwrap();
+        key(window, cx, "m").await;
+        window
+            .update(cx, |music, _, _| {
+                assert!(!music.library.muted);
+                assert_eq!(music.library.effective_volume(), 20.);
+                expect_volume(20.);
+            })
+            .unwrap();
+        super::render::capture_frame(window, cx, "volume-unmuted-from-zero");
     })
 }
 
@@ -674,6 +681,58 @@ fn help_blocks_background_keyboard_clicks_and_restores_focus() -> anyhow::Result
             .update(cx, |music, _, _| {
                 assert!(matches!(&music.route, Route::Browse(link) if link.id == "VLkeyboard"));
             })
+            .unwrap();
+    })
+}
+
+#[test]
+#[ignore = "requires a private native desktop and D-Bus"]
+fn escape_closes_the_top_visible_layer() -> anyhow::Result<()> {
+    use gpui::{px, size};
+
+    check_cache_window(async |window, cx| {
+        window
+            .update(cx, |music, window, cx| {
+                music.library.queue.replace(music.page.tracks(), 0);
+                music.player_open = true;
+                window.resize(size(px(900.), px(800.)));
+                window.focus(&music.focus, cx);
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        let open_drawer = async |cx: &mut gpui::AsyncApp| {
+            cx.update_window(window.into(), |_, window, cx| {
+                for event in super::left_click(point(px(36.), px(32.))) {
+                    window.dispatch_event(event, cx);
+                }
+            })
+            .unwrap();
+            wait_for_presented_frame(window, cx).await;
+        };
+        open_drawer(cx).await;
+        key(window, cx, "g").await;
+        key(window, cx, ",").await;
+        for (settings, drawer) in [(true, true), (false, true), (false, false)] {
+            window
+                .update(cx, |music, _, _| {
+                    assert_eq!(matches!(music.overlay, Some(Overlay::Settings)), settings);
+                    assert_eq!(music.guide_drawer, drawer);
+                    assert!(music.player_open);
+                })
+                .unwrap();
+            if drawer {
+                key(window, cx, "escape").await;
+            }
+        }
+
+        open_drawer(cx).await;
+        window
+            .update(cx, |_, window, _| window.resize(size(px(1280.), px(800.))))
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        key(window, cx, "escape").await;
+        window
+            .update(cx, |music, _, _| assert!(!music.player_open))
             .unwrap();
     })
 }
@@ -911,5 +970,52 @@ fn queue_menu_actions_show_the_first_song_without_starting_playback() -> anyhow:
             library.queue.tracks.first().map(|track| track.id.as_str()),
             "Older queues saved without a selection must open on their first song"
         );
+    })
+}
+
+#[test]
+#[ignore = "requires a private native desktop and D-Bus"]
+fn the_guide_drawer_keeps_keyboard_focus_until_it_closes() -> anyhow::Result<()> {
+    use gpui::{px, size};
+
+    check_cache_window(async |window, cx| {
+        window
+            .update(cx, |music, window, cx| {
+                music.account = None;
+                window.resize(size(px(900.), px(800.)));
+                window.focus(&music.focus, cx);
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        key(window, cx, "tab").await;
+        let opener = window
+            .update(cx, |_, window, cx| window.focused(cx).unwrap())
+            .unwrap();
+        key(window, cx, "enter").await;
+        for _ in 0..10 {
+            key(window, cx, "tab").await;
+            window
+                .update(cx, |music, window, cx| {
+                    assert!(music.guide_drawer);
+                    assert!(music.guide_focus.contains_focused(window, cx));
+                })
+                .unwrap();
+        }
+        key(window, cx, "escape").await;
+        window
+            .update(cx, |music, window, _| {
+                assert!(!music.guide_drawer);
+                assert!(opener.is_focused(window));
+            })
+            .unwrap();
+        key(window, cx, "enter").await;
+        key(window, cx, "tab").await;
+        key(window, cx, "enter").await;
+        window
+            .update(cx, |music, window, _| {
+                assert!(!music.guide_drawer, "Tab reached the Close button");
+                assert!(opener.is_focused(window));
+            })
+            .unwrap();
     })
 }

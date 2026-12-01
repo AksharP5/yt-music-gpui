@@ -771,6 +771,15 @@ impl Music {
         self.notify_playback(cx);
     }
 
+    fn playback_failed(&mut self, message: String) {
+        self.error = Some(message);
+        self.autoplay_waiting = None;
+        self.queue_waiting = None;
+        self.active_id = None;
+        self.seekable = false;
+        self.playback = Playback::Stopped;
+    }
+
     pub(in crate::app) fn player_event(&mut self, event: PlayerEvent, cx: &mut Context<Self>) {
         let mut changed = true;
         let mut seeked = None;
@@ -815,12 +824,7 @@ impl Music {
                         Err(error) => message = format!("{message} Retry failed: {error}"),
                     }
                 }
-                self.error = Some(message);
-                self.autoplay_waiting = None;
-                self.queue_waiting = None;
-                self.active_id = None;
-                self.seekable = false;
-                self.playback = Playback::Stopped;
+                self.playback_failed(message);
             }
             PlayerEvent::Started {
                 track_id,
@@ -936,6 +940,29 @@ impl Music {
             {
                 if let Err(error) = self.reload_stream() {
                     self.error = Some(error.to_string());
+                }
+            }
+            PlayerEvent::StreamInterrupted { track_id, seconds }
+                if Some(track_id) == self.active_id =>
+            {
+                self.pending_seek = None;
+                self.position = seconds;
+                if self.interruption_retry == self.active_id {
+                    // mpv may already have started the appended entry.
+                    self.player_command(Player::stop);
+                    self.playback_failed(
+                        "The stream stopped early. Press Play to try again.".into(),
+                    );
+                } else {
+                    self.playback = Playback::Loading {
+                        paused: self.playback.is_paused(),
+                        retried: true,
+                        full_lookup: true,
+                    };
+                    match self.reload_stream() {
+                        Ok(()) => self.interruption_retry = self.active_id,
+                        Err(error) => self.playback_failed(error.to_string()),
+                    }
                 }
             }
             PlayerEvent::Ended { track_id } if Some(track_id) == self.active_id => {
