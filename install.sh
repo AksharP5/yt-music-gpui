@@ -339,7 +339,7 @@ PY
     fi
     require_curl() { command -v curl >/dev/null 2>&1 || packages curl; }
     download() {
-        require_curl && curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL "$1" -o "$2"
+        require_curl && curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 --retry-all-errors -fsSL "$1" -o "$2"
     }
     if [ "$action" = install ]; then
         if [ -n "$archive" ]; then
@@ -353,7 +353,7 @@ PY
         else
             # Resolve latest once, so a release published mid-install cannot mix assets.
             require_curl || exit 1
-            effective="$(curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL -o /dev/null -w '%{url_effective}' \
+            effective="$(curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 --retry-all-errors -fsSL -o /dev/null -w '%{url_effective}' \
                 https://github.com/AksharP5/yt-music-gpui/releases/latest)"
             tag="${effective##*/}"
             version="${tag#v}"
