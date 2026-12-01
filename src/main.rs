@@ -109,15 +109,7 @@ fn main() {
             "--version" | "-V" => {
                 // Which helpers passed the trust checks, for bug reports and package tests.
                 let ytdlp = player::find_ytdlp().map(|path| path.display().to_string());
-                // yt-dlp looks for Deno on PATH unless the app passes a trusted copy.
-                let deno = player::private_tool("deno").or_else(|| {
-                    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-                        .map(|directory| {
-                            directory.join(format!("deno{}", std::env::consts::EXE_SUFFIX))
-                        })
-                        .find(|path| path.is_file())
-                });
-                let deno = deno.map(|path| path.display().to_string());
+                let deno = player::find_deno().map(|path| path.display().to_string());
                 print_cli(format_args!(
                     "yt-music-gpui {}\nyt-dlp: {}\ndeno: {}\n",
                     env!("CARGO_PKG_VERSION"),
@@ -134,6 +126,11 @@ fn main() {
     }
     if startup == app::Startup::Connect && !auth::ACCOUNT_LOGIN_ENABLED {
         eprintln!("Sign-in on this system is coming soon.");
+        std::process::exit(1);
+    }
+    #[cfg(windows)]
+    if let Err(error) = player::check_libmpv() {
+        eprintln!("{error:#}");
         std::process::exit(1);
     }
     if let Err(error) = video::initialize() {
