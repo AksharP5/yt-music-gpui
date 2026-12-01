@@ -362,7 +362,7 @@ impl Actor<'_> {
             && state.entries.values().any(|entry| *entry == track_id);
         self.next_target = None;
         self.pending_play = None;
-        let already_restarted = state.restarted && state.current == Some(track_id);
+        let already_restarted = prefetched && state.restarted && state.current == Some(track_id);
         state.invalidate_seeks();
         state.restarted = already_restarted;
         state.desired = Some(track_id);
@@ -390,7 +390,7 @@ impl Actor<'_> {
             state.pause_revision += 1;
             return write_pause(&mut self.socket, options.paused, state.pause_revision);
         }
-        state.loaded = false;
+        state.replace_entry(track_id);
         #[cfg(test)]
         if Path::new(&url).is_absolute() {
             self.resolver.cancel();

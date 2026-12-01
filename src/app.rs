@@ -133,6 +133,8 @@ pub struct Music {
     sidebar_collapsed: bool,
     /// Below 936px, the full guide opens as a drawer over the dimmed window.
     guide_drawer: bool,
+    guide_focus: FocusHandle,
+    guide_toggle: FocusHandle,
     sidebar_playlists: Vec<Collection>,
     sidebar_error: Option<String>,
     sidebar_scroll: UniformListScrollHandle,
@@ -184,6 +186,7 @@ pub struct Music {
     video_error: Option<String>,
     video_click: Option<Task<()>>,
     active_id: Option<u64>,
+    interruption_retry: Option<u64>,
     /// The first page has loaded, so playback lookups no longer compete with startup.
     startup_settled: bool,
     history_track: Option<u64>,

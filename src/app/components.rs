@@ -266,7 +266,9 @@ impl Music {
             .advance(reverse, sidebar_count, window, cx)
             || self.queue_focus.advance(reverse, queue_count, window, cx);
         if !advanced {
-            if reverse {
+            if self.focus_scope(window) == &self.guide_focus {
+                self.move_overlay_focus(reverse, window, cx);
+            } else if reverse {
                 window.focus_prev(cx);
             } else {
                 window.focus_next(cx);
