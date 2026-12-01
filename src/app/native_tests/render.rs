@@ -2403,6 +2403,69 @@ fn position_samples_only_render_the_player_bar() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires a private native desktop and D-Bus; synthetic podcast response only"]
+fn an_empty_podcast_filter_keeps_the_header_height() -> Result<()> {
+    use crate::app::sync::tests::response;
+    use crate::catalog::{BrowseLink, PodcastFilters};
+
+    super::navigation::check_cache_window(async |window, cx| {
+        window
+            .update(cx, |music, window, cx| {
+                window.resize(size(px(900.), px(800.)));
+                music.account = None;
+                music.navigate(Route::Browse(BrowseLink::new("MPSPPLshow", "Show")), cx);
+                let mut page = response(&[("", vec![0])], None, false);
+                page.header = crate::catalog::parse_page(
+                    &serde_json::json!({
+                        "header": {"musicResponsiveHeaderRenderer": {
+                            "title": {"simpleText": "Show"}
+                        }},
+                        "contents": []
+                    }),
+                    "Show",
+                )
+                .unwrap()
+                .header;
+                super::navigation::reply(music, page, cx);
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        let header_height = |cx: &mut AsyncApp| {
+            window
+                .update(cx, |music, _, _| {
+                    assert!(music.detail_list.inline_header);
+                    music
+                        .detail_list
+                        .state
+                        .bounds_for_item(0)
+                        .unwrap()
+                        .size
+                        .height
+                })
+                .unwrap()
+        };
+        let populated = header_height(cx);
+        window
+            .update(cx, |music, _, cx| {
+                music.page.shelves.clear();
+                music.page.podcast = Some(PodcastFilters {
+                    chips: Vec::new(),
+                    empty: Some("No episodes match the filters you applied.".into()),
+                });
+                music.rebuild_rows();
+                cx.notify();
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        assert_eq!(
+            header_height(cx),
+            populated,
+            "The empty message belongs in the episode list, not the header"
+        );
+    })
+}
+
+#[test]
 #[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
 fn short_player_window_keeps_video_and_queue_visible() -> Result<()> {
     super::navigation::check_cache_window(async |window, cx| {
