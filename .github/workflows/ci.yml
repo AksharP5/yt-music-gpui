@@ -99,6 +99,27 @@ jobs:
       - uses: ./.github/actions/setup
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: bin/test
+      - name: Check startup without libmpv
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          cargo build --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $scratch = Join-Path $env:RUNNER_TEMP "YouTube Music é without libmpv"
+          New-Item -ItemType Directory -Path $scratch | Out-Null
+          Copy-Item target/debug/yt-music-gpui.exe $scratch
+          Set-Location $scratch
+          $env:LOCALAPPDATA = $scratch
+          $env:PATH = ''
+          $message = & .\yt-music-gpui.exe --guest 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 1 -or $message -notlike '*libmpv-2.dll*next to yt-music-gpui.exe*') {
+            throw "Expected the libmpv install message and exit code 1. Got $LASTEXITCODE. $message"
+          }
+          Write-Host $message.Trim()
+          $version = & .\yt-music-gpui.exe --version
+          if ($LASTEXITCODE -ne 0 -or $version[0] -notlike 'yt-music-gpui *') {
+            throw "Expected --version to work without libmpv. Got $LASTEXITCODE. $version"
+          }
       - name: Play through mpv's libmpv
         run: >-
           bin/test -- --ignored --exact
