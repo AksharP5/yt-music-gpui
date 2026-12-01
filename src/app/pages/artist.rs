@@ -231,7 +231,9 @@ impl Music {
 impl Music {
     /// Album, playlist and podcast pages sit on a blurred wash of their art.
     fn wash_url(&self) -> Option<String> {
-        if self.route.is_artist() || self.page_collection().is_none() {
+        if self.route.is_artist()
+            || (self.page_collection().is_none() && self.page_episode().is_none())
+        {
             return None;
         }
         self.page.header.as_ref()?.thumbnail.clone()

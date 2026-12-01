@@ -181,6 +181,52 @@ impl Music {
         })
     }
 
+    pub(super) fn page_episode(&self) -> Option<&Track> {
+        if let Route::Browse(link) = &self.route
+            && link.id.starts_with("MPED")
+            && let [Item::Track(track)] = self.rows.as_slice()
+            && track.details.episode.is_some()
+        {
+            Some(track)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn episode_notes(&self, track: &Track, inset: f32) -> AnyElement {
+        let Some(episode) = &track.details.episode else {
+            return div().into_any_element();
+        };
+        let highlights = episode.description_links.iter().map(|(range, _)| {
+            (
+                range.clone(),
+                HighlightStyle {
+                    color: Some(self.theme.text),
+                    ..Default::default()
+                },
+            )
+        });
+        let text = StyledText::new(episode.description.clone()).with_highlights(highlights);
+        let (ranges, links): (Vec<_>, Vec<_>) = episode.description_links.iter().cloned().unzip();
+        div()
+            .w_full()
+            .px(px(inset))
+            .pb(px(40.))
+            .whitespace_normal()
+            .text_size(px(14.))
+            .line_height(px(20.))
+            .text_color(self.theme.muted)
+            .child(InteractiveText::new("episode-notes", text).on_click(
+                ranges,
+                move |index, _, cx| {
+                    if let Some(url) = links.get(index) {
+                        cx.open_url(url.as_str());
+                    }
+                },
+            ))
+            .into_any_element()
+    }
+
     /// An album, playlist or podcast header: cover, title, metadata and actions.
     pub(in crate::app) fn page_heading(
         &mut self,
@@ -193,6 +239,7 @@ impl Music {
         let title = self.page.title.clone();
         let has_tracks = self.rows.iter().any(|item| matches!(item, Item::Track(_)));
         let collection = self.page_collection();
+        let episode = self.page_episode().cloned();
         let podcast = self.route.is_podcast_show();
         let mut cover = None;
         let mut creator = None;
@@ -235,19 +282,45 @@ impl Music {
                 }
             });
             if let Some(url) = header.thumbnail {
-                cover = Some(match self.artwork.get(&url, size(px(edge), px(edge))) {
+                let width = if episode.is_some() { edge + 24. } else { edge };
+                let height = if episode.is_some() {
+                    width * 9. / 16.
+                } else {
+                    edge
+                };
+                let size = size(px(width), px(height));
+                cover = Some(match self.artwork.get(&url, size) {
                     Some(image) => img(image)
-                        .size(px(edge))
+                        .w(size.width)
+                        .h(size.height)
                         .flex_shrink_0()
                         .rounded(px(12.))
                         .object_fit(ObjectFit::Cover)
                         .into_any_element(),
                     None => div()
-                        .size(px(edge))
+                        .w(size.width)
+                        .h(size.height)
                         .rounded(px(12.))
                         .bg(self.theme.raised)
                         .into_any_element(),
                 });
+            }
+            if let Some(episode) = episode
+                .as_ref()
+                .and_then(|track| track.details.episode.as_ref())
+            {
+                let stats = [&episode.subtitle, &episode.duration_text]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" • ");
+                heading = heading.child(
+                    div()
+                        .text_size(px(text_size))
+                        .text_color(self.theme.muted)
+                        .child(stats),
+                );
             }
             // Roboto sets about 8% wider than the web's YouTube Sans, so the
             // title gets that much more room to wrap at the same words.
@@ -286,7 +359,7 @@ impl Music {
                         .child(header.owner),
                 );
             }
-            if !header.subtitle.is_empty() || !header.stats.is_empty() {
+            if episode.is_none() && (!header.subtitle.is_empty() || !header.stats.is_empty()) {
                 heading = heading.child(
                     div()
                         .flex()
@@ -306,7 +379,7 @@ impl Music {
                 );
             }
         }
-        if !self.page.description.is_empty() {
+        if episode.is_none() && !self.page.description.is_empty() {
             let description = div()
                 .id("page-description")
                 .keyboard_control(self.theme)
@@ -396,7 +469,14 @@ impl Music {
                 .bg(self.theme.panel),
             );
         }
-        if let [Item::Track(track)] = self.rows.as_slice()
+        if let Some(track) = episode {
+            actions = actions.child(
+                self.menu_button("episode-menu", cx, move |view, window, cx| {
+                    view.open_track_menu(track.clone(), None, window, cx);
+                })
+                .bg(self.theme.panel),
+            );
+        } else if let [Item::Track(track)] = self.rows.as_slice()
             && track
                 .details
                 .episode
@@ -673,16 +753,44 @@ impl Music {
     /// it. Editable playlists leave it out so a reorder never applies to a
     /// sorted view.
     pub(in crate::app) fn playlist_sort(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if self.page.editable || self.page.playlist_sort.is_empty() || self.rows.is_empty() {
+        let podcast = self.page.podcast.as_ref();
+        if self.page.editable
+            || self.page.playlist_sort.is_empty()
+            || (self.rows.is_empty() && podcast.is_none())
+        {
             return None;
         }
         let theme = self.theme;
         let text = rgb(0xf1f1f1);
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let measured = bounds.clone();
-        let button = div()
-            .id("playlist-sort")
-            .keyboard_control(theme)
+        let sort_name = podcast.and_then(|_| {
+            self.page
+                .playlist_sort
+                .iter()
+                .find(|choice| choice.selected)
+        });
+        let button = if let Some(sort_name) = sort_name {
+            menu_chip("playlist-sort", sort_name.label.clone(), theme)
+                .h(px(32.))
+                .px(px(12.))
+                .rounded(px(8.))
+        } else {
+            div()
+                .id("playlist-sort")
+                .keyboard_control(theme)
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(px(14.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(text)
+                .cursor_pointer()
+                .child(icon("sort", 24., text.into()))
+                .child("Sort")
+        };
+        let button = button
             .track_focus(&self.sort_focus)
             .relative()
             .child(
@@ -690,16 +798,6 @@ impl Music {
                     .absolute()
                     .inset_0(),
             )
-            .h(px(24.))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .text_size(px(14.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(text)
-            .cursor_pointer()
-            .child(icon("sort", 24., text.into()))
-            .child("Sort")
             .on_click(cx.listener(|view, _, window, cx| {
                 if matches!(view.overlay, Some(Overlay::PlaylistSort)) {
                     view.close_overlay(window, cx);
@@ -761,6 +859,30 @@ impl Music {
                     }),
                 );
             anchor = anchor.child(deferred(menu).with_priority(1));
+        }
+        if let Some(podcast) = podcast {
+            return Some(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(12.))
+                    .pb(px(16.))
+                    .child(anchor)
+                    .children(podcast.chips.iter().enumerate().map(|(index, chip)| {
+                        let reload = chip.reload.clone();
+                        filter_chip(
+                            ("podcast-filter", index),
+                            chip.label.clone(),
+                            chip.selected,
+                            theme,
+                        )
+                        .h(px(32.))
+                        .when(!chip.selected, |chip| chip.bg(gpui::white().opacity(0.1)))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.request(Query::Reload(reload.clone()), cx);
+                        }))
+                    })),
+            );
         }
         // The web lines the button up with the songs' thumbnails, 18px above them.
         Some(div().pl(px(16.)).pb(px(18.)).child(anchor))
