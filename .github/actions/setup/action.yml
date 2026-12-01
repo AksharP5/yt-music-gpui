@@ -21,7 +21,7 @@ runs:
       run: |
         cd "$RUNNER_TEMP"
         archive="libmpv-$VERSION-x86_64-w64-mingw32-lgpl.zip"
-        curl -fsSLO "https://github.com/mpv-player/mpv/releases/download/$VERSION/$archive"
+        curl --retry 3 --retry-all-errors -fsSLO "https://github.com/mpv-player/mpv/releases/download/$VERSION/$archive"
         echo "$SHA256  $archive" | sha256sum -c -
         7z x -olibmpv "$archive" libmpv-2.dll
         cygpath -w "$PWD/libmpv" >> "$GITHUB_PATH"
