@@ -84,13 +84,15 @@ On Linux, Firefox sign-in supports the standard native launcher, [Mozilla's syst
 
 Press ? for this list in the app. Escape also closes a dialog, fullscreen or search.
 
+For shortcuts marked CTRL/CMD, use Command on macOS and Ctrl on Linux or Windows.
+
 ### Playback
 
 | Key | Action |
 | --- | --- |
 | SPACE or ; | Play/Pause |
-| j or SHIFT + n or CTRL + right arrow | Next song |
-| k or SHIFT + p or CTRL + left arrow | Previous song |
+| j or SHIFT + n or CTRL/CMD + right arrow | Next song |
+| k or SHIFT + p or CTRL/CMD + left arrow | Previous song |
 | l or SHIFT + right arrow | Forward 10s |
 | h or SHIFT + left arrow | Back 10s |
 | right or left arrow | Forward or back 5s |
@@ -107,7 +109,7 @@ Press ? for this list in the app. Escape also closes a dialog, fullscreen or sea
 | ge | Go to Explore |
 | gl | Go to Library |
 | g, | Go to Settings |
-| / or CTRL + k | Search |
+| / or CTRL/CMD + k | Search |
 | ALT + left arrow or mouse back | Back |
 | ALT + right arrow or mouse forward | Forward |
 
@@ -124,8 +126,8 @@ Press ? for this list in the app. Escape also closes a dialog, fullscreen or sea
 | + | Like current song |
 | _ | Dislike current song |
 | ? | Keyboard shortcuts |
-| CTRL + r | Reload |
-| CTRL + q | Quit |
+| CTRL/CMD + r | Reload |
+| CTRL/CMD + q | Quit |
 
 Previous restarts the current song once playback has passed three seconds. In the first three seconds, it only acts when there is an earlier song. The player, keyboard shortcuts, and desktop controls follow the same rule. A desktop seek past the end of a song advances when Next is available. If there’s no next song, both Next and that seek leave the current song playing.
 

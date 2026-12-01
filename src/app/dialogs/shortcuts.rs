@@ -42,7 +42,7 @@ impl Music {
                                 .min_w_0()
                                 .line_height(px(16.))
                                 .font_weight(FontWeight::BOLD)
-                                .child(keys.to_string()),
+                                .child(keys.replace("CTRL/CMD", crate::input::SHORTCUT_MODIFIER)),
                         )
                 }))
         };
