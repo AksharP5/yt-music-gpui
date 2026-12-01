@@ -2,7 +2,7 @@
 
 use crate::{
     auth::Session,
-    catalog::{Catalog, Continuation, find, text, thumbnail},
+    catalog::{Catalog, Continuation, entries, find, text, thumbnail},
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -59,21 +59,15 @@ pub(crate) fn watch_comments(
     response: &Value,
     session: Option<Arc<Session>>,
 ) -> Result<Option<Continuation>> {
-    let tabs = response.pointer("/contents/singleColumnMusicWatchNextResultsRenderer/tabbedRenderer/watchNextTabbedResultsRenderer/tabs")
-        .and_then(Value::as_array);
-    let token = tabs.into_iter().flatten().find_map(|tab| {
+    let tabs = &response["contents"]["singleColumnMusicWatchNextResultsRenderer"]["tabbedRenderer"]
+        ["watchNextTabbedResultsRenderer"]["tabs"];
+    let token = entries(tabs).find_map(|tab| {
         let tab = &tab["tabRenderer"];
         if tab["unselectable"] == true {
             return None;
         }
-        tab.pointer("/content/sectionListRenderer/continuations")?
-            .as_array()?
-            .iter()
-            .find_map(|entry| {
-                entry
-                    .pointer("/reloadContinuationData/continuation")?
-                    .as_str()
-            })
+        entries(&tab["content"]["sectionListRenderer"]["continuations"])
+            .find_map(|entry| entry["reloadContinuationData"]["continuation"].as_str())
     });
     token
         .map(|token| Continuation::from_response(token, response, session))
@@ -114,40 +108,39 @@ fn continuation(
 /// Join modern entity payloads to ordered thread renderers. Older guest responses may
 /// still carry commentRenderer inline; both produce the same read-only values.
 pub(crate) fn parse_page(response: &Value, session: Option<Arc<Session>>) -> Result<Page> {
-    let entities: HashMap<_, _> = response
-        .pointer("/frameworkUpdates/entityBatchUpdate/mutations")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|mutation| Some((mutation["entityKey"].as_str()?, &mutation["payload"])))
-        .collect();
+    let entities: HashMap<_, _> =
+        entries(&response["frameworkUpdates"]["entityBatchUpdate"]["mutations"])
+            .filter_map(|mutation| Some((mutation["entityKey"].as_str()?, &mutation["payload"])))
+            .collect();
     let mut page = Page::default();
     let mut recognized = false;
-    for key in ["onResponseReceivedEndpoints", "onResponseReceivedActions"] {
-        for action in response[key].as_array().into_iter().flatten() {
-            for command in [
-                "reloadContinuationItemsCommand",
-                "appendContinuationItemsAction",
-            ] {
-                if let Some(items) = action
-                    .pointer(&format!("/{command}/continuationItems"))
-                    .and_then(Value::as_array)
-                {
-                    recognized = true;
-                    parse_items(items, response, &session, &entities, &mut page)?;
-                }
-            }
+    let actions = ["onResponseReceivedEndpoints", "onResponseReceivedActions"]
+        .into_iter()
+        .flat_map(|key| entries(&response[key]));
+    for action in actions {
+        for items in [
+            "reloadContinuationItemsCommand",
+            "appendContinuationItemsAction",
+        ]
+        .into_iter()
+        .filter_map(|command| action[command]["continuationItems"].as_array())
+        {
+            recognized = true;
+            parse_items(items, response, &session, &entities, &mut page)?;
         }
     }
-    for kind in ["itemSectionContinuation", "sectionListContinuation"] {
-        if let Some(owner) = response.pointer(&format!("/continuationContents/{kind}")) {
-            recognized = true;
-            if let Some(items) = owner["contents"].as_array() {
-                parse_items(items, response, &session, &entities, &mut page)?;
-            }
-            for item in owner["continuations"].as_array().into_iter().flatten() {
-                page.continuation =
-                    continuation(item, response, session.clone())?.or(page.continuation);
+    let legacy = &response["continuationContents"];
+    for owner in ["itemSectionContinuation", "sectionListContinuation"]
+        .into_iter()
+        .filter_map(|kind| legacy.get(kind))
+    {
+        recognized = true;
+        if let Some(items) = owner["contents"].as_array() {
+            parse_items(items, response, &session, &entities, &mut page)?;
+        }
+        for item in entries(&owner["continuations"]) {
+            if let Some(token) = continuation(item, response, session.clone())? {
+                page.continuation = Some(token);
             }
         }
     }
@@ -178,12 +171,7 @@ fn parse_items(
                     avatar: thumbnail(&simplebox["authorThumbnail"]),
                 });
             }
-            for sort in header
-                .pointer("/sortMenu/sortFilterSubMenuRenderer/subMenuItems")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
+            for sort in entries(&header["sortMenu"]["sortFilterSubMenuRenderer"]["subMenuItems"]) {
                 if let Some(token) = continuation(&sort["continuation"], response, session.clone())?
                 {
                     page.sorts.push(Sort {
