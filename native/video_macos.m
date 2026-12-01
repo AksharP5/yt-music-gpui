@@ -41,6 +41,7 @@ struct video {
     pthread_cond_t condition;
     pthread_t worker;
     int started, stop, status, wake, geometry_dirty, notify_fd;
+    int hidden;
     int x, y, width, height, pixel_width, pixel_height;
     mpv_handle *core;
 };
@@ -94,6 +95,17 @@ int video_resize(struct video *v, int x, int y, int width, int height, int pixel
     /* The window can move GPUI's view (fullscreen, a toolbar), so place it every time. */
     place_view(v);
     return 1;
+}
+
+void video_set_hidden(struct video *v, int hidden) {
+    pthread_mutex_lock(&v->mutex);
+    if (v->hidden != hidden) {
+        v->hidden = hidden;
+        /* Redraw even a paused frame when the window is shown again. */
+        if (!hidden) v->geometry_dirty = 1;
+        pthread_cond_signal(&v->condition);
+    }
+    pthread_mutex_unlock(&v->mutex);
 }
 
 /* Serialized by the Rust owner; safe on the actor or window thread. */
@@ -225,13 +237,26 @@ static void *render_worker(void *data) {
         pthread_mutex_lock(&v->mutex);
         while (!v->wake && !v->geometry_dirty && !v->stop)
             pthread_cond_wait(&v->condition, &v->mutex);
-        int stop = v->stop, dirty = v->geometry_dirty;
+        int stop = v->stop, dirty = v->geometry_dirty, hidden = v->hidden;
         int width = v->pixel_width, height = v->pixel_height;
         v->wake = 0;
         v->geometry_dirty = 0;
         pthread_mutex_unlock(&v->mutex);
         if (stop) { status = 3; break; }
         if (width < 1 || height < 1) continue;
+        uint64_t flags = mpv_render_context_update(render);
+        if (hidden) {
+            if (!(flags & MPV_RENDER_UPDATE_FRAME)) continue;
+            mpv_render_param skip[] = {
+                {MPV_RENDER_PARAM_SKIP_RENDERING, &hidden},
+                {MPV_RENDER_PARAM_INVALID, NULL}
+            };
+            if (mpv_render_context_render(render, skip) < 0) { status = -2; break; }
+            /* Keep mpv's playback clock running without drawing or publishing a surface. */
+            mpv_render_context_report_swap(render);
+            continue;
+        }
+        if (!dirty && !(flags & MPV_RENDER_UPDATE_FRAME)) continue;
         if (width != buffer_width || height != buffer_height) {
             release_buffers(buffers);
             buffer_width = buffer_height = 0;
@@ -241,8 +266,6 @@ static void *render_worker(void *data) {
             buffer_width = width;
             buffer_height = height;
         }
-        uint64_t flags = mpv_render_context_update(render);
-        if (!dirty && !(flags & MPV_RENDER_UPDATE_FRAME)) continue;
         /* Skip surfaces the window server is still reading. */
         for (int i = 0; i < BUFFERS && IOSurfaceIsInUse(buffers[next].surface); i++)
             next = (next + 1) % BUFFERS;

@@ -304,7 +304,7 @@ impl Music {
                 SearchBoxEvent::Collapse => view.close_narrow_search(cx),
             });
         let activation = cx.observe_window_activation(window, Self::window_activated);
-        #[cfg(target_os = "linux")]
+        #[cfg(not(windows))]
         let visibility = cx.observe_window_visibility(window, |view, visibility, _, cx| {
             if let Some(video) = &view.video {
                 video.set_hidden(!visibility.is_visible());
@@ -478,7 +478,7 @@ impl Music {
             _subscriptions: vec![
                 subscription,
                 activation,
-                #[cfg(target_os = "linux")]
+                #[cfg(not(windows))]
                 visibility,
                 focus_lost,
                 rescale,
