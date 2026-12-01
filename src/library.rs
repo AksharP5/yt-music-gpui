@@ -591,23 +591,6 @@ impl Drop for LibraryWriter {
 mod tests {
     use super::*;
 
-    #[cfg(windows)]
-    #[test]
-    fn saves_and_reopens_a_library_with_a_long_windows_path() {
-        let profile = tempfile::tempdir().unwrap();
-        let directory = profile
-            .path()
-            .join("Répertoire de musique ".repeat(7) + "data")
-            .join("local application data ".repeat(7) + "library");
-        let path = directory.join("library.json");
-        let (store, mut library) = Store::open(path.clone()).unwrap();
-        store.save(&library).unwrap();
-        library.volume = 15.;
-        store.save(&library).unwrap();
-        let (_, restored) = Store::open(path).unwrap();
-        assert_eq!(restored.volume, 15.);
-    }
-
     #[cfg(unix)]
     #[test]
     fn replacing_the_library_does_not_let_another_instance_use_it() {
@@ -674,6 +657,23 @@ mod tests {
             thumbnail: None,
             details: Default::default(),
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn saves_and_reopens_a_library_with_a_long_windows_path() {
+        let profile = tempfile::tempdir().unwrap();
+        let directory = profile
+            .path()
+            .join("Répertoire de musique ".repeat(7) + "data")
+            .join("local application data ".repeat(7) + "library");
+        let path = directory.join("library.json");
+        let (store, mut library) = Store::open(path.clone()).unwrap();
+        store.save(&library).unwrap();
+        library.volume = 15.;
+        store.save(&library).unwrap();
+        let (_, restored) = Store::open(path).unwrap();
+        assert_eq!(restored.volume, 15.);
     }
 
     #[test]
