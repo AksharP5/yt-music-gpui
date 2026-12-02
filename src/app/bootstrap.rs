@@ -456,7 +456,9 @@ impl Music {
             playback: Playback::Stopped,
             position,
             pending_seek: None,
-            measured_duration: None,
+            measured_duration: restored
+                .as_ref()
+                .and_then(|last| Some((last.track_id.clone(), last.duration?))),
             buffered: None,
             player_page: PlayerPage::start(window, cx),
             overlay: (startup == Startup::Connect).then_some(Overlay::SignIn { error: None }),

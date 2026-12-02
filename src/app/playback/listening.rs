@@ -204,6 +204,7 @@ impl Music {
             .then(|| LastPosition {
                 track_id: active.track.id.clone(),
                 seconds,
+                duration: (duration > 0.).then_some(duration),
             });
             if !self.checkpoint_listening(completed) {
                 self.save_positions();

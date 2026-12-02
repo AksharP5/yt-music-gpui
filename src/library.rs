@@ -110,6 +110,9 @@ impl Library {
 pub struct LastPosition {
     pub track_id: String,
     pub seconds: f64,
+    /// The measured length, since rows such as search results list songs without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<f64>,
 }
 
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
@@ -793,6 +796,7 @@ mod tests {
                 library.last_position = Some(LastPosition {
                     track_id: format!("{round}-{n}"),
                     seconds: f64::from(n),
+                    duration: None,
                 });
                 writer.save_positions(&library);
             }
@@ -891,6 +895,7 @@ mod tests {
         library.last_position = Some(LastPosition {
             track_id: "old".into(),
             seconds: 7.,
+            duration: None,
         });
         writer.save_positions(&library);
         library.volume = 17.;

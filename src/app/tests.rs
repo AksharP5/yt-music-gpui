@@ -535,6 +535,7 @@ fn the_restored_position_applies_once_and_only_to_its_song() {
     let restored = || crate::library::LastPosition {
         track_id: "stopped".into(),
         seconds: 42.,
+        duration: None,
     };
     let mut listening = super::playback::listening::ListeningState::default();
     listening.restored = Some(restored());
