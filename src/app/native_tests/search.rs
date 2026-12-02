@@ -84,6 +84,43 @@ fn searched(window: WindowHandle<Music>, cx: &mut AsyncApp) -> String {
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn episode_title_opens_notes_and_its_thumbnail_plays() -> anyhow::Result<()> {
+    check_cache_window(async |window, cx| {
+        let mut ui = super::NativeWindow { window, cx };
+        let show_search =
+            |view: &mut Music, _: &mut gpui::Window, cx: &mut gpui::Context<Music>| {
+                view.account = None;
+                view.route = Route::Search(Search::new("test", SearchScope::Catalog));
+                view.page = crate::app::sync::tests::page(1, false);
+                view.page.shelves[0].title.clear();
+                view.page.shelves[0].items[0] =
+                    crate::catalog::parse_item(&crate::catalog::tests::episode_row()).unwrap();
+                view.rebuild_rows();
+                cx.notify();
+            };
+        ui.update(show_search);
+        ui.frame().await;
+        let title = point(px(426.), px(136.));
+        ui.hover(title).await;
+        ui.click(title, MouseButton::Left);
+        ui.update(|view, _, _| {
+            assert!(matches!(&view.route, Route::Browse(link) if link.id == "MPEDabcdefghijk"));
+            assert!(view.library.queue.current().is_none());
+        });
+
+        ui.update(show_search);
+        ui.frame().await;
+        let thumbnail = point(px(360.), px(148.));
+        ui.hover(thumbnail).await;
+        ui.click(thumbnail, MouseButton::Left);
+        ui.update(|view, _, _| {
+            assert_eq!(view.library.queue.current().unwrap().id, "abcdefghijk");
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn mouse_reaches_the_last_filter_in_a_clipped_search_row() -> anyhow::Result<()> {
     check_cache_window(async |window, cx| {
         let mut ui = super::NativeWindow { window, cx };
