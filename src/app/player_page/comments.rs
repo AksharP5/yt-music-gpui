@@ -63,6 +63,8 @@ enum Row {
 }
 
 pub(super) struct State {
+    // Rendered controls can receive input until the frame after entries are replaced.
+    generation: Rc<()>,
     track: String,
     session: Option<Arc<Session>>,
     pending: Option<Pending>,
@@ -90,6 +92,7 @@ pub(super) struct State {
 impl State {
     pub(super) fn new() -> Self {
         Self {
+            generation: Rc::new(()),
             track: String::new(),
             session: None,
             pending: None,
@@ -335,6 +338,7 @@ impl State {
             self.entries[index].error = page.message;
         } else {
             if matches!(load, Load::Initial | Load::Sort(_)) {
+                self.generation = Rc::new(());
                 self.entries.clear();
                 self.roots.clear();
             }
@@ -395,6 +399,22 @@ impl Music {
         self.player_page.comments = State::new();
         self.player_page.comments.track = self.library.queue.current().unwrap().id.clone();
         self.player_page.comments.apply(page, Load::Initial);
+    }
+
+    #[cfg(all(test, unix))]
+    pub(in crate::app) fn focus_first_comment_reply_for_test(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<FocusHandle> {
+        let state = &mut self.player_page.comments;
+        let (_, control) = state
+            .controls
+            .iter()
+            .find(|(_, control)| matches!(control, Control::Toggle(_)))
+            .copied()?;
+        state.focus_control(control, window, cx);
+        Some(state.handle(control, cx))
     }
 
     pub(in crate::app) fn comments_reveal_pending(&self, window: &Window) -> bool {
@@ -808,6 +828,7 @@ impl Music {
             }
             Row::More | Row::Replies(_) => {
                 let state = &self.player_page.comments;
+                let generation = state.generation.clone();
                 let (load, token, error) = match row {
                     Row::Replies(parent) => (
                         Load::Replies(parent),
@@ -829,12 +850,12 @@ impl Music {
                 {
                     // Queue after layout; the list's measurement pass must not perform IO.
                     let view = cx.weak_entity();
-                    let track = state.track.clone();
+                    let generation = generation.clone();
                     cx.defer(move |cx| {
                         let _ = view.update(cx, |view, cx| {
                             if view.player_open
                                 && view.player_page.tab == PlayerTab::Comments
-                                && view.player_page.comments.track == track
+                                && Rc::ptr_eq(&view.player_page.comments.generation, &generation)
                             {
                                 view.request_comments(load, token);
                                 cx.notify();
@@ -873,7 +894,9 @@ impl Music {
                             .unwrap_or_else(|| "Loading…".into()),
                     )
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        if let Some(token) = token.clone() {
+                        if Rc::ptr_eq(&view.player_page.comments.generation, &generation)
+                            && let Some(token) = token.clone()
+                        {
                             view.request_comments(load, token);
                             cx.notify();
                         }
@@ -894,6 +917,7 @@ impl Music {
             entry.thread.replies_label.clone()
         };
         let focus = self.player_page.comments.handle(Control::Toggle(index), cx);
+        let generation = self.player_page.comments.generation.clone();
         div()
             .id(("comment-replies", index))
             .track_focus(&focus)
@@ -920,9 +944,12 @@ impl Music {
                 rgb(0xf1f1f1).into(),
             ))
             .on_click(cx.listener(move |view, _, _, cx| {
-                view.player_page.comments.entries[index].replies_open = !expanded;
-                view.player_page.comments.rebuild(false);
-                cx.notify();
+                let state = &mut view.player_page.comments;
+                if Rc::ptr_eq(&state.generation, &generation) {
+                    state.entries[index].replies_open = !expanded;
+                    state.rebuild(false);
+                    cx.notify();
+                }
             }))
             .into_any_element()
     }
@@ -1026,6 +1053,7 @@ impl Music {
         let entry = &self.player_page.comments.entries[index];
         let comment = entry.thread.comment.clone();
         let expanded = entry.expanded;
+        let generation = self.player_page.comments.generation.clone();
         let depth = entry.depth;
         let open = entry.replies_open;
         let has_replies = entry.thread.replies.is_some() || !entry.replies.is_empty();
@@ -1117,9 +1145,12 @@ impl Music {
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(if expanded { "Show less" } else { "Read more" })
                                 .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.player_page.comments.entries[index].expanded = !expanded;
-                                    view.player_page.comments.list.remeasure();
-                                    cx.notify();
+                                    let state = &mut view.player_page.comments;
+                                    if Rc::ptr_eq(&state.generation, &generation) {
+                                        state.entries[index].expanded = !expanded;
+                                        state.list.remeasure();
+                                        cx.notify();
+                                    }
                                 })),
                         )
                     })
