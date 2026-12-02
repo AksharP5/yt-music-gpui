@@ -998,16 +998,6 @@ impl Catalog {
         } else {
             parse_page(&data, &link.title)?
         };
-        // Older public playlist headers issue the shuffled destination from
-        // the menu instead of the toggle.
-        if link.id.starts_with("VL")
-            && !page.editable
-            && let Some(details) = page.header.as_mut().map(|header| &mut header.collection)
-            && let (Some(play), Some(shuffle)) = (&details.play, &details.shuffle)
-            && play.0.playlist_id == shuffle.0.playlist_id
-        {
-            details.playlist_shuffle.get_or_insert(false);
-        }
         if matches!(link.id.as_str(), "FEmusic_home" | "FEmusic_explore") {
             page.continuation = data
                 .pointer("/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer")
