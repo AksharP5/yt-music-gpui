@@ -140,21 +140,19 @@ impl RenderOnce for ChipRow {
             .children(chips);
         let edge = px(32.);
         let theme = self.theme;
-        let arrow = |id, glyph, label, enabled, direction: f32| {
+        let arrow = |id, glyph, label, direction: f32| {
             let handle = scroll.clone();
+            // Tab already reveals each chip, so the arrows serve the mouse alone.
             icon_button(id, glyph, theme.text, theme.raised, theme)
                 .size(edge)
-                .tab_stop(enabled)
-                .opacity(if enabled { 1. } else { 0.35 })
+                .tab_stop(false)
                 .tooltip(move |_, cx| cx.new(|_| Hint { text: label, theme }).into())
                 .on_click(move |_, window, _| {
-                    if enabled {
-                        let step = (handle.bounds().size.width - edge).max(edge);
-                        let offset = (handle.offset().x + step * direction)
-                            .clamp(-handle.max_offset().x, px(0.));
-                        handle.set_offset(point(offset, px(0.)));
-                        window.refresh();
-                    }
+                    let step = (handle.bounds().size.width - edge).max(edge);
+                    let offset = (handle.offset().x + step * direction)
+                        .clamp(-handle.max_offset().x, px(0.));
+                    handle.set_offset(point(offset, px(0.)));
+                    window.refresh();
                 })
         };
         let measured = scroll.clone();
@@ -164,42 +162,51 @@ impl RenderOnce for ChipRow {
             .items_center()
             .on_children_prepainted(move |_, window, _| {
                 // The row still overflows without the arrows only if its excess
-                // is wider than the space they already take.
-                let reserved = if arrows.is_some() { edge * 2. } else { px(0.) };
+                // is wider than the space the shown arrows already take.
+                let shown = arrows.map_or(0, |(back, forward)| {
+                    usize::from(back) + usize::from(forward)
+                });
+                let reserved = edge * shown as f32;
                 let max = measured.max_offset().x;
                 let offset = -measured.offset().x;
                 let tolerance = px(0.5);
                 let next = (max > reserved + tolerance)
                     .then_some((offset > tolerance, offset + tolerance < max));
                 if next != arrows {
+                    // The back arrow moves the row's left edge, so scroll by the
+                    // same amount to keep every chip where the reader saw it.
+                    let back = |arrows: Option<(bool, bool)>| arrows.is_some_and(|(back, _)| back);
+                    let shift = match (back(arrows), back(next)) {
+                        (false, true) => -edge,
+                        (true, false) => edge,
+                        _ => px(0.),
+                    };
                     let focus = focus.clone();
+                    let handle = measured.clone();
                     window.on_next_frame(move |window, cx| {
                         focus.update(cx, |focus, _| focus.arrows = next);
+                        handle.set_offset(handle.offset() + point(shift, px(0.)));
                         window.refresh();
                     });
                 }
             })
             .id(self.id);
-        let mut container = if let Some((back, forward)) = arrows {
-            container
-                .child(arrow(
-                    "scroll-chips-back",
-                    "back",
-                    "Previous filters",
-                    back,
-                    1.,
-                ))
-                .child(row)
-                .child(arrow(
+        // Like the web's chips, a row at rest lines up with the page. An arrow
+        // shows only while more filters lie that way.
+        let (back, forward) = arrows.unwrap_or_default();
+        let mut container = container
+            .when(back, |row| {
+                row.child(arrow("scroll-chips-back", "back", "Previous filters", 1.))
+            })
+            .child(row)
+            .when(forward, |row| {
+                row.child(arrow(
                     "scroll-chips-forward",
                     "forward",
                     "More filters",
-                    forward,
                     -1.,
                 ))
-        } else {
-            container.child(row)
-        };
+            });
         container.style().refine(&self.style);
         container
     }
