@@ -348,7 +348,7 @@ impl Music {
             ChipSection::Queue => ("queue-chip", &self.library.queue.chips),
             ChipSection::Autoplay => ("autoplay-chip", &self.autoplay_chips),
         };
-        chip_row(id).children(chips.iter().enumerate().map(|(index, chip)| {
+        chip_row(id, self.theme).children(chips.iter().enumerate().map(|(index, chip)| {
             filter_chip((id, index), chip.label.clone(), chip.selected, self.theme)
                 .h(px(32.))
                 .when(!chip.selected, |chip| chip.bg(gpui::white().opacity(0.1)))

@@ -13,7 +13,7 @@ impl Music {
         let Some(filters) = self.page.library.clone() else {
             return content;
         };
-        let chips = chip_row("library-chips")
+        let chips = chip_row("library-chips", self.theme)
             .flex_1()
             .min_w_0()
             .when_some(filters.clear, |chips, landing| {
