@@ -51,6 +51,15 @@ pub fn disable_core_dumps() -> io::Result<()> {
     Ok(())
 }
 
+/// A piped Linux crash reporter can ignore RLIMIT_CORE, as Ubuntu's Apport does.
+#[cfg(target_os = "linux")]
+pub fn protect_account_memory() -> io::Result<()> {
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// An anonymous, owner-only RAM file. Closing the last descriptor destroys it.
 #[cfg(target_os = "linux")]
 pub fn private_file() -> Result<File> {

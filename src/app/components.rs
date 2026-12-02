@@ -38,6 +38,7 @@ struct ChipRowFocus {
     scroll: ScrollHandle,
     controls: Vec<FocusHandle>,
     focused: Option<usize>,
+    arrows: Option<(bool, bool)>,
 }
 
 /// Horizontal filters reveal each chip when it receives keyboard focus.
@@ -47,6 +48,7 @@ pub(in crate::app) struct ChipRow {
     style: StyleRefinement,
     chips: Vec<Stateful<Div>>,
     handles: Option<Vec<FocusHandle>>,
+    scroll_theme: Option<Theme>,
 }
 
 pub(in crate::app) fn chip_row(id: impl Into<ElementId>) -> ChipRow {
@@ -55,6 +57,7 @@ pub(in crate::app) fn chip_row(id: impl Into<ElementId>) -> ChipRow {
         style: StyleRefinement::default(),
         chips: Vec::new(),
         handles: None,
+        scroll_theme: None,
     }
 }
 
@@ -78,6 +81,11 @@ impl ChipRow {
         self
     }
 
+    pub(in crate::app) fn scroll_buttons(mut self, theme: Theme) -> Self {
+        self.scroll_theme = Some(theme);
+        self
+    }
+
     /// Chips inside a virtual list take their keyboard stops from it.
     pub(in crate::app) fn focus_handles(mut self, handles: Vec<FocusHandle>) -> Self {
         self.handles = Some(handles);
@@ -88,7 +96,7 @@ impl ChipRow {
 impl RenderOnce for ChipRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus = window.use_keyed_state(self.id.clone(), cx, |_, _| ChipRowFocus::default());
-        let (scroll, chips) = focus.update(cx, |focus, cx| {
+        let (scroll, chips, arrows) = focus.update(cx, |focus, cx| {
             if let Some(handles) = self.handles {
                 focus.controls = handles;
             }
@@ -120,10 +128,12 @@ impl RenderOnce for ChipRow {
             if self.id == ElementId::from("home-filters") {
                 super::native_tests::layout::observe_home_chips(&focus.scroll, &focus.controls, cx);
             }
-            (focus.scroll.clone(), chips)
+            (focus.scroll.clone(), chips, focus.arrows)
         });
         let row = div()
             .id(self.id)
+            .flex_1()
+            .min_w_0()
             .flex()
             .gap(px(12.))
             .overflow_x_scroll()
@@ -133,7 +143,54 @@ impl RenderOnce for ChipRow {
             .py(px(4.))
             .my(px(-4.))
             .children(chips);
-        let mut container = div().min_w_0().child(row);
+        let mut container = div().min_w_0().flex().items_center();
+        if let Some(theme) = self.scroll_theme {
+            let edge = px(32.);
+            let arrow = |id, glyph, enabled, direction: f32| {
+                let handle = scroll.clone();
+                button(id, glyph, theme)
+                    .size(edge)
+                    .tab_stop(enabled)
+                    .opacity(if enabled { 1. } else { 0.35 })
+                    .on_click(move |_, window, _| {
+                        if enabled {
+                            let step = (handle.bounds().size.width - edge).max(edge);
+                            let offset = (handle.offset().x + step * direction)
+                                .clamp(-handle.max_offset().x, px(0.));
+                            handle.set_offset(point(offset, px(0.)));
+                            window.refresh();
+                        }
+                    })
+            };
+            let measured = scroll.clone();
+            container = container.on_children_prepainted(move |_, window, _| {
+                // The row still overflows without the arrows only if its excess
+                // is wider than the space they already take.
+                let reserved = if arrows.is_some() { edge * 2. } else { px(0.) };
+                let max = measured.max_offset().x;
+                let offset = -measured.offset().x;
+                let tolerance = px(0.5);
+                let next = (max > reserved + tolerance)
+                    .then_some((offset > tolerance, offset + tolerance < max));
+                if next != arrows {
+                    let focus = focus.clone();
+                    window.on_next_frame(move |window, cx| {
+                        focus.update(cx, |focus, _| focus.arrows = next);
+                        window.refresh();
+                    });
+                }
+            });
+            if let Some((back, forward)) = arrows {
+                container = container
+                    .child(arrow("scroll-chips-back", "back", back, 1.))
+                    .child(row)
+                    .child(arrow("scroll-chips-forward", "forward", forward, -1.));
+            } else {
+                container = container.child(row);
+            }
+        } else {
+            container = container.child(row);
+        }
         container.style().refine(&self.style);
         container
     }

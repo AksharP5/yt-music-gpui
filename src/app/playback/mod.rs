@@ -897,6 +897,12 @@ impl Music {
                 }
                 match result {
                     Ok(seconds) => {
+                        if let Some((id, retry_start)) = &mut self.interruption_retry
+                            && *id == track_id
+                        {
+                            // A seek changes the position without playing that interval.
+                            *retry_start += seconds - self.position;
+                        }
                         self.position = seconds;
                         self.sample_listening();
                         self.checkpoint_listening(false);

@@ -203,6 +203,8 @@ impl Session {
     /// Called on the account worker. The OS keyring may ask the user to unlock it.
     #[cfg(not(target_os = "macos"))]
     pub fn load(operation: &Operation) -> Result<Option<Self>> {
+        #[cfg(target_os = "linux")]
+        crate::os::protect_account_memory().context("Could not disable account crash dumps")?;
         let mut command = Command::new("/usr/bin/secret-tool");
         command
             .arg("lookup")
@@ -1122,6 +1124,8 @@ impl BrowserProfile {
 
     /// Read the named profile after consent, including refresh of its confirmed account.
     pub fn read_session(&self, operation: &Operation) -> Result<Session> {
+        #[cfg(target_os = "linux")]
+        crate::os::protect_account_memory().context("Could not disable account crash dumps")?;
         #[cfg(target_os = "macos")]
         let safe_storage = safe_storage_password(&self.browser, operation)?;
         #[cfg(not(target_os = "macos"))]
