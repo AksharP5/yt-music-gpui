@@ -489,7 +489,11 @@ impl Music {
             .flex()
             .items_center()
             .flex_wrap()
-            .gap(px(if playlist_shuffle.is_some() { 16. } else { 32. }))
+            .gap(px(if playlist_shuffle.is_some() || podcast {
+                16.
+            } else {
+                32.
+            }))
             .mt(px(8.))
             .justify_center();
         if let Some(shuffled) = playlist_shuffle {
@@ -516,6 +520,16 @@ impl Music {
             );
         }
         if let Some(collection) = collection.as_ref() {
+            if podcast {
+                let shared = collection.clone();
+                actions = actions.child(
+                    button("share-podcast", "menu-share", self.theme)
+                        .bg(self.theme.panel)
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.share_collection(&shared, window, cx);
+                        })),
+                );
+            }
             let selected = collection.clone();
             let saved = self.is_saved(collection);
             actions = actions.child(

@@ -587,6 +587,43 @@ impl Music {
         {
             let detail = SharedString::from(error.clone());
             let theme = self.theme;
+            let message = div()
+                .id("error-message")
+                .min_w_0()
+                .whitespace_normal()
+                .child(error_summary(error))
+                .tooltip(move |_, cx| {
+                    cx.new(|_| ErrorDetails {
+                        text: detail.clone(),
+                        theme,
+                    })
+                    .into()
+                });
+            // Retry reloads the page, so it only belongs under the page's own error.
+            if self.rows.is_empty() && !collection && self.sync.page_error.as_ref() == Some(error) {
+                return content
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .mx(px(inset))
+                            .flex()
+                            .flex_col()
+                            .justify_center()
+                            .items_center()
+                            .gap(px(16.))
+                            .text_center()
+                            .text_size(px(14.))
+                            .child(message)
+                            .child(filter_chip("retry-page", "Retry", false, theme).on_click(
+                                cx.listener(|view, _, window, cx| {
+                                    window.focus(&view.focus, cx);
+                                    view.reload_current_page(cx);
+                                }),
+                            )),
+                    )
+                    .into_any_element();
+            }
             content = content.child(
                 div()
                     .mx(px(inset))
@@ -598,21 +635,7 @@ impl Music {
                     .gap(px(16.))
                     .text_color(rgb(0xf1a6ae))
                     .text_size(px(14.))
-                    .child(
-                        div()
-                            .id("error-message")
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .child(error_summary(error))
-                            .tooltip(move |_, cx| {
-                                cx.new(|_| ErrorDetails {
-                                    text: detail.clone(),
-                                    theme,
-                                })
-                                .into()
-                            }),
-                    )
+                    .child(message.flex_1())
                     .child(
                         button("dismiss-error", "close", self.theme)
                             .flex_shrink_0()

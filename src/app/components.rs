@@ -48,16 +48,16 @@ pub(in crate::app) struct ChipRow {
     style: StyleRefinement,
     chips: Vec<Stateful<Div>>,
     handles: Option<Vec<FocusHandle>>,
-    scroll_theme: Option<Theme>,
+    theme: Theme,
 }
 
-pub(in crate::app) fn chip_row(id: impl Into<ElementId>) -> ChipRow {
+pub(in crate::app) fn chip_row(id: impl Into<ElementId>, theme: Theme) -> ChipRow {
     ChipRow {
         id: id.into(),
         style: StyleRefinement::default(),
         chips: Vec::new(),
         handles: None,
-        scroll_theme: None,
+        theme,
     }
 }
 
@@ -78,11 +78,6 @@ impl ChipRow {
         chips: impl IntoIterator<Item = Stateful<Div>>,
     ) -> Self {
         self.chips.extend(chips);
-        self
-    }
-
-    pub(in crate::app) fn scroll_buttons(mut self, theme: Theme) -> Self {
-        self.scroll_theme = Some(theme);
         self
     }
 
@@ -131,7 +126,7 @@ impl RenderOnce for ChipRow {
             (focus.scroll.clone(), chips, focus.arrows)
         });
         let row = div()
-            .id(self.id)
+            .id("chips")
             .flex_1()
             .min_w_0()
             .flex()
@@ -143,27 +138,31 @@ impl RenderOnce for ChipRow {
             .py(px(4.))
             .my(px(-4.))
             .children(chips);
-        let mut container = div().min_w_0().flex().items_center();
-        if let Some(theme) = self.scroll_theme {
-            let edge = px(32.);
-            let arrow = |id, glyph, enabled, direction: f32| {
-                let handle = scroll.clone();
-                button(id, glyph, theme)
-                    .size(edge)
-                    .tab_stop(enabled)
-                    .opacity(if enabled { 1. } else { 0.35 })
-                    .on_click(move |_, window, _| {
-                        if enabled {
-                            let step = (handle.bounds().size.width - edge).max(edge);
-                            let offset = (handle.offset().x + step * direction)
-                                .clamp(-handle.max_offset().x, px(0.));
-                            handle.set_offset(point(offset, px(0.)));
-                            window.refresh();
-                        }
-                    })
-            };
-            let measured = scroll.clone();
-            container = container.on_children_prepainted(move |_, window, _| {
+        let edge = px(32.);
+        let theme = self.theme;
+        let arrow = |id, glyph, label, enabled, direction: f32| {
+            let handle = scroll.clone();
+            icon_button(id, glyph, theme.text, theme.raised, theme)
+                .size(edge)
+                .tab_stop(enabled)
+                .opacity(if enabled { 1. } else { 0.35 })
+                .tooltip(move |_, cx| cx.new(|_| Hint { text: label, theme }).into())
+                .on_click(move |_, window, _| {
+                    if enabled {
+                        let step = (handle.bounds().size.width - edge).max(edge);
+                        let offset = (handle.offset().x + step * direction)
+                            .clamp(-handle.max_offset().x, px(0.));
+                        handle.set_offset(point(offset, px(0.)));
+                        window.refresh();
+                    }
+                })
+        };
+        let measured = scroll.clone();
+        let container = div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .on_children_prepainted(move |_, window, _| {
                 // The row still overflows without the arrows only if its excess
                 // is wider than the space they already take.
                 let reserved = if arrows.is_some() { edge * 2. } else { px(0.) };
@@ -179,18 +178,28 @@ impl RenderOnce for ChipRow {
                         window.refresh();
                     });
                 }
-            });
-            if let Some((back, forward)) = arrows {
-                container = container
-                    .child(arrow("scroll-chips-back", "back", back, 1.))
-                    .child(row)
-                    .child(arrow("scroll-chips-forward", "forward", forward, -1.));
-            } else {
-                container = container.child(row);
-            }
+            })
+            .id(self.id);
+        let mut container = if let Some((back, forward)) = arrows {
+            container
+                .child(arrow(
+                    "scroll-chips-back",
+                    "back",
+                    "Previous filters",
+                    back,
+                    1.,
+                ))
+                .child(row)
+                .child(arrow(
+                    "scroll-chips-forward",
+                    "forward",
+                    "More filters",
+                    forward,
+                    -1.,
+                ))
         } else {
-            container = container.child(row);
-        }
+            container.child(row)
+        };
         container.style().refine(&self.style);
         container
     }
@@ -475,6 +484,7 @@ pub(in crate::app) fn tinted_button_with_hover(
         "plus" => "Add",
         "menu-save-playlist" => "Add to playlist",
         "playlist-add" => "Save to playlist",
+        "menu-share" => "Share",
         "menu-play-next" => "Play next",
         "bookmark" => "Save to library",
         "bookmark-filled" => "Remove from library",

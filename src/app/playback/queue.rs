@@ -989,8 +989,17 @@ impl Music {
     ) {
         let link = BrowseLink::new(collection.id.clone(), collection.title.clone());
         let session = self.account.as_ref().map(|account| account.session.clone());
+        let shared = self.session.clone();
         let load = cx.background_executor().spawn(async move {
-            Catalog::new().and_then(|catalog| catalog.for_session(session).collection_tracks(&link))
+            // Signing out must stop the remaining signed-in page requests. A renewed
+            // session replaces the shared one without signing out.
+            let signed_in =
+                || session.is_none() || shared.read().is_ok_and(|shared| shared.is_some());
+            Catalog::new().and_then(|catalog| {
+                catalog
+                    .for_session(session.clone())
+                    .collection_tracks(&link, signed_in)
+            })
         });
         self.apply_collection_tracks(load, window, cx, then)
             .detach();

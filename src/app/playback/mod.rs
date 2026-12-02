@@ -257,10 +257,20 @@ impl Music {
             let previous = self.position;
             let pending = self.pending_seek.take();
             self.position = seconds;
-            if let Err(error) = self.reload_stream() {
-                self.position = previous;
-                self.pending_seek = pending;
-                self.error = Some(error.to_string());
+            match self.reload_stream() {
+                Ok(()) => {
+                    if let Some((id, retry_start)) = &mut self.interruption_retry
+                        && Some(*id) == self.active_id
+                    {
+                        // A seek changes the position without playing that interval.
+                        *retry_start += seconds - previous;
+                    }
+                }
+                Err(error) => {
+                    self.position = previous;
+                    self.pending_seek = pending;
+                    self.error = Some(error.to_string());
+                }
             }
         } else if let Some(player) = &self.player {
             match player.seek(track_id, seconds) {
@@ -635,6 +645,12 @@ impl Music {
         )?;
         if self.active_id.is_some() && self.history_track == self.active_id {
             self.history_track = Some(id);
+        }
+        // A reload continues the same song, so it keeps the interruption checkpoint.
+        if let Some((retry_id, _)) = &mut self.interruption_retry
+            && Some(*retry_id) == self.active_id
+        {
+            *retry_id = id;
         }
         self.active_id = Some(id);
         self.seekable = false;

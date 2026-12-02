@@ -780,6 +780,43 @@ fn playback_report_invalidates_cached_and_inflight_history_only() -> Result<()> 
 }
 
 #[test]
+#[ignore = "requires an isolated native window"]
+fn retry_reloads_explore_after_the_first_request_fails() -> Result<()> {
+    check_cache_window(async |window, cx| {
+        let mut ui = super::NativeWindow { window, cx };
+        ui.update(|view, win, cx| {
+            win.resize(size(px(900.), px(800.)));
+            view.account = None;
+            view.navigate(Route::Explore, cx);
+            let request = take_page_request(view);
+            deliver_page(view, request, Err("Connection refused".into()), cx);
+            // A later, unrelated error must not sit above a Retry that reloads the page.
+            view.error = Some("Could not load the playlist".into());
+        });
+        ui.frame().await;
+        let retry = point(px(480.), px(448.));
+        ui.hover(retry).await;
+        ui.click(retry, gpui::MouseButton::Left);
+        ui.update(|view, _, cx| {
+            assert!(view.sync.page_error.is_some());
+            view.error = None;
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.hover(retry).await;
+        ui.click(retry, gpui::MouseButton::Left);
+        ui.update(|view, _, cx| {
+            assert!(matches!(
+                reply(view, page("Explore recovered", "explore-tail"), cx),
+                Query::Revalidate(query) if matches!(*query, Query::Explore)
+            ));
+            assert_eq!(view.page.title, "Explore recovered");
+            assert!(view.sync.page_error.is_none());
+        });
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn continuation_errors_are_not_forward_cached() -> Result<()> {
     check_cache(|view, _, cx| {
