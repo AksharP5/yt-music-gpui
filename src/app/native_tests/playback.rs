@@ -333,7 +333,12 @@ fn interrupted_streams_reopen_after_progress_but_not_in_place() -> Result<()> {
                 view.library.queue.replace(songs, 0);
                 view.toggle_play(cx);
                 requests();
-                for (seconds, reopened) in [(600., true), (1800., true), (1805., false)] {
+                for (seek_to, seconds, reopened) in [
+                    (None, 600., true),
+                    (Some(120.), 155., true),
+                    (None, 1800., true),
+                    (Some(1900.), 1905., false),
+                ] {
                     let track_id = view.active_id.unwrap();
                     view.player_event(
                         PlayerEvent::Started {
@@ -343,6 +348,18 @@ fn interrupted_streams_reopen_after_progress_but_not_in_place() -> Result<()> {
                         },
                         cx,
                     );
+                    if let Some(seconds) = seek_to {
+                        view.seek_current(seconds, cx);
+                        let seek = view.pending_seek.unwrap();
+                        view.player_event(
+                            PlayerEvent::SeekFinished {
+                                track_id,
+                                revision: seek.revision,
+                                result: Ok(seconds),
+                            },
+                            cx,
+                        );
+                    }
                     view.player_event(PlayerEvent::StreamInterrupted { track_id, seconds }, cx);
                     if reopened {
                         assert_eq!(requests(), [(seconds, false)], "drop at {seconds}s");
