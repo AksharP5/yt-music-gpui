@@ -377,6 +377,63 @@ fn interrupted_streams_reopen_after_progress_but_not_in_place() -> Result<()> {
     })
 }
 
+/// Seeking while a dropped stream reopens starts another reload of the same song.
+#[test]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn seeking_during_a_reopen_keeps_the_retry_guard() -> Result<()> {
+    use crate::player::{PlayerEvent, record_play_requests};
+
+    super::navigation::check_cache_window(async |window, cx| {
+        window
+            .update(cx, |view, _, cx| {
+                super::isolate_playback(view);
+                view.account = None;
+                view.account_operation = None;
+                let (player, requests) = record_play_requests();
+                view.player = Some(player);
+                let songs = crate::queue_source::tests::watch(&["aaaaaaaaaaa"], None, None).queue;
+                view.library.queue.replace(songs, 0);
+                view.toggle_play(cx);
+                let started = |view: &mut Music, cx: &mut gpui::Context<Music>| {
+                    let track_id = view.active_id.unwrap();
+                    view.player_event(
+                        PlayerEvent::Started {
+                            track_id,
+                            paused: false,
+                            captions: false,
+                        },
+                        cx,
+                    );
+                    track_id
+                };
+                let track_id = started(view, cx);
+                view.player_event(
+                    PlayerEvent::StreamInterrupted {
+                        track_id,
+                        seconds: 600.,
+                    },
+                    cx,
+                );
+                view.seek_current(300., cx);
+                requests();
+                let track_id = started(view, cx);
+                view.player_event(
+                    PlayerEvent::StreamInterrupted {
+                        track_id,
+                        seconds: 305.,
+                    },
+                    cx,
+                );
+                assert_eq!(requests(), []);
+                assert_eq!(
+                    view.error.as_deref(),
+                    Some("The stream stopped early. Press Play to try again.")
+                );
+            })
+            .unwrap();
+    })
+}
+
 #[test]
 #[ignore = "requires an isolated native window; uses fixture comments"]
 fn a_comment_button_from_the_previous_view_cannot_crash_the_app() -> Result<()> {
