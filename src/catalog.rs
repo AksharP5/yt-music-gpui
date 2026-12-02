@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     fmt,
+    io::Read,
     num::NonZeroUsize,
     sync::{Arc, LazyLock},
     time::Duration,
@@ -15,6 +16,7 @@ use std::{
 
 const ORIGIN: &str = "https://music.youtube.com";
 const CLIENT_VERSION: &str = "1.20261014.01.00";
+const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 const SECONDARY_SECTIONS: &str =
     "/contents/twoColumnBrowseResultsRenderer/secondaryContents/sectionListRenderer";
 
@@ -1141,10 +1143,7 @@ impl Catalog {
             .error_for_status()
             .map_err(reqwest::Error::without_url)
             .context("YouTube Music rejected the request")?;
-        let value: Value = response
-            .json()
-            .map_err(reqwest::Error::without_url)
-            .context("YouTube Music returned an unreadable response")?;
+        let value = read_response(response)?;
         if let Some(session) = &self.session {
             session.check_response_identity(&value)?;
             if matches!(
@@ -1229,6 +1228,20 @@ fn collect_collection_tracks(
         continuation = page.continuation;
     }
     Ok(tracks)
+}
+
+fn read_response(response: impl Read) -> Result<Value> {
+    // Limit the decoded body. Content-Length may be missing or describe compressed bytes.
+    let mut bytes = Vec::new();
+    response
+        .take(MAX_RESPONSE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .context("Could not read the YouTube Music response")?;
+    ensure!(
+        bytes.len() as u64 <= MAX_RESPONSE_BYTES,
+        "YouTube Music returned an oversized response"
+    );
+    serde_json::from_slice(&bytes).context("YouTube Music returned an unreadable response")
 }
 
 fn page_visitor(response: &Value, previous: Option<&Continuation>) -> Result<Option<HeaderValue>> {
@@ -2913,6 +2926,24 @@ pub(crate) fn playlist_order_visible(page: &Page, order: &Page) -> Option<bool> 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_response_stops_reading_at_its_size_limit() {
+        let data = br#"{"contents":[]}"#;
+        assert_eq!(
+            read_response(data.as_slice()).unwrap(),
+            json!({"contents": []})
+        );
+
+        let mut padding = std::io::repeat(b' ').take(MAX_RESPONSE_BYTES * 2);
+        let response = data.as_slice().chain(&mut padding);
+        let error = read_response(response).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "YouTube Music returned an oversized response"
+        );
+        assert_eq!(padding.limit(), MAX_RESPONSE_BYTES + data.len() as u64 - 1);
+    }
 
     fn responsive_song(video_id: &str, title: &str) -> Value {
         json!({"musicResponsiveListItemRenderer":{
