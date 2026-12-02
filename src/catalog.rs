@@ -1048,17 +1048,7 @@ impl Catalog {
     /// Every song of an album or playlist, in its own order, for Play next
     /// and Add to queue.
     pub fn collection_tracks(&self, link: &BrowseLink) -> Result<Vec<Track>> {
-        let page = self.browse(link)?;
-        let mut tracks = page.tracks();
-        let mut continuation = page.continuation;
-        while let Some(next) = continuation {
-            let page = self.more(&next)?;
-            let before = tracks.len();
-            tracks.extend(page.tracks());
-            // A page without songs would only repeat the same request.
-            continuation = page.continuation.filter(|_| tracks.len() > before);
-        }
-        Ok(tracks)
+        collect_collection_tracks(self.browse(link)?, |next| self.more(next))
     }
 
     pub fn more(&self, continuation: &Continuation) -> Result<Page> {
@@ -1220,6 +1210,25 @@ impl Catalog {
         };
         Ok(request)
     }
+}
+
+fn collect_collection_tracks(
+    page: Page,
+    mut more: impl FnMut(&Continuation) -> Result<Page>,
+) -> Result<Vec<Track>> {
+    let mut tracks = page.tracks();
+    let mut continuation = page.continuation;
+    let mut seen = HashSet::new();
+    while let Some(next) = continuation {
+        ensure!(
+            seen.insert(next.token().to_owned()),
+            "YouTube Music repeated a collection page. Open the collection again to retry."
+        );
+        let page = more(&next)?;
+        tracks.extend(page.tracks());
+        continuation = page.continuation;
+    }
+    Ok(tracks)
 }
 
 fn page_visitor(response: &Value, previous: Option<&Continuation>) -> Result<Option<HeaderValue>> {
@@ -2944,6 +2953,43 @@ pub(crate) mod tests {
             "Playlist",
         )
         .unwrap()
+    }
+
+    #[test]
+    fn collection_tracks_reaches_songs_after_an_empty_page() {
+        let tracks = collect_collection_tracks(playlist_page(&["first"], true), |next| {
+            Ok(match next.token() {
+                "tail" => Page {
+                    continuation: Some(Continuation::new("after-empty-page")),
+                    ..Default::default()
+                },
+                "after-empty-page" => playlist_page(&["last"], false),
+                token => panic!("Unexpected page cursor {token}"),
+            })
+        })
+        .unwrap();
+
+        assert_eq!(
+            tracks
+                .iter()
+                .filter_map(|track| track.details.set_video_id.as_deref())
+                .collect::<Vec<_>>(),
+            ["first", "last"]
+        );
+    }
+
+    #[test]
+    fn collection_tracks_errors_when_a_page_repeats_its_cursor() {
+        let mut calls = 0;
+        let error = collect_collection_tracks(playlist_page(&["first"], true), |_| {
+            calls += 1;
+            ensure!(calls == 1, "Request repeated");
+            Ok(playlist_page(&["second"], true))
+        })
+        .unwrap_err();
+
+        assert_eq!(calls, 1);
+        assert!(error.to_string().contains("repeated a collection page"));
     }
 
     #[test]
