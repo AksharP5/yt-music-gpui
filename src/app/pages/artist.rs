@@ -52,7 +52,7 @@ impl Music {
                         .id(id)
                         .keyboard_control(self.theme)
                         .w(px(136.))
-                        .h(px(40.))
+                        .h(px(36.))
                         .rounded_full()
                         .bg(rgb(0xf1f1f1))
                         .hover(|style| style.bg(rgb(0xd9d9d9)))
@@ -92,7 +92,7 @@ impl Music {
             let subscribe = div()
                 .id("artist-subscribe")
                 .keyboard_control(self.theme)
-                .h(px(40.))
+                .h(px(36.))
                 .px(px(15.))
                 .rounded_full()
                 .border_1()
@@ -131,9 +131,11 @@ impl Music {
                 }));
             subscription = Some(subscribe);
         }
-        let menu = self.menu_button("artist-menu", cx, move |view, window, cx| {
-            view.open_collection_menu(artist.clone(), window, cx);
-        });
+        let menu = self
+            .menu_button("artist-menu", cx, move |view, window, cx| {
+                view.open_collection_menu(artist.clone(), window, cx);
+            })
+            .size(px(36.));
         // Shuffle and Mix are 136px with 8px after each, and the narrow
         // Subscribe spans both.
         let actions = match subscription {
@@ -182,7 +184,7 @@ impl Music {
                 // Unlike Home and album pages, the web keeps this title at 28px.
                 div()
                     .text_size(px(28.))
-                    .line_height(relative(1.2))
+                    .line_height(px(38.))
                     .font_weight(FontWeight::BOLD)
                     .child(self.page.title.clone()),
             )
