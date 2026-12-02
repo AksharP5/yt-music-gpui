@@ -281,9 +281,15 @@ impl Session {
     }
     /// Saves to the keyring. Without one, it updates a session file the user already chose.
     pub(crate) fn save(&self) -> Result<()> {
+        self.save_to(crate::dirs::data().as_deref(), store_in_keyring)
+    }
+    fn save_to(
+        &self,
+        directory: Option<&Path>,
+        store: impl FnOnce(&[u8]) -> Result<()>,
+    ) -> Result<()> {
         let value = self.saved_value()?;
-        let directory = crate::dirs::data();
-        match store_in_keyring(&value) {
+        match store(&value) {
             Ok(()) => {
                 let Some(directory) = directory else {
                     return Ok(());
@@ -295,11 +301,13 @@ impl Session {
             }
             Err(error)
                 if error.is::<KeyringUnavailable>()
-                    && directory.as_ref().is_some_and(|directory| {
-                        fs::symlink_metadata(directory.join(SESSION_FILE)).is_ok()
-                    }) =>
+                    && let Some(directory) = directory
+                    && matches!(
+                        read_session_file(&directory.join(SESSION_FILE)),
+                        Ok(Some(_))
+                    ) =>
             {
-                self.save_without_keyring()
+                write_fallback_session(directory, &value)
             }
             Err(error) => Err(error),
         }
@@ -307,9 +315,7 @@ impl Session {
     /// Only after the user explicitly chose a file over the missing keyring.
     pub(crate) fn save_without_keyring(&self) -> Result<()> {
         let directory = crate::dirs::data().context("Could not find your user data directory")?;
-        write_session_file(&directory.join(SESSION_FILE), &self.saved_value()?)?;
-        // The marker means the keyring holds the account; it no longer does.
-        remove_if_present(&directory.join(MARKER)).context("Could not forget the saved account")
+        write_fallback_session(&directory, &self.saved_value()?)
     }
     pub fn disconnect() -> Result<()> {
         #[cfg(not(target_os = "macos"))]
@@ -552,6 +558,12 @@ struct AccountProcess(Child);
 const MARKER: &str = "account-saved";
 /// The session, only when the user chose to save it without a keyring.
 const SESSION_FILE: &str = "account-session";
+
+fn write_fallback_session(directory: &Path, value: &[u8]) -> Result<()> {
+    write_session_file(&directory.join(SESSION_FILE), value)?;
+    // The marker means the keyring holds the account; it no longer does.
+    remove_if_present(&directory.join(MARKER)).context("Could not forget the saved account")
+}
 
 #[cfg(target_os = "linux")]
 fn store_in_keyring(value: &[u8]) -> Result<()> {
@@ -1955,6 +1967,27 @@ mod tests {
         assert!(
             read_session_file(&path).is_err(),
             "A readable file is refused"
+        );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn unavailable_keyring_renews_only_a_valid_private_session_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(SESSION_FILE);
+        let save = || {
+            session("SAPISID=renewed")
+                .save_to(Some(directory.path()), |_| Err(KeyringUnavailable.into()))
+        };
+
+        fs::write(&path, b"untrusted placeholder").unwrap();
+        assert!(save().unwrap_err().is::<KeyringUnavailable>());
+        assert_eq!(fs::read(&path).unwrap(), b"untrusted placeholder");
+
+        write_session_file(&path, &session("SAPISID=previous").saved_value().unwrap()).unwrap();
+        save().unwrap();
+        assert_eq!(
+            read_session_file(&path).unwrap().unwrap().cookie,
+            "SAPISID=renewed"
         );
     }
     #[cfg(unix)]

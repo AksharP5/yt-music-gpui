@@ -85,8 +85,12 @@ fn main() {
         std::process::exit(1);
     }
     let mut startup = app::Startup::Restore;
-    for arg in std::env::args().skip(1) {
-        match arg.as_str() {
+    for arg in std::env::args_os().skip(1) {
+        let Some(arg) = arg.to_str() else {
+            eprintln!("Arguments must be valid Unicode. Use --help for usage.");
+            std::process::exit(2);
+        };
+        match arg {
             "--connect" if startup != app::Startup::Guest => startup = app::Startup::Connect,
             "--guest" if startup != app::Startup::Connect => startup = app::Startup::Guest,
             "--connect" | "--guest" => {
