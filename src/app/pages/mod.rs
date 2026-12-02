@@ -599,7 +599,8 @@ impl Music {
                     })
                     .into()
                 });
-            if self.rows.is_empty() && !collection && self.sync.page_error.is_some() {
+            // Retry reloads the page, so it only belongs under the page's own error.
+            if self.rows.is_empty() && !collection && self.sync.page_error.as_ref() == Some(error) {
                 return content
                     .child(
                         div()

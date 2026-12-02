@@ -790,9 +790,19 @@ fn retry_reloads_explore_after_the_first_request_fails() -> Result<()> {
             view.navigate(Route::Explore, cx);
             let request = take_page_request(view);
             deliver_page(view, request, Err("Connection refused".into()), cx);
+            // A later, unrelated error must not sit above a Retry that reloads the page.
+            view.error = Some("Could not load the playlist".into());
         });
         ui.frame().await;
         let retry = point(px(480.), px(448.));
+        ui.hover(retry).await;
+        ui.click(retry, gpui::MouseButton::Left);
+        ui.update(|view, _, cx| {
+            assert!(view.sync.page_error.is_some());
+            view.error = None;
+            cx.notify();
+        });
+        ui.frame().await;
         ui.hover(retry).await;
         ui.click(retry, gpui::MouseButton::Left);
         ui.update(|view, _, cx| {
