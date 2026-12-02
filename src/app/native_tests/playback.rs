@@ -360,6 +360,40 @@ fn interrupted_streams_reopen_after_progress_but_not_in_place() -> Result<()> {
     })
 }
 
+#[test]
+#[ignore = "requires an isolated native window; uses fixture comments"]
+fn a_comment_button_from_the_previous_view_cannot_crash_the_app() -> Result<()> {
+    use crate::app::player_page::PlayerTab;
+
+    super::navigation::check_cache_window(async |window, cx| {
+        let button = window
+            .update(cx, |view, window, cx| {
+                view.account = None;
+                view.player_open = true;
+                let songs = crate::queue_source::tests::watch(&["aaaaaaaaaaa"], None, None).queue;
+                view.library.queue.replace(songs, 0);
+                view.seed_comments_for_render(false);
+                view.select_player_tab(PlayerTab::Comments, cx);
+                view.focus_first_comment_reply_for_test(window, cx)
+            })
+            .unwrap();
+        super::render::wait_for_presented_frame(window, cx).await;
+        cx.update_window(window.into(), |root, window, cx| {
+            assert!(button.is_focused(window));
+            let view = root.downcast::<Music>().unwrap();
+            let keystroke = gpui::Keystroke::parse("enter").unwrap();
+            window.dispatch_keystroke(keystroke.clone(), cx);
+            // Comments reset before Enter is released and the button is redrawn.
+            view.update(cx, |view, _| view.player_page.reset_account());
+            window.dispatch_event(
+                gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
+                cx,
+            );
+        })
+        .unwrap();
+    })
+}
+
 fn collection_source() -> CollectionPlayback {
     let details = crate::catalog::parse_page(&serde_json::json!({
         "header":{"musicResponsiveHeaderRenderer":{"title":{"simpleText":"Synthetic playlist"},"buttons":[
