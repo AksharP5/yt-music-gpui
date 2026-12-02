@@ -992,17 +992,33 @@ impl Music {
         let load = cx.background_executor().spawn(async move {
             Catalog::new().and_then(|catalog| catalog.for_session(session).collection_tracks(&link))
         });
+        self.apply_collection_tracks(load, window, cx, then)
+            .detach();
+    }
+
+    pub(in crate::app) fn apply_collection_tracks(
+        &self,
+        load: Task<anyhow::Result<Vec<Track>>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Vec<Track>, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Task<()> {
+        let account_revision = self.account_revision;
         cx.spawn_in(window, async move |view, cx| {
             let tracks = load.await;
-            view.update_in(cx, |view, window, cx| match tracks {
-                Ok(tracks) => then(view, tracks, window, cx),
-                Err(error) => {
-                    view.error = Some(pages::error_summary(&format!("{error:#}")));
-                    cx.notify();
+            let _ = view.update_in(cx, |view, window, cx| {
+                if view.account_revision != account_revision {
+                    return;
                 }
-            })
+                match tracks {
+                    Ok(tracks) => then(view, tracks, window, cx),
+                    Err(error) => {
+                        view.error = Some(pages::error_summary(&format!("{error:#}")));
+                        cx.notify();
+                    }
+                }
+            });
         })
-        .detach();
     }
 
     pub(in crate::app) fn queue_changed(&mut self, cx: &mut Context<Self>) {
