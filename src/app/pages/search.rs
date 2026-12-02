@@ -424,6 +424,7 @@ impl Music {
             let clear = Search::new(search.query.clone(), search.scope);
             content = content.child(
                 chip_row("search-filters")
+                    .scroll_buttons(self.theme)
                     .mx(px(inset))
                     .mt(px(6.))
                     .mb(px(6.))
