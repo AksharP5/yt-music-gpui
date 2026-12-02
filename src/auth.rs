@@ -1979,7 +1979,8 @@ mod tests {
                 .save_to(Some(directory.path()), |_| Err(KeyringUnavailable.into()))
         };
 
-        fs::write(&path, b"untrusted placeholder").unwrap();
+        // Private, so only the failed decode keeps it from counting as consent.
+        write_session_file(&path, b"untrusted placeholder").unwrap();
         assert!(save().unwrap_err().is::<KeyringUnavailable>());
         assert_eq!(fs::read(&path).unwrap(), b"untrusted placeholder");
 
