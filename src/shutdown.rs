@@ -77,39 +77,64 @@ pub fn listen() -> io::Result<async_channel::Receiver<()>> {
     Ok(receiver)
 }
 
-/// Windows sends Ctrl+C, Ctrl+Break and closing the console to this
-/// handler, on a thread of its own.
 #[cfg(windows)]
-pub fn listen() -> io::Result<async_channel::Receiver<()>> {
+pub use console::listen;
+
+#[cfg(windows)]
+mod console {
+    use super::{OnceLock, io};
     use std::sync::atomic::{AtomicBool, Ordering};
     use windows_sys::{
         Win32::{
             Foundation::{FALSE, TRUE},
-            System::Console::SetConsoleCtrlHandler,
+            System::{
+                Console::{
+                    CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT,
+                    CTRL_SHUTDOWN_EVENT, SetConsoleCtrlHandler,
+                },
+                Threading::{GetCurrentProcess, INFINITE, WaitForSingleObject},
+            },
         },
         core::BOOL,
     };
+
     static SENDER: OnceLock<async_channel::Sender<()>> = OnceLock::new();
     static NOTIFIED: AtomicBool = AtomicBool::new(false);
-    unsafe extern "system" fn handle(_: u32) -> BOOL {
-        // A repeated event must still terminate if GPUI or a destructor hangs.
-        if NOTIFIED.swap(true, Ordering::SeqCst) {
+
+    /// Windows runs console handlers on a separate thread.
+    pub(super) unsafe extern "system" fn handle(event: u32) -> BOOL {
+        let terminating = match event {
+            CTRL_C_EVENT | CTRL_BREAK_EVENT => false,
+            CTRL_CLOSE_EVENT | CTRL_LOGOFF_EVENT | CTRL_SHUTDOWN_EVENT => true,
+            _ => return FALSE,
+        };
+        if !NOTIFIED.swap(true, Ordering::SeqCst) {
+            // listen() sets SENDER before installing this handler.
+            if let Some(sender) = SENDER.get() {
+                let _ = sender.try_send(());
+            }
+        } else if !terminating {
+            // A repeated Ctrl+C or Ctrl+Break can end stalled cleanup.
             return FALSE;
         }
-        // listen() sets SENDER before installing this handler.
-        if let Some(sender) = SENDER.get() {
-            let _ = sender.try_send(());
+        if terminating {
+            // Windows can terminate the process as soon as this callback returns.
+            // Let GPUI quit and flush the library while Windows enforces its timeout.
+            unsafe { WaitForSingleObject(GetCurrentProcess(), INFINITE) };
         }
         TRUE
     }
-    let (sender, receiver) = async_channel::bounded(1);
-    SENDER
-        .set(sender)
-        .map_err(|_| io::Error::other("Shutdown handlers are already installed"))?;
-    if unsafe { SetConsoleCtrlHandler(Some(handle), TRUE) } == 0 {
-        return Err(io::Error::last_os_error());
+
+    pub fn listen() -> io::Result<async_channel::Receiver<()>> {
+        let (sender, receiver) = async_channel::bounded(1);
+        SENDER
+            .set(sender)
+            .map_err(|_| io::Error::other("Shutdown handlers are already installed"))?;
+        if unsafe { SetConsoleCtrlHandler(Some(handle), TRUE) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(receiver)
     }
-    Ok(receiver)
 }
 
 #[cfg(test)]
@@ -151,6 +176,41 @@ mod tests {
     fn send(child: &Child, event: u32) {
         use windows_sys::Win32::System::Console::GenerateConsoleCtrlEvent;
         assert_ne!(unsafe { GenerateConsoleCtrlEvent(event, child.id()) }, 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn closing_the_console_leaves_time_for_cleanup() {
+        use windows_sys::Win32::System::Console::CTRL_CLOSE_EVENT;
+
+        const CHILD: &str = "YT_MUSIC_CONSOLE_CLOSE_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            thread::spawn(|| {
+                thread::sleep(Duration::from_secs(10));
+                std::process::exit(1);
+            });
+            let signal = listen().unwrap();
+            thread::spawn(|| {
+                unsafe { console::handle(CTRL_CLOSE_EVENT) };
+                // Simulate Windows terminating the process when the handler returns.
+                std::process::exit(2);
+            });
+            signal.recv_blocking().unwrap();
+            thread::sleep(Duration::from_millis(250));
+            return;
+        }
+
+        let mut child = SignalProcess(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "shutdown::tests::closing_the_console_leaves_time_for_cleanup",
+                ])
+                .env(CHILD, "1")
+                .spawn()
+                .unwrap(),
+        );
+        assert!(child.0.wait().unwrap().success());
     }
 
     #[test]

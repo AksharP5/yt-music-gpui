@@ -1711,6 +1711,38 @@ fn browser_sign_in_can_be_checked_without_refocusing_the_app() -> Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn signing_out_discards_a_pending_save_to_playlist_collection() -> Result<()> {
+    super::navigation::check_cache_window(async |window, cx| {
+        let load = window
+            .update(cx, |view, window, cx| {
+                let (sender, _commands) = async_channel::unbounded();
+                view.account_commands = sender;
+                let song = track("00000000000");
+                let load = view.apply_collection_tracks(
+                    gpui::Task::ready(Ok(vec![song])),
+                    window,
+                    cx,
+                    |view, tracks, window, cx| view.playlist_picker(tracks, window, cx),
+                );
+                view.disconnect_account(cx);
+                load
+            })
+            .unwrap();
+        load.await;
+        window
+            .update(cx, |view, _, _| {
+                assert!(view.account.is_none());
+                assert!(
+                    view.overlay.is_none(),
+                    "A signed-out user must not see the old playlist picker"
+                );
+            })
+            .unwrap();
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_picker_keeps_its_selection_when_the_account_reconnects() -> Result<()> {
     use super::render::{key, wait_for_presented_frame};
     use crate::app::PlaylistChoicesResult;
