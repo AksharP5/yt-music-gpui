@@ -584,6 +584,9 @@ def main():
             home = Path.home()
             result = open_linux_firefox(*arguments, home, config_home(home))
         elif mode == "cookies":
+            # exec resets Linux's dumpable flag, so set it before reading cookies here.
+            if sys.platform == "linux" and ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) != 0:  # PR_SET_DUMPABLE
+                raise ValueError("Could not disable browser reader crash dumps.")
             result = youtube_cookies(*arguments)
         else:
             raise ValueError("Unknown browser connection operation.")
