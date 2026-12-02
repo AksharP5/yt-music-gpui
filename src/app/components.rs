@@ -484,6 +484,7 @@ pub(in crate::app) fn tinted_button_with_hover(
         "plus" => "Add",
         "menu-save-playlist" => "Add to playlist",
         "playlist-add" => "Save to playlist",
+        "menu-share" => "Share",
         "menu-play-next" => "Play next",
         "bookmark" => "Save to library",
         "bookmark-filled" => "Remove from library",

@@ -523,11 +523,21 @@ fn bundled_python(ytdlp: &Path) -> Option<PathBuf> {
 }
 
 fn ytdlp_command(ytdlp: &Path) -> Command {
-    let Some(python) = bundled_python(ytdlp) else {
-        return Command::new(ytdlp);
+    let mut command = match bundled_python(ytdlp) {
+        Some(python) => {
+            let mut command = Command::new(python);
+            command.args(["-I", "-B"]).arg(ytdlp);
+            command
+        }
+        None => Command::new(ytdlp),
     };
-    let mut command = Command::new(python);
-    command.arg("-B").arg(ytdlp);
+    // The standalone zipapp and Python script can both use a shebang interpreter.
+    // Keep its normal site packages, but don't let inherited paths select imports
+    // from the app's working directory.
+    command
+        .env_remove("PYTHONHOME")
+        .env_remove("PYTHONPATH")
+        .env_remove("PYTHONUSERBASE");
     command
 }
 
@@ -582,6 +592,18 @@ pub(super) mod tests {
     use crate::player::stream::tests::resolver_target;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn extractor_does_not_inherit_python_search_paths() {
+        let command = ytdlp_command(Path::new("yt-dlp"));
+        let removed: Vec<_> = command
+            .get_envs()
+            .filter_map(|(name, value)| value.is_none().then_some(name))
+            .collect();
+        for name in ["PYTHONHOME", "PYTHONPATH", "PYTHONUSERBASE"] {
+            assert!(removed.contains(&OsStr::new(name)));
+        }
+    }
 
     #[cfg(unix)]
     #[test]

@@ -106,7 +106,7 @@ impl ResolvedStream {
             available = times
                 .split(|c: char| !c.is_ascii_digit())
                 .filter_map(|digits| digits.parse::<u64>().ok())
-                .map(|seconds| UNIX_EPOCH + Duration::from_secs(seconds))
+                .filter_map(|seconds| UNIX_EPOCH.checked_add(Duration::from_secs(seconds)))
                 .max()
                 .filter(|available| *available > now)
                 .map(|available| available.min(now + LONGEST_AD));
@@ -134,7 +134,9 @@ impl ResolvedStream {
                     .then(|| value.parse::<u64>().ok())
                     .flatten()
             }) {
-                let expiry = UNIX_EPOCH + Duration::from_secs(expiry.saturating_sub(60));
+                let expiry = UNIX_EPOCH
+                    .checked_add(Duration::from_secs(expiry.saturating_sub(60)))
+                    .context("Invalid prepared stream expiration")?;
                 expires = Some(expires.map_or(expiry, |earlier| earlier.min(expiry)));
             }
         }
@@ -1309,15 +1311,10 @@ YtMusicAccountIE._real_extract = extract
             url: "other".into(),
             ..key.clone()
         }));
-        assert!(
-            ResolvedStream::parse(
-                key.clone(),
-                b"https://rr1.googlevideo.com/videoplayback?expire=1",
-                0.,
-                now
-            )
-            .is_err()
-        );
+        for expiry in [1, u64::MAX] {
+            let url = format!("https://rr1.googlevideo.com/videoplayback?expire={expiry}");
+            assert!(ResolvedStream::parse(key.clone(), url.as_bytes(), 0., now).is_err());
+        }
         for url in [
             "http://rr1.googlevideo.com/x",
             "https://example.com/x",
@@ -1365,6 +1362,7 @@ YtMusicAccountIE._real_extract = extract
             None
         );
         assert_eq!(available("available_at [] NA\n"), None);
+        assert_eq!(available(&format!("available_at [] {}\n", u64::MAX)), None);
         assert_eq!(available(""), None);
         // An implausibly late time waits no longer than a minute.
         assert_eq!(available("available_at [] 1800003600\n"), at(1_800_000_060));
