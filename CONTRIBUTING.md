@@ -47,7 +47,7 @@ For older files, the player restores a multi-artist credit when all valid artist
 
 ### Profiling a packaged build
 
-`bin/profile APP_PID 30` samples a running release build for 30 seconds. It sums proportional set size (PSS) and CPU time across the app and its child processes.
+`bin/profile APP_PID 30` samples a running Linux release build for 30 seconds. Launch with `--guest` to keep process statistics available to the profiler. It sums proportional set size (PSS) and CPU time across the app and its child processes.
 
 To compare two builds, use a fresh guest profile for each run with the same window size, public track and volume, and turn off autoplay so each run plays the same thing. Check the executable checksum. Let the window and artwork settle, sample idle memory, then start playback and sample again once the position advances. Run each build several times, alternating the order.
 
