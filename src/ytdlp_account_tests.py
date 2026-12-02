@@ -1,6 +1,7 @@
 """Offline contract tests for the embedded extractor and installed yt-dlp."""
 
 import importlib.util
+import ctypes
 import io
 import json
 import os
@@ -67,6 +68,13 @@ class AccountContract(unittest.TestCase):
             except DownloadError:
                 pass
         return ie
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux controls dumpability with prctl")
+    def test_account_reader_disables_dumping(self):
+        prctl = ctypes.CDLL(None).prctl
+        self.assertEqual(prctl(4, 1, 0, 0, 0), 0)  # PR_SET_DUMPABLE
+        self.assertEqual(self.extractor()._account["authuser"], 2)
+        self.assertEqual(prctl(3, 0, 0, 0, 0), 0)  # PR_GET_DUMPABLE
 
     def test_nonzero_account_and_brand_reach_headers_and_context(self):
         for brand in [None, "brand"]:
