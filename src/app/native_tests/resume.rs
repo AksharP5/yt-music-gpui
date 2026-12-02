@@ -61,8 +61,9 @@ fn the_last_song_continues_after_process_restart() -> Result<()> {
                 // Where the bar starts and where Play is expected to continue.
                 let expected = window.update(cx, |music, _, cx| -> Result<f64> {
                     if phase == "play" {
+                        // Listed without a length, as search results list songs.
                         let song: Track = serde_json::from_value(serde_json::json!({
-                            "id": SONG, "title": "Never Gonna Give You Up", "artist": "Rick Astley", "duration": 213,
+                            "id": SONG, "title": "Never Gonna Give You Up", "artist": "Rick Astley",
                         }))?;
                         music.library.queue.replace(vec![song], 0);
                         music.toggle_play(cx);
@@ -71,7 +72,7 @@ fn the_last_song_continues_after_process_restart() -> Result<()> {
                     let last = music.library.last_position.clone().context("Quit must save the last song position")?;
                     ensure!(last.track_id == SONG && last.seconds >= 19., "Unexpected saved position {last:?}");
                     ensure!(music.playback == Playback::Stopped && music.active_id.is_none(), "A restart must not autoplay");
-                    ensure!((music.playback_position() - last.seconds).abs() < 0.01 && music.transport().duration == 213., "The player bar must show the saved position before Play");
+                    ensure!((music.playback_position() - last.seconds).abs() < 0.01 && (music.transport().duration - 213.).abs() < 1., "The player bar must show the saved position and length before Play");
                     if phase == "previous" {
                         music.previous(cx);
                         ensure!(music.playback_position() == 0., "Previous before Play returns the bar to the start");

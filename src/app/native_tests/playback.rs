@@ -273,6 +273,7 @@ fn play_requests_use_the_latest_listening_position() -> Result<()> {
                         let checkpoint = LastPosition {
                             track_id: ids[0].into(),
                             seconds: 7.,
+                            duration: None,
                         };
                         view.position = checkpoint.seconds;
                         view.listening.restored = Some(checkpoint.clone());
@@ -969,6 +970,7 @@ fn desktop_previous_follows_the_restart_position() -> Result<()> {
             let restored = crate::library::LastPosition {
                 track_id: view.library.queue.current().unwrap().id.clone(),
                 seconds: 2.,
+                duration: None,
             };
             view.position = restored.seconds;
             view.listening.restored = Some(restored.clone());
