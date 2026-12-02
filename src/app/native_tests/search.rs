@@ -3,6 +3,7 @@ use super::navigation::check_cache_window;
 use super::render::{capture, key, wait_for_presented_frame};
 use crate::app::{Music, Route};
 use crate::library::Repeat;
+use crate::search::{Search, SearchFilter, SearchScope};
 use gpui::{
     AppContext, AsyncApp, Focusable, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput,
     ScrollDelta, ScrollWheelEvent, TouchPhase, WindowHandle, point, px, size,
@@ -79,6 +80,41 @@ fn searched(window: WindowHandle<Music>, cx: &mut AsyncApp) -> String {
             _ => String::new(),
         })
         .unwrap()
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
+fn mouse_reaches_the_last_filter_in_a_clipped_search_row() -> anyhow::Result<()> {
+    check_cache_window(async |window, cx| {
+        let mut ui = super::NativeWindow { window, cx };
+        ui.update(|view, win, cx| {
+            win.resize(size(px(900.), px(800.)));
+            view.account = None;
+            view.route = Route::Search(Search::new("test", SearchScope::Catalog));
+            view.page = crate::app::sync::tests::page(1, false);
+            view.rebuild_rows();
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.frame().await;
+        let right = ui.update(|view, win, _| {
+            let layout = view.page_layout(win);
+            px(72. + layout.search_inset() + layout.search_width())
+        });
+        let next = point(right - px(16.), px(86.));
+        ui.hover(next).await;
+        ui.click(next, MouseButton::Left);
+        ui.frame().await;
+        let podcasts = point(right - px(62.), px(86.));
+        ui.hover(podcasts).await;
+        ui.click(podcasts, MouseButton::Left);
+        ui.update(|view, _, _| {
+            assert!(matches!(
+                &view.route,
+                Route::Search(search) if search.filter == SearchFilter::Podcasts
+            ));
+        });
+    })
 }
 
 #[test]
