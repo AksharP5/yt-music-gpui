@@ -136,6 +136,67 @@ pub(in crate::app) fn observe_home_chips(
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn mouse_reaches_the_last_home_mood() -> anyhow::Result<()> {
+    check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
+        let labels = [
+            "Podcasts",
+            "Sleep",
+            "Relax",
+            "Energize",
+            "Workout",
+            "Romance",
+            "Sad",
+            "Commute",
+            "Feel good",
+            "Party",
+            "Focus",
+        ];
+        ui.update(|view, win, cx| {
+            win.resize(size(px(900.), px(800.)));
+            view.sidebar_collapsed = true;
+            view.route = Route::Home;
+            view.page = page(1, false);
+            view.page.chips = labels
+                .iter()
+                .map(|label| BrowseChoice {
+                    target: BrowseLink::new(format!("VLtest{label}"), *label),
+                    label: (*label).into(),
+                    selected: false,
+                })
+                .collect();
+            view.rebuild_rows();
+            cx.set_global(HomeChips::default());
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.frame().await;
+        let last = labels.len() - 1;
+        let next = ui.update(|_, _, cx| {
+            let scroll = &cx.global::<HomeChips>().scroll;
+            let strip = scroll.bounds();
+            assert!(scroll.bounds_for_item(last).unwrap().left() > strip.right());
+            point(strip.right() + px(16.), strip.center().y)
+        });
+        ui.hover(next).await;
+        ui.click(next, MouseButton::Left);
+        ui.frame().await;
+        let focus = ui.update(|_, _, cx| {
+            let scroll = &cx.global::<HomeChips>().scroll;
+            let chip = scroll.bounds_for_item(last).unwrap() + scroll.offset();
+            assert!(scroll.bounds().contains(&chip.center()));
+            chip.center()
+        });
+        ui.hover(focus).await;
+        ui.click(focus, MouseButton::Left);
+        ui.update(|view, _, _| {
+            assert!(matches!(&view.route, Route::Browse(link) if link.title == "Focus"));
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn tab_reveals_the_entire_chip_without_spending_layout_space_on_its_ring() -> anyhow::Result<()> {
     check_cache_window(async |window, cx| {
         let mut ui = NativeWindow { window, cx };

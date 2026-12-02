@@ -31,7 +31,7 @@ impl Item {
     }
 }
 
-fn row_title(title: String, size: f32, gap: f32) -> Div {
+fn row_title(title: impl IntoElement, size: f32, gap: f32) -> Div {
     div()
         .flex_1()
         .min_w_0()
@@ -789,6 +789,25 @@ impl Music {
                     }),
             )
         } else {
+            let title = if let Some(episode) =
+                track.filter(|track| style == RowStyle::Search && track.details.episode.is_some())
+            {
+                let link = BrowseLink::new(format!("MPED{}", episode.id), title.clone());
+                div()
+                    .id(("search-episode-title", index))
+                    .keyboard_control(self.theme)
+                    .truncate()
+                    .cursor_pointer()
+                    .hover(|title| title.underline())
+                    .child(title)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        cx.stop_propagation();
+                        view.navigate(Route::Browse(link.clone()), cx);
+                    }))
+                    .into_any_element()
+            } else {
+                title.into_any_element()
+            };
             row.child(
                 row_title(
                     title,
