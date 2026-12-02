@@ -1048,9 +1048,13 @@ impl Catalog {
     }
 
     /// Every song of an album or playlist, in its own order, for Play next
-    /// and Add to queue.
-    pub fn collection_tracks(&self, link: &BrowseLink) -> Result<Vec<Track>> {
-        collect_collection_tracks(self.browse(link)?, |next| self.more(next))
+    /// and Add to queue. Stops between pages once `signed_in` turns false.
+    pub fn collection_tracks(
+        &self,
+        link: &BrowseLink,
+        signed_in: impl Fn() -> bool,
+    ) -> Result<Vec<Track>> {
+        collect_collection_tracks(self.browse(link)?, signed_in, |next| self.more(next))
     }
 
     pub fn more(&self, continuation: &Continuation) -> Result<Page> {
@@ -1213,12 +1217,14 @@ impl Catalog {
 
 fn collect_collection_tracks(
     page: Page,
+    signed_in: impl Fn() -> bool,
     mut more: impl FnMut(&Continuation) -> Result<Page>,
 ) -> Result<Vec<Track>> {
     let mut tracks = page.tracks();
     let mut continuation = page.continuation;
     let mut seen = HashSet::new();
     while let Some(next) = continuation {
+        ensure!(signed_in(), "Signed out while the collection was loading.");
         ensure!(
             seen.insert(next.token().to_owned()),
             "YouTube Music repeated a collection page. Open the collection again to retry."
@@ -2988,16 +2994,20 @@ pub(crate) mod tests {
 
     #[test]
     fn collection_tracks_reaches_songs_after_an_empty_page() {
-        let tracks = collect_collection_tracks(playlist_page(&["first"], true), |next| {
-            Ok(match next.token() {
-                "tail" => Page {
-                    continuation: Some(Continuation::new("after-empty-page")),
-                    ..Default::default()
-                },
-                "after-empty-page" => playlist_page(&["last"], false),
-                token => panic!("Unexpected page cursor {token}"),
-            })
-        })
+        let tracks = collect_collection_tracks(
+            playlist_page(&["first"], true),
+            || true,
+            |next| {
+                Ok(match next.token() {
+                    "tail" => Page {
+                        continuation: Some(Continuation::new("after-empty-page")),
+                        ..Default::default()
+                    },
+                    "after-empty-page" => playlist_page(&["last"], false),
+                    token => panic!("Unexpected page cursor {token}"),
+                })
+            },
+        )
         .unwrap();
 
         assert_eq!(
@@ -3010,13 +3020,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn collection_tracks_stop_requesting_pages_after_sign_out() {
+        let signed_in = std::cell::Cell::new(true);
+        let mut calls = 0;
+        let error = collect_collection_tracks(
+            playlist_page(&["first"], true),
+            || signed_in.get(),
+            |_| {
+                calls += 1;
+                signed_in.set(false);
+                Ok(playlist_page(&["second"], true))
+            },
+        )
+        .unwrap_err();
+
+        assert_eq!(calls, 1);
+        assert!(error.to_string().contains("Signed out"));
+    }
+
+    #[test]
     fn collection_tracks_errors_when_a_page_repeats_its_cursor() {
         let mut calls = 0;
-        let error = collect_collection_tracks(playlist_page(&["first"], true), |_| {
-            calls += 1;
-            ensure!(calls == 1, "Request repeated");
-            Ok(playlist_page(&["second"], true))
-        })
+        let error = collect_collection_tracks(
+            playlist_page(&["first"], true),
+            || true,
+            |_| {
+                calls += 1;
+                ensure!(calls == 1, "Request repeated");
+                Ok(playlist_page(&["second"], true))
+            },
+        )
         .unwrap_err();
 
         assert_eq!(calls, 1);
