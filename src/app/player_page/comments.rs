@@ -406,16 +406,15 @@ impl Music {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> FocusHandle {
+    ) -> Option<FocusHandle> {
         let state = &mut self.player_page.comments;
         let (_, control) = state
             .controls
             .iter()
             .find(|(_, control)| matches!(control, Control::Toggle(_)))
-            .copied()
-            .unwrap();
+            .copied()?;
         state.focus_control(control, window, cx);
-        state.handle(control, cx)
+        Some(state.handle(control, cx))
     }
 
     pub(in crate::app) fn comments_reveal_pending(&self, window: &Window) -> bool {

@@ -375,6 +375,7 @@ fn a_comment_button_from_the_previous_view_cannot_crash_the_app() -> Result<()> 
                 view.seed_comments_for_render(false);
                 view.select_player_tab(PlayerTab::Comments, cx);
                 view.focus_first_comment_reply_for_test(window, cx)
+                    .expect("The fixture must show a Replies button")
             })
             .unwrap();
         super::render::wait_for_presented_frame(window, cx).await;
