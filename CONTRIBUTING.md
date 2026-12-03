@@ -86,7 +86,7 @@ No test signs in to a real Google account. Do not add one that does. Use synthet
 The tests in `src/app/native_tests/` and the `native_` tests in `src/app/player_page/comments.rs` open real windows. They refuse to run unless:
 
 - `YT_MUSIC_NATIVE_TESTS=1` is set,
-- `XDG_RUNTIME_DIR` is a directory you own, mode 0700, directly under `/tmp`,
+- `XDG_RUNTIME_DIR` is a directory you own, mode 0700, directly under `/tmp`, which must be mounted as tmpfs on Linux,
 - `XDG_DATA_HOME` and `XDG_CACHE_HOME` are separate directories inside it,
 - the session bus comes from `dbus-run-session`.
 
@@ -131,12 +131,12 @@ It fails when the binary grows past the budget in `bin/performance-budget.json` 
 
 On Windows, the app allows one instance per login session and locks `%LOCALAPPDATA%\yt-music-gpui\library.lock` to prevent two sessions from writing to the same library.
 
-On Linux, the app allows one instance per runtime directory and per library directory. Set both `XDG_RUNTIME_DIR` and `XDG_DATA_HOME` to separate paths when running a development build next to your installed app. The private session bus also keeps the development build away from your saved account and media keys:
+On Linux, the app allows one instance per runtime directory and per library directory. Run this from your Linux desktop session. The development build gets its own runtime, library and cache under your session's RAM-backed `XDG_RUNTIME_DIR`. The private session bus keeps it away from your saved account and media keys.
 
 ```sh
-runtime=$(mktemp -d /tmp/yt-music-dev.XXXXXX)
-mkdir -p "$runtime/data/yt-music-gpui" "$runtime/cache"
-printf '%s\n' '{"volume":0}' > "$runtime/data/yt-music-gpui/library.json"
+runtime=$(mktemp -d "${XDG_RUNTIME_DIR:?Run this from your Linux desktop session}/yt-music-dev.XXXXXX") &&
+mkdir -p "$runtime/data/yt-music-gpui" "$runtime/cache" &&
+printf '%s\n' '{"volume":0}' > "$runtime/data/yt-music-gpui/library.json" &&
 WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/${WAYLAND_DISPLAY:-wayland-0}" \
 PIPEWIRE_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
 PULSE_RUNTIME_PATH="$XDG_RUNTIME_DIR/pulse" \
@@ -146,7 +146,7 @@ XDG_CACHE_HOME="$runtime/cache" \
   dbus-run-session --config-file=bin/private-bus.conf -- cargo run -- --guest
 ```
 
-`mktemp -d` creates the directory with mode 0700. The initial library mutes playback. The first three variables keep the display and audio connections pointed at your real session. `dbus-run-session` gives the instance a private bus, so it cannot reach your keyring or claim the media keys, and `bin/private-bus.conf` stops that bus from starting desktop portals that would outlive the run. `--guest` skips the saved account. Remove `$runtime` when you are done.
+`mktemp -d` creates the directory with mode 0700. The initial library mutes playback. `WAYLAND_DISPLAY`, `PIPEWIRE_RUNTIME_DIR` and `PULSE_RUNTIME_PATH` still point to your desktop session. `dbus-run-session` gives the instance a private bus, so it cannot reach your keyring or claim the media keys, and `bin/private-bus.conf` stops that bus from starting desktop portals that would outlive the run. `--guest` skips the saved account. Remove `$runtime` after the development instance exits.
 
 ## Commits and pull requests
 

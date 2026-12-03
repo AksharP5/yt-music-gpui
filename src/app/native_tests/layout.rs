@@ -279,6 +279,60 @@ fn tab_reveals_the_entire_chip_without_spending_layout_space_on_its_ring() -> an
 }
 
 #[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn opening_playlist_find_reveals_and_focuses_the_field() -> anyhow::Result<()> {
+    check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
+        let header = crate::catalog::parse_page(
+            &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
+                "title":{"simpleText":"Playlist"}
+            }},"contents":[]}),
+            "Playlist",
+        )
+        .unwrap()
+        .header;
+        for width in [900., 1200.] {
+            ui.update(|view, win, cx| {
+                win.resize(size(px(width), px(650.)));
+                view.account = None;
+                view.route = Route::Browse(BrowseLink::new("VLtest", "Playlist"));
+                view.page = page(80, false);
+                view.page.header = header.clone();
+                view.rebuild_rows();
+                cx.notify();
+            });
+            ui.frame().await;
+            ui.update(|view, _, cx| {
+                view.detail_list.state.scroll_to(gpui::ListOffset {
+                    item_ix: 32,
+                    offset_in_item: px(10.),
+                });
+                cx.notify();
+            });
+            ui.frame().await;
+            ui.update(|view, win, cx| {
+                assert!(view.detail_list.state.logical_scroll_top().item_ix >= 30);
+                view.open_collection_menu(view.page_collection().unwrap(), win, cx);
+            });
+            ui.frame().await;
+            key(ui.window, ui.cx, "home").await;
+            key(ui.window, ui.cx, "enter").await;
+            ui.update(|view, _, _| {
+                assert!(view.overlay.is_none());
+                let top = view.detail_list.state.logical_scroll_top();
+                assert_eq!(top.item_ix, 0, "at {width} px");
+                assert_eq!(top.offset_in_item, px(0.), "at {width} px");
+            });
+            key(ui.window, ui.cx, "2").await;
+            ui.update(|view, _, cx| {
+                assert_eq!(view.playlist_find.as_ref().unwrap().text(cx), "2");
+            });
+            key(ui.window, ui.cx, "escape").await;
+        }
+    })
+}
+
+#[test]
 #[ignore = "requires X11 pixel capture and isolated guest data"]
 fn collection_columns_share_extra_width_and_scroll_from_either_side() -> anyhow::Result<()> {
     check_cache_window(async |window, cx| {
