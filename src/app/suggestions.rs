@@ -6,6 +6,7 @@ use crate::catalog::{PlaylistSuggestion, PlaylistSuggestions};
 pub(super) struct Suggestions {
     playlist: BrowseLink,
     visit: usize,
+    editable: bool,
     pub tracks: Vec<SuggestionRow>,
     reload: Option<Continuation>,
     pub related: Vec<Shelf>,
@@ -48,13 +49,15 @@ impl Music {
 
     pub(super) fn append_suggestion_rows(&mut self) {
         if let Some(suggestions) = &self.suggestions {
-            if self.rows.is_empty() {
-                self.list_rows.push(ListRow::EmptyPlaylist);
+            if suggestions.editable {
+                if self.rows.is_empty() {
+                    self.list_rows.push(ListRow::EmptyPlaylist);
+                }
+                self.list_rows.push(ListRow::SuggestionsHeading);
+                self.list_rows
+                    .extend((0..suggestions.tracks.len()).map(ListRow::Suggestion));
+                self.list_rows.push(ListRow::SuggestionsFooter);
             }
-            self.list_rows.push(ListRow::SuggestionsHeading);
-            self.list_rows
-                .extend((0..suggestions.tracks.len()).map(ListRow::Suggestion));
-            self.list_rows.push(ListRow::SuggestionsFooter);
             self.list_rows
                 .extend((0..suggestions.related.len()).map(ListRow::Related));
         }
@@ -63,7 +66,13 @@ impl Music {
     fn refresh_suggestion_rows(&mut self) {
         let start = self.playlist_rows_end();
         self.list_rows.truncate(start);
-        self.append_suggestion_rows();
+        if !self
+            .playlist_find
+            .as_ref()
+            .is_some_and(|find| find.filtering())
+        {
+            self.append_suggestion_rows();
+        }
         self.detail_list
             .replace_tail(start, self.list_rows.len() - start);
     }
@@ -77,10 +86,29 @@ impl Music {
     }
 
     pub(super) fn load_suggestions(&mut self, fresh_seed: bool, cx: &mut Context<Self>) {
-        if self.account.is_none() || !self.page.editable {
+        if self.account.is_some() && self.page.editable {
+            self.load_playlist_recommendations(true, fresh_seed, cx);
+        } else if self
+            .suggestions
+            .as_ref()
+            .is_some_and(|suggestions| suggestions.editable)
+        {
             self.clear_suggestions();
-            return;
         }
+    }
+
+    pub(super) fn prefetch_related(&mut self, cx: &mut Context<Self>) {
+        if !self.page.editable && self.page.continuation.is_none() {
+            self.load_playlist_recommendations(false, false, cx);
+        }
+    }
+
+    fn load_playlist_recommendations(
+        &mut self,
+        editable: bool,
+        fresh_seed: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.suggestions.is_some() {
             return;
         }
@@ -101,6 +129,7 @@ impl Music {
         self.suggestions = Some(Suggestions {
             playlist: playlist.clone(),
             visit: self.list_id,
+            editable,
             tracks: Vec::new(),
             reload: None,
             related: Vec::new(),
@@ -120,8 +149,11 @@ impl Music {
         suggestions.error = None;
         suggestions.added_during_read.clear();
         let playlist = suggestions.playlist.clone();
+        let editable = suggestions.editable;
         self.request(Query::PlaylistSuggestions { playlist, token }, cx);
-        self.refresh_suggestion_rows();
+        if editable {
+            self.refresh_suggestion_rows();
+        }
     }
 
     pub(super) fn refresh_suggestions(&mut self, cx: &mut Context<Self>) {
@@ -144,14 +176,13 @@ impl Music {
         let Query::PlaylistSuggestions { playlist, .. } = &response.job.query else {
             return;
         };
+        let session_matches = match (&self.account, &response.job.session) {
+            (Some(account), Some(session)) => Arc::ptr_eq(session, &account.session),
+            (None, None) => true,
+            _ => false,
+        };
         if response.job.account_revision != self.account_revision
-            || !self.account.as_ref().is_some_and(|account| {
-                response
-                    .job
-                    .session
-                    .as_ref()
-                    .is_some_and(|session| Arc::ptr_eq(session, &account.session))
-            })
+            || !session_matches
             || !self.suggestions.as_ref().is_some_and(|suggestions| {
                 suggestions.visit == self.list_id && suggestions.playlist.id == playlist.id
             })
@@ -169,7 +200,8 @@ impl Music {
             match response.result {
                 Ok(mut batch) => {
                     batch.tracks.retain(|suggestion| {
-                        !suggestions.added_during_read.contains(&suggestion.track.id)
+                        suggestions.editable
+                            && !suggestions.added_during_read.contains(&suggestion.track.id)
                     });
                     suggestions.tracks = batch
                         .tracks

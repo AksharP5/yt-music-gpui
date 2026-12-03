@@ -1097,14 +1097,14 @@ impl Catalog {
                 continuation.visitor = visitor.clone();
             }
         }
-        if page.editable
-            && let Some(header) = page.header.as_mut()
+        if let Some(header) = page.header.as_mut()
+            && let Some(sections) = response.pointer(SECONDARY_SECTIONS)
+            && (page.editable
+                || entries(&sections["contents"])
+                    .any(|section| section.get("musicPlaylistShelfRenderer").is_some()))
         {
-            header.suggestions = response
-                .pointer(SECONDARY_SECTIONS)
-                .and_then(|sections| {
-                    sections.pointer("/continuations/0/nextContinuationData/continuation")
-                })
+            header.suggestions = sections
+                .pointer("/continuations/0/nextContinuationData/continuation")
                 .and_then(Value::as_str)
                 .and_then(|token| {
                     Continuation::from_page(token, response, self.session.clone(), previous).ok()
@@ -4445,6 +4445,43 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn public_playlist_related_shelf_is_separate_from_song_pagination() -> Result<()> {
+        let seed: Value =
+            serde_json::from_str(include_str!("fixtures/playlists/related-seed.json"))?;
+        let response: Value =
+            serde_json::from_str(include_str!("fixtures/playlists/related-shelf.json"))?;
+        let catalog = Catalog::new()?;
+        let page = catalog.bind_page(parse_page(&seed, "Playlist")?, &seed, None)?;
+        assert_eq!(page.title, "Mellow Pop Classics");
+        assert!(!page.editable);
+        assert_eq!(page.tracks().len(), 1);
+        assert!(page.continuation.is_none());
+        let token = page
+            .header
+            .and_then(|header| header.suggestions)
+            .context("missing related seed")?;
+        token.require_session(None)?;
+        let batch = parse_playlist_suggestions(
+            &response,
+            "RDCLAK5uy_nDL8KeBrUagwyISwNmyEiSfYgz1gVCesg",
+            &token,
+        )?;
+        assert!(batch.tracks.is_empty());
+        let shelves = batch.related.context("missing related playlists")?;
+        assert_eq!(shelves.len(), 1);
+        assert_eq!(shelves[0].title, "Related playlists");
+        assert_eq!(shelves[0].layout, ShelfLayout::Cards);
+        assert_eq!(shelves[0].items.len(), 2);
+        assert!(
+            shelves[0]
+                .items
+                .iter()
+                .all(|item| item.id().starts_with("VL"))
+        );
+        Ok(())
     }
 
     fn playlist_suggestions_seed() -> Value {
