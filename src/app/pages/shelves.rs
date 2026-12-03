@@ -498,8 +498,14 @@ impl Music {
             .thumbnail
             .as_deref()
             .and_then(|url| self.artwork.get(url, size(px(120.), px(68.))));
-        let frame = div()
+        let play = div()
+            .id(("episode-row-play", id))
+            .keyboard_control(self.theme)
+            .role(Role::Button)
+            .aria_label(format!("Play {}", track.title))
+            .cursor_pointer()
             .relative()
+            .group("episode-row-play")
             .w(px(120.))
             .h(px(68.))
             .flex_shrink_0()
@@ -514,14 +520,56 @@ impl Music {
                         .object_fit(ObjectFit::Cover),
                 )
             })
-            .child(self.play_scrim("episode-row", 4.));
-        self.item_row(div().id(("episode-row", id)), "episode-row", id, cx)
+            .child(self.play_scrim("episode-row-play", 4.))
+            .on_click(cx.listener(move |view, _, window, cx| {
+                window.focus(&view.focus, cx);
+                view.play_item(id, cx);
+            }));
+        let episode = track.details.episode.as_deref();
+        let title = div()
+            .font_weight(FontWeight::MEDIUM)
+            .line_clamp(2)
+            .text_ellipsis()
+            .child(track.title.clone());
+        let title = if let Some(link) = episode.and_then(|episode| episode.page_link.clone()) {
+            title
+                .id(("episode-row-title", id))
+                .keyboard_control(self.theme)
+                .role(Role::Link)
+                .cursor_pointer()
+                .hover(|title| title.underline())
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.navigate(Route::Browse(link.clone()), cx);
+                }))
+                .into_any_element()
+        } else {
+            title.into_any_element()
+        };
+        let show = episode
+            .and_then(|episode| episode.show_link.clone())
+            .map_or_else(
+                || crate::catalog::CreditRun::Plain(track.artist.clone()),
+                crate::catalog::CreditRun::Link,
+            );
+        div()
+            .id(("episode-row", id))
+            .relative()
+            .group("episode-row")
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |view, _, window, cx| {
+                    cx.stop_propagation();
+                    view.open_item_menu(id, window, cx);
+                }),
+            )
+            .flex()
+            .items_center()
+            .gap(px(16.))
             .w(px(width))
             .h(px(EPISODE_ROW))
             .px(px(8.))
             .rounded(px(4.))
-            .hover(|row| row.bg(self.theme.raised))
-            .child(frame)
+            .child(play)
             .child(
                 div()
                     .flex_1()
@@ -532,24 +580,19 @@ impl Music {
                     .text_size(px(14.))
                     .line_height(px(16.8))
                     .child(div().truncate().text_color(self.theme.muted).child(stats))
+                    .child(title)
                     .child(
                         div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .line_clamp(2)
-                            .text_ellipsis()
-                            .child(track.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .truncate()
                             .text_color(self.theme.muted)
-                            .child(track.artist.clone()),
+                            .child(self.linked_text(vec![show], cx)),
                     ),
             )
-            .on_click(cx.listener(move |view, _, window, cx| {
-                window.focus(&view.focus, cx);
-                view.play_item(id, cx);
-            }))
+            .child(
+                self.item_row_menu("episode-row-menu", id, "episode-row", cx)
+                    .absolute()
+                    .right(px(8.))
+                    .top(px(8.)),
+            )
             .into_any_element()
     }
 }
