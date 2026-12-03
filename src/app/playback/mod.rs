@@ -6,7 +6,7 @@ pub(in crate::app) mod queue;
 pub(in crate::app) mod transport;
 
 use super::*;
-pub(in crate::app) use queue::PlaybackChannels;
+pub(in crate::app) use queue::{PlaybackChannels, PlaybackJobs};
 
 #[derive(Clone)]
 pub(in crate::app) enum PlaybackQuery {
