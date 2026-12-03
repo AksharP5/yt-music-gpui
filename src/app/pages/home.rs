@@ -1,7 +1,7 @@
 //! Home/Explore filters, discovery links, and feed shelves.
 
 use super::super::*;
-use super::{PageLayout, Tier};
+use super::{PageLayout, SCROLLBAR_WIDTH, Tier};
 
 impl Music {
     pub(in crate::app) fn home_filters(
@@ -120,7 +120,19 @@ impl Music {
             .into_any_element()
     }
 
-    pub(in crate::app) fn home_content(&mut self, content: Div, cx: &mut Context<Self>) -> Div {
+    pub(in crate::app) fn home_content(
+        &mut self,
+        content: Div,
+        layout: PageLayout,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        // Narrow feeds let carousels reach the window edge. The list clips every
+        // row to its own bounds, so it needs the scrollbar gutter too.
+        let bleed = if layout.tier == Tier::Narrow {
+            SCROLLBAR_WIDTH
+        } else {
+            0.
+        };
         let count = self.page.shelves.len() + 1;
         let state = &self.detail_list.state;
         match state.item_count().cmp(&count) {
@@ -135,9 +147,10 @@ impl Music {
             list(
                 self.detail_list.state.clone(),
                 cx.processor(move |view, index: usize, window, cx| {
-                    let layout = view.page_layout(window);
                     if index == 0 {
-                        return view.home_filters(div(), layout, cx).into_any_element();
+                        return view
+                            .home_filters(div().pr(px(bleed)), layout, cx)
+                            .into_any_element();
                     }
                     view.prefetch_page(index, view.page.shelves.len(), 2, cx);
                     let shelf = &view.page.shelves[index - 1];
@@ -149,11 +162,14 @@ impl Music {
                     {
                         return view.explore_tiles(index - 1, layout, cx);
                     }
-                    view.shelf(index - 1, layout.inset, window, cx)
+                    view.shelf(index - 1, layout.inset, bleed, window, cx)
                 }),
             )
             .flex_1()
-            .min_h_0(),
+            .min_h_0()
+            .when(bleed > 0., |list| {
+                list.w(px(layout.column + 2. * layout.inset + bleed))
+            }),
         )
     }
 }
