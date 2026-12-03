@@ -136,6 +136,51 @@ pub(in crate::app) fn observe_home_chips(
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn home_carousel_shows_the_expected_whole_covers_at_each_width() -> anyhow::Result<()> {
+    check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
+        for (width, expected) in [
+            (700., 3),
+            (800., 3),
+            (900., 4),
+            (936., 3),
+            (1000., 3),
+            (1150., 5),
+            (1200., 5),
+            (1364., 6),
+            (1400., 6),
+            (1578., 6),
+            (1600., 6),
+        ] {
+            ui.update(|view, win, cx| {
+                win.resize(size(px(width), px(650.)));
+                view.sidebar_collapsed = false;
+                view.route = Route::Home;
+                view.page = page(12, false);
+                view.page.shelves[0].layout = ShelfLayout::Cards;
+                view.rebuild_rows();
+                cx.notify();
+            });
+            ui.frame().await;
+            ui.update(|view, win, _| {
+                let page = view.page_layout(win);
+                let list = view.detail_list.state.viewport_bounds();
+                let carousel = &view.shelf_scroll[&0];
+                let clip = list.right().min(carousel.bounds().right());
+                let first = list.left() + px(page.inset);
+                let edge = px(page.card_width());
+                let stride = edge + px(page.card_gap());
+                let whole = (0..12)
+                    .take_while(|i| first + stride * *i as f32 + edge <= clip + px(0.5))
+                    .count();
+                assert_eq!(whole, expected, "whole covers at {width} px");
+            });
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn mouse_reaches_the_last_home_mood() -> anyhow::Result<()> {
     check_cache_window(async |window, cx| {
         let mut ui = NativeWindow { window, cx };
@@ -274,6 +319,60 @@ fn tab_reveals_the_entire_chip_without_spending_layout_space_on_its_ring() -> an
             ui.update(|view, _, _| {
                 assert!(matches!(&view.route, Route::Browse(link) if link.id == "VLtest0"))
             });
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn opening_playlist_find_reveals_and_focuses_the_field() -> anyhow::Result<()> {
+    check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
+        let header = crate::catalog::parse_page(
+            &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
+                "title":{"simpleText":"Playlist"}
+            }},"contents":[]}),
+            "Playlist",
+        )
+        .unwrap()
+        .header;
+        for width in [900., 1200.] {
+            ui.update(|view, win, cx| {
+                win.resize(size(px(width), px(650.)));
+                view.account = None;
+                view.route = Route::Browse(BrowseLink::new("VLtest", "Playlist"));
+                view.page = page(80, false);
+                view.page.header = header.clone();
+                view.rebuild_rows();
+                cx.notify();
+            });
+            ui.frame().await;
+            ui.update(|view, _, cx| {
+                view.detail_list.state.scroll_to(gpui::ListOffset {
+                    item_ix: 32,
+                    offset_in_item: px(10.),
+                });
+                cx.notify();
+            });
+            ui.frame().await;
+            ui.update(|view, win, cx| {
+                assert!(view.detail_list.state.logical_scroll_top().item_ix >= 30);
+                view.open_collection_menu(view.page_collection().unwrap(), win, cx);
+            });
+            ui.frame().await;
+            key(ui.window, ui.cx, "home").await;
+            key(ui.window, ui.cx, "enter").await;
+            ui.update(|view, _, _| {
+                assert!(view.overlay.is_none());
+                let top = view.detail_list.state.logical_scroll_top();
+                assert_eq!(top.item_ix, 0, "at {width} px");
+                assert_eq!(top.offset_in_item, px(0.), "at {width} px");
+            });
+            key(ui.window, ui.cx, "2").await;
+            ui.update(|view, _, cx| {
+                assert_eq!(view.playlist_find.as_ref().unwrap().text(cx), "2");
+            });
+            key(ui.window, ui.cx, "escape").await;
         }
     })
 }

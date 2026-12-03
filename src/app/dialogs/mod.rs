@@ -10,6 +10,20 @@ mod song_menu;
 use super::*;
 use crate::playlist_choices::{ChoiceList, Destination};
 use share::Share;
+use std::sync::Weak;
+
+#[derive(Clone)]
+pub(super) struct QueueMenuEntry {
+    pub(super) index: usize,
+    pub(super) tracks: Weak<Vec<Track>>,
+}
+
+impl QueueMenuEntry {
+    pub(super) fn belongs_to(&self, tracks: &Arc<Vec<Track>>) -> bool {
+        // Queue edits take a new Arc allocation while this weak reference exists.
+        std::ptr::eq(self.tracks.as_ptr(), Arc::as_ptr(tracks))
+    }
+}
 
 // Music holds a single overlay, so the inline song in `Track` costs nothing worth a box.
 #[allow(clippy::large_enum_variant)]
@@ -33,7 +47,7 @@ pub(in crate::app) enum Overlay {
         track: Track,
         index: Option<usize>,
         /// Set when opened from Up next, so the menu can remove that queue entry.
-        queue_index: Option<usize>,
+        queue_entry: Option<QueueMenuEntry>,
     },
     Collection(Collection),
     /// The selection toolbar's More actions menu.
@@ -292,7 +306,7 @@ impl Music {
             Overlay::Track {
                 track,
                 index,
-                queue_index: None,
+                queue_entry: None,
             },
             window,
             cx,
@@ -813,7 +827,7 @@ impl Music {
         } else if let Overlay::Track {
             track,
             index,
-            queue_index,
+            queue_entry,
         } = kind
         {
             let mut track = track.clone();
@@ -842,13 +856,9 @@ impl Music {
                 );
                 menu_extra += 36.;
             }
-            let queued = queue_index.filter(|&queued| {
-                self.library
-                    .queue
-                    .tracks
-                    .get(queued)
-                    .is_some_and(|entry| entry.id == track.id)
-            });
+            let queued = queue_entry
+                .as_ref()
+                .filter(|entry| entry.belongs_to(&self.library.queue.tracks));
             let playlist = match (&self.route, index) {
                 (Route::Browse(link), Some(index)) if self.page.editable => Some((
                     link.id.clone(),
@@ -1028,7 +1038,7 @@ impl Music {
                         })
                     }
                     SongAction::RemoveFromQueue => {
-                        let Some(queued) = queued else {
+                        let Some(queued) = queued.cloned() else {
                             continue;
                         };
                         self.menu_action(
@@ -1036,7 +1046,9 @@ impl Music {
                             "Remove from queue",
                             cx,
                             move |view, _, cx| {
-                                view.remove_queue_track(queued, cx);
+                                if queued.belongs_to(&view.library.queue.tracks) {
+                                    view.remove_queue_track(queued.index, cx);
+                                }
                             },
                         )
                     }
