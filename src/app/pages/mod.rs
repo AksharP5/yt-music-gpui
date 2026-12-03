@@ -418,7 +418,7 @@ impl Music {
                 }
                 self.row(track_index, inset, window, cx)
             }
-            ListRow::Shelf(index) => self.shelf(index, inset, window, cx),
+            ListRow::Shelf(index) => self.shelf(index, inset, 0., window, cx),
             ListRow::EmptyPlaylist if self.playlist_find.is_some() => {
                 let query = self
                     .playlist_find
@@ -469,7 +469,7 @@ impl Music {
             ListRow::Suggestion(index) => self.suggestion_row(index, inset, cx),
             ListRow::SuggestionsFooter => self.suggestions_footer(inset, cx),
             ListRow::Related(index) => {
-                self.shelf(self.page.shelves.len() + index, inset, window, cx)
+                self.shelf(self.page.shelves.len() + index, inset, 0., window, cx)
             }
             ListRow::More(index) => {
                 let Some(link) = self.page.shelves[index].more.clone() else {
@@ -713,7 +713,7 @@ impl Music {
                 .into_any_element();
         }
         if home {
-            content = self.home_content(content, cx);
+            content = self.home_content(content, layout, cx);
         } else {
             let grouped = self.grouped_rows();
             let empty_collection =
