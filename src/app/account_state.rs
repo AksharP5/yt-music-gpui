@@ -79,7 +79,7 @@ impl Music {
             collection.clear_actions();
         }
         self.reset_radio();
-        let _ = self.pending_playback_jobs.try_recv();
+        self.discard_pending_playback();
         self.now_playing = None;
         self.media_pair = None;
         self.drop_overlay(cx);

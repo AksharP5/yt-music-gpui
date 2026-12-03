@@ -2916,6 +2916,75 @@ fn a_queue_can_create_its_first_playlist_without_losing_songs() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn background_play_next_cannot_retarget_an_open_queue_menu() -> Result<()> {
+    use super::{NativeWindow, render::key};
+    use gpui::MouseButton;
+
+    check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
+        let (complete, pending) = async_channel::bounded(1);
+        let (loaded, inserted) = ui.update(|view, window, cx| {
+            view.account = None;
+            let tracks = view.page.tracks();
+            let [current, original, last, extra] = &tracks[..4] else {
+                panic!("Expected four test tracks");
+            };
+            let mut duplicate = original.clone();
+            duplicate.artist = "From Play next".into();
+            view.library
+                .queue
+                .replace(vec![current.clone(), original.clone(), last.clone()], 0);
+            view.player_open = true;
+            cx.notify();
+            let load = cx
+                .background_executor()
+                .spawn(async move { Ok(pending.recv().await?) });
+            let loaded = view.apply_collection_tracks(load, window, cx, |view, tracks, _, cx| {
+                view.play_next(tracks, cx);
+            });
+            (loaded, vec![duplicate, extra.clone()])
+        });
+        ui.frame().await;
+        let position = ui.update(|view, _, _| {
+            let queue = view.player_page.queue_bounds.get();
+            point(queue.left() + px(80.), queue.top() + px(85.))
+        });
+        ui.click(position, MouseButton::Right);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(matches!(&view.overlay, Some(crate::app::Overlay::Track { track, .. }) if track.title == "Song 2"));
+        });
+
+        complete.send(inserted).await.unwrap();
+        loaded.await;
+        ui.frame().await;
+        // If the old menu remains, try the same Remove from queue command.
+        if ui.update(|view, _, _| view.overlay.is_some()) {
+            key(ui.window, ui.cx, "home").await;
+            for _ in 0..5 {
+                key(ui.window, ui.cx, "down").await;
+            }
+            key(ui.window, ui.cx, "enter").await;
+        }
+        ui.update(|view, _, _| {
+            assert_eq!(
+                view.library
+                    .queue
+                    .tracks
+                    .iter()
+                    .map(|track| track.title.as_str())
+                    .collect::<Vec<_>>(),
+                ["Song 1", "Song 2", "Song 4", "Song 2", "Song 3"]
+            );
+            assert_eq!(view.library.queue.tracks[1].artist, "From Play next");
+            assert_eq!(view.library.queue.tracks[3].artist, "Synthetic artist");
+            assert!(view.overlay.is_none());
+        });
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic tracks only"]
 fn removing_the_last_queued_song_leaves_back_available() -> Result<()> {
     use super::render::key;
@@ -2973,7 +3042,7 @@ fn removing_the_last_queued_song_leaves_back_available() -> Result<()> {
                 assert!(matches!(
                     view.overlay,
                     Some(crate::app::Overlay::Track {
-                        queue_index: Some(0),
+                        queue_entry: Some(crate::app::dialogs::QueueMenuEntry { index: 0, .. }),
                         ..
                     })
                 ));
@@ -3195,14 +3264,13 @@ fn clicking_a_queued_row_plays_it_and_dragging_reorders() -> Result<()> {
                     watch::Watch,
                 };
                 let (jobs, pending) = async_channel::bounded(1);
-                view.playback_jobs = jobs;
-                view.pending_playback_jobs = pending;
+                view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
                 let source = PlaylistTarget::from_navigation(&serde_json::json!({
                     "watchPlaylistEndpoint":{"playlistId":"PLreplacement"}
                 }))
                 .unwrap();
                 view.start_queue(PlaybackQuery::Playlist(source.into()), cx);
-                let job = view.pending_playback_jobs.try_recv().unwrap();
+                let job = view.playback_jobs.captured().try_recv().unwrap();
                 let replacement = crate::app::sync::tests::response(
                     &[("Replacement", (20..26).collect())],
                     None,
