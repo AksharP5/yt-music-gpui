@@ -21,36 +21,14 @@ pub(in crate::app) fn primary_text_links<T: 'static>(
         }
     };
     let leave = set_hovered.clone();
-    let styled_text = text;
-    let layout = styled_text.layout().clone();
+    let layout = text.layout().clone();
     let hit_test = layout.clone();
     let links = Rc::new(links);
     let hover_links = links.clone();
-    let text = div().id(id);
-    #[cfg(all(test, unix))]
-    let text = text.when(
-        crate::app::native_tests::keyboard::tracing_episode_notes(cx),
-        |text| {
-            let down = hit_test.clone();
-            let up = hit_test.clone();
-            text.on_mouse_down(MouseButton::Left, move |e, _, _| {
-                eprintln!(
-                    "episode note hitbox down {:?}: {:?}",
-                    e.position,
-                    down.index_for_position(e.position)
-                );
-            })
-            .on_mouse_up(MouseButton::Left, move |e, _, _| {
-                eprintln!(
-                    "episode note hitbox up {:?}: {:?}",
-                    e.position,
-                    up.index_for_position(e.position)
-                );
-            })
-        },
-    );
-    text.when(pointing, |text| text.cursor_pointer())
-        .child(styled_text)
+    div()
+        .id(id)
+        .when(pointing, |text| text.cursor_pointer())
+        .child(text)
         .on_mouse_move(move |event, _, cx| {
             let over_link = layout
                 .index_for_position(event.position)
@@ -66,16 +44,6 @@ pub(in crate::app) fn primary_text_links<T: 'static>(
             let ClickEvent::Mouse(mouse) = click else {
                 return;
             };
-            #[cfg(all(test, unix))]
-            if crate::app::native_tests::keyboard::tracing_episode_notes(cx) {
-                eprintln!(
-                    "episode note click {:?}/{:?} indexes {:?}/{:?}",
-                    mouse.down.button,
-                    mouse.up.button,
-                    hit_test.index_for_position(mouse.down.position),
-                    hit_test.index_for_position(mouse.up.position),
-                );
-            }
             if click.standard_click()
                 && let Ok(down) = hit_test.index_for_position(mouse.down.position)
                 && let Ok(up) = hit_test.index_for_position(mouse.up.position)

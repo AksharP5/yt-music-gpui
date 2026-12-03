@@ -1240,10 +1240,6 @@ fn tab_reveals_links_in_long_episode_notes() -> anyhow::Result<()> {
 struct EpisodeNotesLayout(Option<gpui::TextLayout>);
 impl gpui::Global for EpisodeNotesLayout {}
 
-pub(in crate::app) fn tracing_episode_notes(cx: &gpui::App) -> bool {
-    cx.has_global::<EpisodeNotesLayout>()
-}
-
 pub(in crate::app) fn observe_episode_notes(layout: &gpui::TextLayout, cx: &mut gpui::App) {
     if cx.has_global::<EpisodeNotesLayout>() {
         cx.global_mut::<EpisodeNotesLayout>().0 = Some(layout.clone());
@@ -1254,7 +1250,7 @@ pub(in crate::app) fn observe_episode_notes(layout: &gpui::TextLayout, cx: &mut 
 #[ignore = "requires a native window and isolated guest data"]
 fn episode_timestamp_only_plays_after_a_primary_press_and_release() -> anyhow::Result<()> {
     use super::NativeWindow;
-    use crate::app::sync::tests::page;
+    use crate::app::sync::tests::response;
     use crate::catalog::{EpisodeContext, Item};
     use gpui::{MouseButton, px};
 
@@ -1267,7 +1263,9 @@ fn episode_timestamp_only_plays_after_a_primary_press_and_release() -> anyhow::R
                 Route::Browse(BrowseLink::new("MPED00000000000", "Episode")),
                 cx,
             );
-            let mut episode_page = page(1, false);
+            // Real episode pages have one untitled shelf. A heading would add
+            // a second notes row with the same GPUI element ID.
+            let mut episode_page = response(&[("", vec![0])], None, false);
             episode_page.header = crate::catalog::parse_page(
                 &serde_json::json!({"header": {"musicResponsiveHeaderRenderer": {
                     "title": {"simpleText": "Episode"}
@@ -1288,38 +1286,36 @@ fn episode_timestamp_only_plays_after_a_primary_press_and_release() -> anyhow::R
             cx.set_global(EpisodeNotesLayout::default());
         });
         ui.frame().await;
-        let link = ui.update(|view, _, cx| {
-            let layout = cx.global::<EpisodeNotesLayout>().0.as_ref().unwrap();
-            let link = layout.position_for_index(9).unwrap() + point(px(1.), px(6.));
-            eprintln!(
-                "original timestamp point {link:?}: {:?}, list viewport {:?}",
-                layout.index_for_position(link),
-                view.detail_list.state.viewport_bounds()
-            );
-            link
+        let link = ui.update(|_, _, cx| {
+            cx.global::<EpisodeNotesLayout>()
+                .0
+                .as_ref()
+                .unwrap()
+                .position_for_index(9)
+                .unwrap()
+                + point(px(1.), px(6.))
         });
         ui.hover(link).await;
         for (down, up) in [
             (MouseButton::Right, MouseButton::Right),
             (MouseButton::Left, MouseButton::Right),
+            (MouseButton::Right, MouseButton::Left),
             (MouseButton::Left, MouseButton::Left),
         ] {
             let [press, _] = super::mouse_click(link, down);
             let [_, release] = super::mouse_click(link, up);
-            eprintln!("dispatch {down:?}/{up:?}");
             ui.dispatch([press]);
             ui.frame().await;
+            ui.update(|view, _, _| {
+                assert!(view.library.queue.current().is_none());
+                assert!(!view.player_open);
+            });
             ui.dispatch([release]);
             ui.update(|view, _, _| {
-                if up == MouseButton::Left {
-                    eprintln!(
-                        "queue current {:?}, player open {}, position {}",
-                        view.library.queue.current().map(|track| &track.id),
-                        view.player_open,
-                        view.position
-                    );
+                if down == MouseButton::Left && up == MouseButton::Left {
                     assert_eq!(view.position, 436.);
-                    assert!(view.library.queue.current().is_some());
+                    assert_eq!(view.library.queue.current().unwrap().id, "00000000000");
+                    assert!(view.player_open);
                 } else {
                     assert!(view.library.queue.current().is_none());
                     assert!(!view.player_open);
