@@ -1,7 +1,13 @@
-use crate::catalog::{Catalog, Continuation, Item, Page, entries, parse_item, parse_page};
+use crate::{
+    auth::{RejectedSession, session_was_rejected},
+    catalog::{Catalog, Continuation, Item, Page, entries, parse_item, parse_page},
+};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::ops::Range;
+use std::sync::OnceLock;
+
+pub(crate) type SearchChips = OnceLock<Result<Vec<FilterChip>, RejectedSession>>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SearchFilter {
@@ -157,6 +163,82 @@ impl Search {
         }
     }
 
+    pub(crate) fn supplies_catalog_chips(&self) -> bool {
+        self.scope == SearchScope::Catalog
+            && self.filter == SearchFilter::All
+            && self.params.is_none()
+    }
+
+    pub(crate) fn needs_catalog_chips(&self) -> bool {
+        self.scope == SearchScope::Catalog
+            && !matches!(self.filter, SearchFilter::All | SearchFilter::Playlists)
+            && self.params.is_none()
+    }
+
+    fn with_catalog_filter_params(
+        &self,
+        load_chips: impl FnOnce(&Self) -> Result<Vec<FilterChip>, RejectedSession>,
+    ) -> Result<std::borrow::Cow<'_, Self>, RejectedSession> {
+        use std::borrow::Cow;
+        if !self.needs_catalog_chips() {
+            return Ok(Cow::Borrowed(self));
+        }
+        // A category can be chosen before the query's chips arrive.
+        let params = load_chips(&Self::new(&self.query, self.scope))?
+            .into_iter()
+            .find(|chip| chip.filter == self.filter)
+            .and_then(|chip| chip.params);
+        Ok(Cow::Owned(Self {
+            params,
+            ..self.clone()
+        }))
+    }
+
+    fn read(
+        &self,
+        chips: Option<&SearchChips>,
+        mut fetch: impl FnMut(&Self) -> Result<Page>,
+    ) -> Option<Result<Page>> {
+        if self.supplies_catalog_chips()
+            && let Some(chips) = chips
+        {
+            let mut page = None;
+            chips.get_or_init(|| {
+                let result = fetch(self);
+                let chips = catalog_chips(&result);
+                page = Some(result);
+                chips
+            });
+            // A category job can take over the lookup if it gets here first.
+            // In that case this unfiltered job has already been superseded.
+            return page;
+        }
+        let search = self.with_catalog_filter_params(|unfiltered| {
+            let mut load = || catalog_chips(&fetch(unfiltered));
+            match chips {
+                Some(chips) => chips
+                    .get_or_init(load)
+                    .as_ref()
+                    .cloned()
+                    .map_err(|_| RejectedSession),
+                None => load(),
+            }
+        });
+        Some(
+            search
+                .map_err(anyhow::Error::from)
+                .and_then(|search| fetch(&search)),
+        )
+    }
+
+    fn request_body(&self, continuation: Option<&str>, params: Option<&str>) -> Result<Value> {
+        let mut body = search_request(&self.query, self.filter, self.scope, continuation)?;
+        if let Some(params) = params {
+            body["params"] = json!(params);
+        }
+        Ok(body)
+    }
+
     /// This search under a service link that names a query.
     fn follow(&self, endpoint: &Value) -> Option<Self> {
         let endpoint = endpoint.get("searchEndpoint")?;
@@ -168,6 +250,14 @@ impl Search {
             params: endpoint["params"].as_str().map(str::to_owned),
             ..self.clone()
         })
+    }
+}
+
+fn catalog_chips(page: &Result<Page>) -> Result<Vec<FilterChip>, RejectedSession> {
+    match page {
+        Ok(page) => Ok(page.search_filters.clone()),
+        Err(error) if session_was_rejected(error) => Err(RejectedSession),
+        Err(_) => Ok(Vec::new()),
     }
 }
 
@@ -197,14 +287,22 @@ impl Catalog {
         filter: SearchFilter,
         scope: SearchScope,
     ) -> Result<Page> {
-        self.search(&Search {
-            filter,
-            ..Search::new(query, scope)
-        })
+        self.search(
+            &Search {
+                filter,
+                ..Search::new(query, scope)
+            },
+            None,
+        )
+        .context("Search was superseded")?
     }
 
-    pub fn search(&self, search: &Search) -> Result<Page> {
-        self.search_results(search, None)
+    pub(crate) fn search(
+        &self,
+        search: &Search,
+        chips: Option<&SearchChips>,
+    ) -> Option<Result<Page>> {
+        search.read(chips, |search| self.search_results(search, None))
     }
 
     pub fn search_more(&self, search: &Search, continuation: &Continuation) -> Result<Page> {
@@ -212,25 +310,27 @@ impl Catalog {
     }
 
     fn search_results(&self, search: &Search, continuation: Option<&Continuation>) -> Result<Page> {
-        let mut body = search_request(
-            &search.query,
-            search.filter,
-            search.scope,
+        let params = continuation
+            .and_then(|cursor| cursor.search_params.clone())
+            .or_else(|| search.params.clone().map(std::sync::Arc::new));
+        let body = search.request_body(
             continuation.map(Continuation::token),
+            params.as_deref().map(String::as_str),
         )?;
-        if let Some(params) = &search.params {
-            body["params"] = json!(params);
-        }
         ensure!(
             !search.scope.requires_account() || self.session.is_some(),
             "Connect your Google account to search your library or uploads"
         );
         let response = self.request_with_continuation("search", body, continuation)?;
-        self.bind_page(
+        let mut page = self.bind_page(
             parse_search_page(&response, search)?,
             &response,
             continuation,
-        )
+        )?;
+        if let Some(cursor) = &mut page.continuation {
+            cursor.search_params = params;
+        }
+        Ok(page)
     }
 
     pub fn suggestions(&self, query: &str) -> Result<Vec<Suggestion>> {
@@ -468,6 +568,163 @@ mod tests {
                 }
             }],"continuations":[{"nextContinuationData":{"continuation":token}}]}
         }]}}}})
+    }
+
+    #[test]
+    fn catalog_filters_use_the_querys_issued_chip_params() -> Result<()> {
+        let response = serde_json::from_str(include_str!("fixtures/search/filter-chips.json"))?;
+        let search = Search::new("Daft Punk", SearchScope::Catalog);
+        for (filter, params) in [
+            (
+                SearchFilter::Artists,
+                "EgWKAQIgAWoSEAUQCRAOEAMQBBAKEBUQEBAR",
+            ),
+            (SearchFilter::Albums, "EgWKAQIYAWoSEAUQCRAOEAMQBBAKEBUQEBAR"),
+            (
+                SearchFilter::FeaturedPlaylists,
+                "EgeKAQQoADgBahIQBRAJEA4QAxAEEAoQFRAQEBE%3D",
+            ),
+            (SearchFilter::Songs, "EgWKAQIIAWoSEAUQCRAOEAMQBBAKEBUQEBAR"),
+            (SearchFilter::Videos, "EgWKAQIQAWoSEAUQCRAOEAMQBBAKEBUQEBAR"),
+            (
+                SearchFilter::CommunityPlaylists,
+                "EgeKAQQoAEABahIQBRAJEA4QAxAEEAoQFRAQEBE%3D",
+            ),
+            (
+                SearchFilter::Profiles,
+                "EgWKAQJYAWoSEAUQCRAOEAMQBBAKEBUQEBAR",
+            ),
+            (
+                SearchFilter::Episodes,
+                "EgWKAQJIAWoSEAUQCRAOEAMQBBAKEBUQEBAR",
+            ),
+            (
+                SearchFilter::Podcasts,
+                "EgWKAQJQAWoSEAUQCRAOEAMQBBAKEBUQEBAR",
+            ),
+        ] {
+            let filtered = Search {
+                filter,
+                ..search.clone()
+            };
+            let resolved = filtered.with_catalog_filter_params(|query| {
+                assert_eq!(*query, search);
+                Ok(super::parse_search_page(&response, query)
+                    .unwrap()
+                    .search_filters)
+            })?;
+            let resolved = resolved.with_catalog_filter_params(|_| {
+                panic!("a search with issued params should not reload chips")
+            })?;
+            assert_eq!(
+                resolved.request_body(None, resolved.params.as_deref())?,
+                json!({"query":"Daft Punk","params":params}),
+            );
+            assert_eq!(
+                resolved.request_body(Some("search-tail"), resolved.params.as_deref())?,
+                json!({"query":"Daft Punk","params":params,"continuation":"search-tail"}),
+            );
+        }
+        let album = Search {
+            filter: SearchFilter::Albums,
+            ..search
+        };
+        let missing = album.with_catalog_filter_params(|_| Ok(Vec::new()))?;
+        assert_eq!(
+            missing.request_body(None, missing.params.as_deref())?,
+            json!({"query":"Daft Punk","params":"EgWKAQIYAWoMEA4QChADEAQQCRAF"}),
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_filter_reuses_an_unfiltered_read_already_in_progress() {
+        let search = Search::new("Daft Punk", SearchScope::Catalog);
+        let albums = Search {
+            filter: SearchFilter::Albums,
+            ..search.clone()
+        };
+        let chips = SearchChips::new();
+        let (started, ready) = std::sync::mpsc::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let shared = &chips;
+            let request = scope.spawn(move || {
+                search
+                    .read(Some(shared), |_| {
+                        started.send(()).unwrap();
+                        blocked.recv().unwrap();
+                        Ok(Page {
+                            search_filters: vec![FilterChip {
+                                filter: SearchFilter::Albums,
+                                params: Some("issued-albums-params".into()),
+                            }],
+                            ..Default::default()
+                        })
+                    })
+                    .unwrap()
+                    .unwrap();
+            });
+            ready.recv().unwrap();
+            let filtered = scope.spawn(|| {
+                albums
+                    .read(Some(&chips), |search| {
+                        assert_eq!(
+                            search.filter,
+                            SearchFilter::Albums,
+                            "duplicate unfiltered request"
+                        );
+                        assert_eq!(search.params.as_deref(), Some("issued-albums-params"));
+                        Ok(Page::default())
+                    })
+                    .unwrap()
+                    .unwrap();
+            });
+            release.send(()).unwrap();
+            request.join().unwrap();
+            filtered.join().unwrap();
+        });
+    }
+
+    #[test]
+    fn catalog_filter_requests_albums_when_the_chip_lookup_fails() {
+        let albums = Search {
+            filter: SearchFilter::Albums,
+            ..Search::new("Daft Punk", SearchScope::Catalog)
+        };
+        for transport_failure in [false, true] {
+            let mut requests = Vec::new();
+            albums
+                .read(None, |search| {
+                    requests.push(search.request_body(None, search.params.as_deref())?);
+                    if search.filter == SearchFilter::All {
+                        if transport_failure {
+                            anyhow::bail!("Could not reach YouTube Music");
+                        }
+                        return super::parse_search_page(
+                            &json!({"contents": {"tabbedSearchResultsRenderer": {}}}),
+                            search,
+                        );
+                    }
+                    Ok(Page::default())
+                })
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                requests,
+                [
+                    json!({"query": "Daft Punk"}),
+                    json!({"query": "Daft Punk", "params": "EgWKAQIYAWoMEA4QChADEAQQCRAF"}),
+                ]
+            );
+        }
+        let rejected = albums
+            .read(None, |search| {
+                assert_eq!(search.filter, SearchFilter::All);
+                Err(RejectedSession.into())
+            })
+            .unwrap();
+        assert!(rejected.is_err_and(|error| session_was_rejected(&error)));
     }
 
     #[test]
