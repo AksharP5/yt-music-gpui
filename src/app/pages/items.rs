@@ -52,24 +52,67 @@ impl RenderOnce for CardSubtitle {
                 links.push(link);
             }
         }
+        let focus =
+            window.use_keyed_state("card-subtitle-links", cx, |_, _| Vec::<FocusHandle>::new());
+        focus.update(cx, |handles, cx| {
+            handles.resize_with(links.len(), || {
+                cx.focus_handle().tab_index(0).tab_stop(true)
+            });
+        });
+        let handles = focus.read(cx);
         let text = StyledText::new(text).with_highlights(
-            hovered.and_then(|index| ranges.get(index)).map(|range| {
-                (
-                    range.clone(),
-                    HighlightStyle {
-                        underline: Some(UnderlineStyle {
-                            thickness: px(1.),
+            ranges
+                .iter()
+                .zip(handles)
+                .enumerate()
+                .filter(|(index, (_, focus))| hovered == Some(*index) || focus.is_focused(window))
+                .map(|(_, (range, _))| {
+                    (
+                        range.clone(),
+                        HighlightStyle {
+                            underline: Some(UnderlineStyle {
+                                thickness: px(1.),
+                                ..Default::default()
+                            }),
                             ..Default::default()
-                        }),
-                        ..Default::default()
-                    },
-                )
-            }),
+                        },
+                    )
+                }),
         );
         let view = self.view;
+        let follow = move |link: &BrowseLink, window: &mut Window, cx: &mut App| {
+            cx.stop_propagation();
+            let _ = view.update(cx, |view, cx| {
+                window.focus(&view.focus, cx);
+                view.navigate(Route::Browse(link.clone()), cx);
+            });
+        };
+        let controls: Vec<_> = links
+            .iter()
+            .zip(handles)
+            .enumerate()
+            .map(|(index, (link, handle))| {
+                let link = link.clone();
+                let follow = follow.clone();
+                div()
+                    .id(("card-subtitle-link", index))
+                    .role(Role::Link)
+                    .aria_label(link.title.clone())
+                    .track_focus(handle)
+                    .absolute()
+                    .size(px(0.))
+                    .on_click(move |_, window, cx| follow(&link, window, cx))
+            })
+            .collect();
+        #[cfg(all(test, unix))]
+        {
+            let handles = handles.clone();
+            crate::app::native_tests::layout::observe_card_subtitle(&handles, cx);
+        }
         let update_hover = hover.clone();
         div()
             .id("card-subtitle")
+            .relative()
             .on_hover(move |inside, _, cx| {
                 if !inside && hover.read(cx).is_some() {
                     hover.update(cx, |index, cx| {
@@ -95,14 +138,13 @@ impl RenderOnce for CardSubtitle {
                         }
                     })
                     .on_click(ranges, move |index, window, cx| {
-                        let Some(link) = links.get(index) else { return };
-                        cx.stop_propagation();
-                        let _ = view.update(cx, |view, cx| {
-                            window.focus(&view.focus, cx);
-                            view.navigate(Route::Browse(link.clone()), cx);
-                        });
+                        if let Some(link) = links.get(index) {
+                            follow(link, window, cx);
+                        }
                     }),
             )
+            // Keep both focus and pointer targets on the single wrapped text layout.
+            .children(controls)
     }
 }
 

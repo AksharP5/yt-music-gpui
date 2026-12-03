@@ -13,6 +13,80 @@ use gpui::{
     size,
 };
 
+#[derive(Default)]
+struct CardSubtitleFocus(Vec<FocusHandle>);
+impl Global for CardSubtitleFocus {}
+
+pub(in crate::app) fn observe_card_subtitle(handles: &[FocusHandle], cx: &mut App) {
+    if cx.has_global::<CardSubtitleFocus>() {
+        cx.global_mut::<CardSubtitleFocus>().0 = handles.to_vec();
+    }
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn tab_and_enter_follow_each_linked_card_subtitle_run() -> anyhow::Result<()> {
+    use crate::catalog::{Collection, CreditRun, Item};
+
+    check_cache_window(async |window, cx| {
+        let artist = BrowseLink::new("UCfixture-artist", "First Artist");
+        let mut creator = BrowseLink::new("UCfixture-creator", "Second Artist");
+        creator.params = Some("issued-creator-params".into());
+        window
+            .update(cx, |view, win, cx| {
+                cx.set_global(CardSubtitleFocus::default());
+                view.route = Route::Home;
+                view.page = page(1, false);
+                let shelf = &mut view.page.shelves[0];
+                shelf.layout = ShelfLayout::Cards;
+                shelf.items = vec![Item::Collection(Collection {
+                    id: "MPREfixture".into(),
+                    title: "An album".into(),
+                    subtitle: "Album • First Artist and Second Artist".into(),
+                    thumbnail: None,
+                    details: crate::catalog::CollectionDetails {
+                        subtitle_runs: vec![
+                            CreditRun::Plain("Album • ".into()),
+                            CreditRun::Link(artist),
+                            CreditRun::Plain(" and ".into()),
+                            CreditRun::Link(creator.clone()),
+                        ],
+                        ..Default::default()
+                    },
+                })];
+                view.rebuild_rows();
+                win.focus(&view.focus, cx);
+                cx.notify();
+            })
+            .unwrap();
+        super::render::wait_for_presented_frame(window, cx).await;
+        let handles = window
+            .update(cx, |_, _, cx| cx.global::<CardSubtitleFocus>().0.clone())
+            .unwrap();
+        assert_eq!(handles.len(), 2);
+        let focused = |cx: &mut AsyncApp, index: usize| {
+            window
+                .update(cx, |_, win, _| handles[index].is_focused(win))
+                .unwrap()
+        };
+        for _ in 0..32 {
+            key(window, cx, "tab").await;
+            if focused(cx, 0) {
+                break;
+            }
+        }
+        assert!(focused(cx, 0), "Tab must reach the first subtitle link");
+        key(window, cx, "tab").await;
+        assert!(focused(cx, 1), "Tab must reach the second subtitle link");
+        key(window, cx, "enter").await;
+        window
+            .update(cx, |view, _, _| {
+                assert!(matches!(&view.route, Route::Browse(link) if link == &creator));
+            })
+            .unwrap();
+    })
+}
+
 struct QueueError {
     message: gpui::TextLayout,
     retry: gpui::Bounds<Pixels>,
