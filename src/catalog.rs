@@ -695,6 +695,7 @@ pub struct PageHeader {
     pub shuffle: Option<Arc<PlaylistTarget>>,
     pub mix: Option<Arc<PlaylistTarget>>,
     pub suggestions: Option<Continuation>,
+    pub(crate) related_playlists: Option<Continuation>,
     pub subscribed: Option<bool>,
     pub subscription_label: String,
     pub subscriber_count: String,
@@ -901,6 +902,7 @@ impl Page {
         Continuation::renew_optional(&mut self.continuation, expected, next);
         if let Some(header) = &mut self.header {
             Continuation::renew_optional(&mut header.suggestions, expected, next);
+            Continuation::renew_optional(&mut header.related_playlists, expected, next);
         }
         if let Some(library) = &mut self.library {
             library
@@ -1103,12 +1105,17 @@ impl Catalog {
                 || entries(&sections["contents"])
                     .any(|section| section.get("musicPlaylistShelfRenderer").is_some()))
         {
-            header.suggestions = sections
+            let continuation = sections
                 .pointer("/continuations/0/nextContinuationData/continuation")
                 .and_then(Value::as_str)
                 .and_then(|token| {
                     Continuation::from_page(token, response, self.session.clone(), previous).ok()
                 });
+            if page.editable {
+                header.suggestions = continuation;
+            } else {
+                header.related_playlists = continuation;
+            }
         }
         if let Some(album) = previous.and_then(|continuation| continuation.album.as_ref()) {
             album.apply(&mut page);
@@ -2349,6 +2356,7 @@ pub fn parse_page(data: &Value, fallback_title: &str) -> Result<Page> {
             shuffle: artist_action("playButton", "MUSIC_SHUFFLE"),
             mix: artist_action("startRadioButton", "MIX"),
             suggestions: None,
+            related_playlists: None,
             subscribed,
             subscription_label: subscription_button
                 .map(|button| {
@@ -4459,10 +4467,9 @@ pub(crate) mod tests {
         assert!(!page.editable);
         assert_eq!(page.tracks().len(), 1);
         assert!(page.continuation.is_none());
-        let token = page
-            .header
-            .and_then(|header| header.suggestions)
-            .context("missing related seed")?;
+        let header = page.header.context("missing playlist header")?;
+        assert!(header.suggestions.is_none());
+        let token = header.related_playlists.context("missing related seed")?;
         token.require_session(None)?;
         let batch = parse_playlist_suggestions(
             &response,

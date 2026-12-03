@@ -118,11 +118,13 @@ impl Music {
         if !playlist.id.starts_with("VL") {
             return;
         }
-        let token = self
-            .page
-            .header
-            .as_ref()
-            .and_then(|header| header.suggestions.clone());
+        let token = self.page.header.as_ref().and_then(|header| {
+            if editable {
+                header.suggestions.clone()
+            } else {
+                header.related_playlists.clone()
+            }
+        });
         if token.is_none() {
             return;
         }

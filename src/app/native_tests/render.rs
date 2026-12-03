@@ -1015,6 +1015,7 @@ async fn scrolled_artist_survives_tab(
                 shuffle: None,
                 mix: None,
                 suggestions: None,
+                related_playlists: None,
                 subscribed: None,
                 subscription_label: String::new(),
                 subscriber_count: String::new(),
