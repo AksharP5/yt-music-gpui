@@ -136,6 +136,51 @@ pub(in crate::app) fn observe_home_chips(
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn home_carousel_shows_the_expected_whole_covers_at_each_width() -> anyhow::Result<()> {
+    check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
+        for (width, expected) in [
+            (700., 3),
+            (800., 3),
+            (900., 4),
+            (936., 3),
+            (1000., 3),
+            (1150., 5),
+            (1200., 5),
+            (1364., 6),
+            (1400., 6),
+            (1578., 6),
+            (1600., 6),
+        ] {
+            ui.update(|view, win, cx| {
+                win.resize(size(px(width), px(650.)));
+                view.sidebar_collapsed = false;
+                view.route = Route::Home;
+                view.page = page(12, false);
+                view.page.shelves[0].layout = ShelfLayout::Cards;
+                view.rebuild_rows();
+                cx.notify();
+            });
+            ui.frame().await;
+            ui.update(|view, win, _| {
+                let page = view.page_layout(win);
+                let list = view.detail_list.state.viewport_bounds();
+                let carousel = &view.shelf_scroll[&0];
+                let clip = list.right().min(carousel.bounds().right());
+                let first = list.left() + px(page.inset);
+                let edge = px(page.card_width());
+                let stride = edge + px(page.card_gap());
+                let whole = (0..12)
+                    .take_while(|i| first + stride * *i as f32 + edge <= clip + px(0.5))
+                    .count();
+                assert_eq!(whole, expected, "whole covers at {width} px");
+            });
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn mouse_reaches_the_last_home_mood() -> anyhow::Result<()> {
     check_cache_window(async |window, cx| {
         let mut ui = NativeWindow { window, cx };

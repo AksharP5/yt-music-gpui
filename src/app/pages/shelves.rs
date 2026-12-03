@@ -117,6 +117,7 @@ impl Music {
         &mut self,
         index: usize,
         inset: f32,
+        bleed: f32,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -199,12 +200,12 @@ impl Music {
         } else {
             0.
         };
-        let viewport = available + 2. * lead;
+        let viewport = available + 2. * lead + bleed;
         let stride = width + gap;
         let row_width = (count as f32 * stride - gap).max(0.) + 2. * lead;
         let offset = -f32::from(scroll.offset().x);
         let range = visible_cards(count, offset - lead, viewport, stride);
-        let overflows = count as f32 * stride - gap > available + 1.;
+        let overflows = row_width > viewport + 1.;
         let at_start = offset < 1.;
         let at_end = offset + viewport + 1. >= row_width;
         let page_step = px(carousel_page(viewport, width, gap));
@@ -314,7 +315,8 @@ impl Music {
             .id(("shelf", index))
             .w_full()
             .min_w_0()
-            .px(px(inset))
+            .pl(px(inset))
+            .pr(px(inset + bleed))
             .pt(px(if page.tier < Tier::Wide { 16. } else { 32. }))
             .pb(px(48.))
             .flex()
