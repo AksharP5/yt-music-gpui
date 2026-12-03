@@ -152,6 +152,8 @@ def atomic_write(path, content, mode):
             file.flush()
             os.fsync(file.fileno())
         os.replace(name, path.name, src_dir_fd=fd, dst_dir_fd=fd)
+        # Persist the rename before the next manifest or file write.
+        os.fsync(fd)
     finally:
         try:
             os.unlink(name, dir_fd=fd)
@@ -165,9 +167,11 @@ def load_manifest():
     except FileNotFoundError:
         return {}
     if not isinstance(saved, dict) or not saved.keys() <= targets.keys() or any(
-        not isinstance(value, dict) or set(value) != {'path', 'sha256'}
+        not isinstance(value, dict) or set(value) - {'previous_sha256'} != {'path', 'sha256'}
         or value['path'] != str(targets[key])
-        or not re.fullmatch('[0-9a-f]{64}', value['sha256']) for key, value in saved.items()
+        or not re.fullmatch('[0-9a-f]{64}', value['sha256'])
+        or ('previous_sha256' in value and not re.fullmatch('[0-9a-f]{64}', value['previous_sha256']))
+        for key, value in saved.items()
     ):
         raise ValueError('Invalid install manifest, or XDG_DATA_HOME changed since installation')
     return saved
@@ -291,17 +295,34 @@ try:
                     executable = executable.replace(character, '\\' + character)
                 content = content.replace(b'Exec=yt-music-gpui\n', f'Exec="{executable}"\n'.encode())
             mode = 0o755 if name in ('yt-music-gpui', 'yt-dlp', 'deno') else 0o644
-            saved[name] = {'path': str(targets[name]), 'sha256': digest(content)}
-            # Record ownership before replacement so an interrupted install can resume.
+            dest = targets[name]
+            previous = saved.get(name)
+            entry = {'path': str(dest), 'sha256': digest(content)}
+            if previous:
+                checksum = previous['sha256']
+                if 'previous_sha256' in previous:
+                    # A retry can start after either side of the replacement.
+                    try:
+                        installed = digest(read_file(dest))
+                    except (OSError, ValueError):
+                        installed = None
+                    checksum = installed if installed in (checksum, previous['previous_sha256']) else None
+                if checksum and checksum != entry['sha256']:
+                    entry['previous_sha256'] = checksum
+            saved[name] = entry
+            # Either checksum can be on disk until the replacement is durable.
             atomic_write(manifest, json.dumps(saved).encode(), 0o600)
-            atomic_write(targets[name], content, mode)
+            atomic_write(dest, content, mode)
+            if 'previous_sha256' in entry:
+                del entry['previous_sha256']
+                atomic_write(manifest, json.dumps(saved).encode(), 0o600)
     elif action == 'uninstall':
         saved = load_manifest()
         kept = {}
         for name, entry in saved.items():
             dest = targets[name]
             try:
-                if digest(read_file(dest)) != entry['sha256']:
+                if digest(read_file(dest)) not in (entry['sha256'], entry.get('previous_sha256')):
                     print(f'Keeping modified file: {dest}')
                     kept[name] = entry
                     continue
