@@ -46,6 +46,29 @@ impl Route {
             _ => None,
         }
     }
+    #[expect(clippy::expect_used, reason = "every library route has a section")]
+    pub(super) fn page_query(&self, page: &Page) -> Query {
+        if let Some(reload) = page
+            .podcast
+            .as_ref()
+            .and_then(|podcast| podcast.reload.as_ref())
+        {
+            return Query::Reload(reload.clone());
+        }
+        if let Some(sort) = page.selected_sort() {
+            return Query::Reload(sort.reload.clone());
+        }
+        match self {
+            Route::Home => Query::Home,
+            Route::Explore => Query::Explore,
+            Route::Search(search) => Query::Search(search.clone()),
+            Route::Browse(link) => Query::Browse(link.clone()),
+            Route::Liked | Route::Recent | Route::Saved | Route::Library(_) => {
+                Query::Library(self.library_section().expect("library route"))
+            }
+        }
+    }
+
     /// Where a library chip leads.
     pub(in crate::app) fn library_chip(link: BrowseLink) -> Self {
         match Section::from_browse_id(&link.id) {
@@ -86,7 +109,7 @@ pub(in crate::app) enum Query {
         playlist: BrowseLink,
         token: Option<Continuation>,
     },
-    /// The library's first page in the order specified by this reply's sort control.
+    /// The first page for a server-provided sort or podcast filter.
     Reload(Continuation),
     Revalidate(Box<Query>),
 }
@@ -610,7 +633,7 @@ impl Music {
             self.overlay_ratings();
             if sync::needs_refresh(Some(entry.fetched_at), Instant::now()) {
                 // Forward visits start at the top and replace expired loaded tails.
-                self.request(self.page_query(), cx);
+                self.request(self.route.page_query(&self.page), cx);
             } else {
                 self.load_suggestions(true, cx);
             }
@@ -1321,7 +1344,10 @@ impl CatalogRequests {
                             Query::Explore => catalog.explore(),
                             Query::Library(section) => catalog.library(*section),
                             Query::SidebarPlaylists => catalog.library(Section::Playlists),
-                            Query::SidebarMore(token) | Query::Reload(token) => catalog.more(token),
+                            Query::SidebarMore(token) => catalog.more(token),
+                            Query::Reload(token) => {
+                                catalog.more(token).map(|page| page.with_reload(token))
+                            }
                             Query::Revalidate(_) => Err(anyhow::anyhow!("Nested revalidation")),
                             Query::PlaylistChoices(_) => {
                                 Err(anyhow::anyhow!("Invalid playlist destination request"))

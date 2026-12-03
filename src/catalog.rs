@@ -874,6 +874,9 @@ pub struct LibraryFilters {
 pub struct PodcastFilters {
     pub chips: Vec<SortChoice>,
     pub empty: Option<String>,
+    /// The request that opened this sort and filter combination. A selected
+    /// chip's own action would instead clear that filter.
+    pub(crate) reload: Option<Continuation>,
 }
 
 #[derive(Clone, Debug)]
@@ -885,6 +888,13 @@ pub struct SortChoice {
 }
 
 impl Page {
+    pub(crate) fn with_reload(mut self, token: &Continuation) -> Self {
+        if let Some(podcast) = &mut self.podcast {
+            podcast.reload = Some(token.clone());
+        }
+        self
+    }
+
     pub(crate) fn selected_sort(&self) -> Option<&SortChoice> {
         self.library
             .as_ref()?
@@ -910,6 +920,7 @@ impl Page {
         self.playlist_sort
             .retain_mut(|choice| choice.reload.renew_session(expected, next).is_ok());
         if let Some(podcast) = &mut self.podcast {
+            Continuation::renew_optional(&mut podcast.reload, expected, next);
             podcast
                 .chips
                 .retain_mut(|choice| choice.reload.renew_session(expected, next).is_ok());
@@ -2670,7 +2681,14 @@ fn podcast_controls(data: &Value) -> Option<(Vec<SortChoice>, PodcastFilters)> {
     let empty = find(contents, "messageRenderer")
         .map(|message| text(&message["text"]))
         .filter(|message| !message.is_empty());
-    Some((sort_choices, PodcastFilters { chips, empty }))
+    Some((
+        sort_choices,
+        PodcastFilters {
+            chips,
+            empty,
+            reload: None,
+        },
+    ))
 }
 
 pub(crate) fn parse_home(data: &Value, title: &str) -> Result<Page> {
@@ -4864,8 +4882,7 @@ pub(crate) mod tests {
         assert!(playlist_header_playback(&data, &header).is_none());
     }
 
-    #[test]
-    fn podcast_reload_keeps_sort_and_can_clear_an_empty_filter() {
+    pub(crate) fn podcast_reload_fixture(sort: &str, selected: bool) -> Value {
         let reload = |token: &str| {
             json!({
                 "browseSectionListReloadEndpoint":{
@@ -4874,20 +4891,20 @@ pub(crate) mod tests {
                 }
             })
         };
-        let page = parse_page(&json!({"continuationContents":{"sectionListContinuation":{
+        json!({"continuationContents":{"sectionListContinuation":{
             "header":{"chipCloudRenderer":{"chips":[
                 {"chipCloudChipRenderer":{
-                    "text":{"simpleText":"Oldest"},
+                    "text":{"simpleText":sort},
                     "navigationEndpoint":{"openPopupAction":{"popup":{"menuPopupRenderer":{"items":[
                         {"menuNavigationItemRenderer":{
-                            "text":{"runs":[{"text":"Oldest"}]},
+                            "text":{"runs":[{"text":sort}]},
                             "navigationEndpoint":reload("oldest")
                         }}
                     ]}}}}
                 }},
                 {"chipCloudChipRenderer":{
                     "text":{"simpleText":"In progress"},
-                    "isSelected":true,
+                    "isSelected":selected,
                     "navigationEndpoint":reload("apply-filter"),
                     "onDeselectedCommand":reload("clear-filter")
                 }}
@@ -4895,7 +4912,12 @@ pub(crate) mod tests {
         },
         "musicShelfContinuation":{"contents":[
             {"messageRenderer":{"text":{"runs":[{"text":"No episodes match the filters you applied."}]}}}
-        ]}}}), "More music").unwrap();
+        ]}}})
+    }
+
+    #[test]
+    fn podcast_reload_keeps_sort_and_can_clear_an_empty_filter() {
+        let page = parse_page(&podcast_reload_fixture("Oldest", true), "More music").unwrap();
 
         assert!(page.playlist_sort[0].selected);
         assert_eq!(page.playlist_sort[0].label, "Oldest");
