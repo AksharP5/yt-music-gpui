@@ -2900,3 +2900,120 @@ fn paused_video_stays_visible_under_menus() -> Result<()> {
         })
     })
 }
+
+#[derive(Default)]
+struct BiographyControls {
+    toggle: Option<gpui::FocusHandle>,
+    links: Vec<gpui::FocusHandle>,
+    text: Option<gpui::TextLayout>,
+    opened: Vec<reqwest::Url>,
+}
+impl gpui::Global for BiographyControls {}
+
+pub(in crate::app) fn observe_biography(
+    toggle: &gpui::FocusHandle,
+    links: &[gpui::FocusHandle],
+    text: Option<&gpui::TextLayout>,
+    cx: &mut App,
+) {
+    if cx.has_global::<BiographyControls>() {
+        let controls = cx.global_mut::<BiographyControls>();
+        controls.toggle = Some(toggle.clone());
+        controls.links = links.to_vec();
+        controls.text = text.cloned();
+    }
+}
+
+pub(in crate::app) fn record_biography_open(url: &reqwest::Url, cx: &mut App) -> bool {
+    if !cx.has_global::<BiographyControls>() {
+        return false;
+    }
+    cx.global_mut::<BiographyControls>()
+        .opened
+        .push(url.clone());
+    true
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data; URLs are intercepted"]
+fn artist_biography_reveals_links_and_ignores_secondary_clicks() -> anyhow::Result<()> {
+    use super::navigation::check_cache_window;
+    use crate::{app::sync::tests::page, catalog::BrowseLink};
+    use gpui::MouseButton;
+
+    check_cache_window(async |window, cx| {
+        let prefix = "Artist biography.\n".repeat(48);
+        let first = prefix.len();
+        let first_label = "Wikipedia";
+        let second_label = "License";
+        let second = first + first_label.len() + 1;
+        let wiki: reqwest::Url = "https://example.com/wiki".parse().unwrap();
+        let license: reqwest::Url = "https://example.com/license".parse().unwrap();
+        let mut ui = NativeWindow { window, cx };
+        ui.update(|view, _, cx| {
+            cx.set_global(BiographyControls::default());
+            view.navigate(Route::Browse(BrowseLink::new("UCartist", "Artist")), cx);
+            let mut artist = page(1, false);
+            artist.header = crate::catalog::parse_page(
+                &serde_json::json!({"header": {"musicResponsiveHeaderRenderer": {
+                    "title": {"simpleText": "Artist"}
+                }}, "contents": []}),
+                "Artist",
+            )
+            .unwrap()
+            .header;
+            artist.description = format!("{prefix}{first_label}\n{second_label}");
+            artist.header.as_mut().unwrap().biography_links = vec![
+                (first..first + first_label.len(), wiki.clone()),
+                (second..second + second_label.len(), license.clone()),
+            ];
+            super::navigation::reply(view, artist, cx);
+        });
+        ui.frame().await;
+        ui.update(|_, win, cx| {
+            let toggle = cx.global::<BiographyControls>().toggle.clone().unwrap();
+            win.focus(&toggle, cx);
+        });
+        key(window, ui.cx, "enter").await;
+        ui.frame().await;
+        let position = ui.update(|view, win, cx| {
+            let controls = cx.global::<BiographyControls>();
+            assert!(controls.links[0].is_focused(win));
+            let position = controls
+                .text
+                .as_ref()
+                .unwrap()
+                .position_for_index(first + 1)
+                .unwrap()
+                + point(px(1.), px(6.));
+            assert!(view.detail_list.state.viewport_bounds().contains(&position));
+            position
+        });
+        key(window, ui.cx, "tab").await;
+        ui.update(|_, win, cx| {
+            assert!(cx.global::<BiographyControls>().links[1].is_focused(win));
+        });
+        key(window, ui.cx, "enter").await;
+        ui.update(|_, _, cx| {
+            assert_eq!(
+                cx.global::<BiographyControls>().opened.as_slice(),
+                std::slice::from_ref(&license)
+            );
+        });
+        ui.hover(position).await;
+        for button in [MouseButton::Right, MouseButton::Left] {
+            let [press, release] = super::mouse_click(position, button);
+            ui.dispatch([press]);
+            ui.frame().await;
+            ui.dispatch([release]);
+            ui.update(|_, _, cx| {
+                let opened = &cx.global::<BiographyControls>().opened;
+                if button == MouseButton::Right {
+                    assert_eq!(opened.as_slice(), std::slice::from_ref(&license));
+                } else {
+                    assert_eq!(*opened, [license.clone(), wiki.clone()]);
+                }
+            });
+        }
+    })
+}
