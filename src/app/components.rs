@@ -2,6 +2,60 @@
 
 use super::*;
 
+pub(in crate::app) fn primary_text_links<T: 'static>(
+    id: &'static str,
+    text: StyledText,
+    links: Vec<(std::ops::Range<usize>, T)>,
+    follow: impl Fn(&T, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let hovered = window.use_keyed_state((id, 0usize), cx, |_, _| false);
+    let pointing = *hovered.read(cx);
+    let set_hovered = move |over_link, cx: &mut App| {
+        if *hovered.read(cx) != over_link {
+            hovered.update(cx, |hovered, cx| {
+                *hovered = over_link;
+                cx.notify();
+            });
+        }
+    };
+    let leave = set_hovered.clone();
+    let layout = text.layout().clone();
+    let hit_test = layout.clone();
+    let links = Rc::new(links);
+    let hover_links = links.clone();
+    div()
+        .id(id)
+        .when(pointing, |text| text.cursor_pointer())
+        .child(text)
+        .on_mouse_move(move |event, _, cx| {
+            let over_link = layout
+                .index_for_position(event.position)
+                .is_ok_and(|index| hover_links.iter().any(|(range, _)| range.contains(&index)));
+            set_hovered(over_link, cx);
+        })
+        .on_hover(move |inside, _, cx| {
+            if !inside {
+                leave(false, cx);
+            }
+        })
+        .on_click(move |click, _, cx| {
+            let ClickEvent::Mouse(mouse) = click else {
+                return;
+            };
+            if click.standard_click()
+                && let Ok(down) = hit_test.index_for_position(mouse.down.position)
+                && let Ok(up) = hit_test.index_for_position(mouse.up.position)
+                && let Some((_, destination)) = links
+                    .iter()
+                    .find(|(range, _)| range.contains(&down) && range.contains(&up))
+            {
+                follow(destination, cx);
+            }
+        })
+}
+
 pub(in crate::app) trait KeyboardControl:
     StatefulInteractiveElement + Styled + Sized
 {

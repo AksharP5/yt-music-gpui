@@ -4,6 +4,13 @@ use super::super::*;
 use super::{PageLayout, Tier};
 use crate::catalog::CollectionDetails;
 
+struct ArtistBiography {
+    open: bool,
+    focus_first_link: bool,
+    toggle: FocusHandle,
+    links: Vec<FocusHandle>,
+}
+
 impl Music {
     pub(in crate::app) fn artist_heading(
         &mut self,
@@ -31,10 +38,15 @@ impl Music {
                 ..Default::default()
             },
         };
-        let expanded = window.use_keyed_state(
+        let biography = window.use_keyed_state(
             SharedString::from(format!("artist-description-{}", link.id)),
             cx,
-            |_, _| false,
+            |_, cx| ArtistBiography {
+                open: false,
+                focus_first_link: false,
+                toggle: cx.focus_handle().tab_index(0).tab_stop(true),
+                links: Vec::new(),
+            },
         );
         let mut actions = div().flex().items_center().flex_wrap().gap(px(8.));
         for (id, label, glyph, query) in [
@@ -152,7 +164,8 @@ impl Music {
                 .mt(px(if narrow { 16. } else { 24. }))
                 .child(actions.child(menu)),
         };
-        let open = *expanded.read(cx);
+        let open = biography.read(cx).open;
+        let toggle = biography.read(cx).toggle.clone();
         // The photo behind this heading is sized from the height the list
         // measured for it last frame. When a resize or a loaded description
         // changes that height, draw once more so the photo follows.
@@ -171,6 +184,116 @@ impl Music {
         )
         .absolute()
         .inset_0();
+        let description = if open && !header.biography_links.is_empty() {
+            let focus_first_link = biography.update(cx, |state, cx| {
+                state.links.resize_with(header.biography_links.len(), || {
+                    cx.focus_handle().tab_index(0).tab_stop(true)
+                });
+                std::mem::take(&mut state.focus_first_link)
+            });
+            let handles = &biography.read(cx).links;
+            let blue = rgb(0x3ea6ff).into();
+            let text = StyledText::new(self.page.description.clone()).with_highlights(
+                header
+                    .biography_links
+                    .iter()
+                    .zip(handles)
+                    .map(|((range, _), focus)| {
+                        let focused = focus.is_focused(window);
+                        (
+                            range.clone(),
+                            HighlightStyle {
+                                color: Some(if focused { self.theme.bg } else { blue }),
+                                background_color: focused.then_some(blue),
+                                ..Default::default()
+                            },
+                        )
+                    }),
+            );
+            let layout = text.layout().clone();
+            let reveal = if focus_first_link {
+                handles
+                    .first()
+                    .zip(header.biography_links.first())
+                    .map(|(focus, (range, _))| (focus.clone(), range.start))
+            } else {
+                None
+            };
+            let follow = |url: &reqwest::Url, cx: &mut App| {
+                #[cfg(all(test, unix))]
+                if crate::app::native_tests::render::record_biography_open(url, cx) {
+                    return;
+                }
+                cx.open_url(url.as_str());
+            };
+            let controls = header
+                .biography_links
+                .iter()
+                .zip(handles)
+                .enumerate()
+                .filter_map(|(index, ((range, url), focus))| {
+                    let label = self.page.description.get(range.clone())?.to_owned();
+                    let url = url.clone();
+                    Some(
+                        div()
+                            .id(("artist-biography-link", index))
+                            .track_focus(focus)
+                            .role(Role::Link)
+                            .aria_label(label)
+                            .absolute()
+                            .size(px(0.))
+                            .on_click(move |_, _, cx| follow(&url, cx)),
+                    )
+                })
+                .collect::<Vec<_>>();
+            #[cfg(all(test, unix))]
+            {
+                let handles = handles.clone();
+                crate::app::native_tests::render::observe_biography(
+                    &toggle,
+                    &handles,
+                    Some(&layout),
+                    cx,
+                );
+            }
+            div()
+                .relative()
+                .child(primary_text_links(
+                    "artist-biography",
+                    text,
+                    header.biography_links,
+                    follow,
+                    window,
+                    cx,
+                ))
+                .children(controls)
+                .when_some(reveal, |body, (focus, offset)| {
+                    let list = self.detail_list.state.clone();
+                    body.on_children_prepainted(move |_, window, _| {
+                        let position = layout.position_for_index(offset);
+                        let list = list.clone();
+                        let focus = focus.clone();
+                        window.on_next_frame(move |window, cx| {
+                            window.focus(&focus, cx);
+                            if let Some(position) = position {
+                                let viewport = list.viewport_bounds();
+                                let top = viewport.top() + px(8.);
+                                let bottom = (viewport.bottom() - px(28.)).max(top);
+                                let distance = position.y - position.y.clamp(top, bottom);
+                                if distance != px(0.) {
+                                    list.scroll_by(distance);
+                                    window.refresh();
+                                }
+                            }
+                        });
+                    })
+                })
+                .into_any_element()
+        } else {
+            #[cfg(all(test, unix))]
+            crate::app::native_tests::render::observe_biography(&toggle, &[], None, cx);
+            self.page.description.clone().into_any_element()
+        };
         div()
             .relative()
             .child(measure)
@@ -205,21 +328,23 @@ impl Music {
                         .text_size(px(14.))
                         .line_height(px(20.))
                         .when(!open, |text| text.line_clamp(2).text_ellipsis())
-                        .child(self.page.description.clone()),
+                        .child(description),
                 )
                 .child(
                     div()
                         .id("artist-description-more")
                         .keyboard_control(self.theme)
+                        .track_focus(&toggle)
                         .mt(px(8.))
                         .text_size(px(14.))
                         .line_height(px(20.))
                         .font_weight(FontWeight::MEDIUM)
                         .cursor_pointer()
                         .child(if open { "LESS" } else { "MORE" })
-                        .on_click(move |_, _, cx| {
-                            expanded.update(cx, |open, cx| {
-                                *open = !*open;
+                        .on_click(move |click, _, cx| {
+                            biography.update(cx, |state, cx| {
+                                state.open = !state.open;
+                                state.focus_first_link = state.open && click.is_keyboard();
                                 cx.notify();
                             });
                         }),

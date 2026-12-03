@@ -120,7 +120,6 @@ impl Music {
         let catalog_requests = start_catalog(window, cx);
         let PlaybackChannels {
             playback_jobs,
-            playback_receiver,
             playback_generation,
             radio_generation,
         } = PlaybackChannels::start(window, cx);
@@ -377,6 +376,7 @@ impl Music {
                 background: None,
                 shelves: Vec::new(),
                 continuation: None,
+                retained_previous_tail: false,
                 editable: false,
                 description: String::new(),
                 privacy: None,
@@ -416,7 +416,6 @@ impl Music {
             toast: None,
             catalog_requests,
             playback_jobs,
-            pending_playback_jobs: playback_receiver,
             playback_generation,
             now_playing: None,
             media_pair: None,
