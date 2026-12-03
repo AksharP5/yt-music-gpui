@@ -425,12 +425,13 @@ impl Music {
         self.notify_playback(cx);
     }
 
+    /// Returns whether the episode had to start before seeking.
     pub(in crate::app) fn play_chapter(
         &mut self,
         track: Track,
         seconds: u32,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         self.overlay = None;
         let current = self
             .library
@@ -439,7 +440,7 @@ impl Music {
             .is_some_and(|current| current.id == track.id);
         if current && self.active_id.is_some() && self.playback != Playback::Stopped {
             self.seek_current(seconds as f64, cx);
-            return;
+            return false;
         }
         if !current {
             self.cancel_queue_drag();
@@ -450,6 +451,7 @@ impl Music {
             self.library.queue.replace(vec![track], 0);
         }
         self.play_current_at(seconds as f64, false, WatchMode::Details, cx);
+        true
     }
 
     /// Keep player preparation and desktop controls current even when no frame is drawn.

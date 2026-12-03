@@ -286,6 +286,8 @@ pub struct EpisodeContext {
     pub duration_text: String,
     pub chapters: Vec<Chapter>,
     #[serde(skip)]
+    pub(crate) description_timestamps: Vec<(std::ops::Range<usize>, u32)>,
+    #[serde(skip)]
     pub(crate) description_links: Vec<(std::ops::Range<usize>, reqwest::Url)>,
     #[serde(skip)]
     pub(crate) watch_params: Option<String>,
@@ -1443,6 +1445,7 @@ pub(crate) fn episode_header(data: &Value, video_id: &str) -> Result<Track> {
     if let Some(description) = description {
         episode.description_links = episode_description_links(description);
         episode.chapters = episode_chapters(description, video_id);
+        episode.description_timestamps = episode_description_timestamps(description, video_id);
     }
     let title = text(&header["title"]);
     ensure!(
@@ -1500,6 +1503,37 @@ fn episode_description_links(description: &Value) -> Vec<(std::ops::Range<usize>
         .collect()
 }
 
+fn episode_timestamp(run: &Value, video_id: &str) -> Option<u32> {
+    let endpoint = run.pointer("/navigationEndpoint/watchEndpoint")?;
+    let label = run["text"].as_str()?;
+    if endpoint["videoId"].as_str()? != video_id || label.is_empty() || label.contains(['\n', '\r'])
+    {
+        return None;
+    }
+    match endpoint.get("startTimeSeconds") {
+        Some(value) => u32::try_from(value.as_u64()?).ok(),
+        None if matches!(label, "0:00" | "00:00" | "0:00:00") => Some(0),
+        None => None,
+    }
+}
+
+fn episode_description_timestamps(
+    description: &Value,
+    video_id: &str,
+) -> Vec<(std::ops::Range<usize>, u32)> {
+    if description["simpleText"].is_string() {
+        return Vec::new();
+    }
+    let mut offset = 0;
+    entries(&description["runs"])
+        .filter_map(|run| {
+            let start = offset;
+            offset += run["text"].as_str()?.len();
+            Some((start..offset, episode_timestamp(run, video_id)?))
+        })
+        .collect()
+}
+
 fn episode_chapters(description: &Value, video_id: &str) -> Vec<Chapter> {
     let Some(runs) = description["runs"].as_array() else {
         return Vec::new();
@@ -1507,19 +1541,7 @@ fn episode_chapters(description: &Value, video_id: &str) -> Vec<Chapter> {
     let mut chapters = Vec::new();
     let mut starts = HashSet::new();
     for (index, run) in runs.iter().enumerate() {
-        let Some(endpoint) = run.pointer("/navigationEndpoint/watchEndpoint") else {
-            continue;
-        };
-        let label = run["text"].as_str().unwrap_or_default();
-        if endpoint["videoId"].as_str() != Some(video_id) || label.contains(['\n', '\r']) {
-            continue;
-        }
-        let start = match endpoint.get("startTimeSeconds") {
-            Some(value) => value.as_u64().and_then(|value| u32::try_from(value).ok()),
-            None if matches!(label, "0:00" | "00:00" | "0:00:00") => Some(0),
-            None => None,
-        };
-        let Some(start_seconds) = start else {
+        let Some(start_seconds) = episode_timestamp(run, video_id) else {
             continue;
         };
         let mut title = String::new();
@@ -4006,6 +4028,21 @@ pub(crate) mod tests {
                 "videoPlaybackPositionFeedbackToken":"synthetic-progress-secret"
             }}
         }})
+    }
+
+    #[test]
+    fn episode_notes_bind_the_same_episode_timestamp_to_its_text_range() -> Result<()> {
+        let response =
+            serde_json::from_str(include_str!("fixtures/podcasts/timestamp-notes.json"))?;
+        let track = episode_header(&response, "9c1NuAj_vxg")?;
+        let notes = track.details.episode.context("missing episode notes")?;
+        let timestamps: Vec<_> = notes
+            .description_timestamps
+            .iter()
+            .map(|(range, seconds)| (notes.description.get(range.clone()), *seconds))
+            .collect();
+        assert_eq!(timestamps, [(Some("00:00"), 0), (Some("07:16"), 436)]);
+        Ok(())
     }
 
     fn episode_response() -> Value {

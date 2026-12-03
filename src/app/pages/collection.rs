@@ -14,6 +14,12 @@ pub(in crate::app) struct PlaylistFind {
     _subscription: Subscription,
 }
 
+#[derive(Clone)]
+enum EpisodeNoteLink {
+    External(reqwest::Url),
+    Timestamp(u32),
+}
+
 #[derive(Default)]
 struct EpisodeLinkFocus {
     links: Vec<FocusHandle>,
@@ -225,7 +231,18 @@ impl Music {
             .text_size(px(14.))
             .line_height(px(20.))
             .text_color(self.theme.muted);
-        let links = &episode.description_links;
+        let mut links: Vec<_> = episode
+            .description_links
+            .iter()
+            .map(|(range, url)| (range.clone(), EpisodeNoteLink::External(url.clone())))
+            .chain(
+                episode
+                    .description_timestamps
+                    .iter()
+                    .map(|(range, seconds)| (range.clone(), EpisodeNoteLink::Timestamp(*seconds))),
+            )
+            .collect();
+        links.sort_by_key(|(range, _)| range.start);
         if links.is_empty() {
             return body.child(episode.description.clone()).into_any_element();
         }
@@ -261,13 +278,28 @@ impl Music {
         });
         let text = StyledText::new(episode.description.clone()).with_highlights(highlights);
         let layout = text.layout().clone();
-        let controls = links.iter().zip(&focus.read(cx).links).enumerate().map(
-            |(index, ((range, url), handle))| {
-                let label = episode
-                    .description
-                    .get(range.clone())
-                    .unwrap_or(url.as_str());
-                let url = url.clone();
+        let follow = {
+            let track = Rc::new(track.clone());
+            let music = cx.weak_entity();
+            move |link: &EpisodeNoteLink, cx: &mut App| match link {
+                EpisodeNoteLink::External(url) => cx.open_url(url.as_str()),
+                EpisodeNoteLink::Timestamp(seconds) => {
+                    let _ = music.update(cx, |view, cx| {
+                        if view.play_chapter((*track).clone(), *seconds, cx) && !view.player_open {
+                            view.toggle_player_page(cx);
+                        }
+                    });
+                }
+            }
+        };
+        let controls = links
+            .iter()
+            .zip(&focus.read(cx).links)
+            .enumerate()
+            .map(|(index, ((range, link), handle))| {
+                let label = episode.description.get(range.clone()).unwrap_or_default();
+                let link = link.clone();
+                let follow = follow.clone();
                 div()
                     .id(("episode-note-link", index))
                     .role(Role::Link)
@@ -275,16 +307,16 @@ impl Music {
                     .track_focus(handle)
                     .absolute()
                     .size(px(0.))
-                    .on_click(move |_, _, cx| cx.open_url(url.as_str()))
-            },
-        );
-        let (ranges, urls): (Vec<_>, Vec<_>) = links.iter().cloned().unzip();
+                    .on_click(move |_, _, cx| follow(&link, cx))
+            })
+            .collect::<Vec<_>>();
+        let (ranges, destinations): (Vec<_>, Vec<_>) = links.into_iter().unzip();
         body.relative()
             .child(InteractiveText::new("episode-notes", text).on_click(
                 ranges,
                 move |index, _, cx| {
-                    if let Some(url) = urls.get(index) {
-                        cx.open_url(url.as_str());
+                    if let Some(link) = destinations.get(index) {
+                        follow(link, cx);
                     }
                 },
             ))
