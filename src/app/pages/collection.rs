@@ -310,15 +310,16 @@ impl Music {
                     .on_click(move |_, _, cx| follow(&link, cx))
             })
             .collect::<Vec<_>>();
-        let (ranges, destinations): (Vec<_>, Vec<_>) = links.into_iter().unzip();
+        #[cfg(all(test, unix))]
+        crate::app::native_tests::keyboard::observe_episode_notes(&layout, cx);
         body.relative()
-            .child(InteractiveText::new("episode-notes", text).on_click(
-                ranges,
-                move |index, _, cx| {
-                    if let Some(link) = destinations.get(index) {
-                        follow(link, cx);
-                    }
-                },
+            .child(primary_text_links(
+                "episode-notes",
+                text,
+                links,
+                follow,
+                window,
+                cx,
             ))
             // Link controls share the text layout. Their focus is painted on the text itself.
             .children(controls)

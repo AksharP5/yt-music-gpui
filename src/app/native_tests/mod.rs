@@ -1,7 +1,7 @@
 //! Native window checks, run individually in a fresh private guest environment.
 
 mod account;
-mod keyboard;
+pub(in crate::app) mod keyboard;
 pub(super) mod layout;
 mod navigation;
 mod performance;

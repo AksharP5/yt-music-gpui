@@ -1235,3 +1235,85 @@ fn tab_reveals_links_in_long_episode_notes() -> anyhow::Result<()> {
         );
     })
 }
+
+#[derive(Default)]
+struct EpisodeNotesLayout(Option<gpui::TextLayout>);
+impl gpui::Global for EpisodeNotesLayout {}
+
+pub(in crate::app) fn observe_episode_notes(layout: &gpui::TextLayout, cx: &mut gpui::App) {
+    if cx.has_global::<EpisodeNotesLayout>() {
+        cx.global_mut::<EpisodeNotesLayout>().0 = Some(layout.clone());
+    }
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn episode_timestamp_only_plays_after_a_primary_press_and_release() -> anyhow::Result<()> {
+    use super::NativeWindow;
+    use crate::app::sync::tests::page;
+    use crate::catalog::{EpisodeContext, Item};
+    use gpui::{MouseButton, px};
+
+    check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.navigate(
+                Route::Browse(BrowseLink::new("MPED00000000000", "Episode")),
+                cx,
+            );
+            let mut episode_page = page(1, false);
+            episode_page.header = crate::catalog::parse_page(
+                &serde_json::json!({"header": {"musicResponsiveHeaderRenderer": {
+                    "title": {"simpleText": "Episode"}
+                }}, "contents": []}),
+                "Episode",
+            )
+            .unwrap()
+            .header;
+            let Item::Track(track) = &mut episode_page.shelves[0].items[0] else {
+                panic!("Expected an episode");
+            };
+            track.details.episode = Some(Box::new(EpisodeContext {
+                description: "Jump to 07:16".into(),
+                description_timestamps: vec![(8..13, 436)],
+                ..Default::default()
+            }));
+            super::navigation::reply(view, episode_page, cx);
+            cx.set_global(EpisodeNotesLayout::default());
+        });
+        ui.frame().await;
+        let link = ui.update(|_, _, cx| {
+            cx.global::<EpisodeNotesLayout>()
+                .0
+                .as_ref()
+                .unwrap()
+                .position_for_index(9)
+                .unwrap()
+                + point(px(1.), px(6.))
+        });
+        ui.hover(link).await;
+        for (down, up) in [
+            (MouseButton::Right, MouseButton::Right),
+            (MouseButton::Left, MouseButton::Right),
+            (MouseButton::Left, MouseButton::Left),
+        ] {
+            let [press, _] = super::mouse_click(link, down);
+            let [_, release] = super::mouse_click(link, up);
+            ui.dispatch([press]);
+            ui.frame().await;
+            ui.dispatch([release]);
+            ui.update(|view, _, _| {
+                if up == MouseButton::Left {
+                    assert_eq!(view.position, 436.);
+                    assert!(view.library.queue.current().is_some());
+                } else {
+                    assert!(view.library.queue.current().is_none());
+                    assert!(!view.player_open);
+                }
+            });
+            ui.frame().await;
+        }
+    })
+}
