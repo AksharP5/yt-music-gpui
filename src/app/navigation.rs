@@ -577,6 +577,7 @@ impl Music {
         self.page.privacy = None;
         self.page.chips.clear();
         self.page.countries.clear();
+        self.page.search_filters.clear();
         self.page.correction = None;
         self.page.library = None;
         self.page.playlist_sort.clear();

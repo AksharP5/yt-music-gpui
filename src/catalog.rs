@@ -715,6 +715,7 @@ impl PageHeader {
 pub struct Continuation {
     token: String,
     visitor: Option<HeaderValue>,
+    pub(crate) search_params: Option<Arc<String>>,
     session: Option<Arc<Session>>,
     show: Option<(String, String)>,
     album: Option<AlbumMetadata>,
@@ -765,6 +766,7 @@ impl Continuation {
         Self {
             token: token.to_owned(),
             visitor: None,
+            search_params: None,
             session: None,
             show: None,
             album: None,
