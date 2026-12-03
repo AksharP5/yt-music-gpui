@@ -18,6 +18,8 @@ impl Music {
                 .current()
                 .map(|track| media_controls::Metadata::new(track, transport.duration)),
             track_id: self.active_id,
+            #[cfg(target_os = "linux")]
+            playback_generation: self.playback_generation.load(Ordering::Relaxed),
             position: self.position,
             advancing: self.playback.is_advancing(),
             volume: self.library.effective_volume(),
