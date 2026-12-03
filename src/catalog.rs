@@ -1413,11 +1413,14 @@ pub(crate) fn episode_context(
                 .context("YouTube Music returned invalid episode playback parameters")
         })
         .transpose()?;
-    let show_link = runs
+    let show_id = runs
         .iter()
-        .filter_map(|run| credits::run_link(run))
-        .find(|link| valid_show_id(&link.id));
-    let show_id = show_link.as_ref().map(|link| link.id.clone());
+        .find_map(|run| run_browse_id(run).filter(|id| valid_show_id(id)));
+    let show_link = show_id.and_then(|id| {
+        runs.iter()
+            .filter(|run| run_browse_id(run) == Some(id))
+            .find_map(|run| credits::run_link(run))
+    });
     let progress = row
         .pointer("/playbackProgress/musicPlaybackProgressRenderer")
         .or_else(|| row.pointer("/progress/musicPlaybackProgressRenderer"));
@@ -1428,7 +1431,7 @@ pub(crate) fn episode_context(
         .trim_start_matches([' ', '•'])
         .to_owned();
     Ok(Some(Box::new(EpisodeContext {
-        show_id,
+        show_id: show_id.map(str::to_owned),
         show_link,
         description: text(&row["description"]),
         subtitle: text(&row["subtitle"]),
@@ -1667,9 +1670,15 @@ pub(crate) fn parse_item(value: &Value) -> Option<Item> {
         let credits = Credits::parse(visible, false);
         let artist = if let Some(episode) = &episode {
             episode
-                .show_link
-                .as_ref()
-                .map_or_else(|| "Podcast".into(), |link| link.title.clone())
+                .show_id
+                .as_deref()
+                .and_then(|id| {
+                    runs.iter()
+                        .filter(|run| run_browse_id(run) == Some(id))
+                        .find_map(|run| run["text"].as_str())
+                })
+                .unwrap_or("Podcast")
+                .to_owned()
         } else if credits.has_artist_link() {
             credits.artist_text()
         } else {
@@ -4027,6 +4036,24 @@ pub(crate) mod tests {
         assert_eq!(show.id, "MPSPPLCqGc7uWCn7ug7v2c-3O3OJLYTmdoeh-E");
         assert_eq!(show.title, "The No Jumper Show");
         assert_eq!(episode.show_id.as_deref(), Some(show.id.as_str()));
+    }
+
+    #[test]
+    fn explore_episode_keeps_show_identity_when_browse_params_are_invalid() {
+        let mut value: Value =
+            serde_json::from_str(include_str!("fixtures/explore/popular-episode.json")).unwrap();
+        value["musicMultiRowListItemRenderer"]["secondTitle"]["runs"][0]["navigationEndpoint"]["browseEndpoint"]
+            ["params"] = json!("%");
+        let Some(Item::Track(track)) = parse_item(&value) else {
+            panic!("expected an episode");
+        };
+        assert_eq!(track.artist, "The No Jumper Show");
+        let episode = track.details.episode.unwrap();
+        assert_eq!(
+            episode.show_id.as_deref(),
+            Some("MPSPPLCqGc7uWCn7ug7v2c-3O3OJLYTmdoeh-E")
+        );
+        assert!(episode.show_link.is_none());
     }
 
     pub(crate) fn episode_row() -> Value {
