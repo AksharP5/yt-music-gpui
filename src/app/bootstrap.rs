@@ -376,6 +376,7 @@ impl Music {
                 background: None,
                 shelves: Vec::new(),
                 continuation: None,
+                retained_previous_tail: false,
                 editable: false,
                 description: String::new(),
                 privacy: None,

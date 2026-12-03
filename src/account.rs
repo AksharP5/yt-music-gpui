@@ -1037,6 +1037,7 @@ mod tests {
                     .collect(),
             }],
             continuation: None,
+            retained_previous_tail: false,
             editable: true,
             chips: Vec::new(),
             countries: Vec::new(),
