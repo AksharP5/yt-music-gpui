@@ -1015,6 +1015,7 @@ async fn scrolled_artist_survives_tab(
                 shuffle: None,
                 mix: None,
                 suggestions: None,
+                related_playlists: None,
                 subscribed: None,
                 subscription_label: String::new(),
                 subscriber_count: String::new(),
@@ -2608,8 +2609,7 @@ fn player_tabs_stop_loading_after_a_failed_or_missing_panel() -> Result<()> {
                     paused: true,
                     buffering: false,
                 };
-                music.playback_jobs = jobs;
-                music.pending_playback_jobs = submitted.clone();
+                music.playback_jobs = crate::app::PlaybackJobs::capture(jobs, submitted.clone());
                 cx.notify();
                 song
             })

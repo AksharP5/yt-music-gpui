@@ -47,7 +47,8 @@ fn check_radio_tail(view: &mut Music, cx: &mut gpui::Context<Music>) {
         .unwrap(),
     );
     // Inspect the real continuation requests and answer them locally.
-    (view.playback_jobs, view.pending_playback_jobs) = async_channel::bounded(1);
+    let (jobs, pending) = async_channel::bounded(1);
+    view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
     let ids = ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc", "ddddddddddd"];
     let songs = watch(&ids, None, None).queue;
     view.ratings.insert(songs[1].id.clone(), Rating::Dislike);
@@ -73,7 +74,7 @@ fn check_radio_tail(view: &mut Music, cx: &mut gpui::Context<Music>) {
                     ("page-1", &songs[3], Some("page-2")),
                     ("page-2", &songs[2], None),
                 ] {
-                    let job = view.pending_playback_jobs.try_recv().unwrap();
+                    let job = view.playback_jobs.captured().try_recv().unwrap();
                     assert!(matches!(job.query, PlaybackQuery::More(c) if c.token() == token));
                     view.playback_result(
                         PlaybackResult::More {
@@ -547,8 +548,7 @@ fn desktop_shuffle_sets_the_requested_order_without_repeating_pending_requests()
         ] {
             window.update(cx, |view, _, cx| {
             let (jobs, pending) = async_channel::bounded(4);
-            view.playback_jobs = jobs;
-            view.pending_playback_jobs = pending;
+            view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
             view.account = None;
             view.account_operation = None;
             view.watch_pending = None;
@@ -556,24 +556,24 @@ fn desktop_shuffle_sets_the_requested_order_without_repeating_pending_requests()
             view.library.queue.replace(continuation_page(0..3, None).tracks(), 1);
             view.library.queue.collection = Some(source);
             view.desktop_event(Event::Shuffle(false), cx);
-            assert!(view.pending_playback_jobs.is_empty());
+            assert!(view.playback_jobs.captured().is_empty());
             view.desktop_event(Event::Shuffle(true), cx);
             view.desktop_event(Event::Shuffle(true), cx);
-            let shuffled = view.pending_playback_jobs.try_recv().unwrap();
+            let shuffled = view.playback_jobs.captured().try_recv().unwrap();
             assert!(matches!(shuffled.query, PlaybackQuery::Collection(source) if source.order == PlaybackOrder::Shuffled));
-            assert!(view.pending_playback_jobs.is_empty());
+            assert!(view.playback_jobs.captured().is_empty());
             view.desktop_event(Event::Shuffle(false), cx);
             view.desktop_event(Event::Shuffle(false), cx);
-            let original = view.pending_playback_jobs.try_recv().unwrap();
+            let original = view.playback_jobs.captured().try_recv().unwrap();
             assert!(matches!(original.query, PlaybackQuery::Collection(source) if source.order == PlaybackOrder::Original));
             assert!(original.id > shuffled.id);
-            assert!(view.pending_playback_jobs.is_empty());
+            assert!(view.playback_jobs.captured().is_empty());
             view.watch_pending = None;
             view.library.queue.collection = None;
             let tracks = view.library.queue.tracks.clone();
             view.desktop_event(Event::Shuffle(true), cx);
             view.desktop_event(Event::Shuffle(false), cx);
-            assert!(view.pending_playback_jobs.is_empty());
+            assert!(view.playback_jobs.captured().is_empty());
             assert_eq!(view.library.queue.tracks, tracks);
         }).unwrap();
         }
@@ -1131,8 +1131,7 @@ fn account_changes_cancel_pending_shuffle_in_desktop_controls() -> Result<()> {
             let commands = window
                 .update(cx, |view, _, cx| {
                     let (jobs, pending) = async_channel::bounded(1);
-                    view.playback_jobs = jobs;
-                    view.pending_playback_jobs = pending;
+                    view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
                     let (commands, pending) = async_channel::bounded(8);
                     view.account_commands = commands;
                     view.account = Some(super::account::connection(super::account::session(
@@ -1173,7 +1172,7 @@ fn account_changes_cancel_pending_shuffle_in_desktop_controls() -> Result<()> {
             let job = window
                 .update(cx, |view, _, cx| {
                     view.desktop_event(Event::Shuffle(true), cx);
-                    view.pending_playback_jobs.try_recv().ok()
+                    view.playback_jobs.captured().try_recv().ok()
                 })
                 .unwrap();
             assert!(
@@ -1278,7 +1277,7 @@ fn account_changes_cancel_pending_shuffle_in_desktop_controls() -> Result<()> {
                         view.library.queue.collection.as_ref().unwrap().order,
                         PlaybackOrder::Original
                     );
-                    assert!(view.pending_playback_jobs.is_empty());
+                    assert!(view.playback_jobs.captured().is_empty());
                 })
                 .unwrap();
             observed.push((transition, immediate, shuffle()));
@@ -1335,8 +1334,7 @@ fn collection_shuffle_refreshes_actions_only_when_the_account_changes() -> Resul
                     view.player = Some(Player::new(PlayerOptions { audio_output:Some("null".into()), volume:0., ..Default::default() }).unwrap());
                 }
                 let (jobs, pending) = async_channel::bounded(1);
-                view.playback_jobs = jobs;
-                view.pending_playback_jobs = pending;
+                view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
                 view.watch_pending = None;
                 view.account = (!guest).then(|| super::account::connection(old.clone()));
                 *view.session.write().unwrap() = (!guest).then(|| old.clone());
@@ -1355,7 +1353,7 @@ fn collection_shuffle_refreshes_actions_only_when_the_account_changes() -> Resul
                 },window,cx);
                 assert!(matches!(view.account_operation, Some(AccountOperation::Activating { .. })));
                 view.shuffle_queue(cx);
-                assert!(view.pending_playback_jobs.is_empty());
+                assert!(view.playback_jobs.captured().is_empty());
             }).unwrap();
                 let deadline = Instant::now() + Duration::from_secs(5);
                 while window
@@ -1376,7 +1374,7 @@ fn collection_shuffle_refreshes_actions_only_when_the_account_changes() -> Resul
                         .await;
                 }
                 window.update(cx, |view,_,_| {
-                let job = view.pending_playback_jobs.try_recv().unwrap();
+                let job = view.playback_jobs.captured().try_recv().unwrap();
                 assert!(job.session.is_some_and(|session| Arc::ptr_eq(&session,&next)));
                 let PlaybackQuery::Collection(collection) = job.query else { panic!("Activation must replay the requested collection order") };
                 let expected = if same_account {
@@ -1385,7 +1383,7 @@ fn collection_shuffle_refreshes_actions_only_when_the_account_changes() -> Resul
                     serde_json::from_value(expected_saved.clone()).unwrap()
                 };
                 assert_eq!(collection,expected,"A new account must refresh actions; the same account can retain its issued pair");
-                assert!(view.pending_playback_jobs.is_empty());
+                assert!(view.playback_jobs.captured().is_empty());
             }).unwrap();
             }
         }
@@ -1455,8 +1453,7 @@ fn collection_shuffle_toggles_pending_requests_and_ignores_stale_results() -> Re
         window
             .update(cx, |view, window, cx| {
                 let (jobs, pending) = async_channel::bounded(1);
-                view.playback_jobs = jobs;
-                view.pending_playback_jobs = pending;
+                view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
                 view.account = None;
                 view.account_operation = None;
                 view.library.autoplay = false;
@@ -1484,13 +1481,13 @@ fn collection_shuffle_toggles_pending_requests_and_ignores_stale_results() -> Re
         let first = window.update(cx, |view, _, _| {
             assert_eq!(view.position, 0.);
             assert!(matches!(view.playback, Playback::Loading { paused: false, .. }));
-            let job = view.pending_playback_jobs.try_recv().unwrap();
+            let job = view.playback_jobs.captured().try_recv().unwrap();
             assert!(matches!(&job.query, PlaybackQuery::Collection(source) if source.order == PlaybackOrder::Shuffled));
             job
         }).unwrap();
         super::render::key(window, cx, "s").await;
         window.update(cx, |view, _, cx| {
-            let latest = view.pending_playback_jobs.try_recv().unwrap();
+            let latest = view.playback_jobs.captured().try_recv().unwrap();
             assert!(matches!(&latest.query, PlaybackQuery::Collection(source) if source.order == PlaybackOrder::Original));
             assert!(latest.id > first.id);
             view.playback_result(PlaybackResult::Watch {
@@ -1510,7 +1507,7 @@ fn collection_shuffle_toggles_pending_requests_and_ignores_stale_results() -> Re
         super::render::key(window, cx, "s").await;
         window
             .update(cx, |view, _, cx| {
-                let job = view.pending_playback_jobs.try_recv().unwrap();
+                let job = view.playback_jobs.captured().try_recv().unwrap();
                 let PlaybackQuery::Collection(collection) = job.query else {
                     panic!("Shuffle needs its collection source")
                 };
@@ -1551,13 +1548,13 @@ fn collection_shuffle_toggles_pending_requests_and_ignores_stale_results() -> Re
                     },
                     cx,
                 );
-                view.pending_playback_jobs.try_recv().unwrap();
+                view.playback_jobs.captured().try_recv().unwrap();
             })
             .unwrap();
         super::render::key(window, cx, "s").await;
         window
             .update(cx, |view, _, cx| {
-                let job = view.pending_playback_jobs.try_recv().unwrap();
+                let job = view.playback_jobs.captured().try_recv().unwrap();
                 let PlaybackQuery::Collection(collection) = job.query else {
                     panic!("Unshuffle needs its collection source")
                 };
@@ -1597,7 +1594,7 @@ fn collection_shuffle_toggles_pending_requests_and_ignores_stale_results() -> Re
                     panic!("Account recovery must retain the latest shuffle action")
                 };
                 assert_eq!(collection.order, PlaybackOrder::Original);
-                assert!(view.pending_playback_jobs.is_empty());
+                assert!(view.playback_jobs.captured().is_empty());
                 assert!(view.playback_generation.load(Ordering::Relaxed) > job.id);
                 view.account_operation = None;
             })
