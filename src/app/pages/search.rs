@@ -74,7 +74,10 @@ impl Music {
             _ => self.art(item.thumbnail(), 100., item.artwork_shape()),
         };
         let title = item.title().to_owned();
-        let subtitle = item.card_subtitle().to_owned();
+        let subtitle = match &item {
+            Item::Collection(_) => self.collection_byline(&item, cx),
+            _ => item.card_subtitle().to_owned().into_any_element(),
+        };
         let heading = self.page.shelves[shelf].title.clone();
         let mut related = Vec::new();
         for offset in 1..self.page.shelves[shelf].items.len().min(4) {

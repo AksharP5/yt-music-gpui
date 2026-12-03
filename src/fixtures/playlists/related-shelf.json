@@ -1,0 +1,85 @@
+{
+  "continuationContents": {
+    "sectionListContinuation": {
+      "contents": [
+        {
+          "musicCarouselShelfRenderer": {
+            "header": {
+              "musicCarouselShelfBasicHeaderRenderer": {
+                "title": {
+                  "runs": [
+                    {
+                      "text": "Related playlists"
+                    }
+                  ]
+                },
+                "headerStyle": "MUSIC_CAROUSEL_SHELF_BASIC_HEADER_STYLE_DISPLAY_TWO"
+              }
+            },
+            "contents": [
+              {
+                "musicTwoRowItemRenderer": {
+                  "title": {
+                    "runs": [
+                      {
+                        "text": "Zsaui Cooking Playlist",
+                        "navigationEndpoint": {
+                          "browseEndpoint": {
+                            "browseId": "VLPLF5amOpi-vYQ",
+                            "browseEndpointContextSupportedConfigs": {
+                              "browseEndpointContextMusicConfig": {
+                                "pageType": "MUSIC_PAGE_TYPE_PLAYLIST"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  "aspectRatio": "MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_SQUARE",
+                  "subtitle": {
+                    "runs": [
+                      {
+                        "text": "Playlist"
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "musicTwoRowItemRenderer": {
+                  "title": {
+                    "runs": [
+                      {
+                        "text": "#sadforever",
+                        "navigationEndpoint": {
+                          "browseEndpoint": {
+                            "browseId": "VLRDCLAK5uy_lp8LtelM9GiSwRFGGQjctKaGoHcrgQVEU",
+                            "browseEndpointContextSupportedConfigs": {
+                              "browseEndpointContextMusicConfig": {
+                                "pageType": "MUSIC_PAGE_TYPE_PLAYLIST"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  "aspectRatio": "MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_SQUARE",
+                  "subtitle": {
+                    "runs": [
+                      {
+                        "text": "Playlist"
+                      }
+                    ]
+                  }
+                }
+              }
+            ],
+            "itemSize": "COLLECTION_STYLE_ITEM_SIZE_MEDIUM"
+          }
+        }
+      ]
+    }
+  }
+}
