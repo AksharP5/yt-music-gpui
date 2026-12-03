@@ -279,14 +279,31 @@ fn merge_first_page<T>(
     preserve_tail
 }
 
+fn podcast_view(page: &Page) -> Option<(Option<&str>, HashSet<&str>)> {
+    let podcast = page.podcast.as_ref()?;
+    let sort = page
+        .playlist_sort
+        .iter()
+        .find(|choice| choice.selected)
+        .map(|choice| choice.label.as_str());
+    let filters = podcast
+        .chips
+        .iter()
+        .filter(|chip| chip.selected)
+        .map(|chip| chip.label.as_str())
+        .collect();
+    Some((sort, filters))
+}
+
 pub(super) fn merge_page(loaded: &mut Page, mut fresh: Page, coverage: &mut PageCoverage) {
-    let same_order = loaded.selected_sort().map(|sort| &sort.label)
-        == fresh.selected_sort().map(|sort| &sort.label);
+    let same_view = loaded.selected_sort().map(|sort| &sort.label)
+        == fresh.selected_sort().map(|sort| &sort.label)
+        && podcast_view(loaded) == podcast_view(&fresh);
     if merge_first_page(
         &mut loaded.shelves,
         std::mem::take(&mut fresh.shelves),
         coverage,
-        same_order && fresh.continuation.is_some(),
+        same_view && fresh.continuation.is_some(),
         |tail, fresh| {
             let keys: HashSet<_> = fresh
                 .iter()
@@ -1280,24 +1297,9 @@ impl Music {
         }
     }
 
-    #[expect(clippy::expect_used, reason = "every library route has a section")]
-    pub(super) fn page_query(&self) -> Query {
-        if let Some(sort) = self.page.selected_sort() {
-            return Query::Reload(sort.reload.clone());
-        }
-        match &self.route {
-            Route::Home => Query::Home,
-            Route::Explore => Query::Explore,
-            Route::Search(search) => Query::Search(search.clone()),
-            Route::Browse(link) => Query::Browse(link.clone()),
-            Route::Liked | Route::Recent | Route::Saved | Route::Library(_) => {
-                Query::Library(self.route.library_section().expect("library route"))
-            }
-        }
-    }
-
     pub(super) fn revalidate_page(&mut self, cx: &mut Context<Self>) {
-        self.request(Query::Revalidate(Box::new(self.page_query())), cx);
+        let query = self.route.page_query(&self.page);
+        self.request(Query::Revalidate(Box::new(query)), cx);
     }
 
     pub(super) fn patch_confirmed(&mut self, mutation: &Mutation, cx: &mut Context<Self>) {
@@ -1689,6 +1691,64 @@ pub(super) mod tests {
         );
         assert_eq!(loaded.tracks().len(), 452);
         assert_eq!(&ids(&loaded)[2..], expected_tail);
+    }
+
+    #[test]
+    fn podcast_revalidation_replays_the_filtered_view_and_keeps_only_its_pages() {
+        use crate::{
+            app::Query,
+            catalog::{
+                parse_page,
+                tests::{episode, podcast_reload_fixture},
+            },
+        };
+
+        let podcast = |sort: &str, selected, id, next| {
+            let mut payload = podcast_reload_fixture(sort, selected);
+            payload["continuationContents"]["musicShelfContinuation"]["contents"] =
+                json!([episode(&format!("{id:011}"), &format!("Episode {id}"))]);
+            payload["continuationContents"]["sectionListContinuation"]["continuations"] =
+                json!([{"nextContinuationData":{"continuation":next}}]);
+            parse_page(&payload, "Podcast").unwrap()
+        };
+        let all_episodes = podcast("Oldest", false, 0, "all-next");
+        let route = Route::Browse(BrowseLink::new("MPSPPLshow", "Podcast"));
+        assert!(matches!(route.page_query(&all_episodes), Query::Browse(_)));
+        let apply_filter = &all_episodes.podcast.as_ref().unwrap().chips[0].reload;
+        let mut loaded = podcast("Oldest", true, 1, "filtered-next").with_reload(apply_filter);
+        let tail = podcast("Oldest", true, 2, "filtered-tail");
+        loaded.shelves.extend(tail.shelves);
+        loaded.continuation = tail.continuation;
+        let mut coverage = PageCoverage {
+            first_page_len: 1,
+            continued: true,
+        };
+
+        let Query::Reload(reload) = route.page_query(&loaded) else {
+            panic!("Back must request the restored podcast view");
+        };
+        assert_eq!(reload.token(), "apply-filter");
+        merge_page(
+            &mut loaded,
+            podcast("Oldest", true, 3, "new-next").with_reload(&reload),
+            &mut coverage,
+        );
+        assert_eq!(ids(&loaded), [3, 2].map(|id| format!("{id:011}")));
+        assert_eq!(
+            loaded.continuation.as_ref().unwrap().token(),
+            "filtered-tail"
+        );
+
+        for fresh in [all_episodes, podcast("Newest", true, 4, "newest-next")] {
+            let mut page = loaded.clone();
+            let mut coverage = coverage;
+            let expected = ids(&fresh);
+            let next = fresh.continuation.as_ref().unwrap().token().to_owned();
+            merge_page(&mut page, fresh, &mut coverage);
+            assert_eq!(ids(&page), expected);
+            assert_eq!(page.continuation.as_ref().unwrap().token(), next);
+            assert!(!coverage.continued);
+        }
     }
 
     #[test]

@@ -6,7 +6,7 @@ pub(in crate::app) mod queue;
 pub(in crate::app) mod transport;
 
 use super::*;
-pub(in crate::app) use queue::PlaybackChannels;
+pub(in crate::app) use queue::{PlaybackChannels, PlaybackJobs};
 
 #[derive(Clone)]
 pub(in crate::app) enum PlaybackQuery {
@@ -454,6 +454,13 @@ impl Music {
 
     /// Keep player preparation and desktop controls current even when no frame is drawn.
     pub(in crate::app) fn notify_playback(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            &self.overlay,
+            Some(Overlay::Track { queue_entry: Some(entry), .. })
+                if !entry.belongs_to(&self.library.queue.tracks)
+        ) {
+            self.drop_overlay(cx);
+        }
         self.prepare_upcoming();
         self.publish_desktop();
         cx.notify();

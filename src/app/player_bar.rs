@@ -295,7 +295,6 @@ impl Music {
             let text_size = if width >= 1364. { 16. } else { 14. };
             let like_track = track.clone();
             let dislike_track = track.clone();
-            let menu_track = track.clone();
             details = details
                 .child(art)
                 .child(
@@ -349,13 +348,10 @@ impl Music {
                             ))
                         })
                         .child(
-                            self.menu_button("current-song-menu", cx, move |view, window, cx| {
-                                view.open_track_menu(menu_track.clone(), None, window, cx);
+                            self.menu_button("current-song-menu", cx, |view, window, cx| {
                                 // As on the web, the playing song can be removed from the queue.
-                                let playing = view.library.queue.index;
-                                if let Some(Overlay::Track { queue_index, .. }) = &mut view.overlay
-                                {
-                                    *queue_index = playing;
+                                if let Some(playing) = view.library.queue.index {
+                                    view.open_queue_menu(playing, window, cx);
                                 }
                             })
                             .size(px(36.))

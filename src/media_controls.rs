@@ -89,6 +89,9 @@ pub struct State {
     pub playback: PlaybackStatus,
     pub metadata: Option<Metadata>,
     pub track_id: Option<u64>,
+    /// Identifies the playback across backend reloads of the same queue entry.
+    #[cfg(target_os = "linux")]
+    pub playback_generation: u64,
     pub position: f64,
     pub advancing: bool,
     pub volume: f64,
@@ -109,6 +112,8 @@ impl Default for State {
             playback: PlaybackStatus::Stopped,
             metadata: None,
             track_id: None,
+            #[cfg(target_os = "linux")]
+            playback_generation: 0,
             position: 0.,
             advancing: false,
             volume: 60.,
@@ -127,6 +132,10 @@ impl Default for State {
 impl State {
     /// Everything except the position clock, which the desktop reads on demand.
     fn same_properties(&self, other: &Self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.playback_generation != other.playback_generation {
+            return false;
+        }
         self.playback == other.playback
             && self.metadata == other.metadata
             && self.volume == other.volume
