@@ -60,6 +60,10 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The field occupies the first virtual row, even when the header stays pinned.
+        self.detail_list
+            .state
+            .scroll_to(gpui::ListOffset::default());
         if let Some(find) = &self.playlist_find {
             window.focus(&find.input.focus_handle(cx), cx);
             return;
