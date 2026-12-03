@@ -707,6 +707,7 @@ pub struct PageHeader {
     pub subscribed: Option<bool>,
     pub subscription_label: String,
     pub subscriber_count: String,
+    pub(crate) biography_links: Vec<(std::ops::Range<usize>, reqwest::Url)>,
 }
 
 impl PageHeader {
@@ -1473,7 +1474,7 @@ pub(crate) fn episode_header(data: &Value, video_id: &str) -> Result<Track> {
         }));
     episode.description = description.map(text).unwrap_or_default();
     if let Some(description) = description {
-        episode.description_links = episode_description_links(description);
+        episode.description_links = description_links(description);
         episode.chapters = episode_chapters(description, video_id);
         episode.description_timestamps = episode_description_timestamps(description, video_id);
     }
@@ -1508,7 +1509,7 @@ pub(crate) fn episode_header(data: &Value, video_id: &str) -> Result<Track> {
     })
 }
 
-fn episode_description_links(description: &Value) -> Vec<(std::ops::Range<usize>, reqwest::Url)> {
+fn description_links(description: &Value) -> Vec<(std::ops::Range<usize>, reqwest::Url)> {
     if description["simpleText"].is_string() {
         return Vec::new();
     }
@@ -2316,16 +2317,15 @@ pub fn parse_page(data: &Value, fallback_title: &str) -> Result<Page> {
         .map(|header| text(&header["title"]))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| fallback_title.to_owned());
-    let description = edit_metadata
+    let description_value = edit_metadata
         .and_then(|header| header.get("description"))
         .or_else(|| {
             let description = header?.get("description")?;
             description
                 .pointer("/musicDescriptionShelfRenderer/description")
                 .or(Some(description))
-        })
-        .map(text)
-        .unwrap_or_default();
+        });
+    let description = description_value.map(text).unwrap_or_default();
     let playlist_shelf = find(data, "musicPlaylistShelfRenderer")
         .or_else(|| find(data, "musicPlaylistShelfContinuation"));
     let continuation = match playlist_shelf
@@ -2453,6 +2453,10 @@ pub fn parse_page(data: &Value, fallback_title: &str) -> Result<Page> {
                     .map(|key| text(&button[key]))
                     .find(|text| !text.trim().is_empty())
                 })
+                .unwrap_or_default(),
+            biography_links: artist_header
+                .and(description_value)
+                .map(description_links)
                 .unwrap_or_default(),
         }),
         shelves,
@@ -4084,6 +4088,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn expanded_artist_biography_keeps_the_services_attribution_links() -> Result<()> {
+        let value =
+            serde_json::from_str(include_str!("fixtures/artists/daft-punk-attribution.json"))?;
+        let page = parse_page(&value, "Artist")?;
+        let header = page.header.context("missing artist header")?;
+        let links: Vec<_> = header
+            .biography_links
+            .iter()
+            .map(|(range, url)| (page.description.get(range.clone()), url.as_str()))
+            .collect();
+        assert_eq!(
+            links,
+            [
+                (
+                    Some("https://en.wikipedia.org/wiki/Daft_Punk"),
+                    "https://en.wikipedia.org/wiki/Daft_Punk"
+                ),
+                (
+                    Some("http://creativecommons.org/licenses/b..."),
+                    "http://creativecommons.org/licenses/by-sa/3.0/legalcode"
+                ),
+            ]
+        );
+        let mut response = value;
+        response["header"]["musicImmersiveHeaderRenderer"]["description"]["runs"][1]["navigationEndpoint"]
+            ["urlEndpoint"]["url"] = json!("https://name:password@example.com");
+        let header = parse_page(&response, "Artist")?
+            .header
+            .context("missing artist header")?;
+        assert_eq!(header.biography_links.len(), 1);
+        assert_eq!(
+            header.biography_links[0].1.as_str(),
+            "http://creativecommons.org/licenses/by-sa/3.0/legalcode"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn account_name_requires_a_signed_in_header() {
         let mut response = json!({"activeAccountHeaderRenderer":{
             "accountName":{"simpleText":"Test account"},
@@ -4263,7 +4305,7 @@ pub(crate) mod tests {
             {"text":" · "},
             {"text":"show...", "navigationEndpoint":{"urlEndpoint":{"url":"https://example.com/show/episode"}}}
         ]});
-        let links = episode_description_links(&description);
+        let links = description_links(&description);
         assert_eq!(links.len(), 1);
         let (range, url) = &links[0];
         assert_eq!(text(&description).get(range.clone()), Some("show..."));
