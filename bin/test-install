@@ -128,7 +128,7 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(list(self.home.iterdir()), [])
             self.assertNotIn('Missing dependencies', result.stdout)
 
-    def test_install_upgrade_uninstall_preserves_library_and_refuses_parent_symlink(self):
+    def stage_release(self):
         stage = self.root / 'stage'
         stage.mkdir()
         for path in ['yt-music-gpui', 'yt-music-gpui.desktop', 'yt-music-gpui.svg',
@@ -136,6 +136,10 @@ class InstallerTests(unittest.TestCase):
             (stage / path).write_text('fixture')
         (stage / 'yt-dlp').write_text('fixture extractor')
         (stage / 'deno').write_text('fixture runtime')
+        return stage
+
+    def test_install_upgrade_uninstall_preserves_library_and_refuses_parent_symlink(self):
+        stage = self.stage_release()
         args = ['install', stage, stage / 'yt-dlp', stage / 'deno']
         result = self.helper_run(*args)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -167,6 +171,40 @@ class InstallerTests(unittest.TestCase):
         result = self.helper_run(*args)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.root / 'yt-music-gpui').exists())
+
+    def test_uninstall_removes_old_binary_after_failed_upgrade(self):
+        stage = self.stage_release()
+        args = ['install', stage, stage / 'yt-dlp', stage / 'deno']
+        result = self.helper_run(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        binary = self.home / '.local/bin/yt-music-gpui'
+        icon = self.home / 'data/icons/hicolor/scalable/apps/yt-music-gpui.svg'
+        icon.write_text('user icon')
+        (stage / binary.name).write_text('upgraded fixture')
+        self.helper.write_text('''\
+import errno
+import os
+
+real_replace = os.replace
+
+def replace(src, dst, **kwargs):
+    if dst == 'yt-music-gpui':
+        raise OSError(errno.ENOSPC, 'injected executable replacement failure')
+    return real_replace(src, dst, **kwargs)
+
+os.replace = replace
+''' + HELPER)
+        result = self.helper_run(*args)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('injected executable replacement failure', result.stderr)
+        self.assertEqual(binary.read_text(), 'fixture')
+
+        self.helper.write_text(HELPER)
+        result = self.helper_run('uninstall')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(binary.exists(), result.stdout)
+        self.assertEqual(icon.read_text(), 'user icon')
+        self.assertIn(f'Keeping modified file: {icon}', result.stdout)
 
     def test_local_archive_cannot_replace_the_installer_helper(self):
         # A local "archive" named helper.py must not run before its checksum fails.
