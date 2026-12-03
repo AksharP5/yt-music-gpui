@@ -31,6 +31,81 @@ impl Item {
     }
 }
 
+#[derive(IntoElement)]
+struct CardSubtitle {
+    runs: Vec<CreditRun>,
+    view: WeakEntity<Music>,
+}
+
+impl RenderOnce for CardSubtitle {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let hover = window.use_keyed_state("card-subtitle-hover", cx, |_, _| None::<usize>);
+        let hovered = *hover.read(cx);
+        let mut text = String::new();
+        let mut ranges = Vec::new();
+        let mut links = Vec::new();
+        for run in self.runs {
+            let start = text.len();
+            text.push_str(run.label());
+            if let CreditRun::Link(link) = run {
+                ranges.push(start..text.len());
+                links.push(link);
+            }
+        }
+        let text = StyledText::new(text).with_highlights(
+            hovered.and_then(|index| ranges.get(index)).map(|range| {
+                (
+                    range.clone(),
+                    HighlightStyle {
+                        underline: Some(UnderlineStyle {
+                            thickness: px(1.),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                )
+            }),
+        );
+        let view = self.view;
+        let update_hover = hover.clone();
+        div()
+            .id("card-subtitle")
+            .on_hover(move |inside, _, cx| {
+                if !inside && hover.read(cx).is_some() {
+                    hover.update(cx, |index, cx| {
+                        *index = None;
+                        cx.notify();
+                    });
+                }
+            })
+            .child(
+                InteractiveText::new("text", text)
+                    .on_hover({
+                        let ranges = ranges.clone();
+                        move |offset, _, _, cx| {
+                            let next = offset.and_then(|offset| {
+                                ranges.iter().position(|range| range.contains(&offset))
+                            });
+                            if *update_hover.read(cx) != next {
+                                update_hover.update(cx, |index, cx| {
+                                    *index = next;
+                                    cx.notify();
+                                });
+                            }
+                        }
+                    })
+                    .on_click(ranges, move |index, window, cx| {
+                        let Some(link) = links.get(index) else { return };
+                        cx.stop_propagation();
+                        let _ = view.update(cx, |view, cx| {
+                            window.focus(&view.focus, cx);
+                            view.navigate(Route::Browse(link.clone()), cx);
+                        });
+                    }),
+            )
+    }
+}
+
 fn row_title(title: impl IntoElement, size: f32, gap: f32) -> Div {
     div()
         .flex_1()
@@ -159,6 +234,19 @@ impl Music {
             .gap(px(4.))
             .child(icon("explicit", 16., self.theme.muted).flex_shrink_0())
             .child(div().flex_1().min_w_0().truncate().child(text))
+    }
+
+    fn collection_subtitle_runs(&self, item: &Item) -> Vec<CreditRun> {
+        match item {
+            Item::Collection(collection) if !collection.details.subtitle_runs.is_empty() => {
+                collection.details.subtitle_runs.clone()
+            }
+            _ => vec![CreditRun::Plain(item.subtitle().into())],
+        }
+    }
+
+    pub(super) fn collection_byline(&self, item: &Item, cx: &Context<Self>) -> AnyElement {
+        self.linked_text(self.collection_subtitle_runs(item), cx)
     }
 
     /// Text whose artist, album and show names open their pages, underlined
@@ -318,7 +406,7 @@ impl Music {
     ) -> Div {
         let byline = match item.track() {
             Some(track) => self.linked_text(track.visible_runs(), cx),
-            None => item.card_subtitle().to_owned().into_any_element(),
+            None => self.collection_byline(item, cx),
         };
         row_title(item.title().to_owned(), text_size, 4.)
             .child(self.byline(explicit, byline, text_size))
@@ -362,7 +450,16 @@ impl Music {
         }
         let title = item.title().to_owned();
         let card_size = ShelfSize::new(width, text_size, layout, &self.route);
-        let subtitle = item.card_subtitle().to_owned();
+        let subtitle = match &item {
+            Item::Collection(collection) if !collection.details.subtitle_runs.is_empty() => {
+                CardSubtitle {
+                    runs: collection.details.subtitle_runs.clone(),
+                    view: cx.weak_entity(),
+                }
+                .into_any_element()
+            }
+            _ => item.card_subtitle().to_owned().into_any_element(),
+        };
         // Video cards keep a play glyph in the middle, as on the web, rather
         // than revealing the hover play button.
         let video = layout == ShelfLayout::Videos && matches!(item, Item::Track(_));
@@ -696,7 +793,7 @@ impl Music {
                         .map(|a| t.album_run(a)),
                 ],
             ),
-            _ => vec![CreditRun::Plain(item.subtitle().into())],
+            (_, None) => self.collection_subtitle_runs(&item),
         };
         let focus = window.use_keyed_state(("song-focus", index), cx, |_, cx| {
             cx.focus_handle().tab_index(0).tab_stop(true)

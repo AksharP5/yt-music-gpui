@@ -409,6 +409,8 @@ pub struct CollectionDetails {
     pub card: CardControls,
     #[serde(skip)]
     pub rank: Option<ChartRank>,
+    #[serde(skip)]
+    pub(crate) subtitle_runs: Vec<CreditRun>,
 }
 
 /// The buttons on a top search result, which vary by kind on the web.
@@ -1701,16 +1703,34 @@ pub(crate) fn parse_item(value: &Value) -> Option<Item> {
         }));
     }
     let id = endpoint?.pointer("/browseEndpoint/browseId")?.as_str()?;
+    let mut details = collection_details(row, id);
+    let subtitle = metadata.into_iter().find_map(|value| {
+        let label = text(value);
+        (!label.is_empty()).then_some((value, label))
+    });
+    if let Some((value, _)) = &subtitle
+        && !value["simpleText"].is_string()
+        && (id.starts_with("MPRE") || id.starts_with("VL"))
+    {
+        details.subtitle_runs = entries(&value["runs"])
+            .filter_map(|run| {
+                let label = run["text"].as_str()?.to_owned();
+                let link = run
+                    .pointer("/navigationEndpoint/browseEndpoint")
+                    .and_then(|endpoint| BrowseLink::from_endpoint(endpoint, label.clone()));
+                Some(link.map_or(CreditRun::Plain(label), CreditRun::Link))
+            })
+            .collect();
+        if details.subtitle_runs.iter().all(|run| run.link().is_none()) {
+            details.subtitle_runs.clear();
+        }
+    }
     Some(Item::Collection(Collection {
         id: id.to_owned(),
         title,
-        subtitle: metadata
-            .iter()
-            .map(|v| text(v))
-            .find(|s| !s.is_empty())
-            .unwrap_or_default(),
+        subtitle: subtitle.map(|(_, label)| label).unwrap_or_default(),
         thumbnail: thumbnail(row.get("thumbnailRenderer").unwrap_or(row)),
-        details: collection_details(row, id),
+        details,
     }))
 }
 
@@ -1799,6 +1819,7 @@ fn collection_details(row: &Value, browse_id: &str) -> CollectionDetails {
         saved: subscribed.or_else(|| item_rating(row).map(|rating| rating == Rating::Like)),
         explicit: explicit(row),
         rank: ChartRank::from_row(row),
+        subtitle_runs: Vec::new(),
         thumbnail_corner: row.pointer("/thumbnailCornerOverlay/musicThumbnailRenderer").and_then(|overlay| {
             let title = overlay.pointer("/accessibilityData/accessibilityData/label")?.as_str()?;
             let owner = BrowseLink::from_endpoint(overlay.pointer("/onTap/browseEndpoint")?, title.to_owned())?;
@@ -3445,6 +3466,45 @@ pub(crate) mod tests {
                 .more
                 .is_none()
         );
+    }
+
+    #[test]
+    fn collections_keep_the_links_in_their_visible_subtitles() -> Result<()> {
+        let rows: Vec<Value> =
+            serde_json::from_str(include_str!("fixtures/collections/linked-subtitles.json"))?;
+        assert_eq!(rows.len(), 3);
+        for (row, (label, artist, id)) in rows.iter().zip([
+            (
+                "Single • Diane Butler",
+                "Diane Butler",
+                "UCAp2cMJvNFn6Bw9vzyB-2pg",
+            ),
+            (
+                "Album • Daft Punk • 2013",
+                "Daft Punk",
+                "UCRr1xG_2WIDs18a6cIiCxeA",
+            ),
+            (
+                "Playlist • The Vinci Town • 104 views",
+                "The Vinci Town",
+                "UCQ8VT9iC4nEJKnDq_qSK5QQ",
+            ),
+        ]) {
+            let Some(Item::Collection(collection)) = parse_item(row) else {
+                bail!("missing collection");
+            };
+            assert_eq!(collection.subtitle, label);
+            let runs = collection.details.subtitle_runs;
+            assert_eq!(runs.iter().map(CreditRun::label).collect::<String>(), label);
+            assert_eq!(
+                runs.iter()
+                    .filter_map(CreditRun::link)
+                    .map(|link| (link.title.as_str(), link.id.as_str()))
+                    .collect::<Vec<_>>(),
+                [(artist, id)],
+            );
+        }
+        Ok(())
     }
 
     #[test]
