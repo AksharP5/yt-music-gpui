@@ -8,7 +8,7 @@ A fast, native YouTube Music client for Linux and macOS, built with Rust and GPU
 - Audio and video playback with a drag-to-reorder queue, shuffle, repeat, radio and autoplay.
 - Player page with Up next, lyrics, credits, comments and related music. Mixes and autoplay show the website's filters (Popular, Discover, moods), which reload the songs after the current one.
 - Sign in to use your library, edit playlists and keep your YouTube Music history in sync.
-- Suggestions and related playlists for editable playlists when YouTube supplies them. Refresh replaces the recommendations, and Add saves a suggested song to the playlist.
+- Related playlists appear below the songs when YouTube supplies them. Editable playlists also show Suggestions, with Refresh for another batch and Add to save a song.
 - Volume levelled between songs like the YouTube Music website (needs mpv 0.38 or newer).
 - Autoplay and Next skip songs the app knows you disliked.
 - Picks up the last song where you left off after a restart.

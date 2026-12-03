@@ -3,6 +3,29 @@
 use super::super::*;
 use super::transport::{PREVIOUS_RESTART_SECONDS, skip_playback};
 
+fn prefetch_queue_source(
+    queue: &mut Queue,
+    source: &mut queue_source::Worker,
+    ratings: &HashMap<String, Rating>,
+    session: Option<&Arc<Session>>,
+) -> Result<(), String> {
+    // Request another page when at most three playable songs remain.
+    let start = queue.index.map_or(0, |index| index + 1);
+    if !queue.incomplete
+        || queue
+            .tracks
+            .iter()
+            .skip(start)
+            .filter(|track| !is_disliked(ratings, track))
+            .nth(3)
+            .is_some()
+    {
+        return Ok(());
+    }
+    source.restore(queue, session);
+    source.load(session, false).map(|_| ())
+}
+
 impl Music {
     pub(in crate::app) fn start_queue(&mut self, query: PlaybackQuery, cx: &mut Context<Self>) {
         self.start_queue_with_pause(query, false, cx);
@@ -72,7 +95,7 @@ impl Music {
         cx: &mut Context<Self>,
     ) {
         let id = if matches!(query, PlaybackQuery::More(_)) {
-            if !self.pending_playback_jobs.is_empty() || self.radio_loading {
+            if !self.playback_jobs.is_empty() || self.radio_loading {
                 return;
             }
             self.radio_loading = true;
@@ -86,16 +109,12 @@ impl Music {
             .account
             .as_ref()
             .map(|connection| connection.session.clone());
-        if self
-            .playback_jobs
-            .try_send(PlaybackJob {
-                id,
-                account_revision: self.account_revision,
-                query,
-                session,
-            })
-            .is_err()
-        {
+        if !self.playback_jobs.submit(PlaybackJob {
+            id,
+            account_revision: self.account_revision,
+            query,
+            session,
+        }) {
             self.radio_loading = false;
             self.watch_pending = None;
             self.autoplay_waiting = None;
@@ -111,10 +130,10 @@ impl Music {
     }
 
     pub(in crate::app) fn discard_pending_playback(&mut self) {
-        if let Ok(PlaybackJob {
+        if let Some(PlaybackJob {
             query: PlaybackQuery::More(_),
             ..
-        }) = self.pending_playback_jobs.try_recv()
+        }) = self.playback_jobs.discard_pending()
         {
             self.radio_loading = false;
         }
@@ -466,21 +485,13 @@ impl Music {
     }
 
     pub(in crate::app) fn prefetch_queue(&mut self, cx: &mut Context<Self>) {
-        if !self.library.queue.incomplete {
-            return;
-        }
-        let remaining = self
-            .library
-            .queue
-            .tracks
-            .len()
-            .saturating_sub(self.library.queue.index.map_or(0, |index| index + 1));
-        if remaining > 3 {
-            return;
-        }
         let session = self.account.as_ref().map(|account| &account.session);
-        self.queue_source.restore(&mut self.library.queue, session);
-        if let Err(error) = self.queue_source.load(session, false) {
+        if let Err(error) = prefetch_queue_source(
+            &mut self.library.queue,
+            &mut self.queue_source,
+            &self.ratings,
+            session,
+        ) {
             self.error = Some(error);
             self.notify_playback(cx);
         }
@@ -983,22 +994,31 @@ impl Music {
     pub(in crate::app) fn with_collection_tracks(
         &mut self,
         collection: &Collection,
+        source: CollectionTrackSource,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Vec<Track>, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let link = BrowseLink::new(collection.id.clone(), collection.title.clone());
-        let session = self.account.as_ref().map(|account| account.session.clone());
-        let shared = self.session.clone();
-        let load = cx.background_executor().spawn(async move {
-            // Signing out must stop the remaining signed-in page requests. A renewed
-            // session replaces the shared one without signing out.
-            let signed_in =
-                || session.is_none() || shared.read().is_ok_and(|shared| shared.is_some());
-            Catalog::new().and_then(|catalog| {
-                catalog
-                    .for_session(session.clone())
-                    .collection_tracks(&link, signed_in)
+        let displayed = (source == CollectionTrackSource::ReusePage
+            && self.sync.page_fetched_at.is_some()
+            && self.sync.page_error.is_none()
+            && !self.catalog_requests.is_loading(CatalogTarget::Page))
+        .then_some((&self.route, &self.page));
+        let load = collection_track_task(displayed, &link, || {
+            let session = self.account.as_ref().map(|account| account.session.clone());
+            let shared = self.session.clone();
+            let link = link.clone();
+            cx.background_executor().spawn(async move {
+                // Signing out must stop the remaining signed-in page requests. A renewed
+                // session replaces the shared one without signing out.
+                let signed_in =
+                    || session.is_none() || shared.read().is_ok_and(|shared| shared.is_some());
+                Catalog::new().and_then(|catalog| {
+                    catalog
+                        .for_session(session.clone())
+                        .collection_tracks(&link, signed_in)
+                })
             })
         });
         self.apply_collection_tracks(load, window, cx, then)
@@ -1083,6 +1103,98 @@ impl Music {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum CollectionTrackSource {
+    ReusePage,
+    Browse,
+}
+
+fn collection_track_task(
+    displayed: Option<(&Route, &Page)>,
+    target: &BrowseLink,
+    fetch: impl FnOnce() -> Task<anyhow::Result<Vec<Track>>>,
+) -> Task<anyhow::Result<Vec<Track>>> {
+    if let Some((Route::Browse(link), page)) = displayed
+        && link.id == target.id
+        && link.params == target.params
+        && link.chart_country == target.chart_country
+        && page.header.is_some()
+        && page.continuation.is_none()
+        && !page.retained_previous_tail
+        // A fresh collection browse uses the service's default order.
+        && (page.playlist_sort.is_empty()
+            || page.playlist_sort.iter().any(|choice| choice.selected && choice.label == "Default ordering"))
+    {
+        Task::ready(Ok(page.tracks()))
+    } else {
+        fetch()
+    }
+}
+
+#[cfg(test)]
+mod collection_track_requests {
+    use super::{Route, collection_track_task};
+    use crate::{
+        app::sync::tests::page,
+        catalog::{BrowseLink, Continuation, parse_page},
+    };
+    use std::{
+        future::Future,
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+
+    #[test]
+    fn complete_collection_skips_browse_and_partial_or_sorted_pages_fetch() {
+        let fixture =
+            serde_json::from_str(include_str!("../../fixtures/charts/chart_playlist.json"))
+                .unwrap();
+        let mut complete = parse_page(&fixture, "Playlist").unwrap();
+        complete.shelves = page(2, false).shelves;
+        complete.continuation = None;
+        let first = complete.shelves[0].items[0].clone();
+        complete.shelves[0].items.push(first);
+        let playlist = BrowseLink::new("VLPLfixture", "Playlist");
+        let album = BrowseLink::new("MPREb_fixture", "Album");
+        let mut album_page = complete.clone();
+        album_page.playlist_sort.clear();
+        let route = Route::Browse(playlist.clone());
+        let album_route = Route::Browse(album.clone());
+        let full = complete.tracks();
+        let mut partial = complete.clone();
+        partial.continuation =
+            Some(Continuation::from_response("tail", &serde_json::json!({}), None).unwrap());
+        let mut sorted = complete.clone();
+        for choice in &mut sorted.playlist_sort {
+            choice.selected = choice.label == "Title";
+        }
+        let mut merged = complete.clone();
+        merged.retained_previous_tail = true;
+        let mut requests = 0;
+        for (shown, target, expected_requests) in [
+            (Some((&route, &complete)), &playlist, 0),
+            (Some((&album_route, &album_page)), &album, 0),
+            (Some((&route, &partial)), &playlist, 1),
+            (Some((&route, &sorted)), &playlist, 1),
+            (Some((&route, &merged)), &playlist, 1),
+            (Some((&route, &complete)), &album, 1),
+            (None, &playlist, 1),
+        ] {
+            let before = requests;
+            let task = collection_track_task(shown, target, || {
+                requests += 1;
+                gpui::Task::ready(Ok(full.clone()))
+            });
+            assert_eq!(requests - before, expected_requests);
+            let Poll::Ready(Ok(tracks)) = pin!(task).poll(&mut Context::from_waker(Waker::noop()))
+            else {
+                panic!("Expected collection tracks");
+            };
+            assert_eq!(tracks, full);
+        }
+    }
+}
+
 pub(in crate::app) fn append_recommendations(
     queue: &Queue,
     recommendations: &mut VecDeque<Track>,
@@ -1143,110 +1255,196 @@ pub(in crate::app) fn adopt_watch_queue(
     Ok(true)
 }
 
+pub(in crate::app) struct PlaybackJobs {
+    background: PlaybackLane,
+    queue_start: PlaybackLane,
+}
+
+#[derive(Clone)]
+struct PlaybackLane {
+    sender: async_channel::Sender<PlaybackJob>,
+    pending: async_channel::Receiver<PlaybackJob>,
+}
+
+impl PlaybackLane {
+    #[expect(
+        clippy::expect_used,
+        reason = "playback workers are required to run the app"
+    )]
+    fn start(
+        name: &str,
+        results: async_channel::Sender<PlaybackResult>,
+        playback_generation: Arc<AtomicU64>,
+        radio_generation: Arc<AtomicU64>,
+        fetch: impl Fn(PlaybackJob) -> PlaybackResult + Send + 'static,
+    ) -> Self {
+        let (sender, pending) = async_channel::bounded::<PlaybackJob>(1);
+        let receiver = pending.clone();
+        thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                while let Ok(job) = receiver.recv_blocking() {
+                    let generation = if matches!(job.query, PlaybackQuery::More(_)) {
+                        &radio_generation
+                    } else {
+                        &playback_generation
+                    };
+                    if job.id == generation.load(Ordering::Relaxed)
+                        && results.send_blocking(fetch(job)).is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .expect("start playback worker");
+        Self { sender, pending }
+    }
+}
+
+impl PlaybackJobs {
+    fn start(
+        playback_generation: &Arc<AtomicU64>,
+        radio_generation: &Arc<AtomicU64>,
+        fetch: impl Fn(PlaybackJob) -> PlaybackResult + Clone + Send + 'static,
+    ) -> (Self, async_channel::Receiver<PlaybackResult>) {
+        let (results, completed) = async_channel::unbounded();
+        let background = PlaybackLane::start(
+            "playback-details",
+            results.clone(),
+            playback_generation.clone(),
+            radio_generation.clone(),
+            fetch.clone(),
+        );
+        let queue_start = PlaybackLane::start(
+            "queue-start",
+            results,
+            playback_generation.clone(),
+            radio_generation.clone(),
+            fetch,
+        );
+        (
+            Self {
+                background,
+                queue_start,
+            },
+            completed,
+        )
+    }
+
+    fn submit(&self, job: PlaybackJob) -> bool {
+        // Queue starts need a catalog result before playback can begin. Song
+        // details and radio continuations run alongside the current song.
+        let lane = match &job.query {
+            PlaybackQuery::Playlist(_)
+            | PlaybackQuery::Collection(_)
+            | PlaybackQuery::Watch {
+                mode: WatchMode::Radio,
+                ..
+            } => &self.queue_start,
+            _ => &self.background,
+        };
+        lane.sender.try_send(job).is_ok()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.background.pending.is_empty() && self.queue_start.pending.is_empty()
+    }
+
+    fn discard_pending(&self) -> Option<PlaybackJob> {
+        let background = self.background.pending.try_recv().ok();
+        let _ = self.queue_start.pending.try_recv();
+        background
+    }
+
+    #[cfg(all(test, unix))]
+    pub(in crate::app) fn capture(
+        sender: async_channel::Sender<PlaybackJob>,
+        pending: async_channel::Receiver<PlaybackJob>,
+    ) -> Self {
+        let lane = PlaybackLane { sender, pending };
+        Self {
+            background: lane.clone(),
+            queue_start: lane,
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    pub(in crate::app) fn captured(&self) -> &async_channel::Receiver<PlaybackJob> {
+        &self.background.pending
+    }
+}
+
+fn fetch_playback(job: PlaybackJob) -> PlaybackResult {
+    let catalog = Catalog::with_session(job.session);
+    match job.query {
+        PlaybackQuery::Watch { track, mode } => {
+            let result = catalog
+                .and_then(|catalog| catalog.watch(&track, mode))
+                .map(Box::new);
+            let session_rejected = result.as_ref().is_err_and(auth::session_was_rejected);
+            PlaybackResult::Watch {
+                id: job.id,
+                account_revision: job.account_revision,
+                update: mode.into(),
+                collection: None,
+                session_rejected,
+                result: result.map_err(|error| format!("{error:#}")),
+            }
+        }
+        PlaybackQuery::Playlist(target) => {
+            let result = catalog
+                .and_then(|catalog| catalog.watch_playlist(&target))
+                .map(Box::new);
+            let session_rejected = result.as_ref().is_err_and(auth::session_was_rejected);
+            PlaybackResult::Watch {
+                id: job.id,
+                account_revision: job.account_revision,
+                update: QueueUpdate::Replace,
+                collection: None,
+                session_rejected,
+                result: result.map_err(|error| format!("{error:#}")),
+            }
+        }
+        PlaybackQuery::Collection(mut collection) => {
+            let result = catalog
+                .and_then(|catalog| collection.watch(&catalog))
+                .map(Box::new);
+            let session_rejected = result.as_ref().is_err_and(auth::session_was_rejected);
+            let retained = result
+                .as_ref()
+                .is_ok_and(|watch| collection.apply_watch(watch));
+            PlaybackResult::Watch {
+                id: job.id,
+                account_revision: job.account_revision,
+                update: QueueUpdate::Replace,
+                collection: retained.then_some(collection),
+                session_rejected,
+                result: result.map_err(|error| format!("{error:#}")),
+            }
+        }
+        PlaybackQuery::More(continuation) => {
+            let result = catalog.and_then(|catalog| catalog.watch_more(&continuation));
+            PlaybackResult::More {
+                id: job.id,
+                session_rejected: result.as_ref().is_err_and(auth::session_was_rejected),
+                result: result.map_err(|error| format!("{error:#}")),
+            }
+        }
+    }
+}
+
 pub(in crate::app) struct PlaybackChannels {
-    pub(in crate::app) playback_jobs: async_channel::Sender<PlaybackJob>,
-    pub(in crate::app) playback_receiver: async_channel::Receiver<PlaybackJob>,
+    pub(in crate::app) playback_jobs: PlaybackJobs,
     pub(in crate::app) playback_generation: Arc<AtomicU64>,
     pub(in crate::app) radio_generation: Arc<AtomicU64>,
 }
 
 impl PlaybackChannels {
-    #[expect(
-        clippy::expect_used,
-        reason = "the app cannot run without this worker, and spawning one fails only when the OS is out of threads"
-    )]
     pub(in crate::app) fn start(window: &mut Window, cx: &mut Context<Music>) -> Self {
-        let (playback_jobs, playback_receiver) = async_channel::bounded::<PlaybackJob>(1);
-        let (playback_results, playback_completed) = async_channel::unbounded();
         let playback_generation = Arc::new(AtomicU64::new(0));
         let radio_generation = Arc::new(AtomicU64::new(0));
-        let worker_receiver = playback_receiver.clone();
-        let worker_generation = playback_generation.clone();
-        let worker_radio_generation = radio_generation.clone();
-        thread::Builder::new()
-            .name("playback-details".into())
-            .spawn(move || {
-                let catalog = Catalog::new();
-                while let Ok(job) = worker_receiver.recv_blocking() {
-                    let generation = if matches!(job.query, PlaybackQuery::More(_)) {
-                        &worker_radio_generation
-                    } else {
-                        &worker_generation
-                    };
-                    if job.id != generation.load(Ordering::Relaxed) {
-                        continue;
-                    }
-                    let catalog = catalog
-                        .as_ref()
-                        .map(|catalog| catalog.for_session(job.session))
-                        .map_err(|error| anyhow::anyhow!("{error:#}"));
-                    let result = match job.query {
-                        PlaybackQuery::Watch { track, mode } => {
-                            let result = catalog
-                                .and_then(|catalog| catalog.watch(&track, mode))
-                                .map(Box::new);
-                            let session_rejected =
-                                result.as_ref().is_err_and(auth::session_was_rejected);
-                            PlaybackResult::Watch {
-                                id: job.id,
-                                account_revision: job.account_revision,
-                                update: mode.into(),
-                                collection: None,
-                                session_rejected,
-                                result: result.map_err(|error| format!("{error:#}")),
-                            }
-                        }
-                        PlaybackQuery::Playlist(target) => {
-                            let result = catalog
-                                .and_then(|catalog| catalog.watch_playlist(&target))
-                                .map(Box::new);
-                            let session_rejected =
-                                result.as_ref().is_err_and(auth::session_was_rejected);
-                            PlaybackResult::Watch {
-                                id: job.id,
-                                account_revision: job.account_revision,
-                                update: QueueUpdate::Replace,
-                                collection: None,
-                                session_rejected,
-                                result: result.map_err(|error| format!("{error:#}")),
-                            }
-                        }
-                        PlaybackQuery::Collection(mut collection) => {
-                            let result = catalog
-                                .and_then(|catalog| collection.watch(&catalog))
-                                .map(Box::new);
-                            let session_rejected =
-                                result.as_ref().is_err_and(auth::session_was_rejected);
-                            let retained = result
-                                .as_ref()
-                                .is_ok_and(|watch| collection.apply_watch(watch));
-                            PlaybackResult::Watch {
-                                id: job.id,
-                                account_revision: job.account_revision,
-                                update: QueueUpdate::Replace,
-                                collection: retained.then_some(collection),
-                                session_rejected,
-                                result: result.map_err(|error| format!("{error:#}")),
-                            }
-                        }
-                        PlaybackQuery::More(continuation) => {
-                            let result =
-                                catalog.and_then(|catalog| catalog.watch_more(&continuation));
-                            PlaybackResult::More {
-                                id: job.id,
-                                session_rejected: result
-                                    .as_ref()
-                                    .is_err_and(auth::session_was_rejected),
-                                result: result.map_err(|error| format!("{error:#}")),
-                            }
-                        }
-                    };
-                    if playback_results.send_blocking(result).is_err() {
-                        break;
-                    }
-                }
-            })
-            .expect("start playback details worker");
+        let (playback_jobs, playback_completed) =
+            PlaybackJobs::start(&playback_generation, &radio_generation, fetch_playback);
         cx.spawn_in(window, async move |view, cx| {
             while let Ok(result) = playback_completed.recv().await {
                 if view
@@ -1260,10 +1458,99 @@ impl PlaybackChannels {
         .detach();
         Self {
             playback_jobs,
-            playback_receiver,
             playback_generation,
             radio_generation,
         }
+    }
+}
+
+#[cfg(test)]
+mod playback_workers {
+    use super::{PlaybackJob, PlaybackJobs, PlaybackQuery, PlaybackResult, QueueUpdate};
+    use crate::{catalog::PlaylistTarget, queue_source::tests::watch, watch::WatchMode};
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering},
+            mpsc,
+        },
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn playlist_start_finishes_while_song_details_are_blocked() {
+        let (requested, requests) = mpsc::channel();
+        let (release, held) = async_channel::bounded::<()>(1);
+        let playback_generation = Arc::new(AtomicU64::new(1));
+        let radio_generation = Arc::new(AtomicU64::new(0));
+        let (jobs, completed) =
+            PlaybackJobs::start(&playback_generation, &radio_generation, move |job| {
+                requested.send(job.id).unwrap();
+                let update = match job.query {
+                    PlaybackQuery::Watch { .. } => {
+                        held.recv_blocking().unwrap();
+                        QueueUpdate::Preserve
+                    }
+                    _ => QueueUpdate::Replace,
+                };
+                PlaybackResult::Watch {
+                    id: job.id,
+                    account_revision: job.account_revision,
+                    update,
+                    collection: None,
+                    session_rejected: false,
+                    result: Ok(Box::new(watch(&["abcdefghijk"], None, None))),
+                }
+            });
+        let submit = |id, query| {
+            assert!(jobs.submit(PlaybackJob {
+                id,
+                account_revision: 0,
+                query,
+                session: None,
+            }));
+        };
+        let timeout = Duration::from_secs(2);
+        let track = watch(&["abcdefghijk"], None, None).current.unwrap();
+        submit(
+            1,
+            PlaybackQuery::Watch {
+                track: Box::new(track),
+                mode: WatchMode::Details,
+            },
+        );
+        assert_eq!(requests.recv_timeout(timeout).unwrap(), 1);
+        let playlist = PlaylistTarget::from_navigation(&serde_json::json!({
+            "watchPlaylistEndpoint": {"playlistId": "PLfixture"}
+        }))
+        .unwrap();
+        playback_generation.store(2, Ordering::Relaxed);
+        let started = Instant::now();
+        submit(2, PlaybackQuery::Playlist(playlist.into()));
+        let next = requests.recv_timeout(timeout);
+        // Release the stale request even when testing the old shared worker.
+        if next.is_err() {
+            release.send_blocking(()).unwrap();
+        }
+        assert_eq!(next.expect("playlist waited behind song details"), 2);
+        assert!(matches!(
+            completed.recv_blocking().unwrap(),
+            PlaybackResult::Watch {
+                id: 2,
+                update: QueueUpdate::Replace,
+                result: Ok(_),
+                ..
+            }
+        ));
+        eprintln!(
+            "Playlist fixture returned in {:?} while details were held",
+            started.elapsed()
+        );
+        release.send_blocking(()).unwrap();
+        assert!(matches!(
+            completed.recv_blocking().unwrap(),
+            PlaybackResult::Watch { id: 1, .. }
+        ));
     }
 }
 
@@ -1559,5 +1846,85 @@ pub(in crate::app) mod artist_links {
         ] {
             assert!(serde_json::from_value::<Track>(json!({"id":"abcdefghijk","title":"Song","artist":"Alex","details":{"credits":[credit]}})).is_err());
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod queue_prefetch {
+    use super::{is_disliked, prefetch_queue_source};
+    use crate::{
+        app::sync::tests::page,
+        auth::Session,
+        catalog::{Continuation, Item, Rating},
+        library::{Queue, Repeat},
+        queue_source::{PageRequest, Worker},
+    };
+    use std::{
+        collections::{HashMap, VecDeque},
+        sync::{Arc, mpsc},
+        time::Duration,
+    };
+
+    #[test]
+    fn prefetch_crosses_a_playlist_boundary_before_the_disliked_tail_ends() {
+        let session: Arc<Session> = serde_json::from_value(serde_json::json!({
+            "cookie": "SAPISID=synthetic",
+            "playback_cookie": "# Netscape HTTP Cookie File
+        ",
+            "authuser": "0",
+            "data_sync_id": "synthetic-user||",
+            "client_version": "test"
+        }))
+        .unwrap();
+
+        let mut first = page(5, false);
+        first.continuation = Some(
+            Continuation::from_response("tail", &serde_json::json!({}), Some(session.clone()))
+                .unwrap(),
+        );
+        let mut ratings = HashMap::new();
+        for (index, item) in first.shelves[0].items.iter_mut().enumerate().skip(1) {
+            let Item::Track(track) = item else {
+                panic!("Expected a song")
+            };
+            if index % 2 == 0 {
+                ratings.insert(track.id.clone(), Rating::Dislike);
+            } else {
+                track.details.rating = Some(Rating::Dislike);
+            }
+        }
+        let mut second = page(6, false);
+        let next = second.shelves[0].items.pop().unwrap();
+        second.shelves[0].items = vec![next];
+        let (requested, requests) = mpsc::channel();
+        let (mut source, events) = Worker::with_page_loader(move || {
+            requested.send(()).unwrap();
+            Ok(second.clone())
+        });
+        let mut queue = Queue::default();
+        source.replace_queue(
+            &mut queue,
+            &first,
+            0,
+            PageRequest::Collection("VLPLfixture".into()),
+            Some(session.clone()),
+        );
+        assert!(queue.incomplete);
+        let skip = |track: &crate::catalog::Track| is_disliked(&ratings, track);
+        assert_eq!(queue.next_index(Repeat::Off, true, skip), None);
+
+        prefetch_queue_source(&mut queue, &mut source, &ratings, Some(&session)).unwrap();
+        requests
+            .recv_timeout(Duration::from_secs(2))
+            .expect("prefetch must request the next page before the track ends");
+        assert!(
+            source
+                .apply(events.recv_blocking().unwrap(), &mut queue, Some(&session))
+                .unwrap()
+        );
+        assert_eq!(queue.index, Some(0));
+        assert!(queue.advance_with_autoplay(Repeat::Off, true, false, &mut VecDeque::new(), skip,));
+        assert_eq!(queue.current().unwrap().id, "00000000005");
+        assert!(!queue.incomplete);
     }
 }

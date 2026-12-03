@@ -1,7 +1,7 @@
 //! Native window checks, run individually in a fresh private guest environment.
 
 mod account;
-mod keyboard;
+pub(in crate::app) mod keyboard;
 pub(super) mod layout;
 mod navigation;
 mod performance;
@@ -143,10 +143,8 @@ fn intercept_guest_requests(
 }
 
 fn isolate_playback(view: &mut Music) {
-    view.playback_jobs.close();
     let (jobs, pending) = async_channel::bounded(1);
-    view.playback_jobs = jobs;
-    view.pending_playback_jobs = pending;
+    view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
     view.track_state = crate::track_state::Worker::idle();
     view.store = None;
     view.media_controls = None;

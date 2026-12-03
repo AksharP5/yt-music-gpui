@@ -286,9 +286,15 @@ pub struct EpisodeContext {
     pub duration_text: String,
     pub chapters: Vec<Chapter>,
     #[serde(skip)]
+    pub(crate) description_timestamps: Vec<(std::ops::Range<usize>, u32)>,
+    #[serde(skip)]
     pub(crate) description_links: Vec<(std::ops::Range<usize>, reqwest::Url)>,
     #[serde(skip)]
     pub(crate) watch_params: Option<String>,
+    #[serde(skip)]
+    pub(crate) page_link: Option<BrowseLink>,
+    #[serde(skip)]
+    pub(crate) show_link: Option<BrowseLink>,
 }
 
 impl fmt::Debug for EpisodeContext {
@@ -409,6 +415,8 @@ pub struct CollectionDetails {
     pub card: CardControls,
     #[serde(skip)]
     pub rank: Option<ChartRank>,
+    #[serde(skip)]
+    pub(crate) subtitle_runs: Vec<CreditRun>,
 }
 
 /// The buttons on a top search result, which vary by kind on the web.
@@ -695,6 +703,7 @@ pub struct PageHeader {
     pub shuffle: Option<Arc<PlaylistTarget>>,
     pub mix: Option<Arc<PlaylistTarget>>,
     pub suggestions: Option<Continuation>,
+    pub(crate) related_playlists: Option<Continuation>,
     pub subscribed: Option<bool>,
     pub subscription_label: String,
     pub subscriber_count: String,
@@ -843,6 +852,8 @@ pub struct Page {
     pub background: Option<String>,
     pub shelves: Vec<Shelf>,
     pub continuation: Option<Continuation>,
+    /// A revalidation kept a tail from an earlier browse. It may have moved or missing rows.
+    pub(crate) retained_previous_tail: bool,
     pub editable: bool,
     pub description: String,
     pub privacy: Option<String>,
@@ -912,6 +923,7 @@ impl Page {
         Continuation::renew_optional(&mut self.continuation, expected, next);
         if let Some(header) = &mut self.header {
             Continuation::renew_optional(&mut header.suggestions, expected, next);
+            Continuation::renew_optional(&mut header.related_playlists, expected, next);
         }
         if let Some(library) = &mut self.library {
             library
@@ -1109,18 +1121,23 @@ impl Catalog {
                 continuation.visitor = visitor.clone();
             }
         }
-        if page.editable
-            && let Some(header) = page.header.as_mut()
+        if let Some(header) = page.header.as_mut()
+            && let Some(sections) = response.pointer(SECONDARY_SECTIONS)
+            && (page.editable
+                || entries(&sections["contents"])
+                    .any(|section| section.get("musicPlaylistShelfRenderer").is_some()))
         {
-            header.suggestions = response
-                .pointer(SECONDARY_SECTIONS)
-                .and_then(|sections| {
-                    sections.pointer("/continuations/0/nextContinuationData/continuation")
-                })
+            let continuation = sections
+                .pointer("/continuations/0/nextContinuationData/continuation")
                 .and_then(Value::as_str)
                 .and_then(|token| {
                     Continuation::from_page(token, response, self.session.clone(), previous).ok()
                 });
+            if page.editable {
+                header.suggestions = continuation;
+            } else {
+                header.related_playlists = continuation;
+            }
         }
         if let Some(album) = previous.and_then(|continuation| continuation.album.as_ref()) {
             album.apply(&mut page);
@@ -1410,10 +1427,13 @@ pub(crate) fn episode_context(
                 .context("YouTube Music returned invalid episode playback parameters")
         })
         .transpose()?;
-    let show_id = runs.iter().find_map(|run| {
-        run_browse_id(run)
-            .filter(|id| valid_show_id(id))
-            .map(str::to_owned)
+    let show_id = runs
+        .iter()
+        .find_map(|run| run_browse_id(run).filter(|id| valid_show_id(id)));
+    let show_link = show_id.and_then(|id| {
+        runs.iter()
+            .filter(|run| run_browse_id(run) == Some(id))
+            .find_map(|run| credits::run_link(run))
     });
     let progress = row
         .pointer("/playbackProgress/musicPlaybackProgressRenderer")
@@ -1425,7 +1445,8 @@ pub(crate) fn episode_context(
         .trim_start_matches([' ', '•'])
         .to_owned();
     Ok(Some(Box::new(EpisodeContext {
-        show_id,
+        show_id: show_id.map(str::to_owned),
+        show_link,
         description: text(&row["description"]),
         subtitle: text(&row["subtitle"]),
         duration_text,
@@ -1455,6 +1476,7 @@ pub(crate) fn episode_header(data: &Value, video_id: &str) -> Result<Track> {
     if let Some(description) = description {
         episode.description_links = description_links(description);
         episode.chapters = episode_chapters(description, video_id);
+        episode.description_timestamps = episode_description_timestamps(description, video_id);
     }
     let title = text(&header["title"]);
     ensure!(
@@ -1512,6 +1534,37 @@ fn description_links(description: &Value) -> Vec<(std::ops::Range<usize>, reqwes
         .collect()
 }
 
+fn episode_timestamp(run: &Value, video_id: &str) -> Option<u32> {
+    let endpoint = run.pointer("/navigationEndpoint/watchEndpoint")?;
+    let label = run["text"].as_str()?;
+    if endpoint["videoId"].as_str()? != video_id || label.is_empty() || label.contains(['\n', '\r'])
+    {
+        return None;
+    }
+    match endpoint.get("startTimeSeconds") {
+        Some(value) => u32::try_from(value.as_u64()?).ok(),
+        None if matches!(label, "0:00" | "00:00" | "0:00:00") => Some(0),
+        None => None,
+    }
+}
+
+fn episode_description_timestamps(
+    description: &Value,
+    video_id: &str,
+) -> Vec<(std::ops::Range<usize>, u32)> {
+    if description["simpleText"].is_string() {
+        return Vec::new();
+    }
+    let mut offset = 0;
+    entries(&description["runs"])
+        .filter_map(|run| {
+            let start = offset;
+            offset += run["text"].as_str()?.len();
+            Some((start..offset, episode_timestamp(run, video_id)?))
+        })
+        .collect()
+}
+
 fn episode_chapters(description: &Value, video_id: &str) -> Vec<Chapter> {
     let Some(runs) = description["runs"].as_array() else {
         return Vec::new();
@@ -1519,19 +1572,7 @@ fn episode_chapters(description: &Value, video_id: &str) -> Vec<Chapter> {
     let mut chapters = Vec::new();
     let mut starts = HashSet::new();
     for (index, run) in runs.iter().enumerate() {
-        let Some(endpoint) = run.pointer("/navigationEndpoint/watchEndpoint") else {
-            continue;
-        };
-        let label = run["text"].as_str().unwrap_or_default();
-        if endpoint["videoId"].as_str() != Some(video_id) || label.contains(['\n', '\r']) {
-            continue;
-        }
-        let start = match endpoint.get("startTimeSeconds") {
-            Some(value) => value.as_u64().and_then(|value| u32::try_from(value).ok()),
-            None if matches!(label, "0:00" | "00:00" | "0:00:00") => Some(0),
-            None => None,
-        };
-        let Some(start_seconds) = start else {
+        let Some(start_seconds) = episode_timestamp(run, video_id) else {
             continue;
         };
         let mut title = String::new();
@@ -1652,15 +1693,24 @@ pub(crate) fn parse_item(value: &Value) -> Option<Item> {
     );
     if let Some(id) = video_id.filter(|id| valid_video_id(id)) {
         let runs: Vec<&Value> = metadata.iter().flat_map(|v| entries(&v["runs"])).collect();
-        let episode = episode_context(row, id, &runs).ok()?;
+        let mut episode = episode_context(row, id, &runs).ok()?;
+        if let Some(episode) = &mut episode {
+            episode.page_link = endpoint
+                .and_then(|endpoint| endpoint.get("browseEndpoint"))
+                .and_then(|endpoint| BrowseLink::from_endpoint(endpoint, title.clone()))
+                .filter(|link| link.id.strip_prefix("MPED") == Some(id));
+        }
         let visible = &metadata[..column_count.max(1)];
         let credits = Credits::parse(visible, false);
         let artist = if let Some(episode) = &episode {
-            runs.iter()
-                .find(|run| {
-                    episode.show_id.is_some() && run_browse_id(run) == episode.show_id.as_deref()
+            episode
+                .show_id
+                .as_deref()
+                .and_then(|id| {
+                    runs.iter()
+                        .filter(|run| run_browse_id(run) == Some(id))
+                        .find_map(|run| run["text"].as_str())
                 })
-                .and_then(|run| run["text"].as_str())
                 .unwrap_or("Podcast")
                 .to_owned()
         } else if credits.has_artist_link() {
@@ -1713,16 +1763,34 @@ pub(crate) fn parse_item(value: &Value) -> Option<Item> {
         }));
     }
     let id = endpoint?.pointer("/browseEndpoint/browseId")?.as_str()?;
+    let mut details = collection_details(row, id);
+    let subtitle = metadata.into_iter().find_map(|value| {
+        let label = text(value);
+        (!label.is_empty()).then_some((value, label))
+    });
+    if let Some((value, _)) = &subtitle
+        && !value["simpleText"].is_string()
+        && (id.starts_with("MPRE") || id.starts_with("VL"))
+    {
+        details.subtitle_runs = entries(&value["runs"])
+            .filter_map(|run| {
+                let label = run["text"].as_str()?.to_owned();
+                let link = run
+                    .pointer("/navigationEndpoint/browseEndpoint")
+                    .and_then(|endpoint| BrowseLink::from_endpoint(endpoint, label.clone()));
+                Some(link.map_or(CreditRun::Plain(label), CreditRun::Link))
+            })
+            .collect();
+        if details.subtitle_runs.iter().all(|run| run.link().is_none()) {
+            details.subtitle_runs.clear();
+        }
+    }
     Some(Item::Collection(Collection {
         id: id.to_owned(),
         title,
-        subtitle: metadata
-            .iter()
-            .map(|v| text(v))
-            .find(|s| !s.is_empty())
-            .unwrap_or_default(),
+        subtitle: subtitle.map(|(_, label)| label).unwrap_or_default(),
         thumbnail: thumbnail(row.get("thumbnailRenderer").unwrap_or(row)),
-        details: collection_details(row, id),
+        details,
     }))
 }
 
@@ -1811,6 +1879,7 @@ fn collection_details(row: &Value, browse_id: &str) -> CollectionDetails {
         saved: subscribed.or_else(|| item_rating(row).map(|rating| rating == Rating::Like)),
         explicit: explicit(row),
         rank: ChartRank::from_row(row),
+        subtitle_runs: Vec::new(),
         thumbnail_corner: row.pointer("/thumbnailCornerOverlay/musicThumbnailRenderer").and_then(|overlay| {
             let title = overlay.pointer("/accessibilityData/accessibilityData/label")?.as_str()?;
             let owner = BrowseLink::from_endpoint(overlay.pointer("/onTap/browseEndpoint")?, title.to_owned())?;
@@ -2360,6 +2429,7 @@ pub fn parse_page(data: &Value, fallback_title: &str) -> Result<Page> {
             shuffle: artist_action("playButton", "MUSIC_SHUFFLE"),
             mix: artist_action("startRadioButton", "MIX"),
             suggestions: None,
+            related_playlists: None,
             subscribed,
             subscription_label: subscription_button
                 .map(|button| {
@@ -3470,6 +3540,45 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn collections_keep_the_links_in_their_visible_subtitles() -> Result<()> {
+        let rows: Vec<Value> =
+            serde_json::from_str(include_str!("fixtures/collections/linked-subtitles.json"))?;
+        assert_eq!(rows.len(), 3);
+        for (row, (label, artist, id)) in rows.iter().zip([
+            (
+                "Single • Diane Butler",
+                "Diane Butler",
+                "UCAp2cMJvNFn6Bw9vzyB-2pg",
+            ),
+            (
+                "Album • Daft Punk • 2013",
+                "Daft Punk",
+                "UCRr1xG_2WIDs18a6cIiCxeA",
+            ),
+            (
+                "Playlist • The Vinci Town • 104 views",
+                "The Vinci Town",
+                "UCQ8VT9iC4nEJKnDq_qSK5QQ",
+            ),
+        ]) {
+            let Some(Item::Collection(collection)) = parse_item(row) else {
+                bail!("missing collection");
+            };
+            assert_eq!(collection.subtitle, label);
+            let runs = collection.details.subtitle_runs;
+            assert_eq!(runs.iter().map(CreditRun::label).collect::<String>(), label);
+            assert_eq!(
+                runs.iter()
+                    .filter_map(CreditRun::link)
+                    .map(|link| (link.title.as_str(), link.id.as_str()))
+                    .collect::<Vec<_>>(),
+                [(artist, id)],
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn album_header_keeps_explicit_badge_from_its_subtitle() {
         let page = parse_page(
             &json!({
@@ -4045,6 +4154,42 @@ pub(crate) mod tests {
         assert!(Account::from_response(&json!({})).is_err());
     }
 
+    #[test]
+    fn explore_episode_has_distinct_page_show_and_play_destinations() {
+        let value =
+            serde_json::from_str(include_str!("fixtures/explore/popular-episode.json")).unwrap();
+        let Some(Item::Track(track)) = parse_item(&value) else {
+            panic!("expected an episode");
+        };
+        let episode = track.details.episode.unwrap();
+        let page = episode.page_link.unwrap();
+        let show = episode.show_link.unwrap();
+        assert_eq!(track.id, "9c1NuAj_vxg");
+        assert_eq!(page.id, "MPED9c1NuAj_vxg");
+        assert_eq!(page.title, track.title);
+        assert_eq!(show.id, "MPSPPLCqGc7uWCn7ug7v2c-3O3OJLYTmdoeh-E");
+        assert_eq!(show.title, "The No Jumper Show");
+        assert_eq!(episode.show_id.as_deref(), Some(show.id.as_str()));
+    }
+
+    #[test]
+    fn explore_episode_keeps_show_identity_when_browse_params_are_invalid() {
+        let mut value: Value =
+            serde_json::from_str(include_str!("fixtures/explore/popular-episode.json")).unwrap();
+        value["musicMultiRowListItemRenderer"]["secondTitle"]["runs"][0]["navigationEndpoint"]["browseEndpoint"]
+            ["params"] = json!("%");
+        let Some(Item::Track(track)) = parse_item(&value) else {
+            panic!("expected an episode");
+        };
+        assert_eq!(track.artist, "The No Jumper Show");
+        let episode = track.details.episode.unwrap();
+        assert_eq!(
+            episode.show_id.as_deref(),
+            Some("MPSPPLCqGc7uWCn7ug7v2c-3O3OJLYTmdoeh-E")
+        );
+        assert!(episode.show_link.is_none());
+    }
+
     pub(crate) fn episode_row() -> Value {
         episode("abcdefghijk", "An episode")
     }
@@ -4066,6 +4211,21 @@ pub(crate) mod tests {
                 "videoPlaybackPositionFeedbackToken":"synthetic-progress-secret"
             }}
         }})
+    }
+
+    #[test]
+    fn episode_notes_bind_the_same_episode_timestamp_to_its_text_range() -> Result<()> {
+        let response =
+            serde_json::from_str(include_str!("fixtures/podcasts/timestamp-notes.json"))?;
+        let track = episode_header(&response, "9c1NuAj_vxg")?;
+        let notes = track.details.episode.context("missing episode notes")?;
+        let timestamps: Vec<_> = notes
+            .description_timestamps
+            .iter()
+            .map(|(range, seconds)| (notes.description.get(range.clone()), *seconds))
+            .collect();
+        assert_eq!(timestamps, [(Some("00:00"), 0), (Some("07:16"), 436)]);
+        Ok(())
     }
 
     fn episode_response() -> Value {
@@ -4318,21 +4478,16 @@ pub(crate) mod tests {
         assert!(!encoded.contains("playbackProgressPercentage"));
         assert!(!format!("{:?}", track).contains("issued-params"));
         let restored: Track = serde_json::from_value(serialized).unwrap();
-        assert!(
-            restored
-                .details
-                .episode
-                .as_ref()
-                .unwrap()
-                .watch_params
-                .is_none()
-        );
-        assert_eq!(
-            restored.details.episode.as_ref().unwrap().description,
-            "Episode summary"
-        );
+        let episode = restored.details.episode.as_ref().unwrap();
+        assert!(episode.watch_params.is_none());
+        assert!(episode.page_link.is_none());
+        assert!(episode.show_link.is_none());
+        assert_eq!(episode.description, "Episode summary");
         track.details.clear_account_state();
-        // Bylines are display-only and rebuilt from the next response.
+        // Display links come from the live row.
+        let episode = track.details.episode.as_mut().unwrap();
+        assert!(episode.page_link.is_some());
+        episode.page_link = None;
         track.details.byline = None;
         track.details.credits = Some(Credits::default());
         assert_eq!(track, restored);
@@ -4505,6 +4660,42 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn public_playlist_related_shelf_is_separate_from_song_pagination() -> Result<()> {
+        let seed: Value =
+            serde_json::from_str(include_str!("fixtures/playlists/related-seed.json"))?;
+        let response: Value =
+            serde_json::from_str(include_str!("fixtures/playlists/related-shelf.json"))?;
+        let catalog = Catalog::new()?;
+        let page = catalog.bind_page(parse_page(&seed, "Playlist")?, &seed, None)?;
+        assert_eq!(page.title, "Mellow Pop Classics");
+        assert!(!page.editable);
+        assert_eq!(page.tracks().len(), 1);
+        assert!(page.continuation.is_none());
+        let header = page.header.context("missing playlist header")?;
+        assert!(header.suggestions.is_none());
+        let token = header.related_playlists.context("missing related seed")?;
+        token.require_session(None)?;
+        let batch = parse_playlist_suggestions(
+            &response,
+            "RDCLAK5uy_nDL8KeBrUagwyISwNmyEiSfYgz1gVCesg",
+            &token,
+        )?;
+        assert!(batch.tracks.is_empty());
+        let shelves = batch.related.context("missing related playlists")?;
+        assert_eq!(shelves.len(), 1);
+        assert_eq!(shelves[0].title, "Related playlists");
+        assert_eq!(shelves[0].layout, ShelfLayout::Cards);
+        assert_eq!(shelves[0].items.len(), 2);
+        assert!(
+            shelves[0]
+                .items
+                .iter()
+                .all(|item| item.id().starts_with("VL"))
+        );
+        Ok(())
     }
 
     fn playlist_suggestions_seed() -> Value {

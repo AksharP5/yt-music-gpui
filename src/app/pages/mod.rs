@@ -389,6 +389,9 @@ impl Music {
         if self.playlist_find.is_none() {
             let playlist_end = self.playlist_rows_end();
             self.prefetch_page(index.min(playlist_end), playlist_end, 8, cx);
+            if index + 1 == playlist_end && !self.catalog_requests.is_loading(CatalogTarget::Page) {
+                self.prefetch_related(cx);
+            }
         }
         if let Some(episode) = self.page_episode() {
             return self.episode_notes(episode, inset, window, cx);
