@@ -146,7 +146,7 @@ XDG_CACHE_HOME="$runtime/cache" \
   dbus-run-session --config-file=bin/private-bus.conf -- cargo run -- --guest
 ```
 
-`mktemp -d` creates the directory with mode 0700. The initial library mutes playback. `WAYLAND_DISPLAY`, `PIPEWIRE_RUNTIME_DIR` and `PULSE_RUNTIME_PATH` still point to your desktop session. `dbus-run-session` gives the instance a private bus, so it cannot reach your keyring or claim the media keys, and `bin/private-bus.conf` stops that bus from starting desktop portals that would outlive the run. `--guest` skips the saved account. Remove the scratch directory in `$runtime` after the development instance exits.
+`mktemp -d` creates the directory with mode 0700. The initial library mutes playback. `WAYLAND_DISPLAY`, `PIPEWIRE_RUNTIME_DIR` and `PULSE_RUNTIME_PATH` still point to your desktop session. `dbus-run-session` gives the instance a private bus, so it cannot reach your keyring or claim the media keys, and `bin/private-bus.conf` stops that bus from starting desktop portals that would outlive the run. `--guest` skips the saved account. Remove `$runtime` after the development instance exits.
 
 ## Commits and pull requests
 
