@@ -3,7 +3,10 @@ use super::stream::{
     AVAILABLE_AT_PRINT, ConnectionFailed, PreparedTarget, ResolvedStream, normalization_gain,
 };
 use crate::auth::PlaybackCredentials;
-use crate::os::{ChildOutput, ExitNotice, Group, child_output, exit_notice, private_file};
+use crate::os::{
+    AsWaitable, ChildOutput, ExitNotice, Group, child_output, exit_notice, private_file,
+    wait_readable,
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -38,14 +41,43 @@ pub(super) fn write_account_extractor(runtime: &Path) -> Result<PathBuf> {
 
 pub(super) const REVIEWED_YTDLP: &str = env!("REVIEWED_YTDLP");
 
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
 pub(super) fn account_playback_supported(ytdlp: &Path) -> bool {
-    ytdlp_command(ytdlp)
+    account_version(ytdlp).is_ok_and(|version| version.trim() == REVIEWED_YTDLP)
+}
+
+fn account_version(ytdlp: &Path) -> Result<String> {
+    // Waiting for a pipe to close could hang again if a descendant inherited it.
+    let mut output = private_file()?;
+    let mut command = ytdlp_command(ytdlp);
+    command
         .args(["--ignore-config", "--no-plugin-dirs", "--version"])
-        .output()
-        .is_ok_and(|output| {
-            output.status.success()
-                && String::from_utf8_lossy(&output.stdout).trim() == REVIEWED_YTDLP
-        })
+        .stdin(Stdio::null())
+        .stdout(output.try_clone()?)
+        .stderr(Stdio::null());
+    let mut child = Group::spawn(&mut command)?;
+    let status = (|| {
+        let exited = exit_notice(&child)?;
+        let [finished] = wait_readable(
+            [Some(exited.as_waitable())],
+            Some(Instant::now() + VERSION_PROBE_TIMEOUT),
+        )?;
+        if finished && let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        bail!("yt-dlp version check timed out");
+    })();
+    if status.is_err() {
+        child.kill();
+        child.wait()?;
+    }
+    ensure!(status?.success(), "yt-dlp version check failed");
+    output.rewind()?;
+    let mut version = String::new();
+    output.take(129).read_to_string(&mut version)?;
+    ensure!(version.len() <= 128, "Oversized yt-dlp version");
+    Ok(version)
 }
 
 pub(super) fn account_credentials(
@@ -725,6 +757,38 @@ pub(super) mod tests {
         let mut command = Command::new("yt-dlp");
         deno_arguments(&mut command, None);
         assert_eq!(command.get_args().collect::<Vec<_>>(), ["--no-js-runtimes"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hanging_version_probe_reaps_the_helper_and_uses_guest_streams() {
+        let directory = tempfile::tempdir().unwrap();
+        let extractor = directory.path().join("extractor");
+        fs::write(
+            &extractor,
+            "#!/bin/sh\n[ \"$3\" = --version ] || exit 1\nprintf '%s' \"$$\" > \"$0.pid\"\nexec /bin/sleep 86400\n",
+        )
+        .unwrap();
+        fs::set_permissions(&extractor, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut notice = None;
+        let start = Instant::now();
+        let credentials = account_credentials(
+            Some(synthetic_credentials("INVENTED")),
+            || account_playback_supported(&extractor),
+            false,
+            &mut notice,
+        );
+        assert!(credentials.is_none());
+        assert!(notice.unwrap().contains("guest"));
+        assert!(start.elapsed() < VERSION_PROBE_TIMEOUT + Duration::from_secs(2));
+
+        let pid: libc::pid_t = fs::read_to_string(extractor.with_extension("pid"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(pid > 0);
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
     }
 
     #[test]
