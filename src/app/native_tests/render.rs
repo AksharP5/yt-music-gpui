@@ -2607,8 +2607,7 @@ fn player_tabs_stop_loading_after_a_failed_or_missing_panel() -> Result<()> {
                     paused: true,
                     buffering: false,
                 };
-                music.playback_jobs = jobs;
-                music.pending_playback_jobs = submitted.clone();
+                music.playback_jobs = crate::app::PlaybackJobs::capture(jobs, submitted.clone());
                 cx.notify();
                 song
             })

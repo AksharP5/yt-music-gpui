@@ -3195,14 +3195,13 @@ fn clicking_a_queued_row_plays_it_and_dragging_reorders() -> Result<()> {
                     watch::Watch,
                 };
                 let (jobs, pending) = async_channel::bounded(1);
-                view.playback_jobs = jobs;
-                view.pending_playback_jobs = pending;
+                view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
                 let source = PlaylistTarget::from_navigation(&serde_json::json!({
                     "watchPlaylistEndpoint":{"playlistId":"PLreplacement"}
                 }))
                 .unwrap();
                 view.start_queue(PlaybackQuery::Playlist(source.into()), cx);
-                let job = view.pending_playback_jobs.try_recv().unwrap();
+                let job = view.playback_jobs.captured().try_recv().unwrap();
                 let replacement = crate::app::sync::tests::response(
                     &[("Replacement", (20..26).collect())],
                     None,
