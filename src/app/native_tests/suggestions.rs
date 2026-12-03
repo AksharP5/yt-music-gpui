@@ -19,6 +19,41 @@ use gpui::{
 use serde_json::json;
 use std::time::Instant;
 
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn reloading_a_public_playlist_retries_related_with_the_new_cursor() -> Result<()> {
+    check_cache_window(async |window, cx| {
+        window
+            .update(cx, |view, window, cx| {
+                let public_page = |view: &Music, cursor| {
+                    let mut page = playlist(view, 1);
+                    page.editable = false;
+                    let header = page.header.as_mut().unwrap();
+                    header.suggestions = None;
+                    header.related_playlists = Some(super::session_cursor(view, cursor));
+                    page
+                };
+                view.navigate(Route::Browse(BrowseLink::new("VLpublic", "Public")), cx);
+                reply(view, public_page(view, "old-related"), cx);
+                view.prefetch_related(cx);
+                let read = view.catalog_requests.pending.try_recv().unwrap();
+                assert!(matches!(&read.query, Query::PlaylistSuggestions { token: Some(token), .. } if token.token() == "old-related"));
+                deliver(view, read, Err("Recommendations unavailable".into()), window, cx);
+                view.prefetch_related(cx);
+                assert!(view.catalog_requests.pending.try_recv().is_err());
+
+                view.reload_current_page(cx);
+                reply(view, public_page(view, "fresh-related"), cx);
+                view.prefetch_related(cx);
+                let retry = std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok())
+                    .find(|job| job.query.target() == CatalogTarget::Suggestions)
+                    .expect("Reload should allow a new recommendations request");
+                assert!(matches!(retry.query, Query::PlaylistSuggestions { token: Some(token), .. } if token.token() == "fresh-related"));
+            })
+            .unwrap();
+    })
+}
+
 fn playlist(view: &Music, rows: usize) -> Page {
     let mut page = crate::app::sync::tests::page(rows, false);
     page.title = "Suggestions fixture".into();

@@ -1102,6 +1102,9 @@ impl Music {
                     active.fetched_at = self.sync.page_fetched_at;
                 }
                 self.sync.page_error = None;
+                if !result.append && self.sync.page_reload.is_some() {
+                    self.clear_failed_public_recommendations();
+                }
                 if result.revalidate {
                     let anchor = self.page_anchor();
                     if self.sync.page_reload.is_some() || retained_coverage.is_some() {

@@ -148,7 +148,7 @@ impl Music {
         };
         let (width, gap) = if album && layout == ShelfLayout::SmallCards {
             (160., if page.tier >= Tier::Large { 24. } else { 16. })
-        } else if album && layout == ShelfLayout::Cards {
+        } else if (album || (related && page.tier >= Tier::Wide)) && layout == ShelfLayout::Cards {
             let cards = if page.tier >= Tier::Large { 5. } else { 4. };
             ((available - (cards - 1.) * 24.) / cards, 24.)
         } else {
