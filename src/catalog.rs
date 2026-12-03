@@ -4284,21 +4284,16 @@ pub(crate) mod tests {
         assert!(!encoded.contains("playbackProgressPercentage"));
         assert!(!format!("{:?}", track).contains("issued-params"));
         let restored: Track = serde_json::from_value(serialized).unwrap();
-        assert!(
-            restored
-                .details
-                .episode
-                .as_ref()
-                .unwrap()
-                .watch_params
-                .is_none()
-        );
-        assert_eq!(
-            restored.details.episode.as_ref().unwrap().description,
-            "Episode summary"
-        );
+        let episode = restored.details.episode.as_ref().unwrap();
+        assert!(episode.watch_params.is_none());
+        assert!(episode.page_link.is_none());
+        assert!(episode.show_link.is_none());
+        assert_eq!(episode.description, "Episode summary");
         track.details.clear_account_state();
-        // Bylines are display-only and rebuilt from the next response.
+        // Display links come from the live row.
+        let episode = track.details.episode.as_mut().unwrap();
+        assert!(episode.page_link.is_some());
+        episode.page_link = None;
         track.details.byline = None;
         track.details.credits = Some(Credits::default());
         assert_eq!(track, restored);
