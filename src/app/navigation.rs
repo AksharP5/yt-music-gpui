@@ -3,6 +3,7 @@
 use super::*;
 use crate::catalog::{BrowseChoice, LibraryFilters};
 use crate::playlist_choices::{ChoiceList, Choices, LIKED_MUSIC_ART};
+use crate::search::SearchChips;
 use std::sync::{Mutex, PoisonError, mpsc};
 
 #[derive(Clone, PartialEq)]
@@ -133,6 +134,7 @@ pub(in crate::app) struct Job {
     pub(in crate::app) history_generation: u64,
     pub(in crate::app) query: Query,
     pub(in crate::app) session: Option<Arc<Session>>,
+    search_chips: Option<Arc<SearchChips>>,
 }
 pub(in crate::app) struct CatalogResult {
     pub(in crate::app) id: u64,
@@ -184,6 +186,12 @@ struct RestoringCatalog {
     requests: [Option<RestoringRequest>; CatalogTarget::ALL.len()],
 }
 
+struct PendingSearchChips {
+    query: String,
+    session: Option<Arc<Session>>,
+    chips: Arc<SearchChips>,
+}
+
 pub(in crate::app) struct CatalogRequests {
     pub(in crate::app) generations: Arc<[AtomicU64; CatalogTarget::ALL.len()]>,
     pub(in crate::app) loading: [bool; CatalogTarget::ALL.len()],
@@ -194,6 +202,7 @@ pub(in crate::app) struct CatalogRequests {
     pub(in crate::app) playlist_choices: Option<Choices>,
     pub(in crate::app) playlist_choices_error: Option<String>,
     restoring: Option<RestoringCatalog>,
+    search_chips: Option<PendingSearchChips>,
 }
 impl CatalogRequests {
     pub(in crate::app) fn new() -> Self {
@@ -208,6 +217,7 @@ impl CatalogRequests {
             playlist_choices: None,
             playlist_choices_error: None,
             restoring: None,
+            search_chips: None,
         }
     }
 
@@ -322,6 +332,35 @@ impl CatalogRequests {
         session: Option<Arc<Session>>,
     ) -> Result<(), String> {
         let target = query.target();
+        let search_chips = if target == CatalogTarget::Page {
+            let previous = self.search_chips.take();
+            let query = match &query {
+                Query::Revalidate(query) => query.as_ref(),
+                query => query,
+            };
+            if let Query::Search(search) = query
+                && (search.supplies_catalog_chips() || search.needs_catalog_chips())
+            {
+                let previous = previous.filter(|previous| {
+                    search.needs_catalog_chips()
+                        && previous.query == search.query.trim()
+                        && match (&previous.session, &session) {
+                            (Some(previous), Some(current)) => Arc::ptr_eq(previous, current),
+                            (None, None) => true,
+                            _ => false,
+                        }
+                });
+                Some(previous.unwrap_or_else(|| PendingSearchChips {
+                    query: search.query.trim().to_owned(),
+                    session: session.clone(),
+                    chips: Arc::new(SearchChips::new()),
+                }))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         self.cancel(target);
         let id = self.generations[target as usize].load(Ordering::Relaxed);
         let (jobs, pending) = match (target, &self.metadata_queue, &self.suggestions_queue) {
@@ -343,18 +382,25 @@ impl CatalogRequests {
             history_generation,
             query,
             session,
+            search_chips: search_chips.as_ref().map(|search| search.chips.clone()),
         })) {
             jobs.try_send(job).map_err(|_| {
                 "The music connection stopped. Restart the app to reconnect.".to_owned()
             })?;
         }
         self.loading[target as usize] = true;
+        if target == CatalogTarget::Page {
+            self.search_chips = search_chips;
+        }
         Ok(())
     }
 
     pub(in crate::app) fn cancel(&mut self, target: CatalogTarget) {
         self.generations[target as usize].fetch_add(1, Ordering::Relaxed);
         self.loading[target as usize] = false;
+        if target == CatalogTarget::Page {
+            self.search_chips = None;
+        }
         if target == CatalogTarget::PlaylistChoices {
             self.playlist_choices = None;
             self.playlist_choices_error = None;
@@ -366,6 +412,9 @@ impl CatalogRequests {
             return false;
         }
         self.loading[target as usize] = false;
+        if target == CatalogTarget::Page {
+            self.search_chips = None;
+        }
         true
     }
 
@@ -1363,7 +1412,14 @@ impl CatalogRequests {
                                 refresh.order_page(),
                                 || generations[target as usize].load(Ordering::Relaxed) == job.id,
                             ),
-                            Query::Search(search) => catalog.search(search),
+                            Query::Search(search) => {
+                                let Some(result) =
+                                    catalog.search(search, job.search_chips.as_deref())
+                                else {
+                                    continue;
+                                };
+                                result
+                            }
                             Query::Browse(link) => catalog.browse(link),
                             Query::More {
                                 token,
@@ -1579,5 +1635,31 @@ mod tests {
             .expect("Reload must start while Suggestions, metadata, the old page, and the sidebar are blocked");
         assert!(matches!(job.query, Query::Revalidate(_)));
         drop(release);
+    }
+
+    #[test]
+    fn early_catalog_filters_share_chips_only_with_the_same_query() {
+        use crate::search::{Search, SearchFilter, SearchScope};
+        use std::sync::Arc;
+
+        let mut requests = CatalogRequests::new();
+        let search = Search::new("Daft Punk", SearchScope::Catalog);
+        let album = Search {
+            filter: SearchFilter::Albums,
+            ..search.clone()
+        };
+        let seed = |requests: &mut CatalogRequests, search| {
+            requests
+                .request(Query::Search(search), 0, 0, 0, None)
+                .unwrap();
+            requests.pending.try_recv().unwrap().search_chips.unwrap()
+        };
+        let first = seed(&mut requests, search);
+        assert!(Arc::ptr_eq(&first, &seed(&mut requests, album.clone())));
+        let other = Search {
+            query: "Discovery".into(),
+            ..album
+        };
+        assert!(!Arc::ptr_eq(&first, &seed(&mut requests, other)));
     }
 }
