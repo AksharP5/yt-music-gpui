@@ -595,6 +595,7 @@ impl Music {
         self.page.header = None;
         self.page.background = None;
         self.page.continuation = None;
+        self.page.retained_previous_tail = false;
         self.page.editable = false;
         self.page.description.clear();
         self.page.privacy = None;
@@ -834,6 +835,7 @@ impl Music {
                 items: rows,
             }],
             continuation: None,
+            retained_previous_tail: false,
             editable: false,
             description: String::new(),
             privacy: None,

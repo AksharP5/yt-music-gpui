@@ -844,6 +844,8 @@ pub struct Page {
     pub background: Option<String>,
     pub shelves: Vec<Shelf>,
     pub continuation: Option<Continuation>,
+    /// A revalidation kept a tail from an earlier browse. It may have moved or missing rows.
+    pub(crate) retained_previous_tail: bool,
     pub editable: bool,
     pub description: String,
     pub privacy: Option<String>,
