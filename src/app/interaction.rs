@@ -236,11 +236,12 @@ impl Music {
             cx.stop_propagation();
             return;
         }
-        if (secondary && key == "k")
-            || (key == "/"
-                && !modifiers.modified()
-                && !self.search.focus_handle(cx).is_focused(window))
-        {
+        let editing_text = self.search.focus_handle(cx).is_focused(window)
+            || self
+                .playlist_find
+                .as_ref()
+                .is_some_and(|find| find.is_focused(window, cx));
+        if (secondary && key == "k") || (key == "/" && !modifiers.modified() && !editing_text) {
             if self.player_open && window.is_fullscreen() {
                 self.toggle_video_fullscreen(window, cx);
             }
@@ -267,7 +268,7 @@ impl Music {
             self.navigate_history(direction, cx);
             return;
         }
-        if self.search.focus_handle(cx).is_focused(window) {
+        if editing_text {
             return;
         }
         if key == "space" && !self.focus.is_focused(window) {
