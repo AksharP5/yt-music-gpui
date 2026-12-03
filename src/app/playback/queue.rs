@@ -3,6 +3,29 @@
 use super::super::*;
 use super::transport::{PREVIOUS_RESTART_SECONDS, skip_playback};
 
+fn prefetch_queue_source(
+    queue: &mut Queue,
+    source: &mut queue_source::Worker,
+    ratings: &HashMap<String, Rating>,
+    session: Option<&Arc<Session>>,
+) -> Result<(), String> {
+    // Request another page when at most three playable songs remain.
+    let start = queue.index.map_or(0, |index| index + 1);
+    if !queue.incomplete
+        || queue
+            .tracks
+            .iter()
+            .skip(start)
+            .filter(|track| !is_disliked(ratings, track))
+            .nth(3)
+            .is_some()
+    {
+        return Ok(());
+    }
+    source.restore(queue, session);
+    source.load(session, false).map(|_| ())
+}
+
 impl Music {
     pub(in crate::app) fn start_queue(&mut self, query: PlaybackQuery, cx: &mut Context<Self>) {
         self.start_queue_with_pause(query, false, cx);
@@ -462,21 +485,13 @@ impl Music {
     }
 
     pub(in crate::app) fn prefetch_queue(&mut self, cx: &mut Context<Self>) {
-        if !self.library.queue.incomplete {
-            return;
-        }
-        let remaining = self
-            .library
-            .queue
-            .tracks
-            .len()
-            .saturating_sub(self.library.queue.index.map_or(0, |index| index + 1));
-        if remaining > 3 {
-            return;
-        }
         let session = self.account.as_ref().map(|account| &account.session);
-        self.queue_source.restore(&mut self.library.queue, session);
-        if let Err(error) = self.queue_source.load(session, false) {
+        if let Err(error) = prefetch_queue_source(
+            &mut self.library.queue,
+            &mut self.queue_source,
+            &self.ratings,
+            session,
+        ) {
             self.error = Some(error);
             self.notify_playback(cx);
         }
@@ -1831,5 +1846,85 @@ pub(in crate::app) mod artist_links {
         ] {
             assert!(serde_json::from_value::<Track>(json!({"id":"abcdefghijk","title":"Song","artist":"Alex","details":{"credits":[credit]}})).is_err());
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod queue_prefetch {
+    use super::{is_disliked, prefetch_queue_source};
+    use crate::{
+        app::sync::tests::page,
+        auth::Session,
+        catalog::{Continuation, Item, Rating},
+        library::{Queue, Repeat},
+        queue_source::{PageRequest, Worker},
+    };
+    use std::{
+        collections::{HashMap, VecDeque},
+        sync::{Arc, mpsc},
+        time::Duration,
+    };
+
+    #[test]
+    fn prefetch_crosses_a_playlist_boundary_before_the_disliked_tail_ends() {
+        let session: Arc<Session> = serde_json::from_value(serde_json::json!({
+            "cookie": "SAPISID=synthetic",
+            "playback_cookie": "# Netscape HTTP Cookie File
+        ",
+            "authuser": "0",
+            "data_sync_id": "synthetic-user||",
+            "client_version": "test"
+        }))
+        .unwrap();
+
+        let mut first = page(5, false);
+        first.continuation = Some(
+            Continuation::from_response("tail", &serde_json::json!({}), Some(session.clone()))
+                .unwrap(),
+        );
+        let mut ratings = HashMap::new();
+        for (index, item) in first.shelves[0].items.iter_mut().enumerate().skip(1) {
+            let Item::Track(track) = item else {
+                panic!("Expected a song")
+            };
+            if index % 2 == 0 {
+                ratings.insert(track.id.clone(), Rating::Dislike);
+            } else {
+                track.details.rating = Some(Rating::Dislike);
+            }
+        }
+        let mut second = page(6, false);
+        let next = second.shelves[0].items.pop().unwrap();
+        second.shelves[0].items = vec![next];
+        let (requested, requests) = mpsc::channel();
+        let (mut source, events) = Worker::with_page_loader(move || {
+            requested.send(()).unwrap();
+            Ok(second.clone())
+        });
+        let mut queue = Queue::default();
+        source.replace_queue(
+            &mut queue,
+            &first,
+            0,
+            PageRequest::Collection("VLPLfixture".into()),
+            Some(session.clone()),
+        );
+        assert!(queue.incomplete);
+        let skip = |track: &crate::catalog::Track| is_disliked(&ratings, track);
+        assert_eq!(queue.next_index(Repeat::Off, true, skip), None);
+
+        prefetch_queue_source(&mut queue, &mut source, &ratings, Some(&session)).unwrap();
+        requests
+            .recv_timeout(Duration::from_secs(2))
+            .expect("prefetch must request the next page before the track ends");
+        assert!(
+            source
+                .apply(events.recv_blocking().unwrap(), &mut queue, Some(&session))
+                .unwrap()
+        );
+        assert_eq!(queue.index, Some(0));
+        assert!(queue.advance_with_autoplay(Repeat::Off, true, false, &mut VecDeque::new(), skip,));
+        assert_eq!(queue.current().unwrap().id, "00000000005");
+        assert!(!queue.incomplete);
     }
 }
