@@ -289,6 +289,10 @@ pub struct EpisodeContext {
     pub(crate) description_links: Vec<(std::ops::Range<usize>, reqwest::Url)>,
     #[serde(skip)]
     pub(crate) watch_params: Option<String>,
+    #[serde(skip)]
+    pub(crate) page_link: Option<BrowseLink>,
+    #[serde(skip)]
+    pub(crate) show_link: Option<BrowseLink>,
 }
 
 impl fmt::Debug for EpisodeContext {
@@ -1418,10 +1422,13 @@ pub(crate) fn episode_context(
                 .context("YouTube Music returned invalid episode playback parameters")
         })
         .transpose()?;
-    let show_id = runs.iter().find_map(|run| {
-        run_browse_id(run)
-            .filter(|id| valid_show_id(id))
-            .map(str::to_owned)
+    let show_id = runs
+        .iter()
+        .find_map(|run| run_browse_id(run).filter(|id| valid_show_id(id)));
+    let show_link = show_id.and_then(|id| {
+        runs.iter()
+            .filter(|run| run_browse_id(run) == Some(id))
+            .find_map(|run| credits::run_link(run))
     });
     let progress = row
         .pointer("/playbackProgress/musicPlaybackProgressRenderer")
@@ -1433,7 +1440,8 @@ pub(crate) fn episode_context(
         .trim_start_matches([' ', '•'])
         .to_owned();
     Ok(Some(Box::new(EpisodeContext {
-        show_id,
+        show_id: show_id.map(str::to_owned),
+        show_link,
         description: text(&row["description"]),
         subtitle: text(&row["subtitle"]),
         duration_text,
@@ -1660,15 +1668,24 @@ pub(crate) fn parse_item(value: &Value) -> Option<Item> {
     );
     if let Some(id) = video_id.filter(|id| valid_video_id(id)) {
         let runs: Vec<&Value> = metadata.iter().flat_map(|v| entries(&v["runs"])).collect();
-        let episode = episode_context(row, id, &runs).ok()?;
+        let mut episode = episode_context(row, id, &runs).ok()?;
+        if let Some(episode) = &mut episode {
+            episode.page_link = endpoint
+                .and_then(|endpoint| endpoint.get("browseEndpoint"))
+                .and_then(|endpoint| BrowseLink::from_endpoint(endpoint, title.clone()))
+                .filter(|link| link.id.strip_prefix("MPED") == Some(id));
+        }
         let visible = &metadata[..column_count.max(1)];
         let credits = Credits::parse(visible, false);
         let artist = if let Some(episode) = &episode {
-            runs.iter()
-                .find(|run| {
-                    episode.show_id.is_some() && run_browse_id(run) == episode.show_id.as_deref()
+            episode
+                .show_id
+                .as_deref()
+                .and_then(|id| {
+                    runs.iter()
+                        .filter(|run| run_browse_id(run) == Some(id))
+                        .find_map(|run| run["text"].as_str())
                 })
-                .and_then(|run| run["text"].as_str())
                 .unwrap_or("Podcast")
                 .to_owned()
         } else if credits.has_artist_link() {
@@ -4013,6 +4030,42 @@ pub(crate) mod tests {
         assert!(Account::from_response(&json!({})).is_err());
     }
 
+    #[test]
+    fn explore_episode_has_distinct_page_show_and_play_destinations() {
+        let value =
+            serde_json::from_str(include_str!("fixtures/explore/popular-episode.json")).unwrap();
+        let Some(Item::Track(track)) = parse_item(&value) else {
+            panic!("expected an episode");
+        };
+        let episode = track.details.episode.unwrap();
+        let page = episode.page_link.unwrap();
+        let show = episode.show_link.unwrap();
+        assert_eq!(track.id, "9c1NuAj_vxg");
+        assert_eq!(page.id, "MPED9c1NuAj_vxg");
+        assert_eq!(page.title, track.title);
+        assert_eq!(show.id, "MPSPPLCqGc7uWCn7ug7v2c-3O3OJLYTmdoeh-E");
+        assert_eq!(show.title, "The No Jumper Show");
+        assert_eq!(episode.show_id.as_deref(), Some(show.id.as_str()));
+    }
+
+    #[test]
+    fn explore_episode_keeps_show_identity_when_browse_params_are_invalid() {
+        let mut value: Value =
+            serde_json::from_str(include_str!("fixtures/explore/popular-episode.json")).unwrap();
+        value["musicMultiRowListItemRenderer"]["secondTitle"]["runs"][0]["navigationEndpoint"]["browseEndpoint"]
+            ["params"] = json!("%");
+        let Some(Item::Track(track)) = parse_item(&value) else {
+            panic!("expected an episode");
+        };
+        assert_eq!(track.artist, "The No Jumper Show");
+        let episode = track.details.episode.unwrap();
+        assert_eq!(
+            episode.show_id.as_deref(),
+            Some("MPSPPLCqGc7uWCn7ug7v2c-3O3OJLYTmdoeh-E")
+        );
+        assert!(episode.show_link.is_none());
+    }
+
     pub(crate) fn episode_row() -> Value {
         episode("abcdefghijk", "An episode")
     }
@@ -4286,21 +4339,16 @@ pub(crate) mod tests {
         assert!(!encoded.contains("playbackProgressPercentage"));
         assert!(!format!("{:?}", track).contains("issued-params"));
         let restored: Track = serde_json::from_value(serialized).unwrap();
-        assert!(
-            restored
-                .details
-                .episode
-                .as_ref()
-                .unwrap()
-                .watch_params
-                .is_none()
-        );
-        assert_eq!(
-            restored.details.episode.as_ref().unwrap().description,
-            "Episode summary"
-        );
+        let episode = restored.details.episode.as_ref().unwrap();
+        assert!(episode.watch_params.is_none());
+        assert!(episode.page_link.is_none());
+        assert!(episode.show_link.is_none());
+        assert_eq!(episode.description, "Episode summary");
         track.details.clear_account_state();
-        // Bylines are display-only and rebuilt from the next response.
+        // Display links come from the live row.
+        let episode = track.details.episode.as_mut().unwrap();
+        assert!(episode.page_link.is_some());
+        episode.page_link = None;
         track.details.byline = None;
         track.details.credits = Some(Credits::default());
         assert_eq!(track, restored);
