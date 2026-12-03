@@ -515,13 +515,21 @@ impl Music {
         }
     }
 
-    fn open_queue_menu(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::app) fn open_queue_menu(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(track) = self.library.queue.tracks.get(index).cloned() else {
             return;
         };
         self.open_track_menu(track, None, window, cx);
-        if let Some(Overlay::Track { queue_index, .. }) = &mut self.overlay {
-            *queue_index = Some(index);
+        if let Some(Overlay::Track { queue_entry, .. }) = &mut self.overlay {
+            *queue_entry = Some(dialogs::QueueMenuEntry {
+                index,
+                tracks: Arc::downgrade(&self.library.queue.tracks),
+            });
         }
     }
 

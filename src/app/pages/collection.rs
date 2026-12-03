@@ -29,6 +29,10 @@ impl PlaylistFind {
         self.input.read(cx).value().trim().to_owned()
     }
 
+    pub(in crate::app) fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.input.focus_handle(cx).is_focused(window)
+    }
+
     pub(in crate::app) fn filtering(&self) -> bool {
         !self.query.is_empty()
     }
@@ -56,6 +60,10 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The field occupies the first virtual row, even when the header stays pinned.
+        self.detail_list
+            .state
+            .scroll_to(gpui::ListOffset::default());
         if let Some(find) = &self.playlist_find {
             window.focus(&find.input.focus_handle(cx), cx);
             return;
