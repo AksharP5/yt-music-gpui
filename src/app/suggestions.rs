@@ -103,6 +103,16 @@ impl Music {
         }
     }
 
+    pub(super) fn clear_failed_public_recommendations(&mut self) {
+        if self
+            .suggestions
+            .as_ref()
+            .is_some_and(|suggestions| !suggestions.editable && suggestions.error.is_some())
+        {
+            self.clear_suggestions();
+        }
+    }
+
     fn load_playlist_recommendations(
         &mut self,
         editable: bool,
