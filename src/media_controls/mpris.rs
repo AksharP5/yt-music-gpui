@@ -1,11 +1,10 @@
 //! MPRIS over the D-Bus session bus.
 
-use super::{Event, Metadata, PlaybackStatus, Published, State};
+use super::{Event, PlaybackStatus, Published, State};
 use crate::{library::Repeat, player::PlaybackSpeed};
 use anyhow::Result;
 use std::{
     collections::HashMap,
-    fmt::Write,
     sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
     time::Instant,
 };
@@ -31,21 +30,22 @@ fn status_name(status: PlaybackStatus) -> &'static str {
 
 #[expect(
     clippy::expect_used,
-    reason = "writing to a String cannot fail, and hex digits are valid object path characters"
+    reason = "a numeric playback ID is a valid path component"
 )]
-fn track_path(id: &str) -> ObjectPath<'static> {
-    let prefix = "/yt_music_gpui/track/v";
-    let mut path = String::with_capacity(prefix.len() + id.len() * 2);
-    path.push_str(prefix);
-    for byte in id.bytes() {
-        write!(path, "{byte:02x}").expect("writing to a String cannot fail");
-    }
-    ObjectPath::try_from(path).expect("hex-encoded track IDs are valid object paths")
+fn track_path(playback_generation: u64) -> ObjectPath<'static> {
+    ObjectPath::try_from(format!("/yt_music_gpui/track/{playback_generation}"))
+        .expect("a numeric playback ID is a valid path component")
 }
 
-fn metadata_values(track: &Metadata) -> Properties {
+fn metadata_values(state: &State) -> Properties {
+    let Some(track) = &state.metadata else {
+        return Properties::new();
+    };
     let mut values = HashMap::from([
-        ("mpris:trackid", track_path(&track.id).into()),
+        (
+            "mpris:trackid",
+            track_path(state.playback_generation).into(),
+        ),
         ("xesam:title", owned(track.title.as_str())),
         ("xesam:artist", owned(vec![track.artist.as_str()])),
         (
@@ -68,16 +68,7 @@ fn metadata_values(track: &Metadata) -> Properties {
 fn properties(state: &State) -> Properties {
     HashMap::from([
         ("PlaybackStatus", owned(status_name(state.playback))),
-        (
-            "Metadata",
-            owned(
-                state
-                    .metadata
-                    .as_ref()
-                    .map(metadata_values)
-                    .unwrap_or_default(),
-            ),
-        ),
+        ("Metadata", owned(metadata_values(state))),
         ("Volume", (state.volume / 100.).into()),
         ("Rate", f64::from(state.rate).into()),
         ("LoopStatus", owned(repeat_name(state.repeat))),
@@ -290,7 +281,8 @@ impl DesktopPlayer {
         let Some(track) = &state.metadata else {
             return Ok(());
         };
-        if track_path(&track.id) != track_id || track.length.is_some_and(|length| position > length)
+        if track_path(state.playback_generation) != track_id
+            || track.length.is_some_and(|length| position > length)
         {
             return Ok(());
         }
@@ -317,12 +309,7 @@ impl DesktopPlayer {
     }
     #[zbus(property)]
     fn metadata(&self) -> Properties {
-        self.published()
-            .state
-            .metadata
-            .as_ref()
-            .map(metadata_values)
-            .unwrap_or_default()
+        metadata_values(&self.published().state)
     }
     // AppPlayer dispatches setters without zbus emitting the previous property value.
     #[zbus(property)]
@@ -562,7 +549,7 @@ mod tests {
     fn seek_requests_are_track_bound_and_stale_or_out_of_range_positions_are_ignored() {
         let (mpris, player, _) = fixture();
         let state = playing();
-        let path = track_path(&state.metadata.as_ref().unwrap().id);
+        let path = track_path(state.playback_generation);
         mpris.publish(state.clone());
         player.seek(-3_500_000).unwrap();
         assert_eq!(
@@ -593,6 +580,38 @@ mod tests {
         player.seek(1_000_000).unwrap();
         player.set_position(path, 0).unwrap();
         assert!(mpris.events.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_late_set_position_cannot_seek_the_next_occurrence_of_the_same_song() {
+        let (mpris, player, updates) = fixture();
+        let mut state = playing();
+        mpris.publish(state.clone());
+        updates.try_recv().unwrap();
+        let first = player.metadata();
+        let first_path = <&ObjectPath<'_>>::try_from(&first["mpris:trackid"])
+            .unwrap()
+            .clone();
+
+        state.playback_generation += 1;
+        state.track_id = Some(8);
+        mpris.publish(state);
+        player.set_position(first_path, 25_000_000).unwrap();
+        assert!(mpris.events.try_recv().is_err());
+        updates.try_recv().unwrap();
+        let second = player.metadata();
+        assert_eq!(first["xesam:url"], second["xesam:url"]);
+        let second_path = <&ObjectPath<'_>>::try_from(&second["mpris:trackid"])
+            .unwrap()
+            .clone();
+        player.set_position(second_path, 25_000_000).unwrap();
+        assert_eq!(
+            mpris.events.try_recv().unwrap(),
+            Event::SetPosition {
+                track_id: 8,
+                seconds: 25.,
+            }
+        );
     }
 
     #[test]
