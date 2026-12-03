@@ -983,22 +983,31 @@ impl Music {
     pub(in crate::app) fn with_collection_tracks(
         &mut self,
         collection: &Collection,
+        source: CollectionTrackSource,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Vec<Track>, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let link = BrowseLink::new(collection.id.clone(), collection.title.clone());
-        let session = self.account.as_ref().map(|account| account.session.clone());
-        let shared = self.session.clone();
-        let load = cx.background_executor().spawn(async move {
-            // Signing out must stop the remaining signed-in page requests. A renewed
-            // session replaces the shared one without signing out.
-            let signed_in =
-                || session.is_none() || shared.read().is_ok_and(|shared| shared.is_some());
-            Catalog::new().and_then(|catalog| {
-                catalog
-                    .for_session(session.clone())
-                    .collection_tracks(&link, signed_in)
+        let displayed = (source == CollectionTrackSource::ReusePage
+            && self.sync.page_fetched_at.is_some()
+            && self.sync.page_error.is_none()
+            && !self.catalog_requests.is_loading(CatalogTarget::Page))
+        .then_some((&self.route, &self.page));
+        let load = collection_track_task(displayed, &link, || {
+            let session = self.account.as_ref().map(|account| account.session.clone());
+            let shared = self.session.clone();
+            let link = link.clone();
+            cx.background_executor().spawn(async move {
+                // Signing out must stop the remaining signed-in page requests. A renewed
+                // session replaces the shared one without signing out.
+                let signed_in =
+                    || session.is_none() || shared.read().is_ok_and(|shared| shared.is_some());
+                Catalog::new().and_then(|catalog| {
+                    catalog
+                        .for_session(session.clone())
+                        .collection_tracks(&link, signed_in)
+                })
             })
         });
         self.apply_collection_tracks(load, window, cx, then)
@@ -1080,6 +1089,98 @@ impl Music {
             return;
         }
         self.queue_changed(cx);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum CollectionTrackSource {
+    ReusePage,
+    Browse,
+}
+
+fn collection_track_task(
+    displayed: Option<(&Route, &Page)>,
+    target: &BrowseLink,
+    fetch: impl FnOnce() -> Task<anyhow::Result<Vec<Track>>>,
+) -> Task<anyhow::Result<Vec<Track>>> {
+    if let Some((Route::Browse(link), page)) = displayed
+        && link.id == target.id
+        && link.params == target.params
+        && link.chart_country == target.chart_country
+        && page.header.is_some()
+        && page.continuation.is_none()
+        && !page.retained_previous_tail
+        // A fresh collection browse uses the service's default order.
+        && (page.playlist_sort.is_empty()
+            || page.playlist_sort.iter().any(|choice| choice.selected && choice.label == "Default ordering"))
+    {
+        Task::ready(Ok(page.tracks()))
+    } else {
+        fetch()
+    }
+}
+
+#[cfg(test)]
+mod collection_track_requests {
+    use super::{Route, collection_track_task};
+    use crate::{
+        app::sync::tests::page,
+        catalog::{BrowseLink, Continuation, parse_page},
+    };
+    use std::{
+        future::Future,
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+
+    #[test]
+    fn complete_collection_skips_browse_and_partial_or_sorted_pages_fetch() {
+        let fixture =
+            serde_json::from_str(include_str!("../../fixtures/charts/chart_playlist.json"))
+                .unwrap();
+        let mut complete = parse_page(&fixture, "Playlist").unwrap();
+        complete.shelves = page(2, false).shelves;
+        complete.continuation = None;
+        let first = complete.shelves[0].items[0].clone();
+        complete.shelves[0].items.push(first);
+        let playlist = BrowseLink::new("VLPLfixture", "Playlist");
+        let album = BrowseLink::new("MPREb_fixture", "Album");
+        let mut album_page = complete.clone();
+        album_page.playlist_sort.clear();
+        let route = Route::Browse(playlist.clone());
+        let album_route = Route::Browse(album.clone());
+        let full = complete.tracks();
+        let mut partial = complete.clone();
+        partial.continuation =
+            Some(Continuation::from_response("tail", &serde_json::json!({}), None).unwrap());
+        let mut sorted = complete.clone();
+        for choice in &mut sorted.playlist_sort {
+            choice.selected = choice.label == "Title";
+        }
+        let mut merged = complete.clone();
+        merged.retained_previous_tail = true;
+        let mut requests = 0;
+        for (shown, target, expected_requests) in [
+            (Some((&route, &complete)), &playlist, 0),
+            (Some((&album_route, &album_page)), &album, 0),
+            (Some((&route, &partial)), &playlist, 1),
+            (Some((&route, &sorted)), &playlist, 1),
+            (Some((&route, &merged)), &playlist, 1),
+            (Some((&route, &complete)), &album, 1),
+            (None, &playlist, 1),
+        ] {
+            let before = requests;
+            let task = collection_track_task(shown, target, || {
+                requests += 1;
+                gpui::Task::ready(Ok(full.clone()))
+            });
+            assert_eq!(requests - before, expected_requests);
+            let Poll::Ready(Ok(tracks)) = pin!(task).poll(&mut Context::from_waker(Waker::noop()))
+            else {
+                panic!("Expected collection tracks");
+            };
+            assert_eq!(tracks, full);
+        }
     }
 }
 

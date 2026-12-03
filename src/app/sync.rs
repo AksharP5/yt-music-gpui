@@ -302,6 +302,7 @@ pub(super) fn merge_page(loaded: &mut Page, mut fresh: Page, coverage: &mut Page
         },
     ) {
         fresh.continuation = loaded.continuation.take();
+        fresh.retained_previous_tail = true;
     }
     fresh.shelves = std::mem::take(&mut loaded.shelves);
     *loaded = fresh;
@@ -1678,6 +1679,7 @@ pub(super) mod tests {
         assert_eq!(&actual[50..], expected_tail);
         assert!(!actual.contains(&format!("{:011}", 49)));
         assert_eq!(loaded.continuation.as_ref().unwrap().token(), "page-11");
+        assert!(loaded.retained_previous_tail);
 
         // A shorter first response still replaces the entire previous span.
         merge_page(

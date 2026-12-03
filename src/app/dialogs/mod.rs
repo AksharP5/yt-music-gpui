@@ -7,6 +7,7 @@ pub(in crate::app) mod share;
 pub(in crate::app) mod shortcuts;
 mod song_menu;
 
+use super::playback::queue::CollectionTrackSource;
 use super::*;
 use crate::playlist_choices::{ChoiceList, Destination};
 use share::Share;
@@ -1148,6 +1149,7 @@ impl Music {
                     move |view, window, cx| {
                         view.with_collection_tracks(
                             &next,
+                            CollectionTrackSource::ReusePage,
                             window,
                             cx,
                             move |view, tracks, _, cx| {
@@ -1165,6 +1167,7 @@ impl Music {
                     move |view, window, cx| {
                         view.with_collection_tracks(
                             &queued,
+                            CollectionTrackSource::ReusePage,
                             window,
                             cx,
                             move |view, tracks, _, cx| {
@@ -1187,6 +1190,7 @@ impl Music {
                         }
                         view.with_collection_tracks(
                             &saved,
+                            CollectionTrackSource::Browse,
                             window,
                             cx,
                             |view, tracks, window, cx| view.playlist_picker(tracks, window, cx),
