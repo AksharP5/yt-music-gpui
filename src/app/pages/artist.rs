@@ -171,6 +171,71 @@ impl Music {
         )
         .absolute()
         .inset_0();
+        let description = if open && !header.biography_links.is_empty() {
+            let focus =
+                window.use_keyed_state(("artist-biography-links", self.list_id), cx, |_, _| {
+                    Vec::<FocusHandle>::new()
+                });
+            focus.update(cx, |handles, cx| {
+                handles.resize_with(header.biography_links.len(), || {
+                    cx.focus_handle().tab_index(0).tab_stop(true)
+                });
+            });
+            let handles = focus.read(cx);
+            let blue = rgb(0x3ea6ff).into();
+            let text = StyledText::new(self.page.description.clone()).with_highlights(
+                header
+                    .biography_links
+                    .iter()
+                    .zip(handles)
+                    .map(|((range, _), focus)| {
+                        let focused = focus.is_focused(window);
+                        (
+                            range.clone(),
+                            HighlightStyle {
+                                color: Some(if focused { self.theme.bg } else { blue }),
+                                background_color: focused.then_some(blue),
+                                ..Default::default()
+                            },
+                        )
+                    }),
+            );
+            let controls = header
+                .biography_links
+                .iter()
+                .zip(handles)
+                .enumerate()
+                .filter_map(|(index, ((range, url), focus))| {
+                    let label = self.page.description.get(range.clone())?.to_owned();
+                    let url = url.clone();
+                    Some(
+                        div()
+                            .id(("artist-biography-link", index))
+                            .track_focus(focus)
+                            .role(Role::Link)
+                            .aria_label(label)
+                            .absolute()
+                            .size(px(0.))
+                            .on_click(move |_, _, cx| cx.open_url(url.as_str())),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let (ranges, urls): (Vec<_>, Vec<_>) = header.biography_links.into_iter().unzip();
+            div()
+                .relative()
+                .child(InteractiveText::new("artist-biography", text).on_click(
+                    ranges,
+                    move |index, _, cx| {
+                        if let Some(url) = urls.get(index) {
+                            cx.open_url(url.as_str());
+                        }
+                    },
+                ))
+                .children(controls)
+                .into_any_element()
+        } else {
+            self.page.description.clone().into_any_element()
+        };
         div()
             .relative()
             .child(measure)
@@ -205,7 +270,7 @@ impl Music {
                         .text_size(px(14.))
                         .line_height(px(20.))
                         .when(!open, |text| text.line_clamp(2).text_ellipsis())
-                        .child(self.page.description.clone()),
+                        .child(description),
                 )
                 .child(
                     div()

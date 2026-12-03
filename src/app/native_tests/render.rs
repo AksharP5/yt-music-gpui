@@ -1018,6 +1018,7 @@ async fn scrolled_artist_survives_tab(
                 subscribed: None,
                 subscription_label: String::new(),
                 subscriber_count: String::new(),
+                biography_links: Vec::new(),
             });
             for title in ["Albums", "Singles & EPs", "Videos"] {
                 music.page.shelves.push(Shelf {
