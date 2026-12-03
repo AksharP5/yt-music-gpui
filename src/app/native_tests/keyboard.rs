@@ -8,6 +8,70 @@ use crate::media_controls;
 use gpui::{AppContext, MouseMoveEvent, PlatformInput, point};
 
 #[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn typing_in_playlist_find_leaves_playback_and_navigation_alone() -> anyhow::Result<()> {
+    use crate::app::sync::tests::page;
+
+    check_cache_window(async |window, cx| {
+        let before = window
+            .update(cx, |view, window, cx| {
+                view.account = None;
+                view.route = Route::Browse(BrowseLink::new("VLtest", "Playlist"));
+                view.page = page(8, false);
+                view.page.header = crate::catalog::parse_page(
+                    &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
+                        "title":{"simpleText":"Playlist"}
+                    }},"contents":[]}),
+                    "Playlist",
+                )
+                .unwrap()
+                .header;
+                view.library.queue.replace(view.page.tracks(), 2);
+                view.rebuild_rows();
+                view.open_playlist_find(window, cx);
+                (view.library.clone(), view.playback, view.position)
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+
+        let mut typed = String::new();
+        for letter in ["m", "j", "k", "s", "r", "g", "h", "/"] {
+            key(window, cx, letter).await;
+            typed.push_str(letter);
+            window
+                .update(cx, |view, _, cx| {
+                    assert_eq!(view.library.volume, before.0.volume, "after {typed}");
+                    assert_eq!(view.library.muted, before.0.muted, "after {typed}");
+                    assert_eq!(view.library.repeat, before.0.repeat, "after {typed}");
+                    assert_eq!(
+                        view.library.queue.index, before.0.queue.index,
+                        "after {typed}"
+                    );
+                    assert_eq!(
+                        view.library.queue.tracks, before.0.queue.tracks,
+                        "after {typed}"
+                    );
+                    assert_eq!(
+                        view.library.queue.shuffled, before.0.queue.shuffled,
+                        "after {typed}"
+                    );
+                    assert_eq!(view.playback, before.1, "after {typed}");
+                    assert_eq!(view.position, before.2, "after {typed}");
+                    assert!(matches!(&view.route, Route::Browse(link) if link.id == "VLtest"));
+                    assert!(view.overlay.is_none());
+                    assert_eq!(view.playlist_find.as_ref().unwrap().text(cx), typed);
+                })
+                .unwrap();
+        }
+
+        key(window, cx, "escape").await;
+        window
+            .update(cx, |view, _, _| assert!(view.playlist_find.is_none()))
+            .unwrap();
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn settings_dropdown_arrows_start_at_the_selected_option() -> anyhow::Result<()> {
     use crate::app::{Music, SettingsSection};

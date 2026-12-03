@@ -2,7 +2,7 @@
 # Runs the native window tests, each in its own process with a fresh private runtime, data and
 # cache directory and a private session bus. Pass test names to run only those, or --offline to
 # skip the tests that reach YouTube. Every test runs even after a failure; the files of each run
-# stay in its runtime directory.
+# stay in its runtime directory. On Linux these tests require /tmp to be mounted as tmpfs.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
