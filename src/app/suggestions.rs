@@ -266,7 +266,7 @@ impl Music {
         };
         let key = mutation.key();
         if self.mutate(mutation, cx)
-            && let Some(sources) = self.pending_mutations.get_mut(&key)
+            && let Some(sources) = self.mutation_sources(&key)
         {
             sources.push(track);
         }
