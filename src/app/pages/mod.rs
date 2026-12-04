@@ -745,6 +745,7 @@ impl Music {
                     .into_any_element()
             } else if collection {
                 self.detail_list.set_inline_header(!stacked);
+                self.scroll_areas.page = Some(Scroller::List(self.detail_list.state.clone()));
                 let inline = self.detail_list.inline_header;
                 list(
                     self.detail_list.state.clone(),
@@ -818,6 +819,7 @@ impl Music {
                 // Search results carry their chips as the first row, and other
                 // pages their title.
                 self.detail_list.set_inline_header(search || title_scrolls);
+                self.scroll_areas.page = Some(Scroller::List(self.detail_list.state.clone()));
                 list(
                     self.detail_list.state.clone(),
                     cx.processor(move |view, index, window, cx| {
@@ -841,6 +843,7 @@ impl Music {
                 .min_h_0()
                 .into_any_element()
             } else if library && self.collection_grid() {
+                self.scroll_areas.page = Some(Scroller::from(&self.list_scroll));
                 let (columns, gap, card_width, layout) = layout.small_grid();
                 let row_height = card_width + layout.card_text_height() + 24.;
                 uniform_list(
@@ -869,6 +872,7 @@ impl Music {
                 let rows = self.rows.len().div_ceil(columns);
                 self.detail_list.set_inline_header(true);
                 self.detail_list.set_rows(rows);
+                self.scroll_areas.page = Some(Scroller::List(self.detail_list.state.clone()));
                 list(
                     self.detail_list.state.clone(),
                     cx.processor(move |view, index: usize, _, cx| {
@@ -888,6 +892,7 @@ impl Music {
                 .into_any_element()
             } else {
                 let row_inset = if stacked { 0. } else { inset };
+                self.scroll_areas.page = Some(Scroller::from(&self.list_scroll));
                 uniform_list(
                     ("music-results", self.list_id),
                     self.rows.len(),
@@ -903,6 +908,10 @@ impl Music {
                 .min_h_0()
                 .into_any_element()
             };
+            if stacked && header_overflows {
+                self.scroll_areas.header =
+                    Some(Scroller::Div(self.collection_header_scroll.clone()));
+            }
             content = if stacked {
                 // The header paints before the list so Tab reaches it before the rows.
                 content.child(

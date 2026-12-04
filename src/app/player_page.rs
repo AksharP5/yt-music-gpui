@@ -792,34 +792,69 @@ impl Music {
                     )
                     .into_any_element()
             }
-            Some(Ok(SongText::Lyrics(lyrics))) => match &lyrics.text {
-                LyricsText::Plain(text) => {
-                    Self::lyrics_tab(&loaded.id, text, lyrics.source.as_ref(), self.theme)
+            Some(Ok(SongText::Lyrics(lyrics))) => {
+                let follow = &mut self.player_page.lyrics_follow;
+                if follow.id != loaded.id {
+                    *follow = LyricsFollow::new(loaded.id.clone());
                 }
-                LyricsText::Timed(lines) => Self::timed_lyrics_tab(
-                    &loaded.id,
-                    lines,
-                    lyrics.source.as_ref(),
-                    position,
-                    &mut self.player_page.lyrics_follow,
-                    self.theme,
-                    window,
-                    cx,
-                ),
-            },
+                // Timed lyrics take a key's scroll as the user's, as they do the wheel's.
+                self.scroll_areas.page = Some(Scroller::Div(follow.scroll.clone()));
+                match &lyrics.text {
+                    LyricsText::Plain(text) => Self::lyrics_tab(
+                        &loaded.id,
+                        &follow.scroll,
+                        text,
+                        lyrics.source.as_ref(),
+                        self.theme,
+                    ),
+                    LyricsText::Timed(lines) => Self::timed_lyrics_tab(
+                        &loaded.id,
+                        lines,
+                        lyrics.source.as_ref(),
+                        position,
+                        follow,
+                        self.theme,
+                        window,
+                        cx,
+                    ),
+                }
+            }
             Some(Ok(SongText::Related(_))) => self.related_tab(width, side, cx),
             Some(Ok(_)) => message(unavailable),
         }
     }
 
-    fn lyrics_tab(id: &str, text: &str, source: Option<&String>, theme: Theme) -> AnyElement {
+    /// The scrolling lyrics. They take keyboard focus, as a browser focuses a scroller
+    /// without controls, so Tab reaches them and the scroll keys move them.
+    fn lyrics_pane(id: &str, scroll: &ScrollHandle, theme: Theme) -> Stateful<Div> {
         div()
             .id(SharedString::from(format!("lyrics-{id}")))
+            .tab_index(0)
+            // Like a browser's outline, the ring stays outside the lyrics, clear of their first
+            // letters, and the margin keeps its bottom edge above the player bar.
+            .focus_visible(move |style| {
+                style.shadow(vec![
+                    BoxShadow::new(px(0.), px(0.), theme.text).spread_radius(px(4.)),
+                    BoxShadow::new(px(0.), px(0.), theme.bg).spread_radius(px(2.)),
+                ])
+            })
             .flex_1()
             .min_h_0()
+            .mb(px(8.))
             .overflow_y_scroll()
+            .track_scroll(scroll)
             .pt(px(16.))
-            .pb(px(32.))
+            .pb(px(24.))
+    }
+
+    fn lyrics_tab(
+        id: &str,
+        scroll: &ScrollHandle,
+        text: &str,
+        source: Option<&String>,
+        theme: Theme,
+    ) -> AnyElement {
+        Self::lyrics_pane(id, scroll, theme)
             .text_size(px(14.))
             .line_height(px(19.6))
             .child(text.to_owned())
@@ -845,9 +880,6 @@ impl Music {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if follow.id != id {
-            *follow = LyricsFollow::new(id.to_owned());
-        }
         let current = current_line(lines, position);
         follow.line = current;
         let scroll = follow.scroll.clone();
@@ -876,14 +908,7 @@ impl Music {
             }
         }
         follow.seen = Some(scroll.offset().y);
-        div()
-            .id(SharedString::from(format!("lyrics-{id}")))
-            .track_scroll(&scroll)
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .pt(px(16.))
-            .pb(px(32.))
+        Self::lyrics_pane(id, &scroll, theme)
             .text_size(px(20.))
             .line_height(px(28.))
             .font_weight(FontWeight::SEMIBOLD)
@@ -923,6 +948,7 @@ impl Music {
     /// Related shelves, rendered like the web's player-page carousels. Only shelves in
     /// view, and only the columns in view within each, are built.
     fn related_tab(&mut self, width: f32, side: f32, cx: &mut Context<Self>) -> AnyElement {
+        self.scroll_areas.page = Some(Scroller::List(self.player_page.related_list.clone()));
         list(
             self.player_page.related_list.clone(),
             cx.processor(move |view, index: usize, window, cx| {

@@ -476,6 +476,7 @@ impl Music {
         );
         self.overlay_opener = window.focused(cx);
         self.overlay = Some(overlay);
+        self.overlay_scroll = ScrollHandle::new();
         window.focus(&self.overlay_focus, cx);
         if first_item {
             // These menus start on their first item once it has rendered.
@@ -710,6 +711,7 @@ impl Music {
             .id("overlay-body")
             .max_h(relative(0.9))
             .overflow_y_scroll()
+            .track_scroll(&self.overlay_scroll)
             .w(px(480.))
             .p(px(28.))
             .rounded(px(12.))

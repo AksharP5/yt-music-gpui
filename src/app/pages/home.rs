@@ -133,6 +133,7 @@ impl Music {
         } else {
             0.
         };
+        self.scroll_areas.page = Some(Scroller::List(self.detail_list.state.clone()));
         let count = self.page.shelves.len() + 1;
         let state = &self.detail_list.state;
         match state.item_count().cmp(&count) {

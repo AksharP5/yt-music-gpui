@@ -160,6 +160,7 @@ impl Music {
             .flex_1()
             .h_full()
             .overflow_y_scroll()
+            .track_scroll(&self.overlay_scroll)
             .border_l_1()
             .border_color(rgb(0x4e4e4e))
             .pl(px(48.))

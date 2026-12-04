@@ -2852,18 +2852,18 @@ fn timed_lyrics_follow_the_playing_line_until_the_user_scrolls() -> Result<()> {
             let line = scroll.bounds_for_item(line).unwrap() + scroll.offset();
             (line.top() >= shown.top() && line.bottom() <= shown.bottom()).then_some(line)
         };
-        ui.update(|music, _, cx| {
+        let lyrics = ui.update(|music, window, cx| {
             assert_eq!(music.player_page.lyrics_follow.line, Some(30));
             assert!(
                 on_screen(music, 30).is_some(),
                 "Lyrics follow the playing line"
             );
-            // The user scrolls back to the top, as a wheel would.
-            let scroll = &music.player_page.lyrics_follow.scroll;
-            scroll.set_offset(point(px(0.), px(0.)));
-            cx.notify();
+            window.focus(&music.focus, cx);
+            music.player_page.lyrics_follow.scroll.bounds().center()
         });
-        ui.frame().await;
+        // The user scrolls back to the top with Home, which counts as scrolling like the wheel.
+        ui.hover(lyrics).await;
+        key(ui.window, ui.cx, "home").await;
         ui.update(|music, _, cx| {
             music.position = 156.;
             cx.notify();

@@ -109,6 +109,7 @@ impl Music {
         let header = (!fullscreen).then(|| self.header(compact, width, cx));
         let sidebar = (!fullscreen).then(|| self.sidebar(compact, false, cx).into_any_element());
         let divider = (!fullscreen).then(|| self.header_divider()).flatten();
+        self.scroll_areas = Default::default();
         let content = if player_page {
             let body = height - player_bar_height(width) - if fullscreen { 0. } else { 64. };
             self.player_page(width, sidebar_width, body, window, cx)
@@ -251,8 +252,12 @@ impl Render for Music {
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::capture_key_down))
             .on_key_down(cx.listener(Self::key_down))
-            .capture_any_mouse_down(cx.listener(|view, _, _, _| view.clicked_since_tab = true))
+            .capture_any_mouse_down(cx.listener(|view, _, _, _| {
+                view.clicked_since_tab = true;
+                view.guide_takes_scroll_keys = false;
+            }))
             .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
+                view.guide_takes_scroll_keys = false;
                 if view.drag.is_some() {
                     view.drag_to(event.position, cx);
                 }

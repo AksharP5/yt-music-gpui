@@ -1574,3 +1574,179 @@ fn episode_timestamp_only_plays_after_a_primary_press_and_release() -> anyhow::R
         }
     })
 }
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn scroll_keys_move_the_page_and_up_next_like_a_browser() -> anyhow::Result<()> {
+    use crate::app::CatalogTarget;
+    use crate::app::sync::tests::page;
+    use gpui::px;
+
+    check_cache_window(async |window, cx| {
+        let press = async |name: &str, cx: &mut gpui::AsyncApp| {
+            key(window, cx, name).await;
+            // The first frame lays out the rows the key scrolled to.
+            wait_for_presented_frame(window, cx).await;
+        };
+        window
+            .update(cx, |view, window, cx| {
+                view.route = Route::Browse(BrowseLink::new("VLtest", "Playlist"));
+                view.page = page(300, true);
+                view.page.header = crate::catalog::parse_page(
+                    &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
+                        "title":{"simpleText":"Playlist"}
+                    }},"contents":[]}),
+                    "Playlist",
+                )
+                .unwrap()
+                .header;
+                // Explore, where the window opens, may still be loading its next page.
+                view.catalog_requests.cancel(CatalogTarget::Page);
+                view.rebuild_rows();
+                view.library.volume = 30.;
+                window.focus(&view.focus, cx);
+                cx.notify();
+            })
+            .unwrap();
+        // Over the songs, away from the guide.
+        cx.update_window(window.into(), |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(800.), px(400.)),
+                    ..Default::default()
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        let offset =
+            |view: &crate::app::Music| -view.detail_list.state.scroll_px_offset_for_scrollbar().y;
+        let page_step = window
+            .update(cx, |view, _, _| {
+                assert_eq!(offset(view), px(0.));
+                assert!(!view.catalog_requests.is_loading(CatalogTarget::Page));
+                view.detail_list.state.viewport_bounds().size.height * 0.875
+            })
+            .unwrap();
+        assert!(page_step > px(200.), "the playlist fills the window");
+
+        for (name, expected) in [
+            ("pagedown", page_step),
+            ("down", page_step + px(40.)),
+            ("up", page_step),
+            ("pageup", px(0.)),
+        ] {
+            press(name, cx).await;
+            window
+                .update(cx, |view, _, _| {
+                    assert!((offset(view) - expected).abs() < px(1.), "after {name}");
+                    assert_eq!(
+                        view.library.volume, 30.,
+                        "{name} scrolls instead of changing volume"
+                    );
+                })
+                .unwrap();
+        }
+
+        press("end", cx).await;
+        let (top, top_edge) = window
+            .update(cx, |view, _, _| {
+                let list = &view.detail_list.state;
+                assert!(
+                    list.bounds_for_item(list.item_count() - 1).is_some(),
+                    "End shows the last song"
+                );
+                assert!(
+                    view.catalog_requests.is_loading(CatalogTarget::Page),
+                    "reaching the end loads the next page, as the wheel does"
+                );
+                let top = list.logical_scroll_top().item_ix;
+                (top, list.bounds_for_item(top).unwrap().top())
+            })
+            .unwrap();
+        // GPUI has not laid out the songs above, so this must neither jump to the top nor
+        // crawl by the list's overdraw.
+        press("pageup", cx).await;
+        window
+            .update(cx, |view, _, _| {
+                let moved = view.detail_list.state.bounds_for_item(top).unwrap().top() - top_edge;
+                assert!(
+                    (moved - page_step).abs() < px(28.),
+                    "Page Up moved {moved:?}"
+                );
+            })
+            .unwrap();
+        press("home", cx).await;
+        window
+            .update(cx, |view, _, cx| {
+                assert_eq!(offset(view), px(0.));
+                view.library.queue.replace(view.page.tracks(), 0);
+                view.player_open = true;
+                cx.notify();
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+
+        let queue = window
+            .update(cx, |view, _, _| {
+                view.player_page.queue_scroll.0.borrow().base_handle.clone()
+            })
+            .unwrap();
+        assert_eq!(queue.offset().y, px(0.));
+        press("pagedown", cx).await;
+        assert!((queue.offset().y + queue.bounds().size.height * 0.875).abs() < px(1.));
+        press("end", cx).await;
+        assert_eq!(queue.offset().y, -queue.max_offset().y);
+        press("home", cx).await;
+        assert_eq!(queue.offset().y, px(0.));
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn scroll_keys_keep_moving_the_guide_after_its_focused_playlist_scrolls_away() -> anyhow::Result<()>
+{
+    use crate::catalog::Collection;
+
+    check_cache_window(async |window, cx| {
+        window
+            .update(cx, |view, window, cx| {
+                view.sidebar_playlists = (0..60)
+                    .map(|index| Collection {
+                        id: format!("VLPLguide{index}"),
+                        title: format!("Playlist {index}"),
+                        subtitle: "Playlist".into(),
+                        thumbnail: None,
+                        details: Default::default(),
+                    })
+                    .collect();
+                view.sidebar_focus.focus(0, window, cx);
+                cx.notify();
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        let (guide, page) = window
+            .update(cx, |view, _, _| {
+                (
+                    view.sidebar_scroll.0.borrow().base_handle.clone(),
+                    view.scroll_areas.page.clone().unwrap(),
+                )
+            })
+            .unwrap();
+        let page_offset = || match &page {
+            crate::app::Scroller::List(list) => list.scroll_px_offset_for_scrollbar().y,
+            crate::app::Scroller::Div(handle) => handle.offset().y,
+        };
+        let page_before = page_offset();
+        let mut previous = guide.offset().y;
+        for press in ["pagedown", "pagedown", "end"] {
+            key(window, cx, press).await;
+            let offset = guide.offset().y;
+            assert!(offset < previous, "{press} moves the guide");
+            assert_eq!(page_offset(), page_before, "{press} leaves the page alone");
+            previous = offset;
+        }
+        assert_eq!(guide.offset().y, -guide.max_offset().y);
+    })
+}

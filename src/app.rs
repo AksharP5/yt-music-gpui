@@ -50,6 +50,7 @@ mod playback;
 mod player_bar;
 mod player_page;
 mod queue_panel;
+mod scrolling;
 mod selection;
 mod sidebar;
 mod suggestions;
@@ -73,6 +74,7 @@ use playback::queue::adopt_watch_queue;
 use playback::*;
 use player_bar::PlayerBar;
 use player_page::PlayerPage;
+use scrolling::{ScrollAreas, Scroller};
 use window::MusicContent;
 
 pub(crate) const HEADER_HEIGHT: f32 = 64.;
@@ -132,6 +134,7 @@ pub struct Music {
     hero_heading: Option<Pixels>,
     list_scroll: UniformListScrollHandle,
     detail_list: DetailList,
+    scroll_areas: ScrollAreas,
     /// The wide guide's mini state. Below 936px the guide is always mini.
     sidebar_collapsed: bool,
     /// Below 936px, the full guide opens as a drawer over the dimmed window.
@@ -141,6 +144,10 @@ pub struct Music {
     sidebar_playlists: Vec<Collection>,
     sidebar_error: Option<String>,
     sidebar_scroll: UniformListScrollHandle,
+    /// Scroll keys moved the guide from a focused playlist. Focus leaves the playlist once it
+    /// scrolls out of view; as in a browser, the keys keep moving the guide until the pointer
+    /// moves or clicks.
+    guide_takes_scroll_keys: bool,
     back: Vec<NavigationState>,
     forward: Vec<NavigationState>,
     page_cache: VecDeque<CachedPage>,
@@ -211,6 +218,8 @@ pub struct Music {
     overlay_button: Option<Bounds<Pixels>>,
     overlay_focus: FocusHandle,
     menu_scroll: ScrollHandle,
+    /// The open dialog's scrolling body.
+    overlay_scroll: ScrollHandle,
     collection_header_scroll: ScrollHandle,
     picker_focus: VirtualListFocus<crate::playlist_choices::Destination>,
     picker_scroll: UniformListScrollHandle,
