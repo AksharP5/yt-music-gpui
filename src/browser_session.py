@@ -38,6 +38,10 @@ MACOS = {
     "com.ardia.browser": ("Ardia", "com.ardia.browser/Chromium"),
 }
 UNAMBIGUOUS = "The browser has no unambiguous default profile. Set its default profile and retry."
+# Fixed paths, so a program earlier on PATH never receives the browser's key.
+SECRET_TOOL = "/usr/bin/secret-tool"
+KWALLET_QUERY = "/usr/bin/kwallet-query"
+DBUS_SEND = "/usr/bin/dbus-send"
 UNDECRYPTABLE = "Could not decrypt the browser's YouTube session. " + (
     "Allow access to the browser's Keychain item and retry." if sys.platform == "darwin"
     else "Unlock your desktop keyring and retry.")
@@ -424,12 +428,45 @@ def safe_storage_password(application):
         if not password:
             raise ValueError(UNDECRYPTABLE)
         return password
-    result = subprocess.run(["/usr/bin/secret-tool", "lookup", "application", application],
-                            stdin=subprocess.DEVNULL, capture_output=True, timeout=25)
-    if result.returncode != 0 or not result.stdout:
+    password = key_lookup([SECRET_TOOL, "lookup", "application", application])
+    if not password and is_kde():
+        password = kwallet_password(application)
+    if not password:
         raise ValueError("Could not read the browser's Safe Storage key from your desktop keyring. "
                          "Unlock the keyring and retry.")
-    return result.stdout
+    return password
+
+
+def key_lookup(command, timeout=25):
+    try:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def is_kde():
+    return "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "").split(":")
+
+
+def kwallet_password(application):
+    # On KDE, Chromium keeps the key in KWallet's "<Name> Keys" folder of the
+    # network wallet, outside Secret Service. yt-dlp reads it the same way.
+    name = application.capitalize()
+    password = key_lookup([KWALLET_QUERY, "--read-password", f"{name} Safe Storage",
+                           "--folder", f"{name} Keys", network_wallet()])
+    if not password or password.lower().startswith(b"failed to read"):
+        return None
+    return password.rstrip(b"\n")
+
+
+def network_wallet():
+    for daemon in ("kwalletd6", "kwalletd5"):
+        wallet = key_lookup([DBUS_SEND, "--session", "--print-reply=literal", f"--dest=org.kde.{daemon}",
+                             f"/modules/{daemon}", "org.kde.KWallet.networkWallet"], timeout=5)
+        if wallet and wallet.strip():
+            return wallet.strip().decode()
+    return "kdewallet"
 
 
 @functools.cache
