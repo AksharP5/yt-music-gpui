@@ -449,7 +449,7 @@ fn song_suggestion_actions_never_open_sign_in_for_a_guest() -> anyhow::Result<()
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
-fn focusing_the_empty_field_opens_no_empty_dropdown() -> anyhow::Result<()> {
+fn focusing_the_empty_field_shows_only_an_accounts_recent_searches() -> anyhow::Result<()> {
     check_cache_window(async |window, cx| {
         let dropdown = |cx: &mut AsyncApp| {
             window
@@ -458,11 +458,47 @@ fn focusing_the_empty_field_opens_no_empty_dropdown() -> anyhow::Result<()> {
                 })
                 .unwrap()
         };
-        window
-            .update(cx, |music, window, cx| window.focus(&music.focus, cx))
+        let requests = window
+            .update(cx, |music, window, cx| {
+                window.focus(&music.focus, cx);
+                music
+                    .search
+                    .update(cx, |search, _| search.intercept_requests())
+            })
             .unwrap();
         key(window, cx, "/").await;
         assert!(search_focused(window, cx));
+        let (query, session) =
+            requests().expect("An account must be asked for its recent searches");
+        assert_eq!(query, "");
+        assert!(session.is_some());
+        assert!(
+            !dropdown(cx),
+            "The box must wait for the recent searches to arrive"
+        );
+        window
+            .update(cx, |music, _, cx| {
+                music.search.update(cx, |search, cx| {
+                    search.show_suggestions(&["recent search"], cx)
+                });
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        assert!(dropdown(cx), "Recent searches must open the box");
+
+        window
+            .update(cx, |music, window, cx| {
+                music.account = None;
+                music.clear_account_state(cx);
+                window.focus(&music.focus, cx);
+            })
+            .unwrap();
+        key(window, cx, "/").await;
+        assert!(search_focused(window, cx));
+        assert!(
+            requests().is_none(),
+            "A guest has no recent searches to ask for"
+        );
         assert!(
             !dropdown(cx),
             "An empty field must not open an empty suggestions box"
