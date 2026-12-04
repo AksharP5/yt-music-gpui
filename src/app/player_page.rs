@@ -35,6 +35,8 @@ struct Details {
     session: Option<Arc<Session>>,
     request: u64,
     result: Option<Result<SongText, String>>,
+    /// Where Lyrics is scrolled, so a new song's lyrics start at the top.
+    scroll: ScrollHandle,
 }
 
 pub(in crate::app) struct PlayerPage {
@@ -666,6 +668,7 @@ impl Music {
                 session: session.cloned(),
                 request,
                 result,
+                scroll: ScrollHandle::new(),
             }
         });
         match loaded.result.as_ref() {
@@ -699,20 +702,41 @@ impl Music {
                     )
                     .into_any_element()
             }
-            Some(Ok(SongText::Lyrics(lyrics))) => Self::lyrics_tab(&loaded.id, lyrics, self.theme),
+            Some(Ok(SongText::Lyrics(lyrics))) => {
+                self.scroll_areas.page = Some(Scroller::Div(loaded.scroll.clone()));
+                Self::lyrics_tab(&loaded.id, &loaded.scroll, lyrics, self.theme)
+            }
             Some(Ok(SongText::Related(_))) => self.related_tab(width, side, cx),
             Some(Ok(_)) => message(unavailable),
         }
     }
 
-    fn lyrics_tab(id: &str, lyrics: &song_text::Lyrics, theme: Theme) -> AnyElement {
+    /// Lyrics take keyboard focus, as a browser focuses a scroller without controls, so
+    /// Tab reaches them and the scroll keys move them.
+    fn lyrics_tab(
+        id: &str,
+        scroll: &ScrollHandle,
+        lyrics: &song_text::Lyrics,
+        theme: Theme,
+    ) -> AnyElement {
         div()
             .id(SharedString::from(format!("lyrics-{id}")))
+            .tab_index(0)
+            // Like a browser's outline, the ring stays outside the lyrics, clear of their first
+            // letters, and the margin keeps its bottom edge above the player bar.
+            .focus_visible(move |style| {
+                style.shadow(vec![
+                    BoxShadow::new(px(0.), px(0.), theme.text).spread_radius(px(4.)),
+                    BoxShadow::new(px(0.), px(0.), theme.bg).spread_radius(px(2.)),
+                ])
+            })
             .flex_1()
             .min_h_0()
+            .mb(px(8.))
             .overflow_y_scroll()
+            .track_scroll(scroll)
             .pt(px(16.))
-            .pb(px(32.))
+            .pb(px(24.))
             .text_size(px(14.))
             .line_height(px(19.6))
             .child(lyrics.text.clone())
@@ -725,6 +749,7 @@ impl Music {
     /// Related shelves, rendered like the web's player-page carousels. Only shelves in
     /// view, and only the columns in view within each, are built.
     fn related_tab(&mut self, width: f32, side: f32, cx: &mut Context<Self>) -> AnyElement {
+        self.scroll_areas.page = Some(Scroller::List(self.player_page.related_list.clone()));
         list(
             self.player_page.related_list.clone(),
             cx.processor(move |view, index: usize, window, cx| {
@@ -1135,6 +1160,7 @@ mod tests {
             session: Some(first.clone()),
             request: 7,
             result: None,
+            scroll: gpui::ScrollHandle::new(),
         };
 
         // Renewed or switched session: the old request finishes after the change.

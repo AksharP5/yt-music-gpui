@@ -117,6 +117,7 @@ impl Music {
     pub(in crate::app) fn up_next(&mut self, cx: &mut Context<Self>) -> AnyElement {
         self.follow_current_row();
         let rows = self.up_next_layout().rows();
+        self.scroll_areas.page = Some(Scroller::from(&self.player_page.queue_scroll));
         let bounds = self.player_page.queue_bounds.clone();
         // Playing from, Save and Autoplay scroll with the rows on the web, so the
         // list reserves their height, measured on the last frame, as top padding.

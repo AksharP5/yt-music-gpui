@@ -602,6 +602,7 @@ impl Music {
             .clone()
             .or_else(|| (state.entries.is_empty() && !loading).then(|| "No comments yet".into()));
         let rows = state.list.clone();
+        self.scroll_areas.page = Some(Scroller::List(rows.clone()));
         let sort_focus = self.player_page.comments.handle(Control::Sort, cx);
         let option_focus = sorts
             .iter()

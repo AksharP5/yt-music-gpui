@@ -35,8 +35,8 @@ pub(in crate::app) const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     (
         "General",
         &[
-            ("Increase volume", "= or up arrow"),
-            ("Decrease volume", "- or down arrow"),
+            ("Increase volume", "="),
+            ("Decrease volume", "-"),
             ("Toggle mute", "m"),
             ("Toggle queue/expanded player", "q"),
             ("Close the top dialog or panel", "ESC"),
@@ -263,6 +263,8 @@ impl Music {
                 }
                 self.move_overlay_focus(modifiers.shift || matches!(key, "up" | "end"), window, cx);
                 cx.stop_propagation();
+            } else if !modifiers.modified() {
+                self.scroll_by_key(key, window, cx);
             }
             return;
         }
@@ -335,6 +337,9 @@ impl Music {
             }
             return;
         }
+        if !shift && self.scroll_by_key(key, window, cx) {
+            return;
+        }
         // Linux reports Shift+= as "+" and Shift+/ as "?" without Shift; other
         // platforms may keep the base key and the modifier.
         match (key, shift) {
@@ -347,12 +352,12 @@ impl Music {
             ("left", true) | ("h", false) => self.seek_by(-10., cx),
             ("l", true) => self.seek_by(1., cx),
             ("h", true) => self.seek_by(-1., cx),
-            ("up" | "=", false) => {
+            ("=", false) => {
                 if self.set_volume(self.library.volume + 5., cx) {
                     self.save_preferences();
                 }
             }
-            ("down" | "-", false) => {
+            ("-", false) => {
                 if self.set_volume(self.library.volume - 5., cx) {
                     self.save_preferences();
                 }

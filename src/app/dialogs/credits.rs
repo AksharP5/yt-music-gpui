@@ -28,6 +28,7 @@ impl Music {
             .w(px(WIDTH))
             .max_h(relative(0.9))
             .overflow_y_scroll()
+            .track_scroll(&self.overlay_scroll)
             .px(px(24.))
             .pb(px(24.))
             .rounded(px(12.))
