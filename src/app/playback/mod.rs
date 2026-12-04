@@ -575,6 +575,8 @@ impl Music {
             self.now_playing = None;
             if self.active_id.is_some() || pending_track {
                 self.play_current_at(position, paused, WatchMode::Details, cx);
+            } else {
+                self.load_current_details(cx);
             }
         } else if changed
             && self.active_id.is_some()
@@ -920,6 +922,9 @@ impl Music {
                 if changed || transport != self.transport() {
                     self.publish_desktop();
                     self.player_bar.update(cx, |_, cx| cx.notify());
+                }
+                if self.player_open && self.player_page.lyrics_line_changed(seconds) {
+                    cx.notify();
                 }
                 return;
             }

@@ -1446,7 +1446,8 @@ mod tests {
         );
         assert!(!watch.queue.is_empty());
         if let Some(id) = watch.lyrics {
-            assert!(!catalog.lyrics(&id).unwrap().text.trim().is_empty());
+            // Parsing rejects empty lyrics, timed or plain.
+            catalog.lyrics(&id).unwrap();
         }
     }
 

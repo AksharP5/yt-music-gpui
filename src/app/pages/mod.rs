@@ -38,20 +38,24 @@ pub(super) fn error_summary(error: &str) -> String {
 struct ErrorDetails {
     text: SharedString,
     theme: Theme,
+    anchor: HintAnchor,
 }
 
 impl Render for ErrorDetails {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .p(px(12.))
-            .max_w(px(480.))
-            .max_h(px(280.))
-            .overflow_hidden()
-            .bg(self.theme.raised)
-            .text_color(self.theme.text)
-            .text_size(px(12.))
-            .whitespace_normal()
-            .child(self.text.clone())
+        HintPlacement::new(
+            &self.anchor,
+            div()
+                .p(px(12.))
+                .max_w(px(480.))
+                .max_h(px(280.))
+                .overflow_hidden()
+                .bg(self.theme.raised)
+                .text_color(self.theme.text)
+                .text_size(px(12.))
+                .whitespace_normal()
+                .child(self.text.clone()),
+        )
     }
 }
 
@@ -595,12 +599,10 @@ impl Music {
                 .min_w_0()
                 .whitespace_normal()
                 .child(error_summary(error))
-                .tooltip(move |_, cx| {
-                    cx.new(|_| ErrorDetails {
-                        text: detail.clone(),
-                        theme,
-                    })
-                    .into()
+                .anchored_tooltip(move |anchor| ErrorDetails {
+                    text: detail.clone(),
+                    theme,
+                    anchor,
                 });
             // Retry reloads the page, so it only belongs under the page's own error.
             if self.rows.is_empty() && !collection && self.sync.page_error.as_ref() == Some(error) {

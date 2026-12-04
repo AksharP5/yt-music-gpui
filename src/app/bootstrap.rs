@@ -285,6 +285,16 @@ impl Music {
                         view.refresh_session(false, cx);
                     }
                 }
+                SearchBoxEvent::RemoveHistory(token) => {
+                    if !view.mutate(
+                        Mutation::RemoveSearchHistory {
+                            token: token.clone(),
+                        },
+                        cx,
+                    ) {
+                        view.search_history_kept(token, cx);
+                    }
+                }
                 SearchBoxEvent::Like(track) => view.toggle_like(track, cx),
                 SearchBoxEvent::Dislike(track) => {
                     // The web answers a guest with a sign-in prompt rather than opening sign-in.
@@ -498,6 +508,7 @@ impl Music {
             ],
         };
         view.listening.restored = restored;
+        view.load_current_details(cx);
         view.notify_playback(cx);
         window.focus(&view.focus, cx);
         if startup != Startup::Restore || !auth::ACCOUNT_LOGIN_ENABLED {

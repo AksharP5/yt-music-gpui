@@ -142,6 +142,90 @@ fn removing_the_playing_last_row_moves_on_like_next() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires an isolated desktop; no player, synthetic watch details"]
+fn a_song_waiting_for_play_loads_its_player_page() -> Result<()> {
+    use crate::{
+        app::{PlaybackQuery, PlaybackResult, QueueUpdate},
+        queue_source::tests::watch,
+        watch::{Watch, WatchMode},
+    };
+
+    super::navigation::check_cache_window(async |window, cx| {
+        window
+            .update(cx, |view, _, cx| {
+                view.account = None;
+                view.account_operation = None;
+                view.startup_settled = false;
+                view.player = None;
+                view.library.autoplay = true;
+                let (jobs, pending) = async_channel::bounded(1);
+                view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
+                let ids = ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc", "ddddddddddd"];
+                let songs = watch(&ids, None, None).queue;
+                let details = |current: usize| Watch {
+                    current: Some(songs[current].clone()),
+                    current_index: Some(0),
+                    queue: songs[current..].to_vec(),
+                    source: Some(format!("{} Mix", ids[current])),
+                    lyrics: Some("MPLYt_lyrics".into()),
+                    related: Some("MPTRt_related".into()),
+                    comments: crate::catalog::Continuation::from_response(
+                        "comments",
+                        &serde_json::json!({}),
+                        None,
+                    )
+                    .ok(),
+                    alternatives: None,
+                    continuation: None,
+                    source_target: None,
+                    chips: Vec::new(),
+                    shuffle: None,
+                };
+
+                // A restored song, then Next before Play, each wait stopped for Play.
+                for (queue, select, current) in [(1, false, 0), (2, true, 1)] {
+                    view.stop_playback(cx);
+                    view.library.queue.replace(songs[..queue].to_vec(), 0);
+                    view.library.queue.playing_from = None;
+                    if select {
+                        view.next(false, cx);
+                    } else {
+                        view.load_current_details(cx);
+                    }
+                    let job = view.playback_jobs.captured().try_recv().unwrap();
+                    assert!(matches!(
+                        &job.query,
+                        PlaybackQuery::Watch { track, mode: WatchMode::Details } if track.id == ids[current]
+                    ));
+                    view.playback_result(
+                        PlaybackResult::Watch {
+                            id: job.id,
+                            account_revision: job.account_revision,
+                            update: QueueUpdate::Preserve,
+                            collection: None,
+                            result: Ok(Box::new(details(current))),
+                            session_rejected: false,
+                        },
+                        cx,
+                    );
+
+                    assert_eq!(view.playback, Playback::Stopped, "Details must not start the song");
+                    assert!(view.active_id.is_none());
+                    assert_eq!(view.library.queue.current(), Some(&songs[current]));
+                    let watch = view.current_watch().expect("The waiting song has its details");
+                    assert!(watch.lyrics.is_some() && watch.related.is_some() && watch.comments.is_some());
+                    if queue == 1 {
+                        assert_eq!(view.library.queue.playing_from.as_deref(), Some("aaaaaaaaaaa Mix"));
+                    }
+                    assert_eq!(view.autoplay_tracks.front(), songs.get(current + 1));
+                    assert!(view.playback_jobs.captured().is_empty());
+                }
+            })
+            .unwrap();
+    })
+}
+
+#[test]
 #[ignore = "requires an isolated desktop, private D-Bus and libmpv; no audio playback"]
 fn now_playing_keeps_artist_links_missing_from_watch_details() -> Result<()> {
     use super::navigation::check_cache_window;
@@ -1149,8 +1233,9 @@ fn desktop_seek_past_end_uses_next_availability() -> Result<()> {
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic account and playlist commands only"]
 fn account_changes_cancel_pending_shuffle_in_desktop_controls() -> Result<()> {
     use crate::{
-        app::{AccountOperation, BrowserConnection, PlaybackResult, QueueUpdate},
+        app::{AccountOperation, BrowserConnection, PlaybackQuery, PlaybackResult, QueueUpdate},
         media_controls::Event,
+        watch::WatchMode,
     };
     #[derive(Clone, Copy, Debug)]
     enum Transition {
@@ -1324,12 +1409,25 @@ fn account_changes_cancel_pending_shuffle_in_desktop_controls() -> Result<()> {
                         );
                     }
                     view.desktop_event(Event::Shuffle(false), cx);
-                    assert!(view.watch_pending.is_none());
+                    // A new account reloads only the stopped song's details, not the shuffle.
+                    let details = |query: &PlaybackQuery| {
+                        matches!(
+                            query,
+                            PlaybackQuery::Watch {
+                                mode: WatchMode::Details,
+                                ..
+                            }
+                        )
+                    };
+                    assert!(view.watch_pending.as_ref().is_none_or(details));
                     assert_eq!(
                         view.library.queue.collection.as_ref().unwrap().order,
                         PlaybackOrder::Original
                     );
-                    assert!(view.playback_jobs.captured().is_empty());
+                    assert!(
+                        std::iter::from_fn(|| view.playback_jobs.captured().try_recv().ok())
+                            .all(|job| details(&job.query))
+                    );
                 })
                 .unwrap();
             observed.push((transition, immediate, shuffle()));

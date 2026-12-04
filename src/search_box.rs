@@ -24,6 +24,8 @@ pub enum SearchBoxEvent {
     Dislike(Box<Track>),
     Menu(Box<Item>),
     SessionRejected(Arc<Session>),
+    /// A recent search removed from the dropdown, to remove from the account with its token.
+    RemoveHistory(String),
     Blur,
     /// The narrow window's field closed, by its back arrow or by losing focus.
     Collapse,
@@ -84,6 +86,9 @@ pub struct SearchBox {
     artwork: Option<ArtworkLookup>,
     rating: Option<RatingLookup>,
     error: Option<String>,
+    /// Recent searches removed from the dropdown while the account confirms, by token:
+    /// the row, where it stood and the query it answered, to put back if YouTube refuses.
+    removed: Vec<(String, usize, Suggestion, String)>,
     theme: Theme,
     generation: Arc<AtomicU64>,
     jobs: async_channel::Sender<SuggestionRequest>,
@@ -154,6 +159,7 @@ impl SearchBox {
             artwork: None,
             rating: None,
             error,
+            removed: Vec::new(),
             theme: Theme::load(),
             generation,
             jobs,
@@ -188,13 +194,14 @@ impl SearchBox {
     }
 
     /// Focus the field and show its suggestions, as the web's `/` shortcut does.
+    /// An empty field asks again each time, for the account's latest searches.
     pub fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle(cx), cx);
         if self.open {
             return;
         }
         self.open = true;
-        if self.answered != self.typed.trim() {
+        if self.answered != self.typed.trim() || self.typed.trim().is_empty() {
             self.request_suggestions(window, cx);
         }
         cx.notify();
@@ -211,10 +218,40 @@ impl SearchBox {
                     label: (*query).into(),
                     bold: Vec::new(),
                     history: false,
+                    remove: None,
                 })
                 .collect(),
             cx,
         );
+    }
+
+    /// Recent searches as an account's dropdown lists them, each with its removal token.
+    #[cfg(all(test, unix))]
+    pub(crate) fn show_history(&mut self, entries: &[(&str, &str)], cx: &mut Context<Self>) {
+        self.show_test_suggestions(
+            entries
+                .iter()
+                .map(|(query, token)| Suggestion::Query {
+                    query: (*query).into(),
+                    label: (*query).into(),
+                    bold: Vec::new(),
+                    history: true,
+                    remove: Some((*token).into()),
+                })
+                .collect(),
+            cx,
+        );
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn shown_queries(&self) -> Vec<&str> {
+        self.suggestions
+            .iter()
+            .filter_map(|suggestion| match suggestion {
+                Suggestion::Query { query, .. } => Some(query.as_str()),
+                Suggestion::Item(_) => None,
+            })
+            .collect()
     }
 
     #[cfg(all(test, unix))]
@@ -373,7 +410,7 @@ impl SearchBox {
     }
 
     fn request_suggestions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.typed.trim().is_empty() {
+        if !self.can_request() {
             return;
         }
         let wait = self.requested.map_or(Duration::ZERO, |requested| {
@@ -391,11 +428,16 @@ impl SearchBox {
         }));
     }
 
+    /// An empty field asks only for an account's recent searches; a guest has none.
+    fn can_request(&self) -> bool {
+        !self.typed.trim().is_empty() || self.session.is_some()
+    }
+
     fn send_request(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let query = self.typed.trim();
-        if query.is_empty() || !self.focus_handle(cx).is_focused(window) {
+        if !self.can_request() || !self.focus_handle(cx).is_focused(window) {
             return;
         }
+        let query = self.typed.trim();
         // A new request supersedes the older ones: workers skip them if still queued, and
         // their replies are dropped.
         let id = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
@@ -432,7 +474,10 @@ impl SearchBox {
                 {
                     cx.emit(SearchBoxEvent::SessionRejected(session));
                 }
-                self.error = Some(format!("{error:#}"));
+                // Missing recent searches leave the box closed, as having none does.
+                if !result.request.query.is_empty() {
+                    self.error = Some(format!("{error:#}"));
+                }
             }
         }
         self.select(None, cx);
@@ -457,6 +502,38 @@ impl SearchBox {
             }
             None => {}
         }
+    }
+
+    /// Take a recent search out of the dropdown at once, as the web does, and ask the
+    /// account to forget it.
+    fn remove_history(&mut self, index: usize, token: String, cx: &mut Context<Self>) {
+        let suggestion = self.suggestions.remove(index);
+        self.removed
+            .push((token.clone(), index, suggestion, self.answered.clone()));
+        self.hovered = None;
+        self.select(None, cx);
+        cx.emit(SearchBoxEvent::RemoveHistory(token));
+        cx.notify();
+    }
+
+    /// Settle a removal: once YouTube confirms it, or put the row back where it stood if
+    /// YouTube refused and the dropdown still shows the same query's suggestions.
+    pub fn settle_history_removal(&mut self, token: &str, removed: bool, cx: &mut Context<Self>) {
+        let Some(at) = self
+            .removed
+            .iter()
+            .position(|(pending, ..)| pending == token)
+        else {
+            return;
+        };
+        let (_, index, suggestion, answered) = self.removed.remove(at);
+        if removed || answered != self.answered {
+            return;
+        }
+        self.suggestions
+            .insert(index.min(self.suggestions.len()), suggestion);
+        self.select(None, cx);
+        cx.notify();
     }
 
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -512,8 +589,10 @@ impl SearchBox {
                 label,
                 bold,
                 history,
+                remove,
                 ..
             } => {
+                let remove = remove.clone();
                 let dim = gpui::white().opacity(0.5);
                 let text =
                     StyledText::new(label.clone()).with_highlights(bold.iter().map(|range| {
@@ -548,6 +627,16 @@ impl SearchBox {
                             .text_color(dim)
                             .child(text),
                     )
+                    .when_some(remove, |row, token| {
+                        row.pr(px(12.)).child(
+                            row_action("suggestion-remove", "close", index).on_click(cx.listener(
+                                move |view, _, _, cx| {
+                                    cx.stop_propagation();
+                                    view.remove_history(index, token.clone(), cx);
+                                },
+                            )),
+                        )
+                    })
             }
             Suggestion::Item(item) => {
                 let title = item.title().to_owned();
@@ -641,20 +730,7 @@ impl SearchBox {
 
     /// The web's row actions: Like and Dislike for songs and videos, then a menu.
     fn row_actions(&self, index: usize, item: Item, cx: &mut Context<Self>) -> Div {
-        let action = |id: &'static str, icon: &'static str| {
-            div()
-                .id((id, index))
-                .size(px(36.))
-                .flex_shrink_0()
-                .rounded_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(|button| button.bg(gpui::white().opacity(0.1)))
-                .child(svg().path(icon).size(px(24.)).text_color(rgb(0xf1f1f1)))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        };
+        let action = |id, icon| row_action(id, icon, index);
         let rated = match (&item, &self.rating) {
             (Item::Track(track), Some(rating)) => Some((track.clone(), rating(track, cx))),
             _ => None,
@@ -864,6 +940,22 @@ impl Render for SearchBox {
         }
         view
     }
+}
+
+/// A round icon button at the end of a dropdown row. Pressing it leaves the row alone.
+fn row_action(id: &'static str, icon: &'static str, index: usize) -> Stateful<Div> {
+    div()
+        .id((id, index))
+        .size(px(36.))
+        .flex_shrink_0()
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(|button| button.bg(gpui::white().opacity(0.1)))
+        .child(svg().path(icon).size(px(24.)).text_color(rgb(0xf1f1f1)))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
 fn suggestion_workers(

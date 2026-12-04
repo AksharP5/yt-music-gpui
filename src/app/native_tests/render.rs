@@ -2519,6 +2519,108 @@ fn short_player_window_keeps_video_and_queue_visible() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires a private native desktop, D-Bus and X11 pixel capture; synthetic tracks only"]
+fn the_sidebar_rail_stays_opaque_beside_a_playing_video() -> Result<()> {
+    super::navigation::check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
+        let (width, height) = (760., 560.);
+        resize_for_render(&mut ui, (width, height), |music, _, _| {
+            music.library.queue.replace(music.page.tracks(), 0);
+            music.library.video = true;
+            music.player_open = true;
+            // A playing video turns the window transparent so mpv shows through.
+            music.active_id = Some(1);
+            music.playback = Playback::Loaded {
+                paused: false,
+                buffering: false,
+            };
+        });
+        ui.frame().await;
+        let (pixel, bg) = ui.update(|music, window, _| {
+            assert!(music.sidebar_compact(width));
+            let scale = window.scale_factor();
+            let image = capture(window, "video-sidebar-rail");
+            // The empty rail below its links, above the player bar.
+            let (x, y) = (36. * scale, (height - 72. - 24.) * scale);
+            (
+                *image.get_pixel(x as u32, y as u32),
+                music.theme.bg.to_rgb(),
+            )
+        });
+        let expected = [bg.r, bg.g, bg.b].map(|channel| (channel * 255.).round() as u8);
+        assert_eq!(
+            pixel.0[..3],
+            expected,
+            "The rail must not let the desktop show through beside the video"
+        );
+    })
+}
+
+#[test]
+#[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
+fn tabbing_onto_a_clipped_player_tab_scrolls_it_into_view() -> Result<()> {
+    super::navigation::check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
+        resize_for_render(&mut ui, (1240., 700.), |music, _, cx| {
+            let song = music.page.tracks().remove(0);
+            music.library.queue.replace(vec![song.clone()], 0);
+            music.now_playing = Some(crate::watch::Watch {
+                lyrics: Some("MPLYt_lyrics".into()),
+                related: Some("MPTRt_related".into()),
+                comments: crate::catalog::Continuation::from_response(
+                    "comments",
+                    &serde_json::json!({}),
+                    None,
+                )
+                .ok(),
+                ..watch_without_panels(song)
+            });
+            music.player_open = true;
+            music.select_player_tab(PlayerTab::UpNext, cx);
+        });
+        ui.frame().await;
+        ui.update(|music, window, cx| {
+            let strip = &music.player_page.tabs_scroll;
+            assert!(
+                strip.max_offset().x > px(0.),
+                "The four tabs must overflow the strip at this width"
+            );
+            assert_eq!(strip.offset().x, px(0.));
+            let comments = &music.player_page.tab_focus.as_ref().unwrap()[2];
+            window.focus(comments, cx);
+        });
+        key(ui.window, ui.cx, "tab").await;
+        ui.frame().await;
+        ui.update(|music, window, _| {
+            let focus = music.player_page.tab_focus.as_ref().unwrap();
+            assert!(
+                focus[3].is_focused(window),
+                "Tab moves from Comments to Related"
+            );
+            let strip = &music.player_page.tabs_scroll;
+            let related = strip.bounds_for_item(3).unwrap() + strip.offset();
+            let shown = strip.bounds();
+            assert!(
+                related.left() >= shown.left() && related.right() <= shown.right(),
+                "Related must be fully visible once focused: {related:?} in {shown:?}"
+            );
+        });
+        for _ in 0..3 {
+            key(ui.window, ui.cx, "shift-tab").await;
+        }
+        ui.update(|music, window, _| {
+            let focus = music.player_page.tab_focus.as_ref().unwrap();
+            assert!(focus[0].is_focused(window), "Shift-Tab returns to Up next");
+            // The strip shows its Back arrow while its offset orders below zero.
+            assert!(
+                music.player_page.tabs_scroll.offset().x >= px(0.),
+                "Up next scrolls the strip back to its start"
+            );
+        });
+    })
+}
+
+#[test]
 #[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
 fn up_next_centers_a_new_song_only_when_its_row_is_out_of_view() -> Result<()> {
     // Where the playing row's center sits relative to the list's center, in rows.
@@ -2700,6 +2802,96 @@ pub(in crate::app) fn observe_song_text_retry(body: gpui::Div) -> gpui::Div {
         if cx.has_global::<SongTextRetry>() {
             cx.global_mut::<SongTextRetry>().0 = children.last().copied();
         }
+    })
+}
+
+#[test]
+#[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
+fn timed_lyrics_follow_the_playing_line_until_the_user_scrolls() -> Result<()> {
+    use crate::song_text::{Lyrics, LyricsText, TimedLine};
+
+    super::navigation::check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
+        resize_for_render(&mut ui, (1240., 700.), |music, _, cx| {
+            music.account = None;
+            let song = music.page.tracks().remove(0);
+            music.library.queue.replace(vec![song.clone()], 0);
+            // A restored song: clicking a line moves its start position.
+            music.listening.restored = Some(crate::library::LastPosition {
+                track_id: song.id.clone(),
+                seconds: 151.,
+                duration: None,
+            });
+            music.position = 151.;
+            music.now_playing = Some(crate::watch::Watch {
+                lyrics: Some("MPLYtimed".into()),
+                ..watch_without_panels(song)
+            });
+            music.player_open = true;
+            music.select_player_tab(PlayerTab::Lyrics, cx);
+            let lines = (0..40)
+                .map(|line| TimedLine {
+                    start_seconds: f64::from(line) * 5.,
+                    text: format!("Line {line}"),
+                })
+                .collect();
+            music.player_page.show_lyrics(
+                "MPLYtimed",
+                Lyrics {
+                    text: LyricsText::Timed(lines),
+                    source: None,
+                },
+            );
+        });
+        // The lines have no layout until their first frame, so following starts on the next.
+        ui.frame().await;
+        ui.frame().await;
+        let on_screen = |music: &Music, line: usize| {
+            let scroll = &music.player_page.lyrics_follow.scroll;
+            let shown = scroll.bounds();
+            let line = scroll.bounds_for_item(line).unwrap() + scroll.offset();
+            (line.top() >= shown.top() && line.bottom() <= shown.bottom()).then_some(line)
+        };
+        let lyrics = ui.update(|music, window, cx| {
+            assert_eq!(music.player_page.lyrics_follow.line, Some(30));
+            assert!(
+                on_screen(music, 30).is_some(),
+                "Lyrics follow the playing line"
+            );
+            window.focus(&music.focus, cx);
+            music.player_page.lyrics_follow.scroll.bounds().center()
+        });
+        // The user scrolls back to the top with Home, which counts as scrolling like the wheel.
+        ui.hover(lyrics).await;
+        key(ui.window, ui.cx, "home").await;
+        ui.update(|music, _, cx| {
+            music.position = 156.;
+            cx.notify();
+        });
+        ui.frame().await;
+        let clicked = ui.update(|music, _, _| {
+            assert_eq!(music.player_page.lyrics_follow.line, Some(31));
+            assert!(
+                on_screen(music, 31).is_none(),
+                "A new line must not pull the reader back while they read elsewhere"
+            );
+            on_screen(music, 6).expect("the top of the lyrics stays where the user scrolled")
+        });
+        ui.click(clicked.center(), gpui::MouseButton::Left);
+        ui.frame().await;
+        ui.update(|music, _, _| {
+            assert_eq!(
+                music.playback_position(),
+                30.,
+                "Clicking a line plays from it"
+            );
+            assert_eq!(music.player_page.lyrics_follow.line, Some(6));
+            let scroll = &music.player_page.lyrics_follow.scroll;
+            assert!(
+                scroll.offset().y < px(0.) && on_screen(music, 6).is_some(),
+                "Following resumes from the clicked line"
+            );
+        });
     })
 }
 

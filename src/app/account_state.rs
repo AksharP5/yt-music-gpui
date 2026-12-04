@@ -503,6 +503,14 @@ impl Music {
         cx.notify();
     }
 
+    /// YouTube refused to forget a recent search: it goes back into the dropdown.
+    pub(in crate::app) fn search_history_kept(&mut self, token: &str, cx: &mut Context<Self>) {
+        self.search.update(cx, |search, cx| {
+            search.settle_history_removal(token, false, cx)
+        });
+        self.show_toast("Couldn't remove from search history", cx);
+    }
+
     pub(in crate::app) fn mutate(&mut self, mutation: Mutation, cx: &mut Context<Self>) -> bool {
         if self.account_operation.is_some() {
             self.error = Some("Finish the account change before saving edits.".into());
@@ -1012,6 +1020,7 @@ impl Music {
                                             view.refresh_current_account(cx);
                                         }
                                         view.finish_account_playback(resume, renewing, cx);
+                                        view.load_current_details(cx);
                                         if retry_change { view.error = Some("Your account is connected. Retry the failed change.".into()); }
                                         if save_session && view.account_commands.try_send(account::Command::Persist(session)).is_err() {
                                             view.error = Some("Connected for this session, but the account could not be queued for keyring storage.".into());
@@ -1093,6 +1102,11 @@ impl Music {
                             _ => {}
                         }
                         self.patch_confirmed(&mutation, cx);
+                        if let Mutation::RemoveSearchHistory { token } = &mutation {
+                            self.search.update(cx, |search, cx| {
+                                search.settle_history_removal(token, true, cx)
+                            });
+                        }
                         match effect {
                             Effect::CreatedPlaylist { id } => {
                                 self.request(
@@ -1193,7 +1207,11 @@ impl Music {
                         if let Some((id, rating)) = rollback {
                             self.set_rating(&id, rating);
                         }
-                        self.error = Some(error);
+                        if let Mutation::RemoveSearchHistory { token } = &mutation {
+                            self.search_history_kept(token, cx);
+                        } else {
+                            self.error = Some(error);
+                        }
                     }
                 }
                 if let Some(index) = self
