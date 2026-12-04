@@ -33,7 +33,8 @@ else
     -e '/^app::native_tests::/s/: test$//p' \
     -e '/^app::player_page::comments::tests::native_/s/: test$//p')
   for name in "${measurements[@]}" "${online[@]}"; do
-    printf '%s\n' "${tests[@]}" | grep -qxF -- "$name" ||
+    # grep -q would exit at the first match and fail printf with SIGPIPE under pipefail.
+    printf '%s\n' "${tests[@]}" | grep -xF -- "$name" >/dev/null ||
       { echo "bin/test-native lists $name, which is not a native test" >&2; exit 1; }
   done
   mapfile -t tests < <(printf '%s\n' "${tests[@]}" | grep -vxF -f <(printf '%s\n' "${skip[@]}"))
