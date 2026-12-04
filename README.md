@@ -54,7 +54,7 @@ curl -fsSL https://github.com/AksharP5/yt-music-gpui/releases/latest/download/in
 
 Use either a package or the script, not both. Uninstalling keeps your library, settings and saved account. See [SECURITY.md](SECURITY.md) for what each method checks and trusts.
 
-**Arch, from source:** `packaging/PKGBUILD` builds the latest commit. Copy it anywhere and run `makepkg -si`.
+**Arch, from source:** `packaging/PKGBUILD` builds the latest commit. Copy it anywhere and run `makepkg -si`. It installs Arch's yt-dlp and Deno packages. Signed in, songs play from public guest streams unless that yt-dlp is the version pinned in `src/ytdlp_account.py`; the app says so when it falls back.
 
 ### macOS
 
