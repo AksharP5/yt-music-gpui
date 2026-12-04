@@ -722,7 +722,12 @@ pub(in crate::app) fn tinted_button_with_hover(
     hover: Hsla,
     theme: Theme,
 ) -> Stateful<Div> {
-    let label = match name {
+    icon_button(id, name, color, hover, theme).hint(icon_label(name), theme)
+}
+
+/// The tooltip of an icon button, named for what it does.
+fn icon_label(name: &str) -> &'static str {
+    match name {
         "menu" => "Toggle sidebar",
         "more" => "More options",
         "thumb-up" => "Like song",
@@ -735,7 +740,7 @@ pub(in crate::app) fn tinted_button_with_hover(
         "previous" => "Previous song",
         "next" => "Next song",
         "shuffle" => "Shuffle",
-        "repeat" => "Cycle repeat: off, all, one",
+        "repeat" | "repeat-one" => "Cycle repeat: off, all, one",
         "captions" | "captions-on" => "Captions",
         "heart" => "Like song",
         "heart-filled" => "Remove from liked music",
@@ -758,8 +763,7 @@ pub(in crate::app) fn tinted_button_with_hover(
         "close" => "Close or remove",
         "history" => "History",
         _ => "Open",
-    };
-    icon_button(id, name, color, hover, theme).hint(label, theme)
+    }
 }
 /// A round icon button without a tooltip.
 fn icon_button(
@@ -1024,8 +1028,13 @@ pub(in crate::app) fn clock(seconds: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::HintPlacement;
+    use super::{HintPlacement, icon_label};
     use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn repeat_keeps_its_tooltip_while_it_repeats_one_song() {
+        assert_eq!(icon_label("repeat-one"), icon_label("repeat"));
+    }
 
     #[test]
     fn hints_sit_under_their_control_and_stay_inside_the_window() {
