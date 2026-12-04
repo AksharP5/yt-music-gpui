@@ -2592,6 +2592,49 @@ fn song_and_video_select_the_requested_mode_and_escape_dismisses_help_first() ->
 }
 
 #[test]
+#[ignore = "requires an isolated X11 desktop and ImageMagick to read the player tabs"]
+fn a_focused_player_tab_shows_its_whole_focus_ring() -> Result<()> {
+    super::navigation::check_cache_window(async |window, cx| {
+        window
+            .update(cx, |music, window, cx| {
+                music.account = None;
+                music.player_open = true;
+                let song = music.page.tracks().remove(0);
+                music.library.queue.replace(vec![song.clone()], 0);
+                music.now_playing = Some(watch_without_panels(song));
+                music.select_player_tab(PlayerTab::UpNext, cx);
+                window.focus(&music.focus, cx);
+                cx.notify();
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        // The tab strip clips everything outside a tab, so the ring's top and bottom
+        // edges must be drawn within Up next itself.
+        for _ in 0..60 {
+            key(window, cx, "tab").await;
+            let ringed = window
+                .update(cx, |music, window, _| {
+                    let Some(tab) = music.player_page.tabs_scroll.bounds_for_item(0) else {
+                        return false;
+                    };
+                    let image = capture(window, "player-tab-focus");
+                    let device = |n: gpui::Pixels| (f32::from(n) * window.scale_factor()) as u32;
+                    let edge = |y: gpui::Pixels| {
+                        (device(tab.left() + px(8.))..device(tab.right() - px(8.)))
+                            .all(|x| image.get_pixel(x, device(y))[0] > 200)
+                    };
+                    edge(tab.top() + px(1.)) && edge(tab.bottom() - px(1.))
+                })
+                .unwrap();
+            if ringed {
+                return;
+            }
+        }
+        panic!("No Tab stop drew a whole focus ring on Up next");
+    })
+}
+
+#[test]
 #[ignore = "requires an isolated X11 desktop and ImageMagick to read player panel frames"]
 fn player_tabs_stop_loading_after_a_failed_or_missing_panel() -> Result<()> {
     use crate::app::playback::{PlaybackQuery, PlaybackResult, QueueUpdate};

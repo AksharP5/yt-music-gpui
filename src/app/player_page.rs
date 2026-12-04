@@ -518,7 +518,7 @@ impl Music {
                 // Tabs share spare width on top of their label, like the web's `flex: 1 0 auto`.
                 div()
                     .id(tab.label())
-                    .when(enabled, |tab| tab.keyboard_control(self.theme))
+                    .when(enabled, |tab| tab.inset_keyboard_control(self.theme))
                     .flex_auto()
                     .flex_shrink_0()
                     .whitespace_nowrap()
