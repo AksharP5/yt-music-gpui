@@ -459,9 +459,7 @@ impl Music {
         self.now_playing = None;
         let request = match &self.route {
             Route::Search(search) => PageRequest::Search(search.clone()),
-            Route::Browse(link) if link.id.starts_with("VL") || link.id.starts_with("MPREb") => {
-                PageRequest::Collection(link.id.clone())
-            }
+            Route::Browse(link) => PageRequest::for_page(&link.id),
             _ => PageRequest::Browse,
         };
         let session = self.account.as_ref().map(|account| account.session.clone());
@@ -736,6 +734,7 @@ impl Music {
                 Route::Browse(BrowseLink::new(collection.id, collection.title)),
                 cx,
             ),
+            Item::Track(track) if track.details.unavailable => {}
             Item::Track(track) => {
                 let page_queue = match &self.route {
                     Route::Browse(link) => ["VL", "MPRE", "MPSP", "MPED"]
@@ -917,8 +916,9 @@ impl Music {
                         self.notice = Some("Loading more queued songs".into());
                     }
                     Ok(false) => {
-                        self.error =
-                            Some("Open the playlist again to load the rest of this queue.".into())
+                        self.error = Some(
+                            "Open the page this queue came from to load the rest of it.".into(),
+                        )
                     }
                     Err(error) => self.error = Some(error),
                 }
