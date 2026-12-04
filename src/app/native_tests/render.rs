@@ -2820,6 +2820,115 @@ fn a_focused_player_tab_shows_its_whole_focus_ring() -> Result<()> {
     })
 }
 
+/// The bounds of the pixels within `area` (left, top, right, bottom) that turned
+/// bright between two captures, such as a focus ring that appeared. A ring that
+/// went away elsewhere darkens its pixels, so it is left out.
+fn new_ring_bounds(
+    before: &image::RgbaImage,
+    after: &image::RgbaImage,
+    (left, top, right, bottom): (u32, u32, u32, u32),
+) -> Option<(u32, u32, u32, u32)> {
+    let mut found: Option<(u32, u32, u32, u32)> = None;
+    for y in top..bottom {
+        for x in left..right {
+            let pixel = after.get_pixel(x, y);
+            if pixel[0] > 200 && before.get_pixel(x, y) != pixel {
+                found = Some(found.map_or((x, y, x, y), |(l, t, r, b)| {
+                    (l.min(x), t.min(y), r.max(x), b.max(y))
+                }));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+#[ignore = "requires an isolated X11 desktop and ImageMagick to read song row controls"]
+fn a_focused_song_row_button_shows_its_whole_focus_ring() -> Result<()> {
+    super::navigation::check_cache_window(async |window, cx| {
+        window
+            .update(cx, |music, window, cx| {
+                music.account = None;
+                music.route = Route::Search(crate::app::Search::new(
+                    "test",
+                    crate::search::SearchScope::Catalog,
+                ));
+                music.page = crate::app::sync::tests::page(1, false);
+                music.rebuild_rows();
+                window.focus(&music.focus, cx);
+                cx.notify();
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        let shot = |window: WindowHandle<Music>, cx: &mut AsyncApp| {
+            window
+                .update(cx, |_, window, _| capture(window, "song-row-focus"))
+                .unwrap()
+        };
+        // The song's line in the page list, in device pixels, with room for its ring.
+        let (item_left, item_top, item_right, item_bottom) = window
+            .update(cx, |music, window, _| {
+                let row = music
+                    .list_rows
+                    .iter()
+                    .position(|row| matches!(row, crate::app::ListRow::Item(_)))
+                    .unwrap();
+                let item = music
+                    .detail_list
+                    .state
+                    .bounds_for_item(row + usize::from(music.detail_list.inline_header))
+                    .unwrap();
+                let device = |n: gpui::Pixels| (f32::from(n) * window.scale_factor()) as u32;
+                (
+                    device(item.left()),
+                    device(item.top()).saturating_sub(8),
+                    device(item.right()),
+                    device(item.bottom()) + 8,
+                )
+            })
+            .unwrap();
+        let mut previous = shot(window, cx);
+        // The song row is the first stop whose ring spans most of that line.
+        let mut row = None;
+        for _ in 0..60 {
+            key(window, cx, "tab").await;
+            let image = shot(window, cx);
+            let ring = new_ring_bounds(
+                &previous,
+                &image,
+                (item_left, item_top, item_right, item_bottom),
+            );
+            previous = image;
+            if let Some((left, top, right, bottom)) = ring
+                && right - left > 400
+            {
+                row = Some((left, top, right, bottom));
+                break;
+            }
+        }
+        let (left, top, right, bottom) = row.expect("No Tab stop focused a song row");
+        // Inside the row's own ring, the first stop in its right third is Like.
+        let controls = (right - (right - left) / 3, top + 6, right - 6, bottom - 6);
+        for _ in 0..8 {
+            key(window, cx, "tab").await;
+            let image = shot(window, cx);
+            let ring = new_ring_bounds(&previous, &image, controls);
+            previous = image;
+            let Some((l, t, r, b)) = ring else {
+                continue;
+            };
+            let (ring_width, ring_height) = (r - l + 1, b - t + 1);
+            assert!(
+                ring_height >= 30 && ring_width.abs_diff(ring_height) <= 2,
+                "Like's focus ring must be a whole circle, not clipped by the row: \
+                 {ring_width}x{ring_height}"
+            );
+            return;
+        }
+        panic!("No Tab stop focused the row's Like button");
+    })
+}
+
 #[test]
 #[ignore = "requires an isolated X11 desktop and ImageMagick to read player panel frames"]
 fn player_tabs_stop_loading_after_a_failed_or_missing_panel() -> Result<()> {
