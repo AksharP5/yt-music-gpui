@@ -188,7 +188,7 @@ fn a_song_waiting_for_play_loads_its_player_page() -> Result<()> {
                     view.library.queue.replace(songs[..queue].to_vec(), 0);
                     view.library.queue.playing_from = None;
                     if select {
-                        view.skip_next(cx);
+                        view.next(false, cx);
                     } else {
                         view.load_current_details(cx);
                     }
@@ -1233,8 +1233,9 @@ fn desktop_seek_past_end_uses_next_availability() -> Result<()> {
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic account and playlist commands only"]
 fn account_changes_cancel_pending_shuffle_in_desktop_controls() -> Result<()> {
     use crate::{
-        app::{AccountOperation, BrowserConnection, PlaybackResult, QueueUpdate},
+        app::{AccountOperation, BrowserConnection, PlaybackQuery, PlaybackResult, QueueUpdate},
         media_controls::Event,
+        watch::WatchMode,
     };
     #[derive(Clone, Copy, Debug)]
     enum Transition {
@@ -1408,12 +1409,25 @@ fn account_changes_cancel_pending_shuffle_in_desktop_controls() -> Result<()> {
                         );
                     }
                     view.desktop_event(Event::Shuffle(false), cx);
-                    assert!(view.watch_pending.is_none());
+                    // A new account reloads only the stopped song's details, not the shuffle.
+                    let details = |query: &PlaybackQuery| {
+                        matches!(
+                            query,
+                            PlaybackQuery::Watch {
+                                mode: WatchMode::Details,
+                                ..
+                            }
+                        )
+                    };
+                    assert!(view.watch_pending.as_ref().is_none_or(details));
                     assert_eq!(
                         view.library.queue.collection.as_ref().unwrap().order,
                         PlaybackOrder::Original
                     );
-                    assert!(view.playback_jobs.captured().is_empty());
+                    assert!(
+                        std::iter::from_fn(|| view.playback_jobs.captured().try_recv().ok())
+                            .all(|job| details(&job.query))
+                    );
                 })
                 .unwrap();
             observed.push((transition, immediate, shuffle()));
