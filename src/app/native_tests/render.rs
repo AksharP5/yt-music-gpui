@@ -2805,6 +2805,91 @@ fn a_focused_player_tab_shows_its_whole_focus_ring() -> Result<()> {
     })
 }
 
+/// The bounds of the pixels that differ between two captures within `area`
+/// (left, top, right, bottom), as the same tuple.
+fn changed_bounds(
+    before: &image::RgbaImage,
+    after: &image::RgbaImage,
+    (left, top, right, bottom): (u32, u32, u32, u32),
+) -> Option<(u32, u32, u32, u32)> {
+    let mut found: Option<(u32, u32, u32, u32)> = None;
+    for y in top..bottom {
+        for x in left..right {
+            if before.get_pixel(x, y) != after.get_pixel(x, y) {
+                found = Some(found.map_or((x, y, x, y), |(l, t, r, b)| {
+                    (l.min(x), t.min(y), r.max(x), b.max(y))
+                }));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+#[ignore = "requires an isolated X11 desktop and ImageMagick to read song row controls"]
+fn a_focused_song_row_button_shows_its_whole_focus_ring() -> Result<()> {
+    super::navigation::check_cache_window(async |window, cx| {
+        window
+            .update(cx, |music, window, cx| {
+                music.account = None;
+                music.route = Route::Search(crate::app::Search::new(
+                    "test",
+                    crate::search::SearchScope::Catalog,
+                ));
+                music.page = crate::app::sync::tests::page(1, false);
+                music.rebuild_rows();
+                window.focus(&music.focus, cx);
+                cx.notify();
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        let shot = |window: WindowHandle<Music>, cx: &mut AsyncApp| {
+            window
+                .update(cx, |_, window, _| capture(window, "song-row-focus"))
+                .unwrap()
+        };
+        let mut previous = shot(window, cx);
+        let (width, height) = previous.dimensions();
+        // The first song row is the first stop whose ring spans a whole row.
+        let mut row = None;
+        for _ in 0..60 {
+            key(window, cx, "tab").await;
+            let image = shot(window, cx);
+            let ring = changed_bounds(&previous, &image, (0, 0, width, height));
+            previous = image;
+            if let Some((left, top, right, bottom)) = ring
+                && right - left > 400
+                && (60..120).contains(&(bottom - top))
+            {
+                row = Some((left, top, right, bottom));
+                break;
+            }
+        }
+        let (left, top, right, bottom) = row.expect("No Tab stop focused a song row");
+        let row_focused = previous;
+        // Inside the row's own ring, the first stop in its right third is Like.
+        let inside = (left + 6, top + 6, right - 6, bottom - 6);
+        for _ in 0..8 {
+            key(window, cx, "tab").await;
+            let image = shot(window, cx);
+            let Some((l, t, r, b)) = changed_bounds(&row_focused, &image, inside) else {
+                continue;
+            };
+            if l < right - (right - left) / 3 {
+                continue;
+            }
+            let (ring_width, ring_height) = (r - l + 1, b - t + 1);
+            assert!(
+                ring_height >= 30 && ring_width.abs_diff(ring_height) <= 2,
+                "Like's focus ring must be a whole circle, not clipped by the row: \
+                 {ring_width}x{ring_height}"
+            );
+            return;
+        }
+        panic!("No Tab stop focused the row's Like button");
+    })
+}
+
 #[test]
 #[ignore = "requires an isolated X11 desktop and ImageMagick to read player panel frames"]
 fn player_tabs_stop_loading_after_a_failed_or_missing_panel() -> Result<()> {
