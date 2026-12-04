@@ -124,14 +124,26 @@ impl Music {
             .position(|c| c.id == collection.id)
         {
             self.library.saved.remove(i);
-            self.notice = Some("Collection removed from saved music".into());
+            self.show_library_toast(false, cx);
         } else {
             self.library.saved.insert(0, collection);
-            self.notice = Some("Collection saved".into());
+            self.show_library_toast(true, cx);
         }
         self.save();
         self.refresh_local();
         cx.notify();
+    }
+
+    /// YouTube Music confirms library saves with a toast, not a lasting message.
+    pub(in crate::app) fn show_library_toast(&mut self, saved: bool, cx: &mut Context<Self>) {
+        self.show_toast(
+            if saved {
+                "Saved to library"
+            } else {
+                "Removed from library"
+            },
+            cx,
+        );
     }
 
     pub(in crate::app) fn is_saved(&self, collection: &Collection) -> bool {
