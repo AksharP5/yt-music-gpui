@@ -2591,6 +2591,93 @@ fn song_and_video_select_the_requested_mode_and_escape_dismisses_help_first() ->
     })
 }
 
+/// Where a failed Lyrics or Related tab drew its Retry button, recorded only while a test asks.
+#[derive(Default)]
+struct SongTextRetry(Option<gpui::Bounds<gpui::Pixels>>);
+impl gpui::Global for SongTextRetry {}
+
+pub(in crate::app) fn observe_song_text_retry(body: gpui::Div) -> gpui::Div {
+    body.on_children_prepainted(|children, _, cx| {
+        if cx.has_global::<SongTextRetry>() {
+            cx.global_mut::<SongTextRetry>().0 = children.last().copied();
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data"]
+fn failed_lyrics_offer_a_retry_that_asks_again() -> Result<()> {
+    use crate::app::playback::{PlaybackQuery, PlaybackResult, QueueUpdate};
+    use crate::watch::WatchMode;
+
+    super::navigation::check_cache_window(async |window, cx| {
+        let (jobs, submitted) = async_channel::bounded(1);
+        window
+            .update(cx, |music, _, cx| {
+                cx.set_global(SongTextRetry::default());
+                music.account = None;
+                music.player_open = true;
+                let song = music.page.tracks().remove(0);
+                music.library.queue.replace(vec![song.clone()], 0);
+                music.active_id = Some(1);
+                music.playback = Playback::Loaded {
+                    paused: true,
+                    buffering: false,
+                };
+                music.playback_jobs = crate::app::PlaybackJobs::capture(jobs, submitted.clone());
+                music.select_player_tab(PlayerTab::Lyrics, cx);
+                music.playback_request(
+                    PlaybackQuery::Watch {
+                        track: Box::new(song.clone()),
+                        mode: WatchMode::Details,
+                    },
+                    cx,
+                );
+                let job = submitted.try_recv().unwrap();
+                // The song text worker rejects this ID before any request leaves the app.
+                let watch = crate::watch::Watch {
+                    lyrics: Some("MPLY!invalid".into()),
+                    ..watch_without_panels(song)
+                };
+                music.playback_result(
+                    PlaybackResult::Watch {
+                        id: job.id,
+                        account_revision: job.account_revision,
+                        update: QueueUpdate::Preserve,
+                        collection: None,
+                        result: Ok(Box::new(watch)),
+                        session_rejected: false,
+                    },
+                    cx,
+                );
+            })
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let retry = loop {
+            wait_for_presented_frame(window, cx).await;
+            if let Some(retry) = cx.update(|cx| cx.global::<SongTextRetry>().0) {
+                break retry;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the failed lyrics never offered Retry"
+            );
+        };
+        let failed = window
+            .update(cx, |music, _, _| music.player_page.latest_request)
+            .unwrap();
+        let mut ui = NativeWindow { window, cx };
+        ui.click(retry.center(), gpui::MouseButton::Left);
+        ui.frame().await;
+        ui.update(|music, _, _| {
+            assert!(
+                music.player_page.latest_request > failed,
+                "Retry must request the lyrics again"
+            );
+        });
+    })
+}
+
 #[test]
 #[ignore = "requires an isolated X11 desktop and ImageMagick to read the player tabs"]
 fn a_focused_player_tab_shows_its_whole_focus_ring() -> Result<()> {

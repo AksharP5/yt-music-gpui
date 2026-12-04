@@ -921,6 +921,8 @@ impl Music {
             NavigationDirection::Forward => self.forward.pop(),
         };
         let Some(state) = state else { return };
+        // Like the web's drawer, the guide closes once it has taken you somewhere.
+        self.guide_drawer = false;
         self.focus_after_navigation(cx);
         self.clear_suggestions();
         self.playlist_find = None;

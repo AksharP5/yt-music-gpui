@@ -659,18 +659,22 @@ impl Music {
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .child(
+                    .child(full_text(
                         div()
                             .truncate()
                             .font_weight(FontWeight::MEDIUM)
                             .child(track.title.clone()),
-                    )
-                    .child(
+                        track.title.clone(),
+                        self.theme,
+                    ))
+                    .child(full_text(
                         div()
                             .truncate()
                             .text_color(self.theme.muted)
                             .child(track.artist.clone()),
-                    ),
+                        track.artist.clone(),
+                        self.theme,
+                    )),
             )
             .child(
                 div()
