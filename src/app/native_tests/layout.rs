@@ -570,6 +570,77 @@ fn collection_columns_share_extra_width_and_scroll_from_either_side() -> anyhow:
     })
 }
 
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn account_edits_confirm_with_a_toast_without_moving_a_stacked_header() -> anyhow::Result<()> {
+    use crate::account::{Command, Effect, Event};
+
+    check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
+        let (commands, pending) = async_channel::unbounded();
+        ui.update(|view, win, cx| {
+            win.resize(size(px(1470.), px(760.)));
+            view.sidebar_collapsed = true;
+            view.account_commands = commands;
+            view.navigate(Route::Browse(BrowseLink::new("MPREbstacked", "Album")), cx);
+            view.page = page(40, false);
+            view.page.header = crate::catalog::parse_page(
+                &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{"title":{"simpleText":"Album"}}},"contents":[]}),
+                "Album",
+            )
+            .unwrap()
+            .header;
+            view.rebuild_rows();
+            cx.notify();
+        });
+        ui.frame().await;
+        let layout = |view: &Music| {
+            (
+                view.collection_header_scroll.bounds(),
+                view.detail_list.state.viewport_bounds(),
+            )
+        };
+        let before = ui.update(|view, _, _| layout(view));
+        let edits: [fn(&mut Music, &mut gpui::Context<Music>); 2] = [
+            |view, cx| {
+                let track = view.page.tracks()[0].clone();
+                view.toggle_like(&track, cx);
+            },
+            |view, cx| view.save_collection(view.page_collection().unwrap(), cx),
+        ];
+        for (edit, toast) in edits.into_iter().zip([None, Some("Saved to library")]) {
+            ui.update(|view, _, cx| edit(view, cx));
+            ui.frame().await;
+            ui.update(|view, win, cx| {
+                assert_eq!(view.notice, None, "a pending edit shows no lasting message");
+                assert_eq!(layout(view), before);
+                let Ok(Command::Apply { session, mutation }) = pending.try_recv() else {
+                    panic!("Expected the edit to reach the account")
+                };
+                view.account_event(
+                    Event::Applied {
+                        session,
+                        mutation,
+                        result: Ok(Effect::Changed),
+                        session_rejected: false,
+                    },
+                    win,
+                    cx,
+                );
+            });
+            ui.frame().await;
+            ui.update(|view, _, _| {
+                assert_eq!(
+                    view.notice, None,
+                    "a confirmed edit shows no lasting message"
+                );
+                assert_eq!(layout(view), before);
+                assert_eq!(view.toast.as_ref().map(|toast| toast.text.as_ref()), toast);
+            });
+        }
+    })
+}
+
 fn region(
     win: &Window,
     name: &str,
