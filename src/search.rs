@@ -496,6 +496,8 @@ pub enum Suggestion {
         label: String,
         bold: Vec<Range<usize>>,
         history: bool,
+        /// The account's token that removes a history row from its search history.
+        remove: Option<String>,
     },
     /// An artist, album, song or video to open directly.
     Item(Box<Item>),
@@ -529,11 +531,17 @@ fn parse_suggestions(response: &Value) -> Result<Vec<Suggestion>> {
                 label = query.to_owned();
                 bold.clear();
             }
+            let remove = history
+                .then(|| renderer.pointer("/serviceEndpoint/feedbackEndpoint/feedbackToken"))
+                .flatten()
+                .and_then(Value::as_str)
+                .map(str::to_owned);
             suggestions.push(Suggestion::Query {
                 query: query.to_owned(),
                 label,
                 bold,
                 history,
+                remove,
             });
         }
     }
@@ -1011,7 +1019,7 @@ mod tests {
                 {"historySuggestionRenderer":{
                     "navigationEndpoint":{"searchEndpoint":{"query":"a previous search"}},
                     "suggestion":{"runs":[{"text":"a ","bold":true},{"text":"previous search"}]},
-                    "serviceEndpoint":{"feedbackEndpoint":{"feedbackToken":"not-a-query"}}
+                    "serviceEndpoint":{"feedbackEndpoint":{"feedbackToken":"remove-previous"}}
                 }},
                 {"searchSuggestionRenderer":{"navigationEndpoint":{"searchEndpoint":{"query":"A suggested search"}}}}
             ]}},
@@ -1041,15 +1049,17 @@ mod tests {
             label,
             bold,
             history: true,
+            remove,
         } = &suggestions[0]
         else {
             panic!("expected a history query first");
         };
         assert_eq!(query, "a previous search");
+        assert_eq!(remove.as_deref(), Some("remove-previous"));
         assert_eq!(label.get(bold[0].clone()), Some("a "));
         assert!(matches!(
             &suggestions[1],
-            Suggestion::Query { query, label, history: false, .. }
+            Suggestion::Query { query, label, history: false, remove: None, .. }
                 if query == "A suggested search" && label == query
         ));
         assert!(matches!(

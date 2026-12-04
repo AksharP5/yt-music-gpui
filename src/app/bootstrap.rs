@@ -282,6 +282,16 @@ impl Music {
                         view.refresh_session(false, cx);
                     }
                 }
+                SearchBoxEvent::RemoveHistory(token) => {
+                    if !view.mutate(
+                        Mutation::RemoveSearchHistory {
+                            token: token.clone(),
+                        },
+                        cx,
+                    ) {
+                        view.search_history_kept(token, cx);
+                    }
+                }
                 SearchBoxEvent::Like(track) => view.toggle_like(track, cx),
                 SearchBoxEvent::Dislike(track) => {
                     // The web answers a guest with a sign-in prompt rather than opening sign-in.

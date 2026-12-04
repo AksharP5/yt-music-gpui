@@ -460,6 +460,14 @@ impl Music {
         cx.notify();
     }
 
+    /// YouTube refused to forget a recent search: it goes back into the dropdown.
+    pub(in crate::app) fn search_history_kept(&mut self, token: &str, cx: &mut Context<Self>) {
+        self.search.update(cx, |search, cx| {
+            search.settle_history_removal(token, false, cx)
+        });
+        self.show_toast("Couldn't remove from search history", cx);
+    }
+
     pub(in crate::app) fn mutate(&mut self, mutation: Mutation, cx: &mut Context<Self>) -> bool {
         if self.account_operation.is_some() {
             self.error = Some("Finish the account change before saving edits.".into());
@@ -1018,6 +1026,11 @@ impl Music {
                             self.show_library_toast(save, cx);
                         }
                         self.patch_confirmed(&mutation, cx);
+                        if let Mutation::RemoveSearchHistory { token } = &mutation {
+                            self.search.update(cx, |search, cx| {
+                                search.settle_history_removal(token, true, cx)
+                            });
+                        }
                         match effect {
                             Effect::CreatedPlaylist { id } => {
                                 self.request(
@@ -1118,7 +1131,11 @@ impl Music {
                         if let Some((id, rating)) = rollback {
                             self.set_rating(&id, rating);
                         }
-                        self.error = Some(error);
+                        if let Mutation::RemoveSearchHistory { token } = &mutation {
+                            self.search_history_kept(token, cx);
+                        } else {
+                            self.error = Some(error);
+                        }
                     }
                 }
                 if let Some(index) = self

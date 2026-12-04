@@ -944,3 +944,103 @@ fn search_cards_and_following_rows_stay_in_their_own_shelves() -> anyhow::Result
             .unwrap();
     })
 }
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn removing_a_recent_search_hides_it_at_once_and_restores_it_if_youtube_refuses()
+-> anyhow::Result<()> {
+    use crate::account::{Command, Effect, Event, Mutation};
+
+    check_cache_window(async |window, cx| {
+        let (commands, sent) = async_channel::unbounded();
+        let shown = |cx: &mut AsyncApp| {
+            window
+                .update(cx, |music, _, cx| {
+                    music
+                        .search
+                        .read(cx)
+                        .shown_queries()
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap()
+        };
+        window
+            .update(cx, |music, window, cx| {
+                music.account_commands = commands;
+                window.focus(&music.search.focus_handle(cx), cx);
+                music.search.update(cx, |search, cx| {
+                    search.show_history(
+                        &[
+                            ("first recent", "remove-first"),
+                            ("second recent", "remove-second"),
+                        ],
+                        cx,
+                    )
+                });
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        // At 1280px the 480px box ends at 820px; each row's X is centered 30px inside it,
+        // and the rows are 48px tall from 59px down.
+        let remove = async |cx: &mut AsyncApp, row: f32| {
+            let y = 83. + 48. * row;
+            mouse(window, cx, 790., y, true);
+            mouse(window, cx, 790., y, false);
+            wait_for_presented_frame(window, cx).await;
+        };
+        let reply = |cx: &mut AsyncApp, token: &str, result: Result<Effect, String>| {
+            let Ok(Command::Apply { session, mutation }) = sent.try_recv() else {
+                panic!("The X must send the removal to the account");
+            };
+            assert!(matches!(
+                &*mutation,
+                Mutation::RemoveSearchHistory { token: sent } if sent == token
+            ));
+            window
+                .update(cx, |music, window, cx| {
+                    music.account_event(
+                        Event::Applied {
+                            session,
+                            mutation,
+                            result,
+                            session_rejected: false,
+                        },
+                        window,
+                        cx,
+                    )
+                })
+                .unwrap();
+        };
+
+        remove(cx, 1.).await;
+        assert_eq!(shown(cx), ["first recent"], "The row leaves at once");
+        assert!(search_focused(window, cx), "The X leaves the search open");
+        reply(
+            cx,
+            "remove-second",
+            Err("YouTube rejected the change".into()),
+        );
+        wait_for_presented_frame(window, cx).await;
+        assert_eq!(shown(cx), ["first recent", "second recent"]);
+        window
+            .update(cx, |music, _, _| {
+                assert_eq!(
+                    music.toast.as_ref().map(|toast| toast.text.as_ref()),
+                    Some("Couldn't remove from search history")
+                );
+                assert!(music.error.is_none(), "A toast replaces the page error");
+            })
+            .unwrap();
+
+        remove(cx, 0.).await;
+        reply(cx, "remove-first", Ok(Effect::Changed));
+        wait_for_presented_frame(window, cx).await;
+        assert_eq!(
+            shown(cx),
+            ["second recent"],
+            "A confirmed removal stays removed"
+        );
+    })
+}
