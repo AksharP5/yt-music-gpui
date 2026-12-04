@@ -24,7 +24,7 @@ This is an independent client using YouTube Music's unofficial API. YouTube chan
 
 ### Linux
 
-Requires x86_64 Linux with glibc 2.39 or newer and a working Vulkan driver: Ubuntu 24.04+, Debian 13+, Fedora, openSUSE Tumbleweed or Arch.
+Requires x86_64 Linux with glibc 2.39 or newer and a working Vulkan driver: Ubuntu 24.04+, Debian 13+, Fedora, openSUSE Tumbleweed or Arch. Start it from a desktop session, which sets `XDG_RUNTIME_DIR`. Sign-in also needs that directory to be RAM-backed, as `/run/user` is.
 
 **Ubuntu, Debian, Fedora, openSUSE:** download the `.deb` or `.rpm` from the [latest release](https://github.com/AksharP5/yt-music-gpui/releases/latest) and install it:
 
