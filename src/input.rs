@@ -34,6 +34,7 @@ actions!(
         SelectWordRight,
         DeleteWordLeft,
         DeleteWordRight,
+        DeleteToStart,
         SelectAll,
         Home,
         End,
@@ -71,7 +72,11 @@ pub enum InputEvent {
 impl EventEmitter<InputEvent> for SearchInput {}
 
 pub fn init(cx: &mut App) {
-    cx.bind_keys([
+    cx.bind_keys(bindings());
+}
+
+fn bindings() -> Vec<KeyBinding> {
+    let mut bindings = vec![
         KeyBinding::new("backspace", Backspace, Some("SearchInput")),
         KeyBinding::new("delete", Delete, Some("SearchInput")),
         KeyBinding::new("left", Left, Some("SearchInput")),
@@ -94,7 +99,25 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-end", SelectEnd, Some("SearchInput")),
         KeyBinding::new("enter", Submit, Some("SearchInput")),
         KeyBinding::new("escape", Blur, Some("SearchInput")),
-    ]);
+    ];
+    // Mac text fields move and delete by word with Option and to the line's ends with
+    // Command. Outside text, Option and an arrow still go back or forward.
+    if cfg!(target_os = "macos") {
+        bindings.extend([
+            KeyBinding::new("alt-left", WordLeft, Some("SearchInput")),
+            KeyBinding::new("alt-right", WordRight, Some("SearchInput")),
+            KeyBinding::new("alt-shift-left", SelectWordLeft, Some("SearchInput")),
+            KeyBinding::new("alt-shift-right", SelectWordRight, Some("SearchInput")),
+            KeyBinding::new("alt-backspace", DeleteWordLeft, Some("SearchInput")),
+            KeyBinding::new("alt-delete", DeleteWordRight, Some("SearchInput")),
+            KeyBinding::new("cmd-left", Home, Some("SearchInput")),
+            KeyBinding::new("cmd-right", End, Some("SearchInput")),
+            KeyBinding::new("cmd-shift-left", SelectHome, Some("SearchInput")),
+            KeyBinding::new("cmd-shift-right", SelectEnd, Some("SearchInput")),
+            KeyBinding::new("cmd-backspace", DeleteToStart, Some("SearchInput")),
+        ]);
+    }
+    bindings
 }
 
 impl SearchInput {
@@ -202,6 +225,13 @@ impl SearchInput {
     ) {
         if self.selected_range.is_empty() {
             self.select_to(next_word(&self.content, self.cursor_offset()), cx);
+        }
+        self.replace_text_in_range(None, "", window, cx);
+    }
+
+    fn delete_to_start(&mut self, _: &DeleteToStart, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_range.is_empty() {
+            self.select_to(0, cx);
         }
         self.replace_text_in_range(None, "", window, cx);
     }
@@ -730,6 +760,7 @@ impl Render for SearchInput {
             .on_action(cx.listener(Self::select_word_right))
             .on_action(cx.listener(Self::delete_word_left))
             .on_action(cx.listener(Self::delete_word_right))
+            .on_action(cx.listener(Self::delete_to_start))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
@@ -849,5 +880,42 @@ mod tests {
         assert_eq!(word_at(text, 11), 10..16);
         assert_eq!(word_at(text, text.len()), 10..16);
         assert_eq!(word_at("", 0), 0..0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_option_and_command_keys_edit_text_and_leave_back_to_the_page() {
+        use gpui::{KeyContext, Keymap, Keystroke};
+
+        let keymap = Keymap::new(super::bindings());
+        let page = [KeyContext::parse("Music").unwrap()];
+        let field = [page[0].clone(), KeyContext::parse("SearchInput").unwrap()];
+        let action = |keys: &str, context: &[KeyContext]| {
+            let keystroke = Keystroke::parse(keys).unwrap();
+            let (bindings, _) = keymap.bindings_for_input(&[keystroke], context);
+            bindings.first().map(|binding| binding.action().name())
+        };
+        for (keys, expected) in [
+            ("alt-left", "WordLeft"),
+            ("alt-right", "WordRight"),
+            ("alt-shift-left", "SelectWordLeft"),
+            ("alt-shift-right", "SelectWordRight"),
+            ("alt-backspace", "DeleteWordLeft"),
+            ("alt-delete", "DeleteWordRight"),
+            ("cmd-left", "Home"),
+            ("cmd-right", "End"),
+            ("cmd-shift-left", "SelectHome"),
+            ("cmd-shift-right", "SelectEnd"),
+            ("cmd-backspace", "DeleteToStart"),
+        ] {
+            assert_eq!(
+                action(keys, &field),
+                Some(format!("text_input::{expected}").as_str()),
+                "{keys} in a text field"
+            );
+        }
+        // An unhandled key reaches the page, where Option and an arrow go back or forward.
+        assert_eq!(action("alt-left", &page), None);
+        assert_eq!(action("alt-right", &page), None);
     }
 }

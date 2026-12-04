@@ -427,6 +427,30 @@ fn tab_reaches_the_clear_button() -> anyhow::Result<()> {
 }
 
 #[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn escape_or_tabbing_out_folds_the_narrow_search_field() -> anyhow::Result<()> {
+    check_cache_window(async |window, cx| {
+        let open = |cx: &mut AsyncApp| window.update(cx, |music, _, _| music.search_open).unwrap();
+        window
+            .update(cx, |_, window, _| window.resize(size(px(850.), px(600.))))
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+
+        open_search(window, cx).await;
+        assert!(open(cx));
+        key(window, cx, "escape").await;
+        assert!(!open(cx), "Escape must fold the field into its button");
+
+        open_search(window, cx).await;
+        type_with_suggestions(window, cx).await;
+        key(window, cx, "tab").await;
+        assert!(open(cx), "The clear button is part of the field");
+        key(window, cx, "tab").await;
+        assert!(!open(cx), "Leaving the clear button must fold the field");
+    })
+}
+
+#[test]
 #[ignore = "requires X11, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn search_suggestions_fit_the_narrow_field() -> anyhow::Result<()> {
     check_cache_window(async |window, cx| {

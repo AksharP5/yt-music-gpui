@@ -2675,6 +2675,136 @@ fn song_and_video_select_the_requested_mode_and_escape_dismisses_help_first() ->
     })
 }
 
+/// Where a failed Lyrics or Related tab drew its Retry button, recorded only while a test asks.
+#[derive(Default)]
+struct SongTextRetry(Option<gpui::Bounds<gpui::Pixels>>);
+impl gpui::Global for SongTextRetry {}
+
+pub(in crate::app) fn observe_song_text_retry(body: gpui::Div) -> gpui::Div {
+    body.on_children_prepainted(|children, _, cx| {
+        if cx.has_global::<SongTextRetry>() {
+            cx.global_mut::<SongTextRetry>().0 = children.last().copied();
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data"]
+fn failed_lyrics_offer_a_retry_that_asks_again() -> Result<()> {
+    use crate::app::playback::{PlaybackQuery, PlaybackResult, QueueUpdate};
+    use crate::watch::WatchMode;
+
+    super::navigation::check_cache_window(async |window, cx| {
+        let (jobs, submitted) = async_channel::bounded(1);
+        window
+            .update(cx, |music, _, cx| {
+                cx.set_global(SongTextRetry::default());
+                music.account = None;
+                music.player_open = true;
+                let song = music.page.tracks().remove(0);
+                music.library.queue.replace(vec![song.clone()], 0);
+                music.active_id = Some(1);
+                music.playback = Playback::Loaded {
+                    paused: true,
+                    buffering: false,
+                };
+                music.playback_jobs = crate::app::PlaybackJobs::capture(jobs, submitted.clone());
+                music.select_player_tab(PlayerTab::Lyrics, cx);
+                music.playback_request(
+                    PlaybackQuery::Watch {
+                        track: Box::new(song.clone()),
+                        mode: WatchMode::Details,
+                    },
+                    cx,
+                );
+                let job = submitted.try_recv().unwrap();
+                // The song text worker rejects this ID before any request leaves the app.
+                let watch = crate::watch::Watch {
+                    lyrics: Some("MPLY!invalid".into()),
+                    ..watch_without_panels(song)
+                };
+                music.playback_result(
+                    PlaybackResult::Watch {
+                        id: job.id,
+                        account_revision: job.account_revision,
+                        update: QueueUpdate::Preserve,
+                        collection: None,
+                        result: Ok(Box::new(watch)),
+                        session_rejected: false,
+                    },
+                    cx,
+                );
+            })
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let retry = loop {
+            wait_for_presented_frame(window, cx).await;
+            if let Some(retry) = cx.update(|cx| cx.global::<SongTextRetry>().0) {
+                break retry;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the failed lyrics never offered Retry"
+            );
+        };
+        let failed = window
+            .update(cx, |music, _, _| music.player_page.latest_request)
+            .unwrap();
+        let mut ui = NativeWindow { window, cx };
+        ui.click(retry.center(), gpui::MouseButton::Left);
+        ui.frame().await;
+        ui.update(|music, _, _| {
+            assert!(
+                music.player_page.latest_request > failed,
+                "Retry must request the lyrics again"
+            );
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated X11 desktop and ImageMagick to read the player tabs"]
+fn a_focused_player_tab_shows_its_whole_focus_ring() -> Result<()> {
+    super::navigation::check_cache_window(async |window, cx| {
+        window
+            .update(cx, |music, window, cx| {
+                music.account = None;
+                music.player_open = true;
+                let song = music.page.tracks().remove(0);
+                music.library.queue.replace(vec![song.clone()], 0);
+                music.now_playing = Some(watch_without_panels(song));
+                music.select_player_tab(PlayerTab::UpNext, cx);
+                window.focus(&music.focus, cx);
+                cx.notify();
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        // The tab strip clips everything outside a tab, so the ring's top and bottom
+        // edges must be drawn within Up next itself.
+        for _ in 0..60 {
+            key(window, cx, "tab").await;
+            let ringed = window
+                .update(cx, |music, window, _| {
+                    let Some(tab) = music.player_page.tabs_scroll.bounds_for_item(0) else {
+                        return false;
+                    };
+                    let image = capture(window, "player-tab-focus");
+                    let device = |n: gpui::Pixels| (f32::from(n) * window.scale_factor()) as u32;
+                    let edge = |y: gpui::Pixels| {
+                        (device(tab.left() + px(8.))..device(tab.right() - px(8.)))
+                            .all(|x| image.get_pixel(x, device(y))[0] > 200)
+                    };
+                    edge(tab.top() + px(1.)) && edge(tab.bottom() - px(1.))
+                })
+                .unwrap();
+            if ringed {
+                return;
+            }
+        }
+        panic!("No Tab stop drew a whole focus ring on Up next");
+    })
+}
+
 #[test]
 #[ignore = "requires an isolated X11 desktop and ImageMagick to read player panel frames"]
 fn player_tabs_stop_loading_after_a_failed_or_missing_panel() -> Result<()> {

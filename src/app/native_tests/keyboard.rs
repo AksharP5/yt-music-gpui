@@ -9,6 +9,57 @@ use gpui::{AppContext, MouseMoveEvent, PlatformInput, point};
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn tab_reaches_a_stacked_playlist_header_before_its_songs() -> anyhow::Result<()> {
+    use crate::app::sync::tests::page;
+
+    check_cache_window(async |window, cx| {
+        window
+            .update(cx, |view, window, cx| {
+                window.resize(gpui::size(gpui::px(1470.), gpui::px(760.)));
+                view.sidebar_collapsed = true;
+                view.navigate(Route::Browse(BrowseLink::new("VLtest", "Playlist")), cx);
+                view.page = page(40, false);
+                view.page.header = crate::catalog::parse_page(
+                    &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
+                        "title":{"simpleText":"Playlist"}
+                    }},"contents":[]}),
+                    "Playlist",
+                )
+                .unwrap()
+                .header;
+                view.rebuild_rows();
+                cx.notify();
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        window
+            .update(cx, |view, window, cx| {
+                assert!(
+                    !view.detail_list.inline_header,
+                    "the header stands beside the songs"
+                );
+                // Find sits above the first song, so the stop before it ends the header.
+                view.open_playlist_find(window, cx);
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+
+        key(window, cx, "shift-tab").await;
+        key(window, cx, "enter").await;
+        window
+            .update(cx, |view, _, _| {
+                assert!(matches!(&view.route, Route::Browse(link) if link.id == "VLtest"));
+                assert!(
+                    matches!(view.overlay, Some(Overlay::Collection(_))),
+                    "Shift+Tab from the songs must reach the header's menu"
+                );
+            })
+            .unwrap();
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn typing_in_playlist_find_leaves_playback_and_navigation_alone() -> anyhow::Result<()> {
     use crate::app::sync::tests::page;
 
@@ -578,6 +629,96 @@ mod focus_return {
                 }
             }
             assert!(failures.is_empty(), "{failures:#?}");
+        })
+    }
+
+    /// GPUI focuses a clicked control, and Space on a focused control clicks it. After clicking
+    /// Previous, Space must pause, as on the web, not go back another song; a control reached
+    /// with Tab still takes Space.
+    #[test]
+    #[ignore = "requires an isolated native window; records player commands without loading media"]
+    fn space_after_clicking_previous_pauses_instead_of_going_back_again() -> anyhow::Result<()> {
+        use crate::app::Playback;
+        use crate::player::record_play_requests;
+
+        check_cache_window(async |window, cx| {
+            let requests = window
+                .update(cx, |view, window, cx| {
+                    songs(view, window, cx);
+                    super::super::isolate_playback(view);
+                    view.account = None;
+                    view.account_operation = None;
+                    view.library.queue.replace(page(3, false).tracks(), 2);
+                    view.active_id = Some(1);
+                    view.playback = Playback::Loaded {
+                        paused: false,
+                        buffering: false,
+                    };
+                    view.position = 0.;
+                    let (player, requests) = record_play_requests();
+                    view.player = Some(player);
+                    window.focus(&view.focus, cx);
+                    cx.notify();
+                    requests
+                })
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+            let previous = window
+                .update(cx, |_, window, _| {
+                    point(px(26.), window.viewport_size().height - px(36.))
+                })
+                .unwrap();
+            for event in super::super::left_click(previous) {
+                cx.update_window(window.into(), |_, window, cx| {
+                    window.dispatch_event(event, cx);
+                })
+                .unwrap();
+            }
+            wait_for_presented_frame(window, cx).await;
+            let previous_focus = window
+                .update(cx, |view, window, cx| {
+                    assert_eq!(
+                        view.library.queue.index,
+                        Some(1),
+                        "the click goes back a song"
+                    );
+                    assert_eq!(requests().len(), 1);
+                    assert!(!view.playback.is_paused());
+                    let focused = window.focused(cx).unwrap();
+                    assert_ne!(focused, view.focus, "the click focuses Previous");
+                    focused
+                })
+                .unwrap();
+
+            key(window, cx, "space").await;
+            window
+                .update(cx, |view, window, _| {
+                    assert_eq!(
+                        view.library.queue.index,
+                        Some(1),
+                        "Space must not press Previous again"
+                    );
+                    assert!(requests().is_empty());
+                    assert!(view.playback.is_paused(), "Space pauses");
+                    assert!(view.focus.is_focused(window));
+                })
+                .unwrap();
+
+            key(window, cx, "tab").await;
+            window
+                .update(cx, |_, window, cx| window.focus(&previous_focus, cx))
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+            key(window, cx, "space").await;
+            window
+                .update(cx, |view, _, _| {
+                    assert_eq!(
+                        view.library.queue.index,
+                        Some(0),
+                        "Space presses Previous reached by keyboard"
+                    );
+                })
+                .unwrap();
         })
     }
 }
@@ -1154,6 +1295,52 @@ fn the_guide_drawer_keeps_keyboard_focus_until_it_closes() -> anyhow::Result<()>
     })
 }
 
+/// Like following a link, going back or forward closes the narrow window's guide drawer
+/// instead of leaving it over the new page.
+#[test]
+#[ignore = "requires a private native desktop and D-Bus"]
+fn back_and_forward_close_the_guide_drawer() -> anyhow::Result<()> {
+    use gpui::{px, size};
+
+    check_cache_window(async |window, cx| {
+        window
+            .update(cx, |music, window, cx| {
+                music.account = None;
+                window.resize(size(px(900.), px(800.)));
+                music.navigate(Route::Home, cx);
+                window.focus(&music.focus, cx);
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        // Tab reaches the guide button first, as in the drawer focus test above.
+        key(window, cx, "tab").await;
+        key(window, cx, "enter").await;
+        window
+            .update(cx, |music, _, _| assert!(music.guide_drawer))
+            .unwrap();
+        key(window, cx, "alt-left").await;
+        window
+            .update(cx, |music, _, _| {
+                assert!(music.route == Route::Explore);
+                assert!(!music.guide_drawer, "Back closes the drawer");
+            })
+            .unwrap();
+
+        key(window, cx, "tab").await;
+        key(window, cx, "enter").await;
+        window
+            .update(cx, |music, _, _| assert!(music.guide_drawer))
+            .unwrap();
+        key(window, cx, "alt-right").await;
+        window
+            .update(cx, |music, _, _| {
+                assert!(music.route == Route::Home);
+                assert!(!music.guide_drawer, "Forward closes the drawer");
+            })
+            .unwrap();
+    })
+}
+
 #[test]
 #[ignore = "requires a private native desktop and D-Bus"]
 fn tab_reveals_links_in_long_episode_notes() -> anyhow::Result<()> {
@@ -1234,6 +1421,17 @@ fn tab_reveals_links_in_long_episode_notes() -> anyhow::Result<()> {
             "Shift+Tab must reveal the first link: {after:?}"
         );
     })
+}
+
+/// The last comment text drawn with links, recorded only while a test asks.
+#[derive(Default)]
+pub(in crate::app) struct CommentTextLayout(pub(in crate::app) Option<gpui::TextLayout>);
+impl gpui::Global for CommentTextLayout {}
+
+pub(in crate::app) fn observe_comment_text(layout: &gpui::TextLayout, cx: &mut gpui::App) {
+    if cx.has_global::<CommentTextLayout>() {
+        cx.global_mut::<CommentTextLayout>().0 = Some(layout.clone());
+    }
 }
 
 #[derive(Default)]
