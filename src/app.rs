@@ -105,6 +105,8 @@ pub struct Music {
     account_operation: Option<AccountOperation>,
     next_session_refresh: Option<Instant>,
     pending_mutations: HashMap<String, Vec<Track>>,
+    /// Edits waiting for an earlier edit with the same key, sent in order.
+    queued_mutations: VecDeque<(Mutation, Vec<Track>)>,
     ratings: HashMap<String, Rating>,
     account_revision: u64,
     account_generation: u64,

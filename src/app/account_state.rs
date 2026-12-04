@@ -73,6 +73,7 @@ impl Music {
         self.song_text.cancel();
         self.player_page.reset_account();
         self.pending_mutations.clear();
+        self.queued_mutations.clear();
         self.playback_generation.fetch_add(1, Ordering::Relaxed);
         self.watch_pending = None;
         if let Some(collection) = &mut self.library.queue.collection {
@@ -469,8 +470,10 @@ impl Music {
             return false;
         };
         let key = mutation.key();
+        // YouTube applies edits to one playlist or song in the order they arrive.
         if self.pending_mutations.contains_key(&key) {
-            return false;
+            self.queued_mutations.push_back((mutation, Vec::new()));
+            return true;
         }
         let optimistic = if let Mutation::RateSong { track, rating } = &mutation {
             Some((
@@ -492,7 +495,6 @@ impl Music {
                 self.pending_mutations.insert(key, Vec::new());
                 self.error = self.sync.page_error.clone();
                 self.sync.playlist_metadata_error = None;
-                self.notice = Some("Saving to YouTube Music…".into());
                 true
             }
             Err(async_channel::TrySendError::Full(_)) => {
@@ -523,6 +525,21 @@ impl Music {
         }
         cx.notify();
         submitted
+    }
+
+    /// The songs the newest edit with this key was made from, kept until YouTube confirms it.
+    pub(in crate::app) fn mutation_sources(&mut self, key: &str) -> Option<&mut Vec<Track>> {
+        if let Some(index) = self
+            .queued_mutations
+            .iter()
+            .rposition(|(queued, _)| queued.key() == key)
+        {
+            return self
+                .queued_mutations
+                .get_mut(index)
+                .map(|(_, sources)| sources);
+        }
+        self.pending_mutations.get_mut(key)
     }
 
     pub(in crate::app) fn disconnect_account(&mut self, cx: &mut Context<Self>) {
@@ -898,6 +915,7 @@ impl Music {
                                             view.sync.page_changes.clear();
                                             view.ratings.clear();
                                             view.pending_mutations.clear();
+                                            view.queued_mutations.clear();
                                             view.clear_suggestions();
                                             for track in view.library.queue.tracks_mut() { track.details.clear_account_state(); }
                                             match &mut view.overlay {
@@ -976,10 +994,8 @@ impl Music {
                 }
                 self.account_generation = self.account_generation.wrapping_add(1);
                 let mutation = *mutation;
-                let sources = self
-                    .pending_mutations
-                    .remove(&mutation.key())
-                    .unwrap_or_default();
+                let key = mutation.key();
+                let sources = self.pending_mutations.remove(&key).unwrap_or_default();
                 let rollback = if let Mutation::RateSong { track, .. } = &mutation {
                     self.sync
                         .optimistic_ratings
@@ -996,8 +1012,10 @@ impl Music {
                             &mut self.ratings,
                             &mutation,
                         );
-                        if !matches!(mutation, Mutation::AddToPlaylist { .. }) {
-                            self.notice = Some("Saved to YouTube Music".into());
+                        if let Mutation::SongLibrary { save, .. }
+                        | Mutation::CollectionLibrary { save, .. } = mutation
+                        {
+                            self.show_library_toast(save, cx);
                         }
                         self.patch_confirmed(&mutation, cx);
                         match effect {
@@ -1100,9 +1118,18 @@ impl Music {
                         if let Some((id, rating)) = rollback {
                             self.set_rating(&id, rating);
                         }
-                        self.notice = None;
                         self.error = Some(error);
                     }
+                }
+                if let Some(index) = self
+                    .queued_mutations
+                    .iter()
+                    .position(|(queued, _)| queued.key() == key)
+                    && let Some((queued, sources)) = self.queued_mutations.remove(index)
+                    && self.mutate(queued, cx)
+                    && let Some(pending) = self.pending_mutations.get_mut(&key)
+                {
+                    *pending = sources;
                 }
             }
             account::Event::Persisted {
