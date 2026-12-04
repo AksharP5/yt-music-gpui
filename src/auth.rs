@@ -165,6 +165,10 @@ pub struct Session {
     pub delegated_session_id: Option<String>,
     data_sync_id: String,
     pub client_version: String,
+    /// The account's country from the page's `GL`. Sessions saved before the
+    /// app captured it have none, and YouTube then uses the IP's country.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) source_profile: Option<BrowserProfile>,
 }
@@ -364,6 +368,7 @@ impl Session {
             && self.data_sync_id == other.data_sync_id
             && self.delegated_session_id == other.delegated_session_id
             && self.client_version == other.client_version
+            && self.country == other.country
     }
     pub(crate) fn require_same_account(&self, refreshed: &Self) -> Result<()> {
         self.validate_playback_identity()?;
@@ -1412,6 +1417,10 @@ impl Session {
             .filter(|version| !version.is_empty())
             .context("YouTube Music returned no client version")?
             .to_owned();
+        let country = config["GL"]
+            .as_str()
+            .filter(|country| country.len() == 2 && country.bytes().all(|c| c.is_ascii_uppercase()))
+            .map(str::to_owned);
         let session = Self {
             cookie,
             playback_cookie,
@@ -1419,6 +1428,7 @@ impl Session {
             delegated_session_id,
             data_sync_id,
             client_version,
+            country,
             source_profile: None,
         };
         session.validate()?;
@@ -1528,6 +1538,12 @@ mod tests {
             Session::from_browser("SAPISID=synthetic".into(), String::new(), &primary).unwrap();
         assert_eq!(candidate.authuser, "2");
         assert!(candidate.delegated_session_id.is_none());
+        assert!(candidate.country.is_none());
+        let mut german = primary.clone();
+        german["GL"] = json!("DE");
+        let candidate =
+            Session::from_browser("SAPISID=synthetic".into(), String::new(), &german).unwrap();
+        assert_eq!(candidate.country.as_deref(), Some("DE"));
         let mut brand = primary.clone();
         brand["DATASYNC_ID"] = json!("brand-id||primary-user");
         brand["DELEGATED_SESSION_ID"] = json!("brand-id");
@@ -1581,6 +1597,7 @@ mod tests {
             delegated_session_id: None,
             data_sync_id: "synthetic-user||".into(),
             client_version: String::new(),
+            country: None,
             source_profile: None,
         }
     }

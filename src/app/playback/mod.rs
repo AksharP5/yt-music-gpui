@@ -806,6 +806,20 @@ impl Music {
         self.active_id = None;
         self.seekable = false;
         self.playback = Playback::Stopped;
+        // Play and the seek bar pick up where the stream stopped, as after a restart.
+        self.listening.restored = self
+            .library
+            .queue
+            .current()
+            .filter(|_| self.position > 0.)
+            .map(|track| {
+                let duration = transport::track_duration(track, self.measured_duration.as_ref());
+                LastPosition {
+                    track_id: track.id.clone(),
+                    seconds: self.position,
+                    duration: (duration > 0.).then_some(duration),
+                }
+            });
     }
 
     pub(in crate::app) fn player_event(&mut self, event: PlayerEvent, cx: &mut Context<Self>) {
