@@ -342,7 +342,8 @@ fn mouse_reaches_the_last_home_mood() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
-fn tab_reveals_the_entire_chip_without_spending_layout_space_on_its_ring() -> anyhow::Result<()> {
+fn tab_reveals_the_entire_chip_and_its_ring_without_spending_layout_space_on_it()
+-> anyhow::Result<()> {
     check_cache_window(async |window, cx| {
         let mut ui = NativeWindow { window, cx };
         for width in [480., 700., 960.] {
@@ -394,10 +395,12 @@ fn tab_reveals_the_entire_chip_without_spending_layout_space_on_its_ring() -> an
                     }
                     let strip = chips.scroll.bounds();
                     let chip = chips.scroll.bounds_for_item(index).unwrap() + chips.scroll.offset();
+                    // The focus ring reaches 4px outside the chip; the strip must not clip it.
+                    let ring = px(4.);
                     assert!(
-                        chip.left() >= strip.left() - px(1.)
-                            && chip.right() <= strip.right() + px(1.),
-                        "chip {index} at {width}: {chip:?} outside {strip:?}"
+                        chip.left() - ring >= strip.left() - px(0.5)
+                            && chip.right() + ring <= strip.right() + px(0.5),
+                        "chip {index} at {width}: the ring of {chip:?} is clipped by {strip:?}"
                     );
                     // The label and its two 12px insets use the entire chip width.
                     let label: SharedString = view.page.chips[index].label.clone().into();

@@ -182,7 +182,7 @@ impl RenderOnce for ChipRow {
                 .position(|handle| handle.is_focused(window));
             if focused != focus.focused {
                 if let Some(index) = focused {
-                    focus.scroll.scroll_to_item(index);
+                    reveal_with_ring(&focus.scroll, index);
                 }
                 focus.focused = focused;
             }
@@ -192,6 +192,7 @@ impl RenderOnce for ChipRow {
             }
             (focus.scroll.clone(), chips, focus.arrows)
         });
+        let (back, forward) = arrows.unwrap_or_default();
         let row = div()
             .id("chips")
             .flex_1()
@@ -201,9 +202,13 @@ impl RenderOnce for ChipRow {
             .overflow_x_scroll()
             .restrict_scroll_to_axis()
             .track_scroll(&scroll)
-            // The ring extends 4px outside a chip. Keep its room outside layout flow.
-            .py(px(4.))
-            .my(px(-4.))
+            // The ring extends outside a chip. Keep its room outside layout flow, so the
+            // first chip lines up with the page and still shows its whole ring. Beside an
+            // arrow the room stays inside the row, so no sliver of the next chip shows.
+            .p(FOCUS_RING)
+            .my(-FOCUS_RING)
+            .when(!back, |row| row.ml(-FOCUS_RING))
+            .when(!forward, |row| row.mr(-FOCUS_RING))
             .children(chips);
         let edge = px(32.);
         let theme = self.theme;
@@ -233,19 +238,20 @@ impl RenderOnce for ChipRow {
                 let shown = arrows.map_or(0, |(back, forward)| {
                     usize::from(back) + usize::from(forward)
                 });
-                let reserved = edge * shown as f32;
+                let reserved = (edge + FOCUS_RING) * shown as f32;
                 let max = measured.max_offset().x;
                 let offset = -measured.offset().x;
                 let tolerance = px(0.5);
                 let next = (max > reserved + tolerance)
                     .then_some((offset > tolerance, offset + tolerance < max));
                 if next != arrows {
-                    // The back arrow moves the row's left edge, so scroll by the
-                    // same amount to keep every chip where the reader saw it.
+                    // The back arrow moves the row's left edge by its width and the ring
+                    // room, so scroll by the same amount to keep every chip where the
+                    // reader saw it.
                     let back = |arrows: Option<(bool, bool)>| arrows.is_some_and(|(back, _)| back);
                     let shift = match (back(arrows), back(next)) {
-                        (false, true) => -edge,
-                        (true, false) => edge,
+                        (false, true) => -(edge + FOCUS_RING),
+                        (true, false) => edge + FOCUS_RING,
                         _ => px(0.),
                     };
                     let focus = focus.clone();
@@ -260,7 +266,6 @@ impl RenderOnce for ChipRow {
             .id(self.id);
         // Like the web's chips, a row at rest lines up with the page. An arrow
         // shows only while more filters lie that way.
-        let (back, forward) = arrows.unwrap_or_default();
         let mut container = container
             .when(back, |row| {
                 row.child(arrow("scroll-chips-back", "back", "Previous filters", 1.))
@@ -277,6 +282,28 @@ impl RenderOnce for ChipRow {
         container.style().refine(&self.style);
         container
     }
+}
+
+/// How far a control's keyboard focus ring reaches outside it.
+const FOCUS_RING: Pixels = px(4.);
+
+/// Scroll the least that shows a chip with its whole focus ring. `scroll_to_item`
+/// stops with the chip flush against the strip's edge, which clips the ring.
+fn reveal_with_ring(scroll: &ScrollHandle, index: usize) {
+    let Some(chip) = scroll.bounds_for_item(index) else {
+        return;
+    };
+    let strip = scroll.bounds();
+    let mut offset = scroll.offset();
+    if chip.left() - FOCUS_RING + offset.x < strip.left() {
+        offset.x = strip.left() - chip.left() + FOCUS_RING;
+    } else if chip.right() + FOCUS_RING + offset.x > strip.right() {
+        offset.x = strip.right() - chip.right() - FOCUS_RING;
+    }
+    scroll.set_offset(point(
+        offset.x.clamp(-scroll.max_offset().x, px(0.)),
+        offset.y,
+    ));
 }
 
 /// Keep handles for rendered controls and the next keyboard target. Tab creates its handle before
@@ -695,7 +722,12 @@ pub(in crate::app) fn tinted_button_with_hover(
     hover: Hsla,
     theme: Theme,
 ) -> Stateful<Div> {
-    let label = match name {
+    icon_button(id, name, color, hover, theme).hint(icon_label(name), theme)
+}
+
+/// The tooltip of an icon button, named for what it does.
+fn icon_label(name: &str) -> &'static str {
+    match name {
         "menu" => "Toggle sidebar",
         "more" => "More options",
         "thumb-up" => "Like song",
@@ -708,7 +740,7 @@ pub(in crate::app) fn tinted_button_with_hover(
         "previous" => "Previous song",
         "next" => "Next song",
         "shuffle" => "Shuffle",
-        "repeat" => "Cycle repeat: off, all, one",
+        "repeat" | "repeat-one" => "Cycle repeat: off, all, one",
         "captions" | "captions-on" => "Captions",
         "heart" => "Like song",
         "heart-filled" => "Remove from liked music",
@@ -731,8 +763,7 @@ pub(in crate::app) fn tinted_button_with_hover(
         "close" => "Close or remove",
         "history" => "History",
         _ => "Open",
-    };
-    icon_button(id, name, color, hover, theme).hint(label, theme)
+    }
 }
 /// A round icon button without a tooltip.
 fn icon_button(
@@ -997,8 +1028,13 @@ pub(in crate::app) fn clock(seconds: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::HintPlacement;
+    use super::{HintPlacement, icon_label};
     use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn repeat_keeps_its_tooltip_while_it_repeats_one_song() {
+        assert_eq!(icon_label("repeat-one"), icon_label("repeat"));
+    }
 
     #[test]
     fn hints_sit_under_their_control_and_stay_inside_the_window() {
