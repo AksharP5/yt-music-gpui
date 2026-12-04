@@ -721,6 +721,7 @@ async fn inline_links_follow_row_order(window: WindowHandle<Music>, cx: &mut Asy
             // Four header controls, three sidebar controls, the guest's Sign in,
             // three playlist actions, then the row, its two artists, its album
             // and row actions.
+            let mut row_focused = None;
             for step in 0..if reverse { 15 } else { 13 + index } {
                 key(window, cx, "tab").await;
                 if idle.is_some() && step == 3 {
@@ -744,6 +745,7 @@ async fn inline_links_follow_row_order(window: WindowHandle<Music>, cx: &mut Asy
                         actions(idle) != actions(&focused),
                         "Keyboard row focus must reveal the action overlay"
                     );
+                    row_focused = Some(focused);
                 }
             }
             if reverse {
@@ -752,7 +754,20 @@ async fn inline_links_follow_row_order(window: WindowHandle<Music>, cx: &mut Asy
                 }
             }
             if !reverse {
-                capture_frame(window, cx, &format!("inline-link-{index}"));
+                let link = capture_frame(window, cx, &format!("inline-link-{index}"));
+                if let Some(row) = &row_focused {
+                    // The byline's text is the same in both frames, so a line
+                    // that gains many lit pixels is the focused link's underline.
+                    let lit = |image: &image::RgbaImage, y: u32| {
+                        (150..600)
+                            .filter(|&x| image.get_pixel(x, y)[0] > 120)
+                            .count()
+                    };
+                    assert!(
+                        (326..362).any(|y| lit(&link, y) >= lit(row, y) + 30),
+                        "A focused byline link must be underlined across its text"
+                    );
+                }
             }
             if !reverse && index == 0 {
                 for _ in 0..5 {
