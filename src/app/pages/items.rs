@@ -1132,9 +1132,10 @@ impl Music {
                     div()
                         .flex()
                         .items_center()
-                        .child(like)
-                        .child(dislike.ml(px(2.5)))
-                        .child(menu.ml(px(16.))),
+                        // The slot clips at the buttons' edges, so their rings sit inside them.
+                        .child(like.inset_keyboard_control(self.theme))
+                        .child(dislike.ml(px(2.5)).inset_keyboard_control(self.theme))
+                        .child(menu.ml(px(16.)).inset_keyboard_control(self.theme)),
                 );
             row = row.child(
                 div()
