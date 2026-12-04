@@ -194,11 +194,12 @@ fn undo_and_redo_step_through_typed_runs_in_the_search_box() -> anyhow::Result<(
         assert_eq!(field(window, cx), "lofi");
         key(window, cx, "secondary-shift-z").await;
         assert_eq!(field(window, cx), "jazz");
-        // A new edit after Undo drops the steps Redo would bring back.
+        // Undo brings back the selection too, so typing replaces "lofi", and that
+        // new edit drops the step Redo would bring back.
         key(window, cx, "secondary-z").await;
         key(window, cx, "s").await;
         key(window, cx, "secondary-shift-z").await;
-        assert_eq!(field(window, cx), "lofis");
+        assert_eq!(field(window, cx), "s");
         assert!(search_focused(window, cx));
     })
 }
