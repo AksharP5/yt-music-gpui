@@ -2505,6 +2505,90 @@ fn short_player_window_keeps_video_and_queue_visible() -> Result<()> {
 
 #[test]
 #[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
+fn up_next_centers_a_new_song_only_when_its_row_is_out_of_view() -> Result<()> {
+    // Where the playing row's center sits relative to the list's center, in rows.
+    fn rows_from_center(music: &Music) -> f32 {
+        let state = music.player_page.queue_scroll.0.borrow();
+        let header = music.player_page.queue_header.get();
+        // The header scrolls with the rows, so the visible list is both.
+        let viewport = header + state.last_item_size.unwrap().item.height;
+        let index = music.library.queue.index.unwrap() as f32;
+        let center = header + px(57.) * (index + 0.5) + state.base_handle.offset().y;
+        (center - viewport / 2.) / px(57.)
+    }
+    fn offset(music: &Music) -> gpui::Pixels {
+        music
+            .player_page
+            .queue_scroll
+            .0
+            .borrow()
+            .base_handle
+            .offset()
+            .y
+    }
+
+    super::navigation::check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
+        ui.update(|music, _, cx| {
+            music
+                .library
+                .queue
+                .replace(crate::app::sync::tests::page(30, false).tracks(), 0);
+            music.toggle_player_page(cx);
+            music.select_player_tab(PlayerTab::UpNext, cx);
+        });
+        ui.frame().await;
+        let start = ui.update(|music, _, cx| {
+            music.library.queue.select(15);
+            cx.notify();
+            offset(music)
+        });
+        ui.frame().await;
+        let centered = ui.update(|music, _, cx| {
+            assert!(
+                offset(music) < start,
+                "Up next must follow the song off screen"
+            );
+            assert!(
+                rows_from_center(music).abs() <= 0.5,
+                "{}",
+                rows_from_center(music)
+            );
+            music.library.queue.select(16);
+            cx.notify();
+            offset(music)
+        });
+        ui.frame().await;
+        ui.update(|music, _, cx| {
+            assert_eq!(
+                offset(music),
+                centered,
+                "A visible row must not move the list"
+            );
+            music
+                .player_page
+                .queue_scroll
+                .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|music, _, cx| {
+            music.library.queue.select(20);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|music, _, _| {
+            assert!(
+                rows_from_center(music).abs() <= 0.5,
+                "{}",
+                rows_from_center(music)
+            );
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
 fn song_and_video_select_the_requested_mode_and_escape_dismisses_help_first() -> Result<()> {
     super::navigation::check_cache_window(async |window, cx| {
         window
