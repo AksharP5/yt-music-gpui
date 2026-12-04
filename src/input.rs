@@ -5,11 +5,12 @@ use std::ops::Range;
 
 use crate::theme::Theme;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
-    ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div,
-    fill, point, prelude::*, px, relative, size,
+    App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PaintQuad, Pixels, Point, ScrollWheelEvent, ShapedLine, SharedString, Style,
+    TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point,
+    prelude::*, px, relative, size,
 };
 use unicode_segmentation::*;
 
@@ -48,8 +49,16 @@ actions!(
         Redo,
         Submit,
         Blur,
+        Newline,
+        Up,
+        Down,
+        SelectUp,
+        SelectDown,
     ]
 );
+
+/// A multi-line field grows to this many rows, then scrolls.
+const MAX_ROWS: usize = 5;
 
 pub struct SearchInput {
     focus_handle: FocusHandle,
@@ -69,6 +78,15 @@ pub struct SearchInput {
     scroll_x: Pixels,
     text_size: Pixels,
     theme: Theme,
+    /// Enter starts a new line and text wraps, as in a text area.
+    multiline: bool,
+    /// The wrapped rows of a multi-line field, as last painted.
+    rows: Option<Rows>,
+    scroll_y: Pixels,
+    /// Whether the next paint scrolls a multi-line field to its caret.
+    follow_caret: bool,
+    /// Where Up and Down aim, kept across a run of vertical moves.
+    goal_x: Option<Pixels>,
 }
 
 pub enum InputEvent {
@@ -112,6 +130,17 @@ fn bindings() -> Vec<KeyBinding> {
     if !cfg!(target_os = "macos") {
         bindings.push(KeyBinding::new("ctrl-y", Redo, Some("SearchInput")));
     }
+    // Later bindings win, so a multi-line field's Enter starts a new line.
+    let multiline = Some("SearchInput && multiline");
+    bindings.extend([
+        KeyBinding::new("enter", Newline, multiline),
+        KeyBinding::new("shift-enter", Newline, multiline),
+        KeyBinding::new("secondary-enter", Submit, multiline),
+        KeyBinding::new("up", Up, multiline),
+        KeyBinding::new("down", Down, multiline),
+        KeyBinding::new("shift-up", SelectUp, multiline),
+        KeyBinding::new("shift-down", SelectDown, multiline),
+    ]);
     // Mac text fields move and delete by word with Option and to the line's ends with
     // Command. Outside text, Option and an arrow still go back or forward.
     if cfg!(target_os = "macos") {
@@ -150,7 +179,16 @@ impl SearchInput {
             scroll_x: px(0.),
             text_size: px(16.),
             theme: Theme::load(),
+            multiline: false,
+            rows: None,
+            scroll_y: px(0.),
+            follow_caret: true,
+            goal_x: None,
         }
+    }
+    /// Let Enter start a new line and wrap the text, growing to a few rows.
+    pub fn set_multiline(&mut self) {
+        self.multiline = true;
     }
     pub fn set_placeholder(
         &mut self,
@@ -261,19 +299,80 @@ impl SearchInput {
     }
 
     fn home(&mut self, _: &Home, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(0, cx);
+        self.move_to(self.row_start(), cx);
     }
 
     fn end(&mut self, _: &End, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.content.len(), cx);
+        self.move_to(self.row_end(), cx);
     }
 
     fn select_home(&mut self, _: &SelectHome, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(0, cx);
+        self.select_to(self.row_start(), cx);
     }
 
     fn select_end(&mut self, _: &SelectEnd, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.content.len(), cx);
+        self.select_to(self.row_end(), cx);
+    }
+
+    /// Where Home goes: the start of the caret's row, which is the whole text when it is one line.
+    fn row_start(&self) -> usize {
+        match &self.rows {
+            Some(rows) if self.multiline => rows.rows[rows.row_of(self.cursor_offset())].start,
+            _ => 0,
+        }
+    }
+
+    fn row_end(&self) -> usize {
+        match &self.rows {
+            Some(rows) if self.multiline => {
+                rows.last_index(&self.content, &rows.rows[rows.row_of(self.cursor_offset())])
+            }
+            _ => self.content.len(),
+        }
+    }
+
+    fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
+        self.replace_text_in_range(None, "\n", window, cx);
+    }
+
+    fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_vertically(-1, false, cx);
+    }
+
+    fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_vertically(1, false, cx);
+    }
+
+    fn select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_vertically(-1, true, cx);
+    }
+
+    fn select_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_vertically(1, true, cx);
+    }
+
+    /// Move the caret a row up or down, keeping its horizontal position across
+    /// short rows. Past the first or last row it goes to the start or end.
+    fn move_vertically(&mut self, delta: isize, select: bool, cx: &mut Context<Self>) {
+        let Some(rows) = &self.rows else { return };
+        let from = match (select, delta < 0) {
+            (false, true) if !self.selected_range.is_empty() => self.selected_range.start,
+            (false, false) if !self.selected_range.is_empty() => self.selected_range.end,
+            _ => self.cursor_offset(),
+        };
+        let row = rows.row_of(from);
+        let goal = self.goal_x.unwrap_or_else(|| rows.x(&rows.rows[row], from));
+        let target = match row.checked_add_signed(delta) {
+            Some(target) if target < rows.rows.len() => rows.index_at(&self.content, target, goal),
+            _ if delta < 0 => 0,
+            _ => self.content.len(),
+        };
+        if select {
+            self.select_to(target, cx);
+        } else {
+            self.move_to(target, cx);
+        }
+        self.goal_x = Some(goal);
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
@@ -346,8 +445,15 @@ impl SearchInput {
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            let text = if self.multiline {
+                text.replace("\r\n", "\n")
+                    .replace(['\r'], "\n")
+                    .replace('\t', " ")
+            } else {
+                text.replace(['\n', '\r', '\t'], " ")
+            };
             self.typing = false;
-            self.replace_text_in_range(None, &text.replace(['\n', '\r', '\t'], " "), window, cx);
+            self.replace_text_in_range(None, &text, window, cx);
             self.typing = false;
         }
     }
@@ -402,6 +508,38 @@ impl SearchInput {
         }
     }
 
+    /// The text to draw and its color: the placeholder while empty. Only line feeds
+    /// break lines, so a carriage return draws as a space of the same length.
+    fn display_text(&self, color: Hsla) -> (SharedString, Hsla) {
+        if self.content.is_empty() {
+            (self.placeholder.clone(), self.theme.muted)
+        } else if self.content.contains('\r') {
+            (self.content.replace('\r', " ").into(), color)
+        } else {
+            (self.content.clone(), color)
+        }
+    }
+
+    fn on_scroll_wheel(
+        &mut self,
+        event: &ScrollWheelEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(rows), Some(bounds)) = (&self.rows, self.last_bounds) else {
+            return;
+        };
+        let overflow = rows.height() - bounds.size.height;
+        if overflow <= px(0.) {
+            return;
+        }
+        let delta = event.delta.pixel_delta(window.line_height()).y;
+        self.scroll_y = (self.scroll_y - delta).clamp(px(0.), overflow);
+        self.follow_caret = false;
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = self.selected_text() {
             cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
@@ -423,6 +561,8 @@ impl SearchInput {
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.selected_range = offset..offset;
         self.typing = false;
+        self.goal_x = None;
+        self.follow_caret = true;
         cx.notify()
     }
 
@@ -437,6 +577,14 @@ impl SearchInput {
     fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
         if self.content.is_empty() {
             return 0;
+        }
+        if let (Some(rows), Some(bounds)) = (&self.rows, &self.last_bounds)
+            && self.multiline
+        {
+            return rows.index_for_point(
+                &self.content,
+                position - bounds.origin + point(px(0.), self.scroll_y),
+            );
         }
 
         let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
@@ -454,6 +602,8 @@ impl SearchInput {
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.typing = false;
+        self.goal_x = None;
+        self.follow_caret = true;
         if self.selection_reversed {
             self.selected_range.start = offset
         } else {
@@ -558,6 +708,8 @@ impl EntityInputHandler for SearchInput {
             return;
         };
         self.typing = insertion;
+        self.goal_x = None;
+        self.follow_caret = true;
         self.selected_range = inserted.end..inserted.end;
         self.marked_range = None;
         self.selection_reversed = false;
@@ -592,11 +744,24 @@ impl EntityInputHandler for SearchInput {
         &mut self,
         range_utf16: Range<usize>,
         bounds: Bounds<Pixels>,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let last_layout = self.last_layout.as_ref()?;
         let range = byte_range(&self.content, range_utf16);
+        if let Some(rows) = self.rows.as_ref().filter(|_| self.multiline) {
+            let line_height = window.line_height();
+            let index = rows.row_of(range.start);
+            let row = &rows.rows[index];
+            let top = bounds.top() + line_height * index as f32 - self.scroll_y;
+            return Some(Bounds::from_corners(
+                point(bounds.left() + rows.x(row, range.start), top),
+                point(
+                    bounds.left() + rows.x(row, range.end.clamp(range.start, row.end)),
+                    top + line_height,
+                ),
+            ));
+        }
+        let last_layout = self.last_layout.as_ref()?;
         Some(Bounds::from_corners(
             point(
                 bounds.left() + last_layout.x_for_index(range.start) - self.scroll_x,
@@ -616,11 +781,17 @@ impl EntityInputHandler for SearchInput {
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         let line_point = self.last_bounds?.localize(&point)?;
-        let last_layout = self.last_layout.as_ref()?;
-
         if self.content.is_empty() {
             return Some(0);
         }
+        if let Some(rows) = self.rows.as_ref().filter(|_| self.multiline) {
+            let index = rows.index_for_point(
+                &self.content,
+                line_point + gpui::point(px(0.), self.scroll_y),
+            );
+            return Some(self.offset_to_utf16(index));
+        }
+        let last_layout = self.last_layout.as_ref()?;
         let utf8_index = last_layout.index_for_x(line_point.x + self.scroll_x)?;
         Some(self.offset_to_utf16(utf8_index))
     }
@@ -632,9 +803,111 @@ struct TextElement {
 
 struct PrepaintState {
     line: Option<ShapedLine>,
+    rows: Option<Rows>,
     cursor: Option<PaintQuad>,
-    selection: Option<PaintQuad>,
+    selection: Vec<PaintQuad>,
     scroll_x: Pixels,
+    scroll_y: Pixels,
+}
+
+/// A multi-line field's text as the rows it wraps to.
+struct Rows {
+    lines: Vec<WrappedLine>,
+    /// Where each line of the text starts.
+    starts: Vec<usize>,
+    rows: Vec<Row>,
+    line_height: Pixels,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Row {
+    line: usize,
+    start: usize,
+    end: usize,
+    /// Where the row starts in its line's unwrapped layout.
+    start_x: Pixels,
+    /// Whether the row's line continues on the next row.
+    wrapped: bool,
+}
+
+impl Rows {
+    fn new(lines: impl IntoIterator<Item = WrappedLine>, line_height: Pixels) -> Self {
+        let lines: Vec<_> = lines.into_iter().collect();
+        let mut starts = Vec::with_capacity(lines.len());
+        let mut rows = Vec::new();
+        let mut offset = 0;
+        for (index, line) in lines.iter().enumerate() {
+            starts.push(offset);
+            let layout = &line.unwrapped_layout;
+            let breaks = line
+                .wrap_boundaries()
+                .iter()
+                .map(|boundary| layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix].index);
+            let mut start = 0;
+            for end in breaks.map(Some).chain([None]) {
+                let stop = end.unwrap_or(line.len());
+                rows.push(Row {
+                    line: index,
+                    start: offset + start,
+                    end: offset + stop,
+                    start_x: layout.x_for_index(start),
+                    wrapped: end.is_some(),
+                });
+                start = stop;
+            }
+            offset += line.len() + 1;
+        }
+        Self {
+            lines,
+            starts,
+            rows,
+            line_height,
+        }
+    }
+
+    /// The row showing a caret at this offset. At a wrap, that's the start of the next row.
+    fn row_of(&self, index: usize) -> usize {
+        self.rows
+            .iter()
+            .rposition(|row| row.start <= index)
+            .unwrap_or(0)
+    }
+
+    /// The caret's x offset within its row.
+    fn x(&self, row: &Row, index: usize) -> Pixels {
+        let start = self.starts[row.line];
+        self.lines[row.line]
+            .unwrapped_layout
+            .x_for_index(index.clamp(row.start, row.end) - start)
+            - row.start_x
+    }
+
+    /// The last caret offset that stays on this row: a wrapped row's end belongs to the next.
+    fn last_index(&self, content: &str, row: &Row) -> usize {
+        if row.wrapped {
+            content.floor_char_boundary(row.end - 1).max(row.start)
+        } else {
+            row.end
+        }
+    }
+
+    fn index_at(&self, content: &str, row: usize, x: Pixels) -> usize {
+        let row = &self.rows[row];
+        let index = self.starts[row.line]
+            + self.lines[row.line]
+                .unwrapped_layout
+                .closest_index_for_x(row.start_x + x.max(px(0.)));
+        index.clamp(row.start, self.last_index(content, row))
+    }
+
+    fn index_for_point(&self, content: &str, position: Point<Pixels>) -> usize {
+        let row = ((position.y / self.line_height).max(0.) as usize).min(self.rows.len() - 1);
+        self.index_at(content, row, position.x)
+    }
+
+    fn height(&self) -> Pixels {
+        self.line_height * self.rows.len() as f32
+    }
 }
 
 impl IntoElement for TextElement {
@@ -666,8 +939,45 @@ impl Element for TextElement {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = window.line_height().into();
-        (window.request_layout(style, [], cx), ())
+        let input = self.input.read(cx);
+        if !input.multiline {
+            style.size.height = window.line_height().into();
+            return (window.request_layout(style, [], cx), ());
+        }
+        // A multi-line field is as tall as its wrapped text, up to MAX_ROWS.
+        let (text, _) = input.display_text(input.theme.text);
+        let text_style = window.text_style();
+        let font = text_style.font();
+        let font_size = text_style.font_size.to_pixels(window.rem_size());
+        let line_height = window.line_height();
+        let layout = window.request_measured_layout(style, move |known, available, window, _| {
+            let width = known.width.or(match available.width {
+                AvailableSpace::Definite(width) => Some(width),
+                _ => None,
+            });
+            let run = TextRun {
+                len: text.len(),
+                font: font.clone(),
+                color: gpui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let rows = window
+                .text_system()
+                .shape_text(text.clone(), font_size, &[run], width, None)
+                .map_or(1, |lines| {
+                    lines
+                        .iter()
+                        .map(|line| line.wrap_boundaries().len() + 1)
+                        .sum()
+                });
+            size(
+                width.unwrap_or_default(),
+                line_height * rows.clamp(1, MAX_ROWS) as f32,
+            )
+        });
+        (layout, ())
     }
 
     fn prepaint(
@@ -685,7 +995,9 @@ impl Element for TextElement {
         let cursor = input.cursor_offset();
         let style = window.text_style();
 
-        let (display_text, text_color) = if content.is_empty() {
+        let (display_text, text_color) = if input.multiline {
+            input.display_text(style.color)
+        } else if content.is_empty() {
             (input.placeholder.clone(), input.theme.muted)
         } else {
             (content, style.color)
@@ -727,6 +1039,81 @@ impl Element for TextElement {
         };
 
         let font_size = style.font_size.to_pixels(window.rem_size());
+        if input.multiline {
+            let line_height = window.line_height();
+            let lines = window
+                .text_system()
+                .shape_text(
+                    display_text,
+                    font_size,
+                    &runs,
+                    Some(bounds.size.width),
+                    None,
+                )
+                .unwrap_or_default();
+            let rows = Rows::new(lines, line_height);
+            let caret_row = rows.row_of(cursor);
+            let caret_top = line_height * caret_row as f32;
+            let mut scroll_y = input.scroll_y;
+            if input.follow_caret {
+                scroll_y = scroll_y
+                    .max(caret_top + line_height - bounds.size.height)
+                    .min(caret_top);
+            }
+            let scroll_y = scroll_y.clamp(px(0.), (rows.height() - bounds.size.height).max(px(0.)));
+            let top = bounds.top() - scroll_y;
+            let selection = rows
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| {
+                    !selected_range.is_empty()
+                        && selected_range.start <= row.end
+                        && selected_range.end > row.start
+                })
+                .map(|(index, row)| {
+                    let start = selected_range.start.max(row.start);
+                    let end = selected_range.end.min(row.end);
+                    // A selected line break shows as a sliver past the row's text.
+                    let line_break = if selected_range.end > row.end && !row.wrapped {
+                        px(6.)
+                    } else {
+                        px(0.)
+                    };
+                    let row_top = top + line_height * index as f32;
+                    fill(
+                        Bounds::from_corners(
+                            point(bounds.left() + rows.x(row, start), row_top),
+                            point(
+                                bounds.left() + rows.x(row, end) + line_break,
+                                row_top + line_height,
+                            ),
+                        ),
+                        input.theme.text_selection,
+                    )
+                })
+                .collect();
+            let cursor = selected_range.is_empty().then(|| {
+                fill(
+                    Bounds::new(
+                        point(
+                            bounds.left() + rows.x(&rows.rows[caret_row], cursor),
+                            top + caret_top,
+                        ),
+                        size(px(2.), line_height),
+                    ),
+                    input.theme.text,
+                )
+            });
+            return PrepaintState {
+                line: None,
+                rows: Some(rows),
+                cursor,
+                selection,
+                scroll_x: px(0.),
+                scroll_y,
+            };
+        }
         let line = window
             .text_system()
             .shape_line(display_text, font_size, &runs, None);
@@ -764,9 +1151,11 @@ impl Element for TextElement {
         };
         PrepaintState {
             line: Some(line),
+            rows: None,
             cursor,
-            selection,
+            selection: selection.into_iter().collect(),
             scroll_x,
+            scroll_y: px(0.),
         }
     }
 
@@ -786,8 +1175,36 @@ impl Element for TextElement {
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
-        if let Some(selection) = prepaint.selection.take() {
+        for selection in prepaint.selection.drain(..) {
             window.paint_quad(selection)
+        }
+        if let Some(rows) = prepaint.rows.take() {
+            let line_height = window.line_height();
+            let mut first_row = 0;
+            for line in &rows.lines {
+                let origin = point(
+                    bounds.left(),
+                    bounds.top() - prepaint.scroll_y + line_height * first_row as f32,
+                );
+                if let Err(error) =
+                    line.paint(origin, line_height, gpui::TextAlign::Left, None, window, cx)
+                {
+                    eprintln!("Could not draw the text: {error:#}");
+                }
+                first_row += line.wrap_boundaries().len() + 1;
+            }
+            if focus_handle.is_focused(window)
+                && let Some(cursor) = prepaint.cursor.take()
+            {
+                window.paint_quad(cursor);
+            }
+            self.input.update(cx, |input, _| {
+                input.rows = Some(rows);
+                input.last_bounds = Some(bounds);
+                input.scroll_y = prepaint.scroll_y;
+                input.follow_caret = false;
+            });
+            return;
         }
         let Some(line) = prepaint.line.take() else {
             return;
@@ -821,7 +1238,11 @@ impl Render for SearchInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
-            .key_context("SearchInput")
+            .key_context(if self.multiline {
+                "SearchInput multiline"
+            } else {
+                "SearchInput"
+            })
             .track_focus(&self.focus_handle(cx))
             .tab_index(0)
             .cursor(CursorStyle::IBeam)
@@ -849,6 +1270,14 @@ impl Render for SearchInput {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
+            .on_action(cx.listener(Self::newline))
+            .on_action(cx.listener(Self::up))
+            .on_action(cx.listener(Self::down))
+            .on_action(cx.listener(Self::select_up))
+            .on_action(cx.listener(Self::select_down))
+            .when(self.multiline, |field| {
+                field.on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
+            })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -863,7 +1292,7 @@ impl Render for SearchInput {
             .child(
                 div()
                     .w_full()
-                    .h(px(24.))
+                    .when(!self.multiline, |text| text.h(px(24.)))
                     .child(TextElement { input: cx.entity() }),
             )
     }
@@ -934,9 +1363,144 @@ pub(crate) fn check_composition(window: &mut Window, cx: &mut App) {
     });
 }
 
+/// Wrap real shaped text and move the caret through it as Up, Down, Home and End do.
+#[cfg(all(test, unix))]
+pub(crate) fn check_multiline(window: &mut Window, cx: &mut App) {
+    const FIRST: &str = "one two three four five six";
+    const TEXT: &str = "one two three four five six\nseven";
+    const FOUR: usize = "one two three ".len();
+    fn caret(input: &mut SearchInput, delta: isize, cx: &mut Context<SearchInput>) -> usize {
+        input.move_vertically(delta, false, cx);
+        input.cursor_offset()
+    }
+    let style = window.text_style();
+    let font_size = style.font_size.to_pixels(window.rem_size());
+    let run = TextRun {
+        len: TEXT.len(),
+        font: style.font(),
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    // Just wide enough for "one two three ", so "four" starts the second row.
+    let width = window
+        .text_system()
+        .shape_line(FIRST.into(), font_size, std::slice::from_ref(&run), None)
+        .x_for_index(FOUR)
+        + px(1.);
+    let lines = window
+        .text_system()
+        .shape_text(TEXT.into(), font_size, &[run], Some(width), None)
+        .unwrap_or_default();
+    let rows = Rows::new(lines, px(24.));
+    assert_eq!(
+        rows.rows
+            .iter()
+            .map(|row| (row.start..row.end, row.wrapped))
+            .collect::<Vec<_>>(),
+        [
+            (0..FOUR, true),
+            (FOUR..FIRST.len(), false),
+            (FIRST.len() + 1..TEXT.len(), false)
+        ],
+        "The first line wraps before \"four\" and the line break starts a third row"
+    );
+    cx.new(SearchInput::new).update(cx, |input, cx| {
+        input.set_multiline();
+        input.set_value(TEXT.into(), cx);
+        input.rows = Some(rows);
+        let row_of =
+            |input: &SearchInput, index| input.rows.as_ref().map(|rows| rows.row_of(index));
+        input.move_to(2, cx);
+        let down = caret(input, 1, cx);
+        assert_eq!(
+            row_of(input, down),
+            Some(1),
+            "Down moves to the wrapped row"
+        );
+        let down = caret(input, 1, cx);
+        assert_eq!(row_of(input, down), Some(2), "Down crosses the line break");
+        assert_eq!(
+            caret(input, 1, cx),
+            TEXT.len(),
+            "Down on the last row goes to the end"
+        );
+        input.move_to(2, cx);
+        caret(input, 1, cx);
+        caret(input, 1, cx);
+        caret(input, -1, cx);
+        assert_eq!(
+            caret(input, -1, cx),
+            2,
+            "Up and Down keep the caret's column"
+        );
+        assert_eq!(
+            caret(input, -1, cx),
+            0,
+            "Up on the first row goes to the start"
+        );
+        assert_eq!(input.row_end(), FOUR - 1, "End stays on a wrapped row");
+        input.move_to(FOUR + 2, cx);
+        assert_eq!(
+            input.row_start(),
+            FOUR,
+            "Home goes to the start of the caret's row"
+        );
+        assert_eq!(
+            input.row_end(),
+            FIRST.len(),
+            "End stops before the line break"
+        );
+        input.move_vertically(1, true, cx);
+        assert_eq!(input.selected_range.start, FOUR + 2);
+        assert!(
+            input.selected_range.end > FIRST.len(),
+            "Shift+Down selects across the line break"
+        );
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::{next_word, previous_word, word_at};
+
+    #[test]
+    fn enter_starts_a_line_only_in_a_multi_line_field() {
+        use gpui::{KeyContext, Keymap, Keystroke};
+
+        let keymap = Keymap::new(super::bindings());
+        let page = KeyContext::parse("Music").unwrap();
+        let single = [page.clone(), KeyContext::parse("SearchInput").unwrap()];
+        let multi = [page, KeyContext::parse("SearchInput multiline").unwrap()];
+        let action = |keys: &str, context: &[KeyContext]| {
+            let (bindings, _) =
+                keymap.bindings_for_input(&[Keystroke::parse(keys).unwrap()], context);
+            bindings.first().map(|binding| binding.action().name())
+        };
+        assert_eq!(action("enter", &single), Some("text_input::Submit"));
+        assert_eq!(
+            action("up", &single),
+            None,
+            "Up in the search box is the page's"
+        );
+        for (keys, expected) in [
+            ("enter", "Newline"),
+            ("shift-enter", "Newline"),
+            ("secondary-enter", "Submit"),
+            ("up", "Up"),
+            ("down", "Down"),
+            ("shift-up", "SelectUp"),
+            ("shift-down", "SelectDown"),
+            ("escape", "Blur"),
+        ] {
+            assert_eq!(
+                action(keys, &multi),
+                Some(format!("text_input::{expected}").as_str()),
+                "{keys} in a multi-line field"
+            );
+        }
+    }
 
     #[test]
     fn word_navigation_uses_unicode_boundaries_and_skips_separators() {

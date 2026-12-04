@@ -49,6 +49,7 @@ impl PlaylistForm {
         let description = cx.new(|cx| {
             let mut input = SearchInput::new(cx);
             input.set_placeholder("Description (optional)", cx);
+            input.set_multiline();
             input.set_value(description, cx);
             input
         });

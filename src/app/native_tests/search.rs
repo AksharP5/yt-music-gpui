@@ -202,6 +202,63 @@ fn composition_selects_within_the_marked_text() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn a_multi_line_field_wraps_and_moves_by_row() -> anyhow::Result<()> {
+    check_cache_window(async |window, cx| {
+        window
+            .update(cx, |_, window, cx| {
+                crate::input::check_multiline(window, cx)
+            })
+            .unwrap();
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
+fn a_playlist_description_keeps_its_lines_through_an_edit() -> anyhow::Result<()> {
+    use crate::account::{Command, Mutation};
+    use crate::catalog::BrowseLink;
+    const DESCRIPTION: &str = "First line\nSecond line, long enough to wrap in the dialog's description box\r\n\nLast line";
+
+    check_cache_window(async |window, cx| {
+        let (sender, commands) = async_channel::unbounded();
+        window
+            .update(cx, |view, window, cx| {
+                view.account_commands = sender;
+                view.route = Route::Browse(BrowseLink::new("VLlines", "Lines"));
+                view.page = crate::app::sync::tests::page(0, false);
+                view.page.title = "Lines".into();
+                view.page.description = DESCRIPTION.into();
+                view.page.editable = true;
+                view.page.privacy = Some("PRIVATE".into());
+                view.playlist_form(true, Vec::new(), window, cx);
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        // Enter in the description starts a line; only Cmd/Ctrl+Enter saves.
+        for keystroke in ["tab", "enter", "o", "k", "enter"] {
+            key(window, cx, keystroke).await;
+        }
+        assert!(
+            commands.is_empty(),
+            "Enter in the description must not save"
+        );
+        key(window, cx, "secondary-enter").await;
+        let Ok(Command::Apply { mutation, .. }) = commands.try_recv() else {
+            panic!("Cmd/Ctrl+Enter saves the form")
+        };
+        let Mutation::EditPlaylist { description, .. } = *mutation else {
+            panic!("Expected a playlist edit")
+        };
+        assert_eq!(
+            description,
+            format!("{DESCRIPTION}\nok\n"),
+            "Editing keeps every existing line break, byte for byte"
+        );
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn undo_and_redo_step_through_typed_runs_in_the_search_box() -> anyhow::Result<()> {
     check_cache_window(async |window, cx| {
         window
