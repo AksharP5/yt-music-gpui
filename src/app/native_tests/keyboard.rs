@@ -1089,6 +1089,57 @@ fn compact_playlist_menu_focus_reveals_the_last_action() -> anyhow::Result<()> {
     })
 }
 
+/// An album card's menu offers what the album's own menu does: Play next,
+/// Add to queue and Go to artist, in the web's order.
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn album_card_menu_queues_and_goes_to_its_artist() -> anyhow::Result<()> {
+    use crate::catalog::{Collection, CollectionDetails, CreditRun};
+
+    check_cache_window(async |window, cx| {
+        let artist = BrowseLink::new("UCcardartist", "Card artist");
+        let album = Collection {
+            id: "MPREcard".into(),
+            title: "Card album".into(),
+            subtitle: "Album • Card artist • 2020".into(),
+            thumbnail: None,
+            details: CollectionDetails {
+                subtitle_runs: vec![
+                    CreditRun::Plain("Album • ".into()),
+                    CreditRun::Link(artist.clone()),
+                    CreditRun::Plain(" • 2020".into()),
+                ],
+                ..Default::default()
+            },
+        };
+        window
+            .update(cx, |view, window, cx| {
+                view.open_collection_menu(album.clone(), window, cx)
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        window
+            .update(cx, |view, _, _| {
+                // The hidden title row comes first, then Play next, Add to queue,
+                // Save to library, Go to artist and Share.
+                let rows = (0..)
+                    .take_while(|row| view.menu_scroll.bounds_for_item(*row).is_some())
+                    .count();
+                assert_eq!(rows, 6);
+            })
+            .unwrap();
+        key(window, cx, "end").await;
+        key(window, cx, "up").await;
+        key(window, cx, "enter").await;
+        window
+            .update(cx, |view, _, _| {
+                assert!(view.overlay.is_none());
+                assert!(view.route == Route::Browse(artist.clone()));
+            })
+            .unwrap();
+    })
+}
+
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic tracks only"]
 fn queue_menu_actions_show_the_first_song_without_starting_playback() -> anyhow::Result<()> {

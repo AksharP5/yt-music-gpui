@@ -156,7 +156,7 @@ impl Music {
         }
         let session = self.account.as_ref().map(|account| &account.session);
         match self.queue_source.shuffle(&mut self.library.queue, session) {
-            Ok(()) => self.notice = Some("Upcoming songs shuffled".into()),
+            Ok(()) => self.show_toast("Upcoming songs shuffled", cx),
             Err(error) => self.error = Some(error),
         }
         self.save();
