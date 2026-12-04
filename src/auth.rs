@@ -905,7 +905,7 @@ pub(crate) fn private_runtime() -> Result<PathBuf> {
     #[cfg(target_os = "linux")]
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
-        .context("A private desktop runtime directory is required for account connection")?;
+        .context("XDG_RUNTIME_DIR is not set. Start YouTube Music from a desktop session, which provides a private runtime directory.")?;
     // macOS gives each user a private temporary directory in $TMPDIR.
     #[cfg(target_os = "macos")]
     let runtime = std::env::temp_dir();
@@ -934,9 +934,14 @@ pub(crate) fn validate_private_runtime(runtime: &Path) -> Result<()> {
         metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o077 == 0,
         "The desktop runtime directory must be private to your user"
     );
-    // macOS has no tmpfs. Credentials reach helpers over stdin. Only a cookie
-    // database the browser holds locked is copied there, owner-only, and
-    // deleted as soon as it is read.
+    Ok(())
+}
+
+/// Credentials reach helpers over stdin. Only a cookie database the browser
+/// holds locked is copied to the runtime directory, owner-only, and deleted as
+/// soon as it is read, so on Linux sign-in keeps that copy in RAM. macOS has no
+/// tmpfs.
+fn require_ram_backed(runtime: &Path) -> Result<()> {
     #[cfg(target_os = "linux")]
     {
         let runtime_name = std::ffi::CString::new(runtime.as_os_str().as_encoded_bytes())?;
@@ -947,9 +952,11 @@ pub(crate) fn validate_private_runtime(runtime: &Path) -> Result<()> {
         );
         ensure!(
             unsafe { filesystem.assume_init() }.f_type == libc::TMPFS_MAGIC,
-            "Sign-in requires a RAM-backed private runtime directory"
+            "Sign-in requires XDG_RUNTIME_DIR to be RAM-backed (tmpfs), like the /run/user directory desktop sessions provide"
         );
     }
+    #[cfg(not(target_os = "linux"))]
+    let _ = runtime;
     Ok(())
 }
 
@@ -1281,9 +1288,11 @@ fn browser_helper(
     // Rust owns cleanup even if cancellation kills the helper during a locked-DB read.
     let snapshot = (mode == "cookies")
         .then(|| {
+            let runtime = private_runtime()?;
+            require_ram_backed(&runtime)?;
             tempfile::Builder::new()
                 .prefix("yt-music-session-")
-                .tempdir_in(private_runtime()?)
+                .tempdir_in(runtime)
                 .context("Could not prepare the private browser session reader")
         })
         .transpose()?;
@@ -1448,6 +1457,21 @@ mod tests {
         assert_eq!(
             validate_private_runtime(&link).unwrap_err().to_string(),
             "The desktop runtime directory must be private to your user"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_sign_in_requires_a_ram_backed_runtime() {
+        // The checkout is on disk, unlike /run/user.
+        let runtime = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        validate_private_runtime(runtime.path()).unwrap();
+        lock_file(&runtime.path().join("yt-music-gpui.lock")).unwrap();
+        assert!(
+            require_ram_backed(runtime.path())
+                .unwrap_err()
+                .to_string()
+                .starts_with("Sign-in requires XDG_RUNTIME_DIR to be RAM-backed")
         );
     }
 
