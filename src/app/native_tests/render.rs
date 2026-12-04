@@ -2805,9 +2805,10 @@ fn a_focused_player_tab_shows_its_whole_focus_ring() -> Result<()> {
     })
 }
 
-/// The bounds of the pixels that differ between two captures within `area`
-/// (left, top, right, bottom), as the same tuple.
-fn changed_bounds(
+/// The bounds of the pixels within `area` (left, top, right, bottom) that turned
+/// bright between two captures, such as a focus ring that appeared. A ring that
+/// went away elsewhere darkens its pixels, so it is left out.
+fn new_ring_bounds(
     before: &image::RgbaImage,
     after: &image::RgbaImage,
     (left, top, right, bottom): (u32, u32, u32, u32),
@@ -2815,7 +2816,8 @@ fn changed_bounds(
     let mut found: Option<(u32, u32, u32, u32)> = None;
     for y in top..bottom {
         for x in left..right {
-            if before.get_pixel(x, y) != after.get_pixel(x, y) {
+            let pixel = after.get_pixel(x, y);
+            if pixel[0] > 200 && before.get_pixel(x, y) != pixel {
                 found = Some(found.map_or((x, y, x, y), |(l, t, r, b)| {
                     (l.min(x), t.min(y), r.max(x), b.max(y))
                 }));
@@ -2848,36 +2850,58 @@ fn a_focused_song_row_button_shows_its_whole_focus_ring() -> Result<()> {
                 .update(cx, |_, window, _| capture(window, "song-row-focus"))
                 .unwrap()
         };
+        // The song's line in the page list, in device pixels, with room for its ring.
+        let (item_left, item_top, item_right, item_bottom) = window
+            .update(cx, |music, window, _| {
+                let row = music
+                    .list_rows
+                    .iter()
+                    .position(|row| matches!(row, crate::app::ListRow::Item(_)))
+                    .unwrap();
+                let item = music
+                    .detail_list
+                    .state
+                    .bounds_for_item(row + usize::from(music.detail_list.inline_header))
+                    .unwrap();
+                let device = |n: gpui::Pixels| (f32::from(n) * window.scale_factor()) as u32;
+                (
+                    device(item.left()),
+                    device(item.top()).saturating_sub(8),
+                    device(item.right()),
+                    device(item.bottom()) + 8,
+                )
+            })
+            .unwrap();
         let mut previous = shot(window, cx);
-        let (width, height) = previous.dimensions();
-        // The first song row is the first stop whose ring spans a whole row.
+        // The song row is the first stop whose ring spans most of that line.
         let mut row = None;
         for _ in 0..60 {
             key(window, cx, "tab").await;
             let image = shot(window, cx);
-            let ring = changed_bounds(&previous, &image, (0, 0, width, height));
+            let ring = new_ring_bounds(
+                &previous,
+                &image,
+                (item_left, item_top, item_right, item_bottom),
+            );
             previous = image;
             if let Some((left, top, right, bottom)) = ring
                 && right - left > 400
-                && (60..120).contains(&(bottom - top))
             {
                 row = Some((left, top, right, bottom));
                 break;
             }
         }
         let (left, top, right, bottom) = row.expect("No Tab stop focused a song row");
-        let row_focused = previous;
         // Inside the row's own ring, the first stop in its right third is Like.
-        let inside = (left + 6, top + 6, right - 6, bottom - 6);
+        let controls = (right - (right - left) / 3, top + 6, right - 6, bottom - 6);
         for _ in 0..8 {
             key(window, cx, "tab").await;
             let image = shot(window, cx);
-            let Some((l, t, r, b)) = changed_bounds(&row_focused, &image, inside) else {
+            let ring = new_ring_bounds(&previous, &image, controls);
+            previous = image;
+            let Some((l, t, r, b)) = ring else {
                 continue;
             };
-            if l < right - (right - left) / 3 {
-                continue;
-            }
             let (ring_width, ring_height) = (r - l + 1, b - t + 1);
             assert!(
                 ring_height >= 30 && ring_width.abs_diff(ring_height) <= 2,
