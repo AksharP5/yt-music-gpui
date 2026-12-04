@@ -1600,6 +1600,8 @@ fn scroll_keys_move_the_page_and_up_next_like_a_browser() -> anyhow::Result<()> 
                 )
                 .unwrap()
                 .header;
+                // Explore, where the window opens, may still be loading its next page.
+                view.catalog_requests.cancel(CatalogTarget::Page);
                 view.rebuild_rows();
                 view.library.volume = 30.;
                 window.focus(&view.focus, cx);
