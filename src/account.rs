@@ -169,6 +169,10 @@ pub enum Mutation {
     RemoveHistory {
         token: String,
     },
+    /// One recent search, removed from the account's search history.
+    RemoveSearchHistory {
+        token: String,
+    },
 }
 impl Mutation {
     pub fn key(&self) -> String {
@@ -181,7 +185,7 @@ impl Mutation {
             | Self::AddToPlaylist { id, .. }
             | Self::RemoveFromPlaylist { id, .. }
             | Self::MoveInPlaylist { id, .. } => id.clone(),
-            Self::RemoveHistory { token } => token.clone(),
+            Self::RemoveHistory { token } | Self::RemoveSearchHistory { token } => token.clone(),
         }
     }
 }
@@ -328,6 +332,8 @@ pub enum Event {
         operation: Operation,
         session: Arc<Session>,
     },
+    /// Restoring the saved account failed before reaching YouTube.
+    RestoreUnreachable { operation: Operation, error: String },
     BrowserReady {
         operation: Operation,
         result: Result<auth::BrowserProfile, String>,
@@ -437,7 +443,10 @@ pub fn start(
                                 Ok(connection)
                             }).transpose()
                         })();
-                        Event::Connected { operation, result: result.map_err(|error| format!("{error:#}")), save_session: refreshed }
+                        match result {
+                            Err(error) if auth::could_not_reach(&error) => Event::RestoreUnreachable { operation, error: format!("{error:#}") },
+                            result => Event::Connected { operation, result: result.map_err(|error| format!("{error:#}")), save_session: refreshed },
+                        }
                     }
                     Command::Refresh { operation, expected } => {
                         let mut refreshed = false;
@@ -799,7 +808,9 @@ impl Catalog {
                     json!({"playlistId":playlist_id(id),"actions":[action]}),
                 )
             }
-            Mutation::RemoveHistory { token } => ("feedback", json!({"feedbackTokens":[token]})),
+            Mutation::RemoveHistory { token } | Mutation::RemoveSearchHistory { token } => {
+                ("feedback", json!({"feedbackTokens":[token]}))
+            }
         })
     }
 }
