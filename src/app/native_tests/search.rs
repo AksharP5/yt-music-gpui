@@ -128,6 +128,8 @@ fn a_disliked_song_row_fills_its_dislike_button() -> anyhow::Result<()> {
             view.account = None;
             view.route = Route::Search(Search::new("test", SearchScope::Catalog));
             view.page = crate::app::sync::tests::page(1, false);
+            // Without a shelf title the first row starts at the top, under the hover point.
+            view.page.shelves[0].title.clear();
             view.rebuild_rows();
             cx.notify();
         });
