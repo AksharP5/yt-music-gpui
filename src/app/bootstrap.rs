@@ -429,6 +429,7 @@ impl Music {
             autoplay_tracks: VecDeque::new(),
             autoplay_chips: Vec::new(),
             go_chord: Default::default(),
+            clicked_since_tab: false,
             watch_pending: None,
             song_text,
             artwork,

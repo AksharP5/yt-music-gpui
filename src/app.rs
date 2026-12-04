@@ -162,6 +162,9 @@ pub struct Music {
     /// Filters for the autoplay songs of a song played on its own.
     autoplay_chips: Vec<QueueChip>,
     go_chord: interaction::GoChord,
+    /// A mouse press came after the last Tab, so Space plays or pauses rather than
+    /// clicking the control the press focused.
+    clicked_since_tab: bool,
     watch_pending: Option<PlaybackQuery>,
     song_text: song_text::Worker,
     artwork: Artwork,
