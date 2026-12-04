@@ -64,6 +64,18 @@ pub(in crate::app) trait KeyboardControl:
         self.tab_index(0).keyboard_focus_style(theme, |style| style)
     }
 
+    /// A ring along the inside of the control, for one whose container clips at
+    /// its edges, such as a tab in a scrolling strip.
+    fn inset_keyboard_control(self, theme: Theme) -> Self {
+        self.tab_index(0).focus_visible(move |style| {
+            style.shadow(vec![
+                BoxShadow::new(px(0.), px(0.), theme.text)
+                    .spread_radius(px(2.))
+                    .inset(),
+            ])
+        })
+    }
+
     fn keyboard_focus_style(
         self,
         theme: Theme,
