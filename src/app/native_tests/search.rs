@@ -121,6 +121,40 @@ fn episode_title_opens_notes_and_its_thumbnail_plays() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn a_disliked_song_row_fills_its_dislike_button() -> anyhow::Result<()> {
+    check_cache_window(async |window, cx| {
+        let mut ui = super::NativeWindow { window, cx };
+        ui.update(|view, _, cx| {
+            view.account = None;
+            view.route = Route::Search(Search::new("test", SearchScope::Catalog));
+            view.page = crate::app::sync::tests::page(1, false);
+            // Without a shelf title the first row starts at the top, under the hover point.
+            view.page.shelves[0].title.clear();
+            view.rebuild_rows();
+            cx.notify();
+        });
+        ui.frame().await;
+        // Hovering the row shows its Like and Dislike buttons.
+        ui.hover(point(px(426.), px(136.))).await;
+        ui.frame().await;
+        let neutral = ui.update(|_, window, _| capture(window, "row-not-disliked"));
+        ui.update(|view, _, cx| {
+            let track = view.page.tracks()[0].clone();
+            view.ratings
+                .insert(track.id, crate::catalog::Rating::Dislike);
+            cx.notify();
+        });
+        ui.frame().await;
+        let disliked = ui.update(|_, window, _| capture(window, "row-disliked"));
+        assert!(
+            neutral != disliked,
+            "Disliking a song must fill the Dislike button on its hovered row"
+        );
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn mouse_reaches_the_last_filter_in_a_clipped_search_row() -> anyhow::Result<()> {
     check_cache_window(async |window, cx| {
         let mut ui = super::NativeWindow { window, cx };
@@ -163,6 +197,44 @@ fn composition_selects_within_the_marked_text() -> anyhow::Result<()> {
                 crate::input::check_composition(window, cx)
             })
             .unwrap();
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
+fn undo_and_redo_step_through_typed_runs_in_the_search_box() -> anyhow::Result<()> {
+    check_cache_window(async |window, cx| {
+        window
+            .update(cx, |music, window, cx| {
+                window.focus(&music.search.focus_handle(cx), cx)
+            })
+            .unwrap();
+        for letter in ["l", "o", "f", "i"] {
+            key(window, cx, letter).await;
+        }
+        key(window, cx, "secondary-a").await;
+        for letter in ["j", "a", "z", "z"] {
+            key(window, cx, letter).await;
+        }
+        assert_eq!(field(window, cx), "jazz");
+        // Replacing the selection and the typing after it undo together.
+        key(window, cx, "secondary-z").await;
+        assert_eq!(field(window, cx), "lofi");
+        key(window, cx, "secondary-z").await;
+        assert_eq!(field(window, cx), "");
+        key(window, cx, "secondary-z").await;
+        assert_eq!(field(window, cx), "");
+        key(window, cx, "secondary-shift-z").await;
+        assert_eq!(field(window, cx), "lofi");
+        key(window, cx, "secondary-shift-z").await;
+        assert_eq!(field(window, cx), "jazz");
+        // Undo brings back the selection too, so typing replaces "lofi", and that
+        // new edit drops the step Redo would bring back.
+        key(window, cx, "secondary-z").await;
+        key(window, cx, "s").await;
+        key(window, cx, "secondary-shift-z").await;
+        assert_eq!(field(window, cx), "s");
+        assert!(search_focused(window, cx));
     })
 }
 
@@ -406,6 +478,31 @@ fn song_suggestion_actions_never_open_sign_in_for_a_guest() -> anyhow::Result<()
                 assert!(matches!(music.overlay, Some(Overlay::Track { .. })));
             })
             .unwrap();
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn focusing_the_empty_field_opens_no_empty_dropdown() -> anyhow::Result<()> {
+    check_cache_window(async |window, cx| {
+        let dropdown = |cx: &mut AsyncApp| {
+            window
+                .update(cx, |music, window, cx| {
+                    music.search.read(cx).dropdown_open(window, cx)
+                })
+                .unwrap()
+        };
+        window
+            .update(cx, |music, window, cx| window.focus(&music.focus, cx))
+            .unwrap();
+        key(window, cx, "/").await;
+        assert!(search_focused(window, cx));
+        assert!(
+            !dropdown(cx),
+            "An empty field must not open an empty suggestions box"
+        );
+        type_with_suggestions(window, cx).await;
+        assert!(dropdown(cx), "Suggestions must still open the dropdown");
     })
 }
 
