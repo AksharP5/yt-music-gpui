@@ -449,6 +449,31 @@ fn song_suggestion_actions_never_open_sign_in_for_a_guest() -> anyhow::Result<()
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn focusing_the_empty_field_opens_no_empty_dropdown() -> anyhow::Result<()> {
+    check_cache_window(async |window, cx| {
+        let dropdown = |cx: &mut AsyncApp| {
+            window
+                .update(cx, |music, window, cx| {
+                    music.search.read(cx).dropdown_open(window, cx)
+                })
+                .unwrap()
+        };
+        window
+            .update(cx, |music, window, cx| window.focus(&music.focus, cx))
+            .unwrap();
+        key(window, cx, "/").await;
+        assert!(search_focused(window, cx));
+        assert!(
+            !dropdown(cx),
+            "An empty field must not open an empty suggestions box"
+        );
+        type_with_suggestions(window, cx).await;
+        assert!(dropdown(cx), "Suggestions must still open the dropdown");
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn tab_reaches_the_clear_button() -> anyhow::Result<()> {
     check_cache_window(async |window, cx| {
         type_with_suggestions(window, cx).await;
