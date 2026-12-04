@@ -923,6 +923,9 @@ impl Music {
                     self.publish_desktop();
                     self.player_bar.update(cx, |_, cx| cx.notify());
                 }
+                if self.player_open && self.player_page.lyrics_line_changed(seconds) {
+                    cx.notify();
+                }
                 return;
             }
             PlayerEvent::SeekFinished {

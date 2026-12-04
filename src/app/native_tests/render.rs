@@ -2806,6 +2806,96 @@ pub(in crate::app) fn observe_song_text_retry(body: gpui::Div) -> gpui::Div {
 }
 
 #[test]
+#[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
+fn timed_lyrics_follow_the_playing_line_until_the_user_scrolls() -> Result<()> {
+    use crate::song_text::{Lyrics, LyricsText, TimedLine};
+
+    super::navigation::check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
+        resize_for_render(&mut ui, (1240., 700.), |music, _, cx| {
+            music.account = None;
+            let song = music.page.tracks().remove(0);
+            music.library.queue.replace(vec![song.clone()], 0);
+            // A restored song: clicking a line moves its start position.
+            music.listening.restored = Some(crate::library::LastPosition {
+                track_id: song.id.clone(),
+                seconds: 151.,
+                duration: None,
+            });
+            music.position = 151.;
+            music.now_playing = Some(crate::watch::Watch {
+                lyrics: Some("MPLYtimed".into()),
+                ..watch_without_panels(song)
+            });
+            music.player_open = true;
+            music.select_player_tab(PlayerTab::Lyrics, cx);
+            let lines = (0..40)
+                .map(|line| TimedLine {
+                    start_seconds: f64::from(line) * 5.,
+                    text: format!("Line {line}"),
+                })
+                .collect();
+            music.player_page.show_lyrics(
+                "MPLYtimed",
+                Lyrics {
+                    text: LyricsText::Timed(lines),
+                    source: None,
+                },
+            );
+        });
+        // The lines have no layout until their first frame, so following starts on the next.
+        ui.frame().await;
+        ui.frame().await;
+        let on_screen = |music: &Music, line: usize| {
+            let scroll = &music.player_page.lyrics_follow.scroll;
+            let shown = scroll.bounds();
+            let line = scroll.bounds_for_item(line).unwrap() + scroll.offset();
+            (line.top() >= shown.top() && line.bottom() <= shown.bottom()).then_some(line)
+        };
+        ui.update(|music, _, cx| {
+            assert_eq!(music.player_page.lyrics_follow.line, Some(30));
+            assert!(
+                on_screen(music, 30).is_some(),
+                "Lyrics follow the playing line"
+            );
+            // The user scrolls back to the top, as a wheel would.
+            let scroll = &music.player_page.lyrics_follow.scroll;
+            scroll.set_offset(point(px(0.), px(0.)));
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|music, _, cx| {
+            music.position = 156.;
+            cx.notify();
+        });
+        ui.frame().await;
+        let clicked = ui.update(|music, _, _| {
+            assert_eq!(music.player_page.lyrics_follow.line, Some(31));
+            assert!(
+                on_screen(music, 31).is_none(),
+                "A new line must not pull the reader back while they read elsewhere"
+            );
+            on_screen(music, 6).expect("the top of the lyrics stays where the user scrolled")
+        });
+        ui.click(clicked.center(), gpui::MouseButton::Left);
+        ui.frame().await;
+        ui.update(|music, _, _| {
+            assert_eq!(
+                music.playback_position(),
+                30.,
+                "Clicking a line plays from it"
+            );
+            assert_eq!(music.player_page.lyrics_follow.line, Some(6));
+            let scroll = &music.player_page.lyrics_follow.scroll;
+            assert!(
+                scroll.offset().y < px(0.) && on_screen(music, 6).is_some(),
+                "Following resumes from the clicked line"
+            );
+        });
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data"]
 fn failed_lyrics_offer_a_retry_that_asks_again() -> Result<()> {
     use crate::app::playback::{PlaybackQuery, PlaybackResult, QueueUpdate};
