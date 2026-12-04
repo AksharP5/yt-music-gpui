@@ -249,7 +249,9 @@ impl Render for Music {
             .flex_col()
             .key_context("Music")
             .track_focus(&self.focus)
+            .capture_key_down(cx.listener(Self::capture_key_down))
             .on_key_down(cx.listener(Self::key_down))
+            .capture_any_mouse_down(cx.listener(|view, _, _, _| view.clicked_since_tab = true))
             .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
                 if view.drag.is_some() {
                     view.drag_to(event.position, cx);

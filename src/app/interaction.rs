@@ -201,6 +201,41 @@ impl Music {
         self.seek_current(target, cx);
     }
 
+    fn editing_text(&self, window: &Window, cx: &App) -> bool {
+        self.search.focus_handle(cx).is_focused(window)
+            || self
+                .playlist_find
+                .as_ref()
+                .is_some_and(|find| find.is_focused(window, cx))
+    }
+
+    /// GPUI focuses a control on mouse down, and Space on a focused control clicks it. As on
+    /// the web, Space after a click plays or pauses instead; a control reached with Tab still
+    /// takes Space.
+    pub(in crate::app) fn capture_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event.keystroke.key.as_str() {
+            "tab" => self.clicked_since_tab = false,
+            "space"
+                if self.clicked_since_tab
+                    && !event.keystroke.modifiers.modified()
+                    && self.overlay.is_none()
+                    && !self.focus.is_focused(window)
+                    && !self.editing_text(window, cx) =>
+            {
+                // Stops the control from turning this press into a click; `key_down` then
+                // handles Space from the page.
+                window.prevent_default();
+                window.focus(&self.focus, cx);
+            }
+            _ => {}
+        }
+    }
+
     pub(in crate::app) fn key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -236,11 +271,7 @@ impl Music {
             cx.stop_propagation();
             return;
         }
-        let editing_text = self.search.focus_handle(cx).is_focused(window)
-            || self
-                .playlist_find
-                .as_ref()
-                .is_some_and(|find| find.is_focused(window, cx));
+        let editing_text = self.editing_text(window, cx);
         if (secondary && key == "k") || (key == "/" && !modifiers.modified() && !editing_text) {
             if self.player_open && window.is_fullscreen() {
                 self.toggle_video_fullscreen(window, cx);
