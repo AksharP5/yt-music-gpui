@@ -440,6 +440,11 @@ impl Music {
         if self.route.is_podcast_show() {
             self.reveal_episode_focus(window, cx);
         }
+        // GPUI reports the field's blur only in an active window, and not when
+        // focus leaves from the clear button.
+        if self.search_open && !self.search.read(cx).has_focus(window, cx) {
+            self.close_narrow_search(cx);
+        }
     }
 }
 
