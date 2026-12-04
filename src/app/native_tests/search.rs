@@ -202,6 +202,49 @@ fn composition_selects_within_the_marked_text() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn editing_a_playlist_title_sends_its_description_back_unchanged() -> anyhow::Result<()> {
+    use crate::account::{Command, Mutation};
+    use crate::catalog::BrowseLink;
+    const DESCRIPTION: &str = "First line\nSecond line\r\n\nLast line";
+
+    check_cache_window(async |window, cx| {
+        let (sender, commands) = async_channel::unbounded();
+        window
+            .update(cx, |view, window, cx| {
+                view.account_commands = sender;
+                view.route = Route::Browse(BrowseLink::new("VLlines", "Lines"));
+                view.page = crate::app::sync::tests::page(0, false);
+                view.page.title = "Lines".into();
+                view.page.description = DESCRIPTION.into();
+                view.page.editable = true;
+                view.page.privacy = Some("PRIVATE".into());
+                view.playlist_form(true, Vec::new(), window, cx);
+            })
+            .unwrap();
+        // Drawing a multi-line description in the one-line field must not panic.
+        wait_for_presented_frame(window, cx).await;
+        for keystroke in ["s", "enter"] {
+            key(window, cx, keystroke).await;
+        }
+        let Ok(Command::Apply { mutation, .. }) = commands.try_recv() else {
+            panic!("Saving the form must send the edit")
+        };
+        let Mutation::EditPlaylist {
+            title, description, ..
+        } = *mutation
+        else {
+            panic!("Expected a playlist edit")
+        };
+        assert_eq!(title, "Liness");
+        assert_eq!(
+            description, DESCRIPTION,
+            "An untouched description must go back to YouTube byte for byte"
+        );
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn undo_and_redo_step_through_typed_runs_in_the_search_box() -> anyhow::Result<()> {
     check_cache_window(async |window, cx| {
         window
