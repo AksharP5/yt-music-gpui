@@ -896,7 +896,7 @@ impl Music {
             })
             .tooltip(move |_, cx| {
                 cx.new(|_| Hint {
-                    text: label.into(),
+                    text: label,
                     theme: Theme::load(),
                 })
                 .into()
