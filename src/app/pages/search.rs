@@ -2,7 +2,7 @@
 
 use super::super::*;
 use super::artist::soft_edges;
-use crate::catalog::CardAction;
+use crate::catalog::{CardAction, CreditRun};
 use crate::search::{Correction, FilterChip};
 
 /// A top result action: the web fills the first and outlines the second.
@@ -75,8 +75,8 @@ impl Music {
         };
         let title = item.title().to_owned();
         let subtitle = match &item {
-            Item::Collection(_) => self.collection_byline(&item, cx),
-            _ => item.card_subtitle().to_owned().into_any_element(),
+            Item::Collection(_) => self.collection_subtitle_runs(&item),
+            _ => vec![CreditRun::Plain(item.card_subtitle().to_owned())],
         };
         let heading = self.page.shelves[shelf].title.clone();
         let mut related = Vec::new();
@@ -203,15 +203,17 @@ impl Music {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(
+            .child(full_text(
                 div()
                     .truncate()
                     .text_size(px(24.))
                     .line_height(relative(1.2))
                     .font_weight(FontWeight::BOLD)
-                    .child(title),
-            )
-            .child(self.byline(item.explicit(), subtitle, 14.));
+                    .child(title.clone()),
+                title,
+                self.theme,
+            ))
+            .child(self.byline(item.explicit(), subtitle, 14., cx));
         // Cards with a page end in a chevron to it; songs, videos and radios
         // end in their menu.
         let end = if matches!(&item, Item::Collection(collection) if collection.details.card.chevron)

@@ -422,24 +422,30 @@ fn entry_lines(
     subtitle: impl Into<SharedString>,
     theme: Theme,
 ) -> Div {
+    let title = title.into();
+    let subtitle = subtitle.into();
     div()
         .flex()
         .flex_col()
         .gap(px(2.))
-        .child(
+        .child(full_text(
             div()
                 .truncate()
                 .text_size(px(14.))
                 .line_height(px(18.))
                 .font_weight(FontWeight::MEDIUM)
-                .child(title.into()),
-        )
-        .child(
+                .child(title.clone()),
+            title,
+            theme,
+        ))
+        .child(full_text(
             div()
                 .truncate()
                 .text_size(px(12.))
                 .line_height(px(16.))
                 .text_color(theme.muted)
-                .child(subtitle.into()),
-        )
+                .child(subtitle.clone()),
+            subtitle,
+            theme,
+        ))
 }
