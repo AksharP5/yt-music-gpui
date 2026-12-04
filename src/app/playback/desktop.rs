@@ -101,6 +101,8 @@ impl Music {
                 return;
             }
             media_controls::Event::Error(error) => self.error = Some(error),
+            // The window handles this; see bootstrap.
+            media_controls::Event::Raise => return,
         }
         self.notify_playback(cx);
     }

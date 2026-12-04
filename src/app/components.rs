@@ -213,13 +213,7 @@ impl RenderOnce for ChipRow {
             icon_button(id, glyph, theme.text, theme.raised, theme)
                 .size(edge)
                 .tab_stop(false)
-                .tooltip(move |_, cx| {
-                    cx.new(|_| Hint {
-                        text: label.into(),
-                        theme,
-                    })
-                    .into()
-                })
+                .hint(label, theme)
                 .on_click(move |_, window, _| {
                     let step = (handle.bounds().size.width - edge).max(edge);
                     let offset = (handle.offset().x + step * direction)
@@ -503,23 +497,167 @@ impl Music {
 pub(in crate::app) fn icon(name: &'static str, edge: f32, color: Hsla) -> Svg {
     svg().path(name).size(px(edge)).text_color(color)
 }
-pub(in crate::app) struct Hint {
-    pub(in crate::app) text: SharedString,
-    pub(in crate::app) theme: Theme,
+/// The window bounds of the control a tooltip describes, measured as it paints.
+pub(in crate::app) type HintAnchor = Rc<Cell<Bounds<Pixels>>>;
+
+pub(in crate::app) trait Hinted: Sized {
+    /// Show `build`'s view as this control's tooltip, placed by [`HintPlacement`].
+    fn anchored_tooltip<V: Render>(self, build: impl Fn(HintAnchor) -> V + 'static) -> Self;
+
+    fn hint(self, text: impl Into<SharedString>, theme: Theme) -> Self {
+        let text = text.into();
+        self.anchored_tooltip(move |anchor| Hint {
+            text: text.clone(),
+            theme,
+            anchor,
+        })
+    }
+}
+
+impl Hinted for Stateful<Div> {
+    fn anchored_tooltip<V: Render>(self, build: impl Fn(HintAnchor) -> V + 'static) -> Self {
+        let anchor = HintAnchor::default();
+        let measured = anchor.clone();
+        self.child(
+            canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {})
+                .absolute()
+                .inset_0(),
+        )
+        .tooltip(move |_, cx| {
+            let anchor = anchor.clone();
+            cx.new(|_| build(anchor)).into()
+        })
+    }
+}
+
+struct Hint {
+    text: SharedString,
+    theme: Theme,
+    anchor: HintAnchor,
 }
 impl Render for Hint {
     fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(all(test, unix))]
         crate::app::native_tests::layout::observe_hint(&self.text, _cx);
-        div()
-            .max_w(px(480.))
-            .px(px(10.))
-            .py(px(7.))
-            .rounded(px(5.))
-            .bg(self.theme.raised)
-            .text_color(self.theme.text)
-            .text_size(px(12.))
-            .child(self.text.clone())
+        HintPlacement::new(
+            &self.anchor,
+            div()
+                .max_w(px(480.))
+                .px(px(10.))
+                .py(px(7.))
+                .rounded(px(5.))
+                .bg(self.theme.raised)
+                .text_color(self.theme.text)
+                .text_size(px(12.))
+                .child(self.text.clone()),
+        )
+    }
+}
+
+/// Like the web's tooltips: centered below the control, above it when the
+/// window's bottom edge leaves no room, and shifted sideways to stay inside
+/// the window. GPUI places tooltips at the pointer, where they can cover the
+/// control or its neighbor.
+pub(in crate::app) struct HintPlacement {
+    anchor: Bounds<Pixels>,
+    child: AnyElement,
+}
+
+impl HintPlacement {
+    const GAP: Pixels = px(8.);
+    const MARGIN: Pixels = px(8.);
+
+    pub(in crate::app) fn new(anchor: &HintAnchor, child: impl IntoElement) -> Self {
+        Self {
+            anchor: anchor.get(),
+            child: child.into_any_element(),
+        }
+    }
+
+    fn place(anchor: Bounds<Pixels>, size: Size<Pixels>, viewport: Size<Pixels>) -> Point<Pixels> {
+        let x = (anchor.center().x - size.width / 2.)
+            .min(viewport.width - Self::MARGIN - size.width)
+            .max(Self::MARGIN);
+        let below = anchor.bottom() + Self::GAP;
+        let above = anchor.top() - Self::GAP - size.height;
+        let y = if below + size.height <= viewport.height - Self::MARGIN || above < Self::MARGIN {
+            below
+        } else {
+            above
+        };
+        point(x, y)
+    }
+}
+
+impl IntoElement for HintPlacement {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for HintPlacement {
+    type RequestLayoutState = LayoutId;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, LayoutId) {
+        let child = self.child.request_layout(window, cx);
+        let style = Style {
+            position: Position::Absolute,
+            ..Style::default()
+        };
+        (window.request_layout(style, [child], cx), child)
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        child: &mut LayoutId,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let size = window.layout_bounds(*child).size;
+        let origin = Self::place(self.anchor, size, window.viewport_size());
+        #[cfg(all(test, unix))]
+        crate::app::native_tests::layout::observe_hint_bounds(
+            self.anchor,
+            Bounds::new(origin, size),
+            cx,
+        );
+        let offset = origin - bounds.origin;
+        window.with_element_offset(point(offset.x.round(), offset.y.round()), |window| {
+            self.child.prepaint(window, cx)
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut LayoutId,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
     }
 }
 /// Like the web's title attribute: hovering a line that may be cut short shows all of it.
@@ -531,15 +669,7 @@ pub(in crate::app) fn full_text(
 ) -> Stateful<Div> {
     let text = text.into();
     line.id(ElementId::Name(text.clone()))
-        .when(!text.trim().is_empty(), |line| {
-            line.tooltip(move |_, cx| {
-                cx.new(|_| Hint {
-                    text: text.clone(),
-                    theme,
-                })
-                .into()
-            })
-        })
+        .when(!text.trim().is_empty(), |line| line.hint(text, theme))
 }
 pub(in crate::app) fn button(
     id: impl Into<ElementId>,
@@ -602,13 +732,7 @@ pub(in crate::app) fn tinted_button_with_hover(
         "history" => "History",
         _ => "Open",
     };
-    icon_button(id, name, color, hover, theme).tooltip(move |_, cx| {
-        cx.new(|_| Hint {
-            text: label.into(),
-            theme,
-        })
-        .into()
-    })
+    icon_button(id, name, color, hover, theme).hint(label, theme)
 }
 /// A round icon button without a tooltip.
 fn icon_button(
@@ -650,15 +774,7 @@ impl Music {
             Some(Overlay::Track { .. } | Overlay::Collection(_) | Overlay::Selection)
         );
         icon_button(id, "more", theme.text, theme.raised, theme)
-            .when(!menu_open, |button| {
-                button.tooltip(move |_, cx| {
-                    cx.new(|_| Hint {
-                        text: "More options".into(),
-                        theme,
-                    })
-                    .into()
-                })
-            })
+            .when(!menu_open, |button| button.hint("More options", theme))
             .child(
                 canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
                     .absolute()
@@ -876,5 +992,46 @@ pub(in crate::app) fn clock(seconds: f64) -> String {
         )
     } else {
         format!("{}:{:02}", seconds / 60, seconds % 60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HintPlacement;
+    use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn hints_sit_under_their_control_and_stay_inside_the_window() {
+        let viewport = size(px(1000.), px(700.));
+        let hint = size(px(100.), px(30.));
+        let place = |x: f32, y: f32| {
+            let control = Bounds::new(point(px(x), px(y)), size(px(40.), px(40.)));
+            (
+                control,
+                Bounds::new(HintPlacement::place(control, hint, viewport), hint),
+            )
+        };
+
+        let (control, shown) = place(400., 300.);
+        assert_eq!(shown.center().x, control.center().x, "centered");
+        assert_eq!(shown.top(), control.bottom() + px(8.), "below");
+
+        let (control, shown) = place(400., 650.);
+        assert_eq!(
+            shown.bottom(),
+            control.top() - px(8.),
+            "above at the bottom edge"
+        );
+
+        let (control, shown) = place(955., 0.);
+        assert_eq!(shown.right(), px(992.), "shifted left at the right edge");
+        assert_eq!(
+            shown.top(),
+            control.bottom() + px(8.),
+            "below at the top edge"
+        );
+
+        let (_, shown) = place(0., 300.);
+        assert_eq!(shown.left(), px(8.), "shifted right at the left edge");
     }
 }

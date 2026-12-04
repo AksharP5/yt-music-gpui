@@ -332,6 +332,8 @@ pub enum Event {
         operation: Operation,
         session: Arc<Session>,
     },
+    /// Restoring the saved account failed before reaching YouTube.
+    RestoreUnreachable { operation: Operation, error: String },
     BrowserReady {
         operation: Operation,
         result: Result<auth::BrowserProfile, String>,
@@ -441,7 +443,10 @@ pub fn start(
                                 Ok(connection)
                             }).transpose()
                         })();
-                        Event::Connected { operation, result: result.map_err(|error| format!("{error:#}")), save_session: refreshed }
+                        match result {
+                            Err(error) if auth::could_not_reach(&error) => Event::RestoreUnreachable { operation, error: format!("{error:#}") },
+                            result => Event::Connected { operation, result: result.map_err(|error| format!("{error:#}")), save_session: refreshed },
+                        }
                     }
                     Command::Refresh { operation, expected } => {
                         let mut refreshed = false;
