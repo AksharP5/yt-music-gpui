@@ -1302,7 +1302,7 @@ impl Music {
                         },
                         cx,
                     ) {
-                        if let Some(pending) = view.pending_mutations.get_mut(&id) {
+                        if let Some(pending) = view.mutation_sources(&id) {
                             *pending = sources.clone();
                         }
                         view.close_overlay(window, cx);
@@ -1631,14 +1631,16 @@ impl Music {
                                             view.error = None;
                                             if view.mutate(mutation, cx) {
                                                 if let Destination::Playlist(id) = &destination
-                                                    && let Some(sources) =
-                                                        view.pending_mutations.get_mut(id)
                                                     && let Some(Overlay::PlaylistPicker {
                                                         tracks,
                                                         ..
                                                     }) = &mut view.overlay
                                                 {
-                                                    *sources = std::mem::take(tracks);
+                                                    let tracks = std::mem::take(tracks);
+                                                    if let Some(sources) = view.mutation_sources(id)
+                                                    {
+                                                        *sources = tracks;
+                                                    }
                                                 }
                                                 view.close_overlay(window, cx);
                                             } else if let Some(Overlay::PlaylistPicker {
