@@ -146,6 +146,15 @@ fn main() {
     let _instance = match auth::lock_instance() {
         Ok(lock) => lock,
         Err(error) => {
+            // A second launch brings the running window forward instead.
+            #[cfg(target_os = "linux")]
+            if auth::instance_running(&error) && media_controls::raise_running().is_ok() {
+                return;
+            }
+            #[cfg(windows)]
+            if auth::instance_running(&error) && os::raise_window("YouTube Music") {
+                return;
+            }
             eprintln!("{error:#}");
             std::process::exit(1);
         }
