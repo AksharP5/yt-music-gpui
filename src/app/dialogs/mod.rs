@@ -1294,11 +1294,7 @@ impl Music {
             error,
         } = kind
         {
-            body = body.child(
-                div()
-                    .p(px(12.))
-                    .child("This song is already in the playlist."),
-            );
+            body = body.child(div().p(px(12.)).child(already_added_text(video_ids.len())));
             let id = id.clone();
             let video_ids = video_ids.clone();
             let sources = sources.clone();
@@ -1875,9 +1871,29 @@ pub(in crate::app) fn playlist_move_targets(
     [up, down]
 }
 
+fn already_added_text(songs: usize) -> &'static str {
+    if songs > 1 {
+        "Some of these songs are already in the playlist."
+    } else {
+        "This song is already in the playlist."
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{MENU_WIDTH, menu_origin};
+    use super::{MENU_WIDTH, already_added_text, menu_origin};
+
+    #[test]
+    fn saving_several_songs_uses_plural_already_added_wording() {
+        assert_eq!(
+            already_added_text(1),
+            "This song is already in the playlist."
+        );
+        assert_eq!(
+            already_added_text(3),
+            "Some of these songs are already in the playlist."
+        );
+    }
     use gpui::{Bounds, point, px, size};
 
     #[test]
