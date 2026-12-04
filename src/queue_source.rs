@@ -26,6 +26,27 @@ pub enum PageRequest {
     Search(Search),
 }
 
+impl PageRequest {
+    /// Playlists, albums and podcast shows keep their ID so a queue started
+    /// from their page can load the rest after a restart.
+    pub fn for_page(id: &str) -> Self {
+        if ["VL", "MPREb", "MPSP"]
+            .iter()
+            .any(|prefix| id.starts_with(prefix))
+        {
+            Self::Collection(id.to_owned())
+        } else {
+            Self::Browse
+        }
+    }
+}
+
+fn reloadable_browse(id: &str) -> bool {
+    ["VLPL", "VLOLAK5uy", "MPREb", "MPSP"]
+        .iter()
+        .any(|prefix| id.starts_with(prefix))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum PlaybackOrder {
     Original,
@@ -222,9 +243,7 @@ impl SavedTarget {
         match self {
             Self::Browse(id) => {
                 ensure!(
-                    id.starts_with("VLPL")
-                        || id.starts_with("VLOLAK5uy")
-                        || id.starts_with("MPREb"),
+                    reloadable_browse(id),
                     "This saved queue has no reloadable collection"
                 );
                 let page = catalog.browse(&BrowseLink::new(id, "Saved queue"))?;
@@ -302,7 +321,7 @@ fn resume_prefix(
                 .take(skip)
                 .map(|track| &track.id)
                 .eq(&saved.loaded[consumed..consumed + skip]),
-            "The playlist or account changed since this queue was saved. Open the playlist again to continue."
+            "The page this queue came from or the account changed since it was saved. Open the page again to continue."
         );
         consumed += skip;
         if consumed == saved.loaded.len() {
@@ -311,7 +330,7 @@ fn resume_prefix(
         }
         let next = page.continuation.as_ref().ok_or_else(|| {
             anyhow::anyhow!(
-                "The saved playlist is now shorter. Open the playlist again to continue."
+                "The page this queue came from is now shorter. Open it again to continue."
             )
         })?;
         ensure!(
@@ -2053,6 +2072,39 @@ pub(crate) mod tests {
                 assert_eq!(queue.incomplete, back_edge.is_some());
             }
         }
+    }
+
+    #[test]
+    fn a_podcast_show_queue_loads_more_episodes_after_a_restart() {
+        let (mut worker, _) = Worker::spawn(|_| panic!());
+        let mut queue = Queue::default();
+        worker.replace_queue(
+            &mut queue,
+            &page(&["episode1", "episode2"], Some("show-next")),
+            1,
+            PageRequest::for_page("MPSPPLshow"),
+            None,
+        );
+        drop(worker);
+        let mut queue: Queue =
+            serde_json::from_str(&serde_json::to_string(&queue).unwrap()).unwrap();
+        let (mut worker, events) = Worker::spawn(|request| {
+            request.read(|next| {
+                let SourceContinuation::Restore(saved) = next else {
+                    panic!("A restart reopens the show instead of replaying an old token")
+                };
+                assert!(
+                    matches!(&saved.target, SavedTarget::Browse(id) if id == "MPSPPLshow" && reloadable_browse(id))
+                );
+                Ok(next_page(&["episode1", "episode2", "episode3"], None))
+            })
+        });
+        worker.restore(&mut queue, None);
+        assert!(worker.load(None, false).unwrap(), "The saved show reloads");
+        worker.deliver(&events, &mut queue, None).unwrap();
+        assert_eq!(ids(&queue), ["episode1", "episode2", "episode3"]);
+        assert_eq!(queue.index, Some(1));
+        assert!(!queue.incomplete);
     }
 
     #[test]
