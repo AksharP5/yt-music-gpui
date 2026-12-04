@@ -731,6 +731,40 @@ fn header_play_pauses_the_playlist_already_playing() -> Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn quick_edits_to_one_playlist_are_sent_in_order() -> Result<()> {
+    check_cache(|view, window, cx| {
+        let (commands, pending) = async_channel::unbounded();
+        view.account_commands = commands;
+        let remove = |video: &str| Mutation::RemoveFromPlaylist {
+            id: "PLquick".into(),
+            video_id: video.into(),
+            set_video_id: format!("{video}-occurrence"),
+        };
+        assert!(view.mutate(remove("first"), cx));
+        assert!(
+            view.mutate(remove("second"), cx),
+            "a second edit must not be dropped"
+        );
+        let sent = |pending: &async_channel::Receiver<account::Command>| {
+            let Ok(account::Command::Apply { mutation, .. }) = pending.try_recv() else {
+                return None;
+            };
+            let Mutation::RemoveFromPlaylist { video_id, .. } = *mutation else {
+                panic!("Expected a playlist removal")
+            };
+            Some(video_id)
+        };
+        assert_eq!(sent(&pending).as_deref(), Some("first"));
+        assert_eq!(sent(&pending), None, "the second edit waits for the first");
+        confirm(view, window, remove("first"), cx);
+        assert_eq!(sent(&pending).as_deref(), Some("second"));
+        confirm(view, window, remove("second"), cx);
+        assert!(view.pending_mutations.is_empty());
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn guest_likes_and_saves_invalidate_cached_catalog_pages() -> Result<()> {
     check_cache(|view, _, cx| {
         view.account = None;
