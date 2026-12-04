@@ -86,6 +86,8 @@ Press ? for this list in the app. Escape also closes a dialog, fullscreen or sea
 
 For shortcuts marked CTRL/CMD, use Command on macOS and Ctrl on Linux or Windows.
 
+In the search box, playlist Find and the playlist dialog, CTRL/CMD + z undoes an edit and CTRL/CMD + SHIFT + z redoes it.
+
 On macOS, the search box and playlist Find edit text as other Mac apps do: Option with an arrow or Delete moves or deletes by word, and Command with an arrow or Delete reaches the start or end of the line. ALT + left or right arrow goes back or forward only outside them.
 
 ### Playback

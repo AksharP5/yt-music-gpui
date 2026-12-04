@@ -163,6 +163,14 @@ impl SearchBox {
         }
     }
 
+    /// Whether the suggestions dropdown shows. An empty field has nothing to
+    /// suggest, so it stays closed until a suggestion or an error arrives.
+    pub(crate) fn dropdown_open(&self, window: &Window, cx: &App) -> bool {
+        self.open
+            && self.focus_handle(cx).is_focused(window)
+            && (!self.suggestions.is_empty() || self.error.is_some())
+    }
+
     /// Whether the field or its clear button has focus.
     pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
         self.focus_handle(cx).is_focused(window) || self.clear_focus.is_focused(window)
@@ -737,8 +745,7 @@ impl Render for SearchBox {
         let theme = self.theme;
         // Song, video and collection rows use 16px text from the web's 1364px breakpoint.
         let large = window.viewport_size().width >= px(1364.);
-        let typing = self.focus_handle(cx).is_focused(window);
-        let open = self.open && typing;
+        let open = self.dropdown_open(window, cx);
         let focused = self.has_focus(window, cx);
         let empty = self.input.read(cx).value().is_empty();
         let edge = gpui::white().opacity(0.15);
