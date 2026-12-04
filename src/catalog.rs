@@ -1196,12 +1196,17 @@ impl Catalog {
         if let Some(continuation) = continuation {
             continuation.require_session(self.session.as_ref())?;
         }
+        // Parsers read English text, so hl stays fixed. Without gl, YouTube
+        // picks the country from the IP address, as the website does for guests.
         body["context"] = json!({"client": {
-            "clientName": "WEB_REMIX", "clientVersion": CLIENT_VERSION, "hl": "en", "gl": "US"
+            "clientName": "WEB_REMIX", "clientVersion": CLIENT_VERSION, "hl": "en"
         }});
         let session = &self.session;
         if let Some(session) = session.as_ref() {
             body["context"]["client"]["clientVersion"] = json!(session.client_version);
+            if let Some(country) = &session.country {
+                body["context"]["client"]["gl"] = json!(country);
+            }
             if let Some(delegated) = &session.delegated_session_id {
                 body["context"]["user"] = json!({"onBehalfOfUser":delegated});
             }
@@ -3907,17 +3912,18 @@ pub(crate) mod tests {
     #[test]
     fn shared_transport_keeps_guest_and_account_requests_separate() {
         let session = |cookie, authuser, identity, delegated, version| {
-            Arc::new(
-                serde_json::from_value::<Session>(json!({
-                    "cookie": cookie,
-                    "playback_cookie": "# Netscape HTTP Cookie File\n",
-                    "authuser": authuser,
-                    "data_sync_id": identity,
-                    "delegated_session_id": delegated,
-                    "client_version": version
-                }))
-                .unwrap(),
-            )
+            let mut session = json!({
+                "cookie": cookie,
+                "playback_cookie": "# Netscape HTTP Cookie File\n",
+                "authuser": authuser,
+                "data_sync_id": identity,
+                "delegated_session_id": delegated,
+                "client_version": version
+            });
+            if version == "client-b" {
+                session["country"] = json!("DE");
+            }
+            Arc::new(serde_json::from_value::<Session>(session).unwrap())
         };
         let first = Catalog::with_session(Some(session(
             "SAPISID=synthetic-a",
@@ -3959,6 +3965,8 @@ pub(crate) mod tests {
             let body: Value =
                 serde_json::from_slice(guest.body().unwrap().as_bytes().unwrap()).unwrap();
             assert_eq!(body["context"]["client"]["clientVersion"], CLIENT_VERSION);
+            assert_eq!(body["context"]["client"]["hl"], "en");
+            assert!(body["context"]["client"].get("gl").is_none());
             assert!(body["context"].get("user").is_none());
         }
         assert_eq!(first.headers()["Cookie"], "SAPISID=synthetic-a");
@@ -3982,6 +3990,11 @@ pub(crate) mod tests {
             second_body["context"]["client"]["clientVersion"],
             "client-b"
         );
+        assert!(
+            first_body["context"]["client"].get("gl").is_none(),
+            "A session saved before its country was captured lets YouTube choose"
+        );
+        assert_eq!(second_body["context"]["client"]["gl"], "DE");
         assert!(first_body["context"].get("user").is_none());
         assert_eq!(second_body["context"]["user"]["onBehalfOfUser"], "brand-b");
     }

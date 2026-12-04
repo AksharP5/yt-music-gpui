@@ -1072,32 +1072,29 @@ impl Music {
             return;
         }
         self.cancel_queue_drag();
-        let playback = self
-            .queue_waiting
-            .or(self.autoplay_waiting)
-            .map_or(self.playback, |intent| intent.playback);
-        let unloaded_next =
-            self.library.queue.incomplete && index + 1 == self.library.queue.tracks.len();
-        if self.library.queue.index == Some(index) && self.library.queue.current().is_some() {
-            self.stop_playback(cx);
-        }
-        if self.library.queue.remove(index) {
-            if unloaded_next {
-                self.advance_queue(
-                    QueueAdvance {
-                        natural: false,
-                        playback,
-                    },
-                    cx,
-                );
-            } else if self.library.queue.current().is_some() {
-                self.follow_queue_selection(playback, cx);
-            }
-        }
+        let removed_current = self.library.queue.remove(index);
         self.show_toast("Removed from queue", cx);
         if self.library.queue.tracks.is_empty() && !self.library.queue.incomplete {
             self.clear_queue(cx);
             return;
+        }
+        if removed_current {
+            // Continue from the row before it, as Next would, so the last row
+            // reaches Autoplay or Repeat All instead of replaying the one above.
+            self.library.queue.index = index.checked_sub(1);
+            self.finish_listening(false);
+            let playback = self
+                .queue_waiting
+                .take()
+                .or(self.autoplay_waiting.take())
+                .map_or(self.playback, |intent| intent.playback);
+            self.advance_queue(
+                QueueAdvance {
+                    natural: false,
+                    playback,
+                },
+                cx,
+            );
         }
         self.queue_changed(cx);
     }
