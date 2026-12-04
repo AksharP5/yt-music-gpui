@@ -169,6 +169,10 @@ pub enum Mutation {
     RemoveHistory {
         token: String,
     },
+    /// One recent search, removed from the account's search history.
+    RemoveSearchHistory {
+        token: String,
+    },
 }
 impl Mutation {
     pub fn key(&self) -> String {
@@ -181,7 +185,7 @@ impl Mutation {
             | Self::AddToPlaylist { id, .. }
             | Self::RemoveFromPlaylist { id, .. }
             | Self::MoveInPlaylist { id, .. } => id.clone(),
-            Self::RemoveHistory { token } => token.clone(),
+            Self::RemoveHistory { token } | Self::RemoveSearchHistory { token } => token.clone(),
         }
     }
 }
@@ -804,7 +808,9 @@ impl Catalog {
                     json!({"playlistId":playlist_id(id),"actions":[action]}),
                 )
             }
-            Mutation::RemoveHistory { token } => ("feedback", json!({"feedbackTokens":[token]})),
+            Mutation::RemoveHistory { token } | Mutation::RemoveSearchHistory { token } => {
+                ("feedback", json!({"feedbackTokens":[token]}))
+            }
         })
     }
 }
