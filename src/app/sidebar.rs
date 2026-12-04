@@ -136,7 +136,11 @@ impl Music {
             .when(!compact && !drawer, |sidebar| {
                 sidebar.border_r_1().border_color(self.theme.border)
             })
-            .when(!compact || scrolled, |sidebar| sidebar.bg(self.theme.bg))
+            // The rail shows the page under it, except beside the player page, whose
+            // video draws through a transparent window.
+            .when(!compact || scrolled || self.player_open, |sidebar| {
+                sidebar.bg(self.theme.bg)
+            })
             .when(scrolled, |sidebar| {
                 sidebar.child(
                     div()
