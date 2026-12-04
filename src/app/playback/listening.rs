@@ -193,15 +193,13 @@ impl Music {
     pub(in crate::app) fn finish_listening(&mut self, completed: bool) {
         if let Some(active) = &self.listening.active {
             // Saved only when listening ends, including on quit, to keep periodic writes rare.
-            // Podcasts and long videos keep their own resume positions.
+            // Episodes also keep a per-account position; newer progress from another device
+            // still wins once the account's details load after Play.
             let duration =
                 transport::track_duration(&active.track, self.measured_duration.as_ref());
             let seconds =
                 crate::listening::normalize(active.position, (duration > 0.).then_some(duration));
-            self.library.last_position = (!completed
-                && seconds > 0.
-                && !crate::listening::resumable(&active.track))
-            .then(|| LastPosition {
+            self.library.last_position = (!completed && seconds > 0.).then(|| LastPosition {
                 track_id: active.track.id.clone(),
                 seconds,
                 duration: (duration > 0.).then_some(duration),

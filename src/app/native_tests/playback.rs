@@ -349,10 +349,15 @@ fn play_requests_use_the_latest_listening_position() -> Result<()> {
                 view.set_audio_quality(AudioQuality::Low, cx);
                 assert_eq!(requests(), [(32., true)]);
 
-                // An episode has its own checkpoint. A song checkpoint would take
-                // precedence over fresher episode progress at the next launch.
+                // A relaunch shows where the episode stopped and how long it is, as for songs.
+                view.position = 40.;
+                view.sample_listening();
                 view.finish_listening(false);
-                assert!(view.library.last_position.is_none());
+                let last = view.library.last_position.clone().unwrap();
+                assert_eq!(
+                    (last.track_id.as_str(), last.seconds, last.duration),
+                    (ids[1], 40., Some(100.))
+                );
             })
             .unwrap();
     })
