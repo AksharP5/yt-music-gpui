@@ -368,18 +368,16 @@ impl Music {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(
+                    .child(full_text(
                         div()
                             .truncate()
                             .text_size(px(14.))
                             .font_weight(FontWeight::MEDIUM)
-                            .child(track.title),
-                    )
-                    .child(self.byline(
-                        track.details.explicit,
-                        self.linked_text(subtitle, cx),
-                        14.,
-                    )),
+                            .child(track.title.clone()),
+                        track.title,
+                        self.theme,
+                    ))
+                    .child(self.byline(track.details.explicit, subtitle, 14., cx)),
             )
             .child(
                 div()

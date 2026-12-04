@@ -150,7 +150,8 @@ impl Music {
     pub(in crate::app) fn shuffle_queue(&mut self, cx: &mut Context<Self>) {
         self.cancel_queue_drag();
         if let Some(collection) = self.collection_playback() {
-            self.start_queue(PlaybackQuery::Collection(collection.toggled()), cx);
+            // The web reloads the queue in the new order but stays on the current page.
+            self.start_queue_with_pause(PlaybackQuery::Collection(collection.toggled()), false, cx);
             return;
         }
         let session = self.account.as_ref().map(|account| &account.session);
@@ -278,19 +279,23 @@ impl Music {
             };
             let liked = self.is_liked(&track);
             let disliked = is_disliked(&self.ratings, &track);
-            let subtitle = match self.playback {
-                Playback::Loading { .. } => "Loading track…".into_any_element(),
+            let runs = match self.playback {
+                Playback::Loading { .. } => {
+                    vec![crate::catalog::CreditRun::Plain("Loading track…".into())]
+                }
                 Playback::Loaded {
                     paused: false,
                     buffering: true,
-                } => "Buffering…".into_any_element(),
+                } => vec![crate::catalog::CreditRun::Plain("Buffering…".into())],
                 _ => {
                     let issued = self
                         .current_watch()
                         .and_then(|watch| watch.current.as_ref());
-                    self.linked_text(track_byline(&track, issued), cx)
+                    track_byline(&track, issued)
                 }
             };
+            let byline: String = runs.iter().map(crate::catalog::CreditRun::label).collect();
+            let subtitle = self.linked_text(runs, cx);
             // music.youtube.com switches the bar text to 16 px at its large breakpoint.
             let text_size = if width >= 1364. { 16. } else { 14. };
             let like_track = track.clone();
@@ -305,18 +310,22 @@ impl Music {
                         .flex_col()
                         .text_size(px(text_size))
                         .line_height(px(text_size * 1.2))
-                        .child(
+                        .child(full_text(
                             div()
                                 .truncate()
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(track.title),
-                        )
-                        .child(
+                                .child(track.title.clone()),
+                            track.title,
+                            self.theme,
+                        ))
+                        .child(full_text(
                             div()
                                 .truncate()
                                 .text_color(gpui::white().opacity(0.7))
                                 .child(subtitle),
-                        ),
+                            byline,
+                            self.theme,
+                        )),
                 )
                 .child(
                     div()

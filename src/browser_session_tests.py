@@ -595,6 +595,32 @@ connection.close()
                 self.assertEqual(helper["youtube_cookies"]("Google Chrome", profile, snapshot), cookies)
 
     @unittest.skipIf(sys.platform == "darwin", "Linux browser layout and keyring")
+    def test_kde_chromium_key_comes_from_the_network_wallet_when_secret_service_has_none(self):
+        keyring_value = b"v11" + bytes.fromhex(
+            "17f911b7385fa70e4798db5cb6372e68ddbc329eed3cb9bd5f65b6e36d08947f8a1b6ce029fd87b07591b838f9cafe67")
+        with tempfile.TemporaryDirectory() as profile, tempfile.TemporaryDirectory() as tools:
+            def tool(name, script):
+                path = Path(tools) / name
+                path.write_text("#!/bin/sh\n" + script)
+                path.chmod(0o700)
+                return str(path)
+            # Chromium on KDE never writes to Secret Service, so secret-tool finds nothing.
+            secret_tool = tool("secret-tool", "exit 1\n")
+            dbus_send = tool("dbus-send", 'echo "   Music Wallet"\n')
+            kwallet_query = tool("kwallet-query", """
+                [ "$*" = "--read-password Chrome Safe Storage --folder Chrome Keys Music Wallet" ] || exit 1
+                echo synthetic-safe-storage
+            """)
+            self.chromium_profile(profile, 24, [(".youtube.com", "", "SAPISID", keyring_value, "/", 0)])
+            helper["chromium_key"].cache_clear()
+            self.addCleanup(helper["chromium_key"].cache_clear)
+            paths = {"SECRET_TOOL": secret_tool, "DBUS_SEND": dbus_send, "KWALLET_QUERY": kwallet_query}
+            with unittest.mock.patch.dict(helper, paths), \
+                    unittest.mock.patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "KDE"}):
+                cookies = helper["youtube_cookies"]("Google Chrome", profile, Path(profile) / "snapshot")
+            self.assertEqual([(cookie["name"], cookie["value"]) for cookie in cookies], [("SAPISID", "keyring-sapisid")])
+
+    @unittest.skipIf(sys.platform == "darwin", "Linux browser layout and keyring")
     def test_chromium_values_bound_to_another_host_or_key_are_rejected(self):
         keyring_value = b"v11" + bytes.fromhex(
             "17f911b7385fa70e4798db5cb6372e68ddbc329eed3cb9bd5f65b6e36d08947f8a1b6ce029fd87b07591b838f9cafe67")
