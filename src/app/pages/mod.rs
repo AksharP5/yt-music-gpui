@@ -681,11 +681,18 @@ impl Music {
         }
         let (header_width, list_width, cover) = layout.collection_columns();
         // Stacked pages scroll from anywhere in the page, like the web's document: the
-        // list spans the page and its rows start past the header column.
+        // list spans the page and its rows start past the header column. A header taller
+        // than the window scrolls on its own, so the list then starts past it instead.
         let (header_left, rows_left) = layout.stacked_columns();
+        let header_overflows = self.collection_header_scroll.max_offset().y > px(0.);
+        let list_left = if header_overflows {
+            header_left + header_width + 20.
+        } else {
+            0.
+        };
         let stacked_row = move |row: AnyElement| {
             div()
-                .pl(px(rows_left))
+                .pl(px(rows_left - list_left))
                 .child(div().w(px(list_width)).child(row))
                 .into_any_element()
         };
@@ -895,9 +902,7 @@ impl Music {
                 .into_any_element()
             };
             content = if stacked {
-                // A header taller than the window scrolls on its own; otherwise the
-                // wheel over it reaches the list beneath.
-                let header_overflows = self.collection_header_scroll.max_offset().y > px(0.);
+                // The header paints before the list so Tab reaches it before the rows.
                 content.child(
                     div()
                         .flex_1()
@@ -905,7 +910,6 @@ impl Music {
                         .w_full()
                         .relative()
                         .flex()
-                        .child(list)
                         .child(
                             div()
                                 .id("collection-header")
@@ -920,8 +924,15 @@ impl Music {
                                 .pt(px(STACKED_TOP))
                                 .overflow_y_scroll()
                                 .track_scroll(&self.collection_header_scroll)
-                                .when(header_overflows, |header| header.occlude())
                                 .children(heading),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .pl(px(list_left))
+                                .child(list),
                         ),
                 )
             } else {
