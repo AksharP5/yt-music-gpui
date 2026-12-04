@@ -372,6 +372,8 @@ fn interrupted_streams_reopen_after_progress_but_not_in_place() -> Result<()> {
                             view.error.as_deref(),
                             Some("The stream stopped early. Press Play to try again.")
                         );
+                        view.toggle_play(cx);
+                        assert_eq!(requests(), [(seconds, false)], "Play resumes the song");
                     }
                 }
             })
@@ -431,6 +433,10 @@ fn seeking_during_a_reopen_keeps_the_retry_guard() -> Result<()> {
                     view.error.as_deref(),
                     Some("The stream stopped early. Press Play to try again.")
                 );
+                view.seek_current(200., cx);
+                assert_eq!(view.position, 200., "the seek bar moves while stopped");
+                view.toggle_play(cx);
+                assert_eq!(requests(), [(200., false)]);
             })
             .unwrap();
     })

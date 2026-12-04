@@ -41,7 +41,7 @@ Account playback uses an extractor (`src/ytdlp_account.py`) reviewed against one
 
 Playback sockets and the extractor live in a private directory under `$XDG_RUNTIME_DIR` (`/tmp` on macOS, where `$TMPDIR` can be too long for a socket path; `%LOCALAPPDATA%\yt-music-gpui\runtime` on Windows), removed on normal shutdown, SIGTERM and SIGINT. The queue, preferences and guest library live in `${XDG_DATA_HOME:-~/.local/share}/yt-music-gpui/library.json` (`%LOCALAPPDATA%\yt-music-gpui\library.json` on Windows).
 
-libmpv can report a truncated download as the end of a track. When playback stops well before the measured duration, the app requests a fresh stream and resumes the same track at its last confirmed position. It retries again only after 30 seconds of playback since the last retry; seeking doesn't count as playback, so a stream that keeps failing at the same spot stops with an error.
+libmpv can report a truncated download as the end of a track. When playback stops well before the measured duration, the app requests a fresh stream and resumes the same track at its last confirmed position. It retries again only after 30 seconds of playback since the last retry; seeking doesn't count as playback, so a stream that keeps failing at the same spot stops with an error. Play then tries again from where it stopped.
 
 New queue entries save the artist runs with their public browse destinations. An empty `details.credits` means the field had no links. Older entries have only `details.links`, which also includes secondary columns. A lone Alex link could have come from the visible subtitle or from a hidden field. Both inputs produced the same file, so Alex stays plain until playback supplies a fresh credit.
 
