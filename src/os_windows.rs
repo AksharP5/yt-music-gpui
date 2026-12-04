@@ -43,6 +43,7 @@ use windows_sys::Win32::{
             WaitForSingleObject,
         },
     },
+    UI::WindowsAndMessaging::{FindWindowW, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow},
 };
 
 /// Windows Error Reporting must not copy credentials from the heap into a
@@ -352,6 +353,23 @@ pub fn instance_mutex(name: &str) -> io::Result<Option<OwnedHandle>> {
     let existed = io::Error::last_os_error().raw_os_error() == Some(ERROR_ALREADY_EXISTS as i32);
     let mutex = unsafe { OwnedHandle::from_raw_handle(mutex) };
     Ok((!existed).then_some(mutex))
+}
+
+/// Bring the running app's window to the front, restoring it if minimized.
+pub fn raise_window(title: &str) -> bool {
+    // GPUI registers every window it opens under this class.
+    let class = wide(OsStr::new("Zed::Window"));
+    let title = wide(OsStr::new(title));
+    let window = unsafe { FindWindowW(class.as_ptr(), title.as_ptr()) };
+    if window.is_null() {
+        return false;
+    }
+    unsafe {
+        if IsIconic(window) != FALSE {
+            ShowWindow(window, SW_RESTORE);
+        }
+        SetForegroundWindow(window) != FALSE
+    }
 }
 
 /// A connection to mpv's IPC pipe, with a Unix socket's read and write

@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-const ORIGIN: &str = "https://music.youtube.com";
+pub(crate) const ORIGIN: &str = "https://music.youtube.com";
 const CLIENT_VERSION: &str = "1.20261014.01.00";
 const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 const SECONDARY_SECTIONS: &str =
@@ -1269,7 +1269,7 @@ fn collect_collection_tracks(
     Ok(tracks)
 }
 
-fn read_response(response: impl Read) -> Result<Value> {
+pub(crate) fn read_response(response: impl Read) -> Result<Value> {
     // Limit the decoded body. Content-Length may be missing or describe compressed bytes.
     let mut bytes = Vec::new();
     response

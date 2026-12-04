@@ -399,10 +399,15 @@ impl Music {
                         ));
                     }
                     Err(error) => {
-                        if self.autoplay_waiting.take().is_some() {
+                        let waited = self.autoplay_waiting.take().is_some();
+                        if waited {
                             self.playback = Playback::Stopped;
                         }
-                        self.notice = Some(format!("Playback details are unavailable: {error}"))
+                        // Details for a song waiting for Play load again when it starts.
+                        if waited || self.active_id.is_some() {
+                            self.notice =
+                                Some(format!("Playback details are unavailable: {error}"));
+                        }
                     }
                 }
             }
@@ -970,9 +975,28 @@ impl Music {
             return;
         }
         self.stop_playback(cx);
+        self.load_current_details(cx);
         self.refresh_current_account(cx);
         self.prefetch_queue(cx);
         self.save();
+    }
+
+    /// Fetch the current song's lyrics, comments, related and mix without starting
+    /// it, so a song waiting for Play shows its player page as the web does.
+    pub(in crate::app) fn load_current_details(&mut self, cx: &mut Context<Self>) {
+        if self.watch_pending.is_some() || self.current_watch().is_some() {
+            return;
+        }
+        let Some(track) = self.library.queue.current().cloned() else {
+            return;
+        };
+        self.playback_request(
+            PlaybackQuery::Watch {
+                track: Box::new(track),
+                mode: WatchMode::Details,
+            },
+            cx,
+        );
     }
 
     pub(in crate::app) fn enqueue(&mut self, track: Track, cx: &mut Context<Self>) {

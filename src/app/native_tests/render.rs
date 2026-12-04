@@ -721,6 +721,7 @@ async fn inline_links_follow_row_order(window: WindowHandle<Music>, cx: &mut Asy
             // Four header controls, three sidebar controls, the guest's Sign in,
             // three playlist actions, then the row, its two artists, its album
             // and row actions.
+            let mut row_focused = None;
             for step in 0..if reverse { 15 } else { 13 + index } {
                 key(window, cx, "tab").await;
                 if idle.is_some() && step == 3 {
@@ -744,6 +745,7 @@ async fn inline_links_follow_row_order(window: WindowHandle<Music>, cx: &mut Asy
                         actions(idle) != actions(&focused),
                         "Keyboard row focus must reveal the action overlay"
                     );
+                    row_focused = Some(focused);
                 }
             }
             if reverse {
@@ -752,7 +754,20 @@ async fn inline_links_follow_row_order(window: WindowHandle<Music>, cx: &mut Asy
                 }
             }
             if !reverse {
-                capture_frame(window, cx, &format!("inline-link-{index}"));
+                let link = capture_frame(window, cx, &format!("inline-link-{index}"));
+                if let Some(row) = &row_focused {
+                    // The byline's text is the same in both frames, so a line
+                    // that gains many lit pixels is the focused link's underline.
+                    let lit = |image: &image::RgbaImage, y: u32| {
+                        (150..600)
+                            .filter(|&x| image.get_pixel(x, y)[0] > 120)
+                            .count()
+                    };
+                    assert!(
+                        (326..362).any(|y| lit(&link, y) >= lit(row, y) + 30),
+                        "A focused byline link must be underlined across its text"
+                    );
+                }
             }
             if !reverse && index == 0 {
                 for _ in 0..5 {
@@ -2504,6 +2519,108 @@ fn short_player_window_keeps_video_and_queue_visible() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires a private native desktop, D-Bus and X11 pixel capture; synthetic tracks only"]
+fn the_sidebar_rail_stays_opaque_beside_a_playing_video() -> Result<()> {
+    super::navigation::check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
+        let (width, height) = (760., 560.);
+        resize_for_render(&mut ui, (width, height), |music, _, _| {
+            music.library.queue.replace(music.page.tracks(), 0);
+            music.library.video = true;
+            music.player_open = true;
+            // A playing video turns the window transparent so mpv shows through.
+            music.active_id = Some(1);
+            music.playback = Playback::Loaded {
+                paused: false,
+                buffering: false,
+            };
+        });
+        ui.frame().await;
+        let (pixel, bg) = ui.update(|music, window, _| {
+            assert!(music.sidebar_compact(width));
+            let scale = window.scale_factor();
+            let image = capture(window, "video-sidebar-rail");
+            // The empty rail below its links, above the player bar.
+            let (x, y) = (36. * scale, (height - 72. - 24.) * scale);
+            (
+                *image.get_pixel(x as u32, y as u32),
+                music.theme.bg.to_rgb(),
+            )
+        });
+        let expected = [bg.r, bg.g, bg.b].map(|channel| (channel * 255.).round() as u8);
+        assert_eq!(
+            pixel.0[..3],
+            expected,
+            "The rail must not let the desktop show through beside the video"
+        );
+    })
+}
+
+#[test]
+#[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
+fn tabbing_onto_a_clipped_player_tab_scrolls_it_into_view() -> Result<()> {
+    super::navigation::check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
+        resize_for_render(&mut ui, (1240., 700.), |music, _, cx| {
+            let song = music.page.tracks().remove(0);
+            music.library.queue.replace(vec![song.clone()], 0);
+            music.now_playing = Some(crate::watch::Watch {
+                lyrics: Some("MPLYt_lyrics".into()),
+                related: Some("MPTRt_related".into()),
+                comments: crate::catalog::Continuation::from_response(
+                    "comments",
+                    &serde_json::json!({}),
+                    None,
+                )
+                .ok(),
+                ..watch_without_panels(song)
+            });
+            music.player_open = true;
+            music.select_player_tab(PlayerTab::UpNext, cx);
+        });
+        ui.frame().await;
+        ui.update(|music, window, cx| {
+            let strip = &music.player_page.tabs_scroll;
+            assert!(
+                strip.max_offset().x > px(0.),
+                "The four tabs must overflow the strip at this width"
+            );
+            assert_eq!(strip.offset().x, px(0.));
+            let comments = &music.player_page.tab_focus.as_ref().unwrap()[2];
+            window.focus(comments, cx);
+        });
+        key(ui.window, ui.cx, "tab").await;
+        ui.frame().await;
+        ui.update(|music, window, _| {
+            let focus = music.player_page.tab_focus.as_ref().unwrap();
+            assert!(
+                focus[3].is_focused(window),
+                "Tab moves from Comments to Related"
+            );
+            let strip = &music.player_page.tabs_scroll;
+            let related = strip.bounds_for_item(3).unwrap() + strip.offset();
+            let shown = strip.bounds();
+            assert!(
+                related.left() >= shown.left() && related.right() <= shown.right(),
+                "Related must be fully visible once focused: {related:?} in {shown:?}"
+            );
+        });
+        for _ in 0..3 {
+            key(ui.window, ui.cx, "shift-tab").await;
+        }
+        ui.update(|music, window, _| {
+            let focus = music.player_page.tab_focus.as_ref().unwrap();
+            assert!(focus[0].is_focused(window), "Shift-Tab returns to Up next");
+            // The strip shows its Back arrow while its offset orders below zero.
+            assert!(
+                music.player_page.tabs_scroll.offset().x >= px(0.),
+                "Up next scrolls the strip back to its start"
+            );
+        });
+    })
+}
+
+#[test]
 #[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
 fn up_next_centers_a_new_song_only_when_its_row_is_out_of_view() -> Result<()> {
     // Where the playing row's center sits relative to the list's center, in rows.
@@ -2689,6 +2806,96 @@ pub(in crate::app) fn observe_song_text_retry(body: gpui::Div) -> gpui::Div {
 }
 
 #[test]
+#[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
+fn timed_lyrics_follow_the_playing_line_until_the_user_scrolls() -> Result<()> {
+    use crate::song_text::{Lyrics, LyricsText, TimedLine};
+
+    super::navigation::check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
+        resize_for_render(&mut ui, (1240., 700.), |music, _, cx| {
+            music.account = None;
+            let song = music.page.tracks().remove(0);
+            music.library.queue.replace(vec![song.clone()], 0);
+            // A restored song: clicking a line moves its start position.
+            music.listening.restored = Some(crate::library::LastPosition {
+                track_id: song.id.clone(),
+                seconds: 151.,
+                duration: None,
+            });
+            music.position = 151.;
+            music.now_playing = Some(crate::watch::Watch {
+                lyrics: Some("MPLYtimed".into()),
+                ..watch_without_panels(song)
+            });
+            music.player_open = true;
+            music.select_player_tab(PlayerTab::Lyrics, cx);
+            let lines = (0..40)
+                .map(|line| TimedLine {
+                    start_seconds: f64::from(line) * 5.,
+                    text: format!("Line {line}"),
+                })
+                .collect();
+            music.player_page.show_lyrics(
+                "MPLYtimed",
+                Lyrics {
+                    text: LyricsText::Timed(lines),
+                    source: None,
+                },
+            );
+        });
+        // The lines have no layout until their first frame, so following starts on the next.
+        ui.frame().await;
+        ui.frame().await;
+        let on_screen = |music: &Music, line: usize| {
+            let scroll = &music.player_page.lyrics_follow.scroll;
+            let shown = scroll.bounds();
+            let line = scroll.bounds_for_item(line).unwrap() + scroll.offset();
+            (line.top() >= shown.top() && line.bottom() <= shown.bottom()).then_some(line)
+        };
+        ui.update(|music, _, cx| {
+            assert_eq!(music.player_page.lyrics_follow.line, Some(30));
+            assert!(
+                on_screen(music, 30).is_some(),
+                "Lyrics follow the playing line"
+            );
+            // The user scrolls back to the top, as a wheel would.
+            let scroll = &music.player_page.lyrics_follow.scroll;
+            scroll.set_offset(point(px(0.), px(0.)));
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|music, _, cx| {
+            music.position = 156.;
+            cx.notify();
+        });
+        ui.frame().await;
+        let clicked = ui.update(|music, _, _| {
+            assert_eq!(music.player_page.lyrics_follow.line, Some(31));
+            assert!(
+                on_screen(music, 31).is_none(),
+                "A new line must not pull the reader back while they read elsewhere"
+            );
+            on_screen(music, 6).expect("the top of the lyrics stays where the user scrolled")
+        });
+        ui.click(clicked.center(), gpui::MouseButton::Left);
+        ui.frame().await;
+        ui.update(|music, _, _| {
+            assert_eq!(
+                music.playback_position(),
+                30.,
+                "Clicking a line plays from it"
+            );
+            assert_eq!(music.player_page.lyrics_follow.line, Some(6));
+            let scroll = &music.player_page.lyrics_follow.scroll;
+            assert!(
+                scroll.offset().y < px(0.) && on_screen(music, 6).is_some(),
+                "Following resumes from the clicked line"
+            );
+        });
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data"]
 fn failed_lyrics_offer_a_retry_that_asks_again() -> Result<()> {
     use crate::app::playback::{PlaybackQuery, PlaybackResult, QueueUpdate};
@@ -2802,6 +3009,115 @@ fn a_focused_player_tab_shows_its_whole_focus_ring() -> Result<()> {
             }
         }
         panic!("No Tab stop drew a whole focus ring on Up next");
+    })
+}
+
+/// The bounds of the pixels within `area` (left, top, right, bottom) that turned
+/// bright between two captures, such as a focus ring that appeared. A ring that
+/// went away elsewhere darkens its pixels, so it is left out.
+fn new_ring_bounds(
+    before: &image::RgbaImage,
+    after: &image::RgbaImage,
+    (left, top, right, bottom): (u32, u32, u32, u32),
+) -> Option<(u32, u32, u32, u32)> {
+    let mut found: Option<(u32, u32, u32, u32)> = None;
+    for y in top..bottom {
+        for x in left..right {
+            let pixel = after.get_pixel(x, y);
+            if pixel[0] > 200 && before.get_pixel(x, y) != pixel {
+                found = Some(found.map_or((x, y, x, y), |(l, t, r, b)| {
+                    (l.min(x), t.min(y), r.max(x), b.max(y))
+                }));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+#[ignore = "requires an isolated X11 desktop and ImageMagick to read song row controls"]
+fn a_focused_song_row_button_shows_its_whole_focus_ring() -> Result<()> {
+    super::navigation::check_cache_window(async |window, cx| {
+        window
+            .update(cx, |music, window, cx| {
+                music.account = None;
+                music.route = Route::Search(crate::app::Search::new(
+                    "test",
+                    crate::search::SearchScope::Catalog,
+                ));
+                music.page = crate::app::sync::tests::page(1, false);
+                music.rebuild_rows();
+                window.focus(&music.focus, cx);
+                cx.notify();
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        let shot = |window: WindowHandle<Music>, cx: &mut AsyncApp| {
+            window
+                .update(cx, |_, window, _| capture(window, "song-row-focus"))
+                .unwrap()
+        };
+        // The song's line in the page list, in device pixels, with room for its ring.
+        let (item_left, item_top, item_right, item_bottom) = window
+            .update(cx, |music, window, _| {
+                let row = music
+                    .list_rows
+                    .iter()
+                    .position(|row| matches!(row, crate::app::ListRow::Item(_)))
+                    .unwrap();
+                let item = music
+                    .detail_list
+                    .state
+                    .bounds_for_item(row + usize::from(music.detail_list.inline_header))
+                    .unwrap();
+                let device = |n: gpui::Pixels| (f32::from(n) * window.scale_factor()) as u32;
+                (
+                    device(item.left()),
+                    device(item.top()).saturating_sub(8),
+                    device(item.right()),
+                    device(item.bottom()) + 8,
+                )
+            })
+            .unwrap();
+        let mut previous = shot(window, cx);
+        // The song row is the first stop whose ring spans most of that line.
+        let mut row = None;
+        for _ in 0..60 {
+            key(window, cx, "tab").await;
+            let image = shot(window, cx);
+            let ring = new_ring_bounds(
+                &previous,
+                &image,
+                (item_left, item_top, item_right, item_bottom),
+            );
+            previous = image;
+            if let Some((left, top, right, bottom)) = ring
+                && right - left > 400
+            {
+                row = Some((left, top, right, bottom));
+                break;
+            }
+        }
+        let (left, top, right, bottom) = row.expect("No Tab stop focused a song row");
+        // Inside the row's own ring, the first stop in its right third is Like.
+        let controls = (right - (right - left) / 3, top + 6, right - 6, bottom - 6);
+        for _ in 0..8 {
+            key(window, cx, "tab").await;
+            let image = shot(window, cx);
+            let ring = new_ring_bounds(&previous, &image, controls);
+            previous = image;
+            let Some((l, t, r, b)) = ring else {
+                continue;
+            };
+            let (ring_width, ring_height) = (r - l + 1, b - t + 1);
+            assert!(
+                ring_height >= 30 && ring_width.abs_diff(ring_height) <= 2,
+                "Like's focus ring must be a whole circle, not clipped by the row: \
+                 {ring_width}x{ring_height}"
+            );
+            return;
+        }
+        panic!("No Tab stop focused the row's Like button");
     })
 }
 
