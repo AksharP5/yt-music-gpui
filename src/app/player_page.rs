@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::catalog::CreditRun;
+use crate::song_text::{LyricsText, TimedLine, current_line};
 use pages::shelves::visible_cards;
 use queue_panel::Reorder;
 
@@ -37,11 +38,39 @@ struct Details {
     result: Option<Result<SongText, String>>,
 }
 
+/// How timed lyrics follow the song: they keep the playing line in view until the
+/// user scrolls, then pick it up again once the user stops for a moment.
+pub(in crate::app) struct LyricsFollow {
+    /// The lyrics this state belongs to, so another song starts at its top.
+    id: String,
+    pub(in crate::app) scroll: ScrollHandle,
+    pub(in crate::app) line: Option<usize>,
+    /// The offset after the last frame. A different one means the user scrolled.
+    seen: Option<Pixels>,
+    /// Set while the user reads elsewhere; following resumes when it fires.
+    resume: Option<Task<()>>,
+}
+
+const LYRICS_RESUME_DELAY: Duration = Duration::from_secs(3);
+
+impl LyricsFollow {
+    fn new(id: String) -> Self {
+        Self {
+            id,
+            scroll: ScrollHandle::new(),
+            line: None,
+            seen: None,
+            resume: None,
+        }
+    }
+}
+
 pub(in crate::app) struct PlayerPage {
     tab: PlayerTab,
     worker: song_text::Worker,
     pub(in crate::app) latest_request: u64,
     lyrics: Option<Details>,
+    pub(in crate::app) lyrics_follow: LyricsFollow,
     related: Option<Details>,
     comments: comments::State,
     related_list: ListState,
@@ -74,6 +103,17 @@ impl PlayerPage {
         self.tab
     }
 
+    #[cfg(test)]
+    #[cfg(unix)]
+    pub(in crate::app) fn show_lyrics(&mut self, id: &str, lyrics: song_text::Lyrics) {
+        self.lyrics = Some(Details {
+            id: id.into(),
+            session: None,
+            request: 0,
+            result: Some(Ok(SongText::Lyrics(lyrics))),
+        });
+    }
+
     pub(in crate::app) fn start(window: &mut Window, cx: &mut Context<Music>) -> Self {
         let (worker, events) = song_text::Worker::start();
         cx.spawn_in(window, async move |view, cx| {
@@ -96,6 +136,7 @@ impl PlayerPage {
             worker,
             latest_request: 0,
             lyrics: None,
+            lyrics_follow: LyricsFollow::new(String::new()),
             related: None,
             comments: comments::State::new(),
             related_list: ListState::new(0, ListAlignment::Top, px(400.)),
@@ -141,6 +182,21 @@ impl PlayerPage {
         self.related = None;
         self.related_controls.clear();
         self.related_list.reset(0);
+    }
+
+    /// Whether playing at `seconds` would highlight another line of the timed lyrics on screen.
+    pub(in crate::app) fn lyrics_line_changed(&self, seconds: f64) -> bool {
+        let Some(Details {
+            result: Some(Ok(SongText::Lyrics(lyrics))),
+            ..
+        }) = &self.lyrics
+        else {
+            return false;
+        };
+        let LyricsText::Timed(lines) = &lyrics.text else {
+            return false;
+        };
+        self.tab == PlayerTab::Lyrics && current_line(lines, seconds) != self.lyrics_follow.line
     }
 }
 
@@ -616,6 +672,7 @@ impl Music {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let position = self.playback_position();
         let watch = self.current_watch();
         let pending = self.watch_pending.is_some() && watch.is_none();
         let (id, slot, query, unavailable): (_, _, fn(String) -> TextQuery, _) =
@@ -699,13 +756,27 @@ impl Music {
                     )
                     .into_any_element()
             }
-            Some(Ok(SongText::Lyrics(lyrics))) => Self::lyrics_tab(&loaded.id, lyrics, self.theme),
+            Some(Ok(SongText::Lyrics(lyrics))) => match &lyrics.text {
+                LyricsText::Plain(text) => {
+                    Self::lyrics_tab(&loaded.id, text, lyrics.source.as_ref(), self.theme)
+                }
+                LyricsText::Timed(lines) => Self::timed_lyrics_tab(
+                    &loaded.id,
+                    lines,
+                    lyrics.source.as_ref(),
+                    position,
+                    &mut self.player_page.lyrics_follow,
+                    self.theme,
+                    window,
+                    cx,
+                ),
+            },
             Some(Ok(SongText::Related(_))) => self.related_tab(width, side, cx),
             Some(Ok(_)) => message(unavailable),
         }
     }
 
-    fn lyrics_tab(id: &str, lyrics: &song_text::Lyrics, theme: Theme) -> AnyElement {
+    fn lyrics_tab(id: &str, text: &str, source: Option<&String>, theme: Theme) -> AnyElement {
         div()
             .id(SharedString::from(format!("lyrics-{id}")))
             .flex_1()
@@ -715,9 +786,100 @@ impl Music {
             .pb(px(32.))
             .text_size(px(14.))
             .line_height(px(19.6))
-            .child(lyrics.text.clone())
-            .when_some(lyrics.source.clone(), |body, source| {
+            .child(text.to_owned())
+            .when_some(source.cloned(), |body, source| {
                 body.child(div().my(px(16.)).text_color(theme.muted).child(source))
+            })
+            .into_any_element()
+    }
+
+    /// Lyrics that highlight the playing line and keep it in view, as YouTube Music's apps
+    /// do. Clicking a line plays from it.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the lyrics borrow from the page while their follow state is updated"
+    )]
+    fn timed_lyrics_tab(
+        id: &str,
+        lines: &[TimedLine],
+        source: Option<&String>,
+        position: f64,
+        follow: &mut LyricsFollow,
+        theme: Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if follow.id != id {
+            *follow = LyricsFollow::new(id.to_owned());
+        }
+        let current = current_line(lines, position);
+        follow.line = current;
+        let scroll = follow.scroll.clone();
+        let offset = scroll.offset().y;
+        if follow.seen.is_some_and(|seen| seen != offset) {
+            follow.resume = Some(cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(LYRICS_RESUME_DELAY).await;
+                let _ = view.update(cx, |view, cx| {
+                    view.player_page.lyrics_follow.resume = None;
+                    cx.notify();
+                });
+            }));
+        }
+        if follow.resume.is_none() {
+            match scroll.bounds_for_item(current.unwrap_or(0)) {
+                Some(line) => {
+                    // Keep the playing line a third of the way down, with the lines before it in view.
+                    let view = scroll.bounds();
+                    let target = (line.top() - view.top() - view.size.height / 3.)
+                        .clamp(px(0.), scroll.max_offset().y);
+                    // Subtracting from zero keeps the top at +0, not -0.
+                    scroll.set_offset(point(scroll.offset().x, px(0.) - target));
+                }
+                // The lines have no layout until their first frame.
+                None => window.request_animation_frame(),
+            }
+        }
+        follow.seen = Some(scroll.offset().y);
+        div()
+            .id(SharedString::from(format!("lyrics-{id}")))
+            .track_scroll(&scroll)
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .pt(px(16.))
+            .pb(px(32.))
+            .text_size(px(20.))
+            .line_height(px(28.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .children(lines.iter().enumerate().map(|(index, line)| {
+                let start = line.start_seconds;
+                div()
+                    .id(index)
+                    .py(px(6.))
+                    .cursor_pointer()
+                    .map(|line| match Some(index) == current {
+                        true => line.text_color(theme.text),
+                        // Brighter, but short of the playing line, so only one line reads as current.
+                        false => line
+                            .text_color(theme.muted)
+                            .hover(|line| line.text_color(theme.text.opacity(0.85))),
+                    })
+                    .child(line.text.clone())
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.player_page.lyrics_follow.resume = None;
+                        view.seek_current(start, cx);
+                        cx.notify();
+                    }))
+            }))
+            .when_some(source.cloned(), |body, source| {
+                body.child(
+                    div()
+                        .my(px(16.))
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(theme.muted)
+                        .child(source),
+                )
             })
             .into_any_element()
     }
@@ -1118,7 +1280,7 @@ mod tests {
         song_text::Event {
             id,
             result: Ok(Content::Lyrics(Lyrics {
-                text: "Another account's lyrics".into(),
+                text: song_text::LyricsText::Plain("Another account's lyrics".into()),
                 source: None,
             })),
             session_rejected: true,

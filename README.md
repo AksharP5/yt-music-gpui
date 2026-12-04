@@ -143,6 +143,8 @@ In podcast episode notes, use Tab and Shift+Tab to move through links. Press Ent
 
 The player keeps the selected tab when you change tracks. Lyrics, Comments and Related show when their content is unavailable.
 
+When YouTube Music has timings for a song, Lyrics highlights the line being sung and keeps it in view. Scroll to read elsewhere; the lyrics return to the current line about three seconds after you stop. Click a line to play from it. Songs without timings show plain lyrics.
+
 In short windows with enough width, the player moves the tabs and queue beside the artwork or video to keep both usable.
 
 **Add to queue** and **Play next** show the first song in an empty queue. Press Play to start listening. When playback is stopped, Next and Previous select songs without starting playback. Desktop controls show the selected duration when available, including when switching between Song and Video.
