@@ -775,6 +775,14 @@ impl Music {
         let track = item.track();
         let explicit = item.explicit();
         let wide = track.is_some_and(|track| track.details.wide_thumbnail);
+        // A greyed-out song joins no hover group, so it shows no play button
+        // or controls, and clicking it does nothing.
+        let unavailable = track.is_some_and(|track| track.details.unavailable);
+        let group = if unavailable {
+            "unavailable-row"
+        } else {
+            "music-row"
+        };
         let art = if style == RowStyle::Album {
             div()
                 .size(px(48.))
@@ -814,7 +822,7 @@ impl Music {
                 style.thumbnail(),
                 item.artwork_shape(),
                 wide,
-                "music-row",
+                group,
             );
             self.ranked(art, item.rank())
         };
@@ -842,18 +850,19 @@ impl Music {
         });
         let focus = focus.read(cx);
         let keyboard_controls =
-            window.last_input_was_keyboard() && focus.contains_focused(window, cx);
+            !unavailable && window.last_input_was_keyboard() && focus.contains_focused(window, cx);
         // Album and playlist songs can be selected, like the web's.
-        let selectable = matches!(style, RowStyle::Album | RowStyle::Playlist);
+        let selectable = !unavailable && matches!(style, RowStyle::Album | RowStyle::Playlist);
         let selected = selectable && track.is_some_and(|track| self.is_selected(track));
         let selecting = selectable && !self.selected_songs.is_empty();
         let mut row = self
             .item_row(
                 div().id(("song", index)).track_focus(focus),
-                "music-row",
+                group,
                 index,
                 cx,
             )
+            .when(unavailable, |row| row.opacity(0.5).cursor_default())
             .relative()
             .w_full()
             .h(px(style.height()))

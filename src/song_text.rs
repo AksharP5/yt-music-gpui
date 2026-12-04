@@ -200,15 +200,15 @@ impl Catalog {
     }
 }
 
+/// A song without lyrics: an answer, not a failure to retry.
+pub const NO_LYRICS: &str = "Lyrics are not available for this song";
+
 fn parse_lyrics(response: &Value) -> Result<Lyrics> {
     let shelf = entries(&response["contents"]["sectionListRenderer"]["contents"])
         .find_map(|section| section.get("musicDescriptionShelfRenderer"))
-        .context("Lyrics are not available for this song")?;
+        .context(NO_LYRICS)?;
     let lyrics = text(&shelf["description"]);
-    ensure!(
-        !lyrics.trim().is_empty(),
-        "Lyrics are not available for this song"
-    );
+    ensure!(!lyrics.trim().is_empty(), NO_LYRICS);
     let source = Some(text(&shelf["footer"])).filter(|line| !line.trim().is_empty());
     Ok(Lyrics {
         text: lyrics,
