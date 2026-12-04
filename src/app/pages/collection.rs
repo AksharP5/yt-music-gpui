@@ -3,7 +3,7 @@
 use super::super::*;
 use super::{EPISODE_CONTROLS, PageLayout};
 use crate::{
-    catalog::EpisodeContext,
+    catalog::{CreditRun, EpisodeContext},
     input::{InputEvent, SearchInput},
 };
 
@@ -490,8 +490,9 @@ impl Music {
                         .when(!header.subtitle.is_empty(), |d| {
                             d.child(self.byline(
                                 header.collection.explicit,
-                                header.subtitle,
+                                vec![CreditRun::Plain(header.subtitle)],
                                 text_size,
+                                cx,
                             ))
                         })
                         .when(!header.stats.is_empty(), |d| d.child(header.stats)),
@@ -872,7 +873,7 @@ impl Music {
             })
             .tooltip(|_, cx| {
                 cx.new(|_| Hint {
-                    text: "Play",
+                    text: "Play".into(),
                     theme: Theme::load(),
                 })
                 .into()

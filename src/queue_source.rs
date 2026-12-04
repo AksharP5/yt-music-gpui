@@ -1,7 +1,7 @@
 use crate::{
     auth::{self, Session},
     catalog::{
-        BrowseLink, Catalog, CollectionDetails, Continuation, Item, Page, PlaybackActions,
+        BrowseLink, Catalog, CollectionDetails, Continuation, Page, PlaybackActions,
         PlaylistTarget, Track, WatchTarget,
     },
     library::Queue,
@@ -349,15 +349,7 @@ struct QueuePage {
 impl QueuePage {
     fn from_page(response: Page, page: &PageRequest) -> Self {
         Self {
-            tracks: response
-                .shelves
-                .into_iter()
-                .flat_map(|shelf| shelf.items)
-                .filter_map(|item| match item {
-                    Item::Track(track) => Some(track),
-                    _ => None,
-                })
-                .collect(),
+            tracks: response.tracks(),
             continuation: response
                 .continuation
                 .map(|continuation| SourceContinuation::Page {
