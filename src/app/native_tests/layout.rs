@@ -772,6 +772,39 @@ fn account_edits_confirm_with_a_toast_without_moving_a_stacked_header() -> anyho
     })
 }
 
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn shuffling_the_queue_confirms_with_a_toast_without_moving_the_page() -> anyhow::Result<()> {
+    check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
+        ui.update(|view, win, cx| {
+            win.resize(size(px(1280.), px(760.)));
+            view.route = Route::Home;
+            view.page = page(8, false);
+            view.rebuild_rows();
+            let tracks = page(8, false).tracks();
+            view.library.queue.replace(tracks, 0);
+            cx.notify();
+        });
+        ui.frame().await;
+        let rows = |view: &Music| view.detail_list.state.viewport_bounds();
+        let before = ui.update(|view, _, _| rows(view));
+        ui.update(|view, _, cx| view.shuffle_queue(cx));
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert_eq!(
+                view.notice, None,
+                "shuffling leaves no lasting page message"
+            );
+            assert_eq!(rows(view), before);
+            assert_eq!(
+                view.toast.as_ref().map(|toast| toast.text.as_ref()),
+                Some("Upcoming songs shuffled")
+            );
+        });
+    })
+}
+
 fn region(
     win: &Window,
     name: &str,

@@ -472,6 +472,17 @@ impl Music {
         let key = mutation.key();
         // YouTube applies edits to one playlist or song in the order they arrive.
         if self.pending_mutations.contains_key(&key) {
+            if let Mutation::RateSong { track, rating } = &mutation {
+                // The heart answers every click; only the newest rating still has to be sent.
+                self.set_rating(&track.id, Some(*rating));
+                cx.notify();
+                if let Some((queued, _)) = self.queued_mutations.iter_mut().find(|(queued, _)| {
+                    matches!(queued, Mutation::RateSong { .. }) && queued.key() == key
+                }) {
+                    *queued = mutation;
+                    return true;
+                }
+            }
             self.queued_mutations.push_back((mutation, Vec::new()));
             return true;
         }
