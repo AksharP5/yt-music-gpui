@@ -2504,6 +2504,44 @@ fn short_player_window_keeps_video_and_queue_visible() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires a private native desktop, D-Bus and X11 pixel capture; synthetic tracks only"]
+fn the_sidebar_rail_stays_opaque_beside_a_playing_video() -> Result<()> {
+    super::navigation::check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
+        let (width, height) = (760., 560.);
+        resize_for_render(&mut ui, (width, height), |music, _, _| {
+            music.library.queue.replace(music.page.tracks(), 0);
+            music.library.video = true;
+            music.player_open = true;
+            // A playing video turns the window transparent so mpv shows through.
+            music.active_id = Some(1);
+            music.playback = Playback::Loaded {
+                paused: false,
+                buffering: false,
+            };
+        });
+        ui.frame().await;
+        let (pixel, bg) = ui.update(|music, window, _| {
+            assert!(music.sidebar_compact(width));
+            let scale = window.scale_factor();
+            let image = capture(window, "video-sidebar-rail");
+            // The empty rail below its links, above the player bar.
+            let (x, y) = (36. * scale, (height - 72. - 24.) * scale);
+            (
+                *image.get_pixel(x as u32, y as u32),
+                music.theme.bg.to_rgb(),
+            )
+        });
+        let expected = [bg.r, bg.g, bg.b].map(|channel| (channel * 255.).round() as u8);
+        assert_eq!(
+            pixel.0[..3],
+            expected,
+            "The rail must not let the desktop show through beside the video"
+        );
+    })
+}
+
+#[test]
 #[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
 fn up_next_centers_a_new_song_only_when_its_row_is_out_of_view() -> Result<()> {
     // Where the playing row's center sits relative to the list's center, in rows.
