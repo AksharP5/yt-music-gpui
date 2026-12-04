@@ -10,7 +10,7 @@ You need stable Rust, a C compiler, pkg-config, and development files for libmpv
 sudo pacman -S --needed git rust base-devel mpv yt-dlp deno libglvnd wayland libx11 libxext libxcb libxkbcommon-x11 fontconfig freetype2
 ```
 
-On Debian and Ubuntu, [the CI setup](.github/actions/setup/action.yml) lists the packages to install. Sign-in also needs Python 3, xdg-utils and libsecret's `secret-tool`, and saves accounts in a running Secret Service keyring.
+On Debian and Ubuntu, [the CI setup](.github/actions/setup/action.yml) lists the packages to install. Sign-in also needs Python 3, xdg-utils and libsecret's `secret-tool`, plus KWallet's `kwallet-query` on KDE Plasma for Chromium-family browsers, and saves accounts in a running Secret Service keyring.
 
 On macOS, install Xcode's command line tools and `brew install mpv yt-dlp deno`, then build with `cargo build --release --locked`. See [Release](#release) to package it as an app. Source builds use Homebrew's libmpv; the macOS app ships an LGPL libmpv built from source (see [Release](#release)). On macOS, sign-in runs the browser reader with Apple's `/usr/bin/python3` from the command line tools; the app uses its bundled Python. Media keys and Control Center's Now Playing work on macOS, and CI checks the build on Apple Silicon with macOS 15.
 

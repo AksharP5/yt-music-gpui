@@ -1154,6 +1154,52 @@ fn the_guide_drawer_keeps_keyboard_focus_until_it_closes() -> anyhow::Result<()>
     })
 }
 
+/// Like following a link, going back or forward closes the narrow window's guide drawer
+/// instead of leaving it over the new page.
+#[test]
+#[ignore = "requires a private native desktop and D-Bus"]
+fn back_and_forward_close_the_guide_drawer() -> anyhow::Result<()> {
+    use gpui::{px, size};
+
+    check_cache_window(async |window, cx| {
+        window
+            .update(cx, |music, window, cx| {
+                music.account = None;
+                window.resize(size(px(900.), px(800.)));
+                music.navigate(Route::Home, cx);
+                window.focus(&music.focus, cx);
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        // Tab reaches the guide button first, as in the drawer focus test above.
+        key(window, cx, "tab").await;
+        key(window, cx, "enter").await;
+        window
+            .update(cx, |music, _, _| assert!(music.guide_drawer))
+            .unwrap();
+        key(window, cx, "alt-left").await;
+        window
+            .update(cx, |music, _, _| {
+                assert!(music.route == Route::Explore);
+                assert!(!music.guide_drawer, "Back closes the drawer");
+            })
+            .unwrap();
+
+        key(window, cx, "tab").await;
+        key(window, cx, "enter").await;
+        window
+            .update(cx, |music, _, _| assert!(music.guide_drawer))
+            .unwrap();
+        key(window, cx, "alt-right").await;
+        window
+            .update(cx, |music, _, _| {
+                assert!(music.route == Route::Home);
+                assert!(!music.guide_drawer, "Forward closes the drawer");
+            })
+            .unwrap();
+    })
+}
+
 #[test]
 #[ignore = "requires a private native desktop and D-Bus"]
 fn tab_reveals_links_in_long_episode_notes() -> anyhow::Result<()> {
