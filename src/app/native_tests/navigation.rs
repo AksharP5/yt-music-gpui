@@ -673,6 +673,64 @@ fn rejected_optimistic_like_does_not_survive_navigation() -> Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn header_play_pauses_the_playlist_already_playing() -> Result<()> {
+    use crate::player::{Player, PlayerOptions};
+
+    check_cache(|view, _, cx| {
+        view.account = None;
+        view.clear_account_state(cx);
+        view.startup_settled = false;
+        let (jobs, pending) = async_channel::unbounded();
+        view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
+        view.player = Some(
+            Player::new(PlayerOptions {
+                audio_output: Some("null".into()),
+                volume: 0.,
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        view.navigate(
+            Route::Browse(BrowseLink::new("VLPLplaying", "Playlist")),
+            cx,
+        );
+        reply(view, page("Playing playlist", "playing-tail"), cx);
+        // Song 3 was clicked, so the playlist is the queue's source.
+        view.replace_page_queue(2, cx);
+        assert!(!view.playback.is_paused());
+
+        view.play_page(cx);
+        assert!(
+            view.playback.is_paused(),
+            "Play on the playing playlist pauses it"
+        );
+        assert_eq!(view.library.queue.index, Some(2));
+        view.play_page(cx);
+        assert!(!view.playback.is_paused());
+        assert_eq!(
+            view.library.queue.index,
+            Some(2),
+            "Play resumes instead of restarting"
+        );
+
+        view.navigate(Route::Browse(BrowseLink::new("VLPLother", "Playlist")), cx);
+        reply(view, page("Other playlist", "other-tail"), cx);
+        view.play_page(cx);
+        assert_eq!(view.library.queue.index, Some(0));
+        assert_eq!(
+            view.library
+                .queue
+                .source
+                .as_ref()
+                .and_then(|source| source.browse_id()),
+            Some("VLPLother"),
+            "Another playlist's Play starts that playlist"
+        );
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn guest_likes_and_saves_invalidate_cached_catalog_pages() -> Result<()> {
     check_cache(|view, _, cx| {
         view.account = None;

@@ -124,6 +124,10 @@ impl CollectionPlayback {
         self.actions = None;
     }
 
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
     pub fn watch(&mut self, catalog: &Catalog) -> Result<Watch> {
         if self.actions.is_none() {
             let page = catalog.browse(&BrowseLink::new(&self.id, "Queued collection"))?;
@@ -205,6 +209,16 @@ impl CollectionPlayback {
 pub(crate) struct SavedSource {
     target: SavedTarget,
     loaded: Arc<Vec<String>>,
+}
+
+impl SavedSource {
+    /// The album or playlist page whose songs started this queue.
+    pub fn browse_id(&self) -> Option<&str> {
+        match &self.target {
+            SavedTarget::Browse(id) => Some(id),
+            SavedTarget::Watch(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

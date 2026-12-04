@@ -844,7 +844,31 @@ impl Music {
         cx.notify();
     }
 
+    /// Whether the queue was started from this album or playlist page, in either order.
+    fn queue_from_page(&self) -> bool {
+        let Route::Browse(link) = &self.route else {
+            return false;
+        };
+        self.collection_playback()
+            .is_some_and(|playing| playing.id() == link.id)
+            || self
+                .library
+                .queue
+                .source
+                .as_ref()
+                .and_then(|source| source.browse_id())
+                == Some(link.id.as_str())
+    }
+
     fn play_all_button(&self, compact: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        // While this page's songs play, the web turns Play into Pause.
+        let playing = self.queue_from_page()
+            && self.transport().status == media_controls::PlaybackStatus::Playing;
+        let (glyph_name, label) = if playing {
+            ("pause", "Pause")
+        } else {
+            ("play", "Play")
+        };
         let (edge, glyph, background, foreground) = if compact {
             (36., 24., self.theme.panel, self.theme.text)
         } else {
@@ -870,25 +894,28 @@ impl Music {
                     rgb(0xe0e0e0).into()
                 })
             })
-            .tooltip(|_, cx| {
+            .tooltip(move |_, cx| {
                 cx.new(|_| Hint {
-                    text: "Play",
+                    text: label,
                     theme: Theme::load(),
                 })
                 .into()
             })
-            .child(icon("play", glyph, foreground))
-            .on_click(cx.listener(|view, _, _, cx| {
-                if let Some(collection) = view.page_collection()
-                    && collection.details.playlist_shuffle == Some(true)
-                    && let Some(query) =
-                        PlaybackQuery::collection(&collection, PlaybackOrder::Shuffled)
-                {
-                    view.start_queue(query, cx);
-                } else {
-                    view.replace_page_queue(0, cx);
-                }
-            }))
+            .child(icon(glyph_name, glyph, foreground))
+            .on_click(cx.listener(|view, _, _, cx| view.play_page(cx)))
+    }
+
+    pub(in crate::app) fn play_page(&mut self, cx: &mut Context<Self>) {
+        if self.queue_from_page() {
+            self.toggle_play(cx);
+        } else if let Some(collection) = self.page_collection()
+            && collection.details.playlist_shuffle == Some(true)
+            && let Some(query) = PlaybackQuery::collection(&collection, PlaybackOrder::Shuffled)
+        {
+            self.start_queue(query, cx);
+        } else {
+            self.replace_page_queue(0, cx);
+        }
     }
 
     /// The title of a page without a collection header, such as Charts with
