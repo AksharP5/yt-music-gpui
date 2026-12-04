@@ -188,13 +188,14 @@ impl SearchBox {
     }
 
     /// Focus the field and show its suggestions, as the web's `/` shortcut does.
+    /// An empty field asks again each time, for the account's latest searches.
     pub fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle(cx), cx);
         if self.open {
             return;
         }
         self.open = true;
-        if self.answered != self.typed.trim() {
+        if self.answered != self.typed.trim() || self.typed.trim().is_empty() {
             self.request_suggestions(window, cx);
         }
         cx.notify();
@@ -373,7 +374,7 @@ impl SearchBox {
     }
 
     fn request_suggestions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.typed.trim().is_empty() {
+        if !self.can_request() {
             return;
         }
         let wait = self.requested.map_or(Duration::ZERO, |requested| {
@@ -391,11 +392,16 @@ impl SearchBox {
         }));
     }
 
+    /// An empty field asks only for an account's recent searches; a guest has none.
+    fn can_request(&self) -> bool {
+        !self.typed.trim().is_empty() || self.session.is_some()
+    }
+
     fn send_request(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let query = self.typed.trim();
-        if query.is_empty() || !self.focus_handle(cx).is_focused(window) {
+        if !self.can_request() || !self.focus_handle(cx).is_focused(window) {
             return;
         }
+        let query = self.typed.trim();
         // A new request supersedes the older ones: workers skip them if still queued, and
         // their replies are dropped.
         let id = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
@@ -432,7 +438,10 @@ impl SearchBox {
                 {
                     cx.emit(SearchBoxEvent::SessionRejected(session));
                 }
-                self.error = Some(format!("{error:#}"));
+                // Missing recent searches leave the box closed, as having none does.
+                if !result.request.query.is_empty() {
+                    self.error = Some(format!("{error:#}"));
+                }
             }
         }
         self.select(None, cx);

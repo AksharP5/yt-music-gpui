@@ -121,6 +121,40 @@ fn episode_title_opens_notes_and_its_thumbnail_plays() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn a_disliked_song_row_fills_its_dislike_button() -> anyhow::Result<()> {
+    check_cache_window(async |window, cx| {
+        let mut ui = super::NativeWindow { window, cx };
+        ui.update(|view, _, cx| {
+            view.account = None;
+            view.route = Route::Search(Search::new("test", SearchScope::Catalog));
+            view.page = crate::app::sync::tests::page(1, false);
+            // Without a shelf title the first row starts at the top, under the hover point.
+            view.page.shelves[0].title.clear();
+            view.rebuild_rows();
+            cx.notify();
+        });
+        ui.frame().await;
+        // Hovering the row shows its Like and Dislike buttons.
+        ui.hover(point(px(426.), px(136.))).await;
+        ui.frame().await;
+        let neutral = ui.update(|_, window, _| capture(window, "row-not-disliked"));
+        ui.update(|view, _, cx| {
+            let track = view.page.tracks()[0].clone();
+            view.ratings
+                .insert(track.id, crate::catalog::Rating::Dislike);
+            cx.notify();
+        });
+        ui.frame().await;
+        let disliked = ui.update(|_, window, _| capture(window, "row-disliked"));
+        assert!(
+            neutral != disliked,
+            "Disliking a song must fill the Dislike button on its hovered row"
+        );
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn mouse_reaches_the_last_filter_in_a_clipped_search_row() -> anyhow::Result<()> {
     check_cache_window(async |window, cx| {
         let mut ui = super::NativeWindow { window, cx };
@@ -163,6 +197,49 @@ fn composition_selects_within_the_marked_text() -> anyhow::Result<()> {
                 crate::input::check_composition(window, cx)
             })
             .unwrap();
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
+fn editing_a_playlist_title_sends_its_description_back_unchanged() -> anyhow::Result<()> {
+    use crate::account::{Command, Mutation};
+    use crate::catalog::BrowseLink;
+    const DESCRIPTION: &str = "First line\nSecond line\r\n\nLast line";
+
+    check_cache_window(async |window, cx| {
+        let (sender, commands) = async_channel::unbounded();
+        window
+            .update(cx, |view, window, cx| {
+                view.account_commands = sender;
+                view.route = Route::Browse(BrowseLink::new("VLlines", "Lines"));
+                view.page = crate::app::sync::tests::page(0, false);
+                view.page.title = "Lines".into();
+                view.page.description = DESCRIPTION.into();
+                view.page.editable = true;
+                view.page.privacy = Some("PRIVATE".into());
+                view.playlist_form(true, Vec::new(), window, cx);
+            })
+            .unwrap();
+        // Drawing a multi-line description in the one-line field must not panic.
+        wait_for_presented_frame(window, cx).await;
+        for keystroke in ["s", "enter"] {
+            key(window, cx, keystroke).await;
+        }
+        let Ok(Command::Apply { mutation, .. }) = commands.try_recv() else {
+            panic!("Saving the form must send the edit")
+        };
+        let Mutation::EditPlaylist {
+            title, description, ..
+        } = *mutation
+        else {
+            panic!("Expected a playlist edit")
+        };
+        assert_eq!(title, "Liness");
+        assert_eq!(
+            description, DESCRIPTION,
+            "An untouched description must go back to YouTube byte for byte"
+        );
     })
 }
 
@@ -449,7 +526,7 @@ fn song_suggestion_actions_never_open_sign_in_for_a_guest() -> anyhow::Result<()
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
-fn focusing_the_empty_field_opens_no_empty_dropdown() -> anyhow::Result<()> {
+fn focusing_the_empty_field_shows_only_an_accounts_recent_searches() -> anyhow::Result<()> {
     check_cache_window(async |window, cx| {
         let dropdown = |cx: &mut AsyncApp| {
             window
@@ -458,11 +535,47 @@ fn focusing_the_empty_field_opens_no_empty_dropdown() -> anyhow::Result<()> {
                 })
                 .unwrap()
         };
-        window
-            .update(cx, |music, window, cx| window.focus(&music.focus, cx))
+        let requests = window
+            .update(cx, |music, window, cx| {
+                window.focus(&music.focus, cx);
+                music
+                    .search
+                    .update(cx, |search, _| search.intercept_requests())
+            })
             .unwrap();
         key(window, cx, "/").await;
         assert!(search_focused(window, cx));
+        let (query, session) =
+            requests().expect("An account must be asked for its recent searches");
+        assert_eq!(query, "");
+        assert!(session.is_some());
+        assert!(
+            !dropdown(cx),
+            "The box must wait for the recent searches to arrive"
+        );
+        window
+            .update(cx, |music, _, cx| {
+                music.search.update(cx, |search, cx| {
+                    search.show_suggestions(&["recent search"], cx)
+                });
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        assert!(dropdown(cx), "Recent searches must open the box");
+
+        window
+            .update(cx, |music, window, cx| {
+                music.account = None;
+                music.clear_account_state(cx);
+                window.focus(&music.focus, cx);
+            })
+            .unwrap();
+        key(window, cx, "/").await;
+        assert!(search_focused(window, cx));
+        assert!(
+            requests().is_none(),
+            "A guest has no recent searches to ask for"
+        );
         assert!(
             !dropdown(cx),
             "An empty field must not open an empty suggestions box"
