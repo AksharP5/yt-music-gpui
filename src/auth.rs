@@ -134,6 +134,16 @@ pub(crate) fn session_was_rejected(error: &anyhow::Error) -> bool {
         })
 }
 
+/// The request never reached YouTube, as when the computer is offline.
+pub(crate) fn could_not_reach(error: &anyhow::Error) -> bool {
+    !session_was_rejected(error)
+        && error.chain().any(|cause| {
+            cause
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(|error| error.is_connect() || error.is_timeout())
+        })
+}
+
 pub(crate) fn reject_logged_out(response: &Value) -> Result<()> {
     let logged_out = response
         .pointer("/responseContext/serviceTrackingParams")
@@ -1449,6 +1459,21 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_requests_that_never_reached_youtube_count_as_offline() {
+        let refused = reqwest::blocking::Client::new()
+            .get("http://127.0.0.1:9")
+            .send()
+            .map_err(anyhow::Error::from)
+            .context("Could not reach YouTube Music")
+            .unwrap_err();
+        assert!(could_not_reach(&refused));
+        assert!(!could_not_reach(&anyhow::Error::from(RejectedSession)));
+        assert!(!could_not_reach(&anyhow::anyhow!(
+            "YouTube Music: request failed"
+        )));
+    }
 
     #[cfg(unix)]
     #[test]
