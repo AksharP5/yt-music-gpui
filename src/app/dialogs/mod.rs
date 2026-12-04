@@ -300,6 +300,12 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Only an editable playlist's own row offers anything for a greyed-out song.
+        if track.details.unavailable
+            && !(self.account.is_some() && self.page.editable && index.is_some())
+        {
+            return;
+        }
         if self.account.is_some() {
             self.prefetch_playlist_covers();
         }

@@ -736,6 +736,7 @@ impl Music {
                 Route::Browse(BrowseLink::new(collection.id, collection.title)),
                 cx,
             ),
+            Item::Track(track) if track.details.unavailable => {}
             Item::Track(track) => {
                 let page_queue = match &self.route {
                     Route::Browse(link) => ["VL", "MPRE", "MPSP", "MPED"]
