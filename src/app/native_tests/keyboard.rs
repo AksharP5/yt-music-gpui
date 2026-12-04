@@ -1236,6 +1236,17 @@ fn tab_reveals_links_in_long_episode_notes() -> anyhow::Result<()> {
     })
 }
 
+/// The last comment text drawn with links, recorded only while a test asks.
+#[derive(Default)]
+pub(in crate::app) struct CommentTextLayout(pub(in crate::app) Option<gpui::TextLayout>);
+impl gpui::Global for CommentTextLayout {}
+
+pub(in crate::app) fn observe_comment_text(layout: &gpui::TextLayout, cx: &mut gpui::App) {
+    if cx.has_global::<CommentTextLayout>() {
+        cx.global_mut::<CommentTextLayout>().0 = Some(layout.clone());
+    }
+}
+
 #[derive(Default)]
 struct EpisodeNotesLayout(Option<gpui::TextLayout>);
 impl gpui::Global for EpisodeNotesLayout {}

@@ -3,14 +3,15 @@
 use super::*;
 
 pub(in crate::app) fn primary_text_links<T: 'static>(
-    id: &'static str,
+    id: impl Into<ElementId>,
     text: StyledText,
     links: Vec<(std::ops::Range<usize>, T)>,
     follow: impl Fn(&T, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) -> Stateful<Div> {
-    let hovered = window.use_keyed_state((id, 0usize), cx, |_, _| false);
+    let id = id.into();
+    let hovered = window.use_keyed_state(id.clone(), cx, |_, _| false);
     let pointing = *hovered.read(cx);
     let set_hovered = move |over_link, cx: &mut App| {
         if *hovered.read(cx) != over_link {
