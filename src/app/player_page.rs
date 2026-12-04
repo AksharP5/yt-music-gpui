@@ -40,7 +40,7 @@ struct Details {
 pub(in crate::app) struct PlayerPage {
     tab: PlayerTab,
     worker: song_text::Worker,
-    latest_request: u64,
+    pub(in crate::app) latest_request: u64,
     lyrics: Option<Details>,
     related: Option<Details>,
     comments: comments::State,
@@ -518,7 +518,7 @@ impl Music {
                 // Tabs share spare width on top of their label, like the web's `flex: 1 0 auto`.
                 div()
                     .id(tab.label())
-                    .when(enabled, |tab| tab.keyboard_control(self.theme))
+                    .when(enabled, |tab| tab.inset_keyboard_control(self.theme))
                     .flex_auto()
                     .flex_shrink_0()
                     .whitespace_nowrap()
@@ -626,7 +626,7 @@ impl Music {
                     watch.and_then(|w| w.lyrics.clone()),
                     &mut self.player_page.lyrics,
                     TextQuery::Lyrics,
-                    "Lyrics are not available for this song",
+                    song_text::NO_LYRICS,
                 ),
                 PlayerTab::Related => (
                     watch.and_then(|w| w.related.clone()),
@@ -667,7 +667,35 @@ impl Music {
         });
         match loaded.result.as_ref() {
             None => message("Loading…"),
-            Some(Err(error)) => message(error),
+            Some(Err(error)) if error == unavailable => message(error),
+            Some(Err(error)) => {
+                let body = div();
+                #[cfg(all(test, unix))]
+                let body = native_tests::render::observe_song_text_retry(body);
+                body.pt(px(16.))
+                    .text_size(px(14.))
+                    .text_color(self.theme.muted)
+                    .child(pages::error_summary(error))
+                    .child(
+                        div()
+                            .id("retry-song-text")
+                            .keyboard_control(self.theme)
+                            .cursor_pointer()
+                            .py(px(8.))
+                            .text_color(self.theme.text)
+                            .child("Retry")
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                let page = &mut view.player_page;
+                                match page.tab {
+                                    PlayerTab::Lyrics => page.lyrics = None,
+                                    PlayerTab::Related => page.related = None,
+                                    PlayerTab::UpNext | PlayerTab::Comments => {}
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            }
             Some(Ok(SongText::Lyrics(lyrics))) => Self::lyrics_tab(&loaded.id, lyrics, self.theme),
             Some(Ok(SongText::Related(_))) => self.related_tab(width, side, cx),
             Some(Ok(_)) => message(unavailable),
@@ -915,13 +943,15 @@ impl Music {
                     .gap(px(3.))
                     .text_size(px(14.))
                     .line_height(px(16.8))
-                    .child(
+                    .child(full_text(
                         div()
                             .truncate()
                             .font_weight(FontWeight::MEDIUM)
                             .child(item.title().to_owned()),
-                    )
-                    .child(self.byline(explicit, self.linked_text(credits, cx), 14.)),
+                        item.title().to_owned(),
+                        self.theme,
+                    ))
+                    .child(self.byline(explicit, credits, 14., cx)),
             )
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);

@@ -148,21 +148,20 @@ impl RenderOnce for CardSubtitle {
     }
 }
 
-fn row_title(title: impl IntoElement, size: f32, gap: f32) -> Div {
+fn row_title(title: impl IntoElement, text: &str, size: f32, gap: f32, theme: Theme) -> Div {
+    let line = div()
+        .truncate()
+        .text_size(px(size))
+        .line_height(relative(1.2))
+        .font_weight(FontWeight::MEDIUM)
+        .child(title);
     div()
         .flex_1()
         .min_w_0()
         .flex()
         .flex_col()
         .gap(px(gap))
-        .child(
-            div()
-                .truncate()
-                .text_size(px(size))
-                .line_height(relative(1.2))
-                .font_weight(FontWeight::MEDIUM)
-                .child(title),
-        )
+        .child(full_text(line, text.to_owned(), theme))
 }
 
 impl Music {
@@ -262,33 +261,39 @@ impl Music {
     }
 
     /// The explicit badge and secondary line shared by rows and cards.
-    pub(in crate::app) fn byline(&self, explicit: bool, text: impl IntoElement, size: f32) -> Div {
+    pub(in crate::app) fn byline(
+        &self,
+        explicit: bool,
+        runs: Vec<CreditRun>,
+        size: f32,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let full: String = runs.iter().map(CreditRun::label).collect();
+        let text = self.linked_text(runs, cx);
         let line = div()
             .min_w_0()
             .text_size(px(size))
             .line_height(relative(1.2))
             .text_color(self.theme.muted);
-        if !explicit {
-            return line.truncate().child(text);
-        }
-        line.flex()
-            .items_center()
-            .gap(px(4.))
-            .child(icon("explicit", 16., self.theme.muted).flex_shrink_0())
-            .child(div().flex_1().min_w_0().truncate().child(text))
+        let line = if explicit {
+            line.flex()
+                .items_center()
+                .gap(px(4.))
+                .child(icon("explicit", 16., self.theme.muted).flex_shrink_0())
+                .child(div().flex_1().min_w_0().truncate().child(text))
+        } else {
+            line.truncate().child(text)
+        };
+        full_text(line, full, self.theme)
     }
 
-    fn collection_subtitle_runs(&self, item: &Item) -> Vec<CreditRun> {
+    pub(super) fn collection_subtitle_runs(&self, item: &Item) -> Vec<CreditRun> {
         match item {
             Item::Collection(collection) if !collection.details.subtitle_runs.is_empty() => {
                 collection.details.subtitle_runs.clone()
             }
             _ => vec![CreditRun::Plain(item.subtitle().into())],
         }
-    }
-
-    pub(super) fn collection_byline(&self, item: &Item, cx: &Context<Self>) -> AnyElement {
-        self.linked_text(self.collection_subtitle_runs(item), cx)
     }
 
     /// Text whose artist, album and show names open their pages, underlined
@@ -447,11 +452,17 @@ impl Music {
         cx: &Context<Self>,
     ) -> Div {
         let byline = match item.track() {
-            Some(track) => self.linked_text(track.visible_runs(), cx),
-            None => self.collection_byline(item, cx),
+            Some(track) => track.visible_runs(),
+            None => self.collection_subtitle_runs(item),
         };
-        row_title(item.title().to_owned(), text_size, 4.)
-            .child(self.byline(explicit, byline, text_size))
+        row_title(
+            item.title().to_owned(),
+            item.title(),
+            text_size,
+            4.,
+            self.theme,
+        )
+        .child(self.byline(explicit, byline, text_size, cx))
     }
 
     pub(in crate::app) fn card(
@@ -775,6 +786,14 @@ impl Music {
         let track = item.track();
         let explicit = item.explicit();
         let wide = track.is_some_and(|track| track.details.wide_thumbnail);
+        // A greyed-out song joins no hover group, so it shows no play button
+        // or controls, and clicking it does nothing.
+        let unavailable = track.is_some_and(|track| track.details.unavailable);
+        let group = if unavailable {
+            "unavailable-row"
+        } else {
+            "music-row"
+        };
         let art = if style == RowStyle::Album {
             div()
                 .size(px(48.))
@@ -814,7 +833,7 @@ impl Music {
                 style.thumbnail(),
                 item.artwork_shape(),
                 wide,
-                "music-row",
+                group,
             );
             self.ranked(art, item.rank())
         };
@@ -842,18 +861,19 @@ impl Music {
         });
         let focus = focus.read(cx);
         let keyboard_controls =
-            window.last_input_was_keyboard() && focus.contains_focused(window, cx);
+            !unavailable && window.last_input_was_keyboard() && focus.contains_focused(window, cx);
         // Album and playlist songs can be selected, like the web's.
-        let selectable = matches!(style, RowStyle::Album | RowStyle::Playlist);
+        let selectable = !unavailable && matches!(style, RowStyle::Album | RowStyle::Playlist);
         let selected = selectable && track.is_some_and(|track| self.is_selected(track));
         let selecting = selectable && !self.selected_songs.is_empty();
         let mut row = self
             .item_row(
                 div().id(("song", index)).track_focus(focus),
-                "music-row",
+                group,
                 index,
                 cx,
             )
+            .when(unavailable, |row| row.opacity(0.5).cursor_default())
             .relative()
             .w_full()
             .h(px(style.height()))
@@ -878,22 +898,21 @@ impl Music {
             // The web gives the title two fifths of the columns and each other
             // column a fifth less its 16px gap, leaving 150px for the controls.
             let columns = (page.column - 214.).max(0.);
-            let column = |text: AnyElement| {
-                div()
+            let column = |runs: Vec<CreditRun>| {
+                let full: String = runs.iter().map(CreditRun::label).collect();
+                let line = div()
                     .w(px((columns / 5. - 16.).max(0.)))
                     .flex_shrink_0()
                     .truncate()
                     .text_color(self.theme.muted)
-                    .child(text)
+                    .child(self.linked_text(runs, cx));
+                full_text(line, full, self.theme)
             };
-            let artist = self.linked_text(track.map(Track::artist_runs).unwrap_or_default(), cx);
-            let album = self.linked_text(
-                track
-                    .and_then(|t| Some(t.album_run(t.album.as_deref()?)))
-                    .into_iter()
-                    .collect(),
-                cx,
-            );
+            let artist = track.map(Track::artist_runs).unwrap_or_default();
+            let album = track
+                .and_then(|t| Some(t.album_run(t.album.as_deref()?)))
+                .into_iter()
+                .collect();
             row.child(
                 div()
                     .w(px(columns))
@@ -902,16 +921,18 @@ impl Music {
                     .items_center()
                     .gap(px(16.))
                     .text_size(px(text_size))
-                    .child(
+                    .child(full_text(
                         div()
                             .w(px(columns * 0.4))
                             .flex_shrink_0()
                             .truncate()
                             .font_weight(FontWeight::MEDIUM)
-                            .child(title),
-                    )
+                            .child(title.clone()),
+                        title,
+                        self.theme,
+                    ))
                     .child(column(artist))
-                    .child(column(plays.unwrap_or_default().into_any_element()))
+                    .child(column(plays.map(CreditRun::Plain).into_iter().collect()))
                     .child(column(album))
                     .relative()
                     .when(explicit, |columns_row| {
@@ -928,7 +949,7 @@ impl Music {
                     }),
             )
         } else {
-            let title = if let Some(episode) =
+            let heading = if let Some(episode) =
                 track.filter(|track| style == RowStyle::Search && track.details.episode.is_some())
             {
                 let link = BrowseLink::new(format!("MPED{}", episode.id), title.clone());
@@ -938,24 +959,26 @@ impl Music {
                     .truncate()
                     .cursor_pointer()
                     .hover(|title| title.underline())
-                    .child(title)
+                    .child(title.clone())
                     .on_click(cx.listener(move |view, _, _, cx| {
                         cx.stop_propagation();
                         view.navigate(Route::Browse(link.clone()), cx);
                     }))
                     .into_any_element()
             } else {
-                title.into_any_element()
+                title.clone().into_any_element()
             };
             row.child(
                 row_title(
-                    title,
+                    heading,
+                    &title,
                     text_size,
                     match style {
                         RowStyle::Search => 4.,
                         RowStyle::ArtistStacked => 3.,
                         _ => 8.,
                     },
+                    self.theme,
                 )
                 .when(
                     subtitle.iter().any(|r| !r.label().is_empty()) || explicit,
@@ -966,7 +989,7 @@ impl Music {
                         } else {
                             text_size
                         };
-                        d.child(self.byline(explicit, self.linked_text(subtitle, cx), size))
+                        d.child(self.byline(explicit, subtitle, size, cx))
                     },
                 ),
             )

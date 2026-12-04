@@ -140,9 +140,12 @@ jobs:
       - name: Install a virtual display
         run: sudo apt-get install -y --no-install-recommends xvfb xauth mesa-vulkan-drivers dbus
       - name: Compare release size, playback, lookup requests and startup against the PR base
+        # A PR checks out its merge into main, so the first parent is the main it is
+        # measured against. pull_request.base.sha can name an older main that the
+        # two-commit fetch doesn't include.
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
-        run: xvfb-run -a -s "-screen 0 1920x1080x24" bin/check-performance "$BASE_SHA"
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.sha }}
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" bin/check-performance "$BASE"
 
   # Opens real windows in a virtual display, rendered with Mesa's software Vulkan. The runner has
   # no audio server, so playback stays silent.

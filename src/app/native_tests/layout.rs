@@ -17,6 +17,17 @@ use gpui::{
 struct CardSubtitleFocus(Vec<FocusHandle>);
 impl Global for CardSubtitleFocus {}
 
+/// The text of the last tooltip drawn, recorded only while a test asks.
+#[derive(Default)]
+struct ShownHint(Option<SharedString>);
+impl Global for ShownHint {}
+
+pub(in crate::app) fn observe_hint(text: &SharedString, cx: &mut App) {
+    if cx.has_global::<ShownHint>() {
+        cx.global_mut::<ShownHint>().0 = Some(text.clone());
+    }
+}
+
 pub(in crate::app) fn observe_card_subtitle(handles: &[FocusHandle], cx: &mut App) {
     if cx.has_global::<CardSubtitleFocus>() {
         cx.global_mut::<CardSubtitleFocus>().0 = handles.to_vec();
@@ -567,6 +578,52 @@ fn collection_columns_share_extra_width_and_scroll_from_either_side() -> anyhow:
                 )
             });
         }
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn hovering_a_cut_short_song_title_shows_all_of_it() -> anyhow::Result<()> {
+    check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
+        let title = "A song title long enough that the row has to cut it short, ".repeat(4);
+        ui.update(|view, win, cx| {
+            cx.set_global(ShownHint::default());
+            win.resize(size(px(1470.), px(760.)));
+            view.sidebar_collapsed = true;
+            view.navigate(Route::Browse(BrowseLink::new("VLPLtooltip", "Playlist")), cx);
+            view.page = page(8, false);
+            view.page.header = crate::catalog::parse_page(
+                &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{"title":{"simpleText":"Playlist"}}},"contents":[]}),
+                "Playlist",
+            )
+            .unwrap()
+            .header;
+            for item in &mut view.page.shelves[0].items {
+                if let crate::catalog::Item::Track(track) = item {
+                    track.title = title.clone();
+                }
+            }
+            view.rebuild_rows();
+            cx.notify();
+        });
+        ui.frame().await;
+        // The title sits above the byline in the row's text column, past the artwork.
+        let position = ui.update(|view, win, _| {
+            let row = view.detail_list.state.bounds_for_item(2).unwrap();
+            point(
+                super::row_left(view, win) + px(160.),
+                row.center().y - px(12.),
+            )
+        });
+        ui.hover(position).await;
+        ui.cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(800))
+            .await;
+        ui.frame().await;
+        let shown = ui.cx.update(|cx| cx.global::<ShownHint>().0.clone());
+        assert_eq!(shown.as_deref(), Some(title.as_str()));
     })
 }
 

@@ -46,6 +46,24 @@ pub(in crate::app) fn song_actions(track: &Track, place: MenuPlace) -> Vec<SongA
     use SongAction::*;
     let details = &track.details;
     let mut actions = Vec::new();
+    let edits =
+        if place.signed_in && place.page_row && place.editable && details.set_video_id.is_some() {
+            [
+                Some(RemoveFromPlaylist),
+                place.move_up.then_some(MoveUp),
+                place.move_down.then_some(MoveDown),
+            ]
+            .into_iter()
+            .flatten()
+            .collect()
+        } else {
+            Vec::new()
+        };
+    // A greyed-out song can't be played, so the web's guest menu for it is
+    // empty. Its playlist's owner can still move or remove it.
+    if details.unavailable {
+        return edits;
+    }
     match &details.episode {
         Some(episode) => {
             actions.push(Episode);
@@ -74,15 +92,7 @@ pub(in crate::app) fn song_actions(track: &Track, place: MenuPlace) -> Vec<SongA
         actions.push(Like);
     }
     actions.push(SaveToPlaylist);
-    if place.signed_in && place.page_row && place.editable && details.set_video_id.is_some() {
-        actions.push(RemoveFromPlaylist);
-        if place.move_up {
-            actions.push(MoveUp);
-        }
-        if place.move_down {
-            actions.push(MoveDown);
-        }
-    }
+    actions.extend(edits);
     if place.queued {
         actions.push(RemoveFromQueue);
     }
@@ -213,6 +223,27 @@ mod tests {
                 Share
             ]
         );
+    }
+
+    #[test]
+    fn greyed_out_songs_offer_only_their_playlist_edits() {
+        let mut track = song("TUVcZfQe-Kw");
+        track.details.unavailable = true;
+        track.details.set_video_id = Some("set".into());
+        let guest = MenuPlace {
+            page_row: true,
+            ..MenuPlace::default()
+        };
+        assert_eq!(song_actions(&track, guest), []);
+        let owner = MenuPlace {
+            signed_in: true,
+            page_row: true,
+            editable: true,
+            move_up: false,
+            move_down: true,
+            queued: false,
+        };
+        assert_eq!(song_actions(&track, owner), [RemoveFromPlaylist, MoveDown]);
     }
 
     #[test]
