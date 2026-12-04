@@ -319,8 +319,11 @@ impl Music {
                 let CreditRun::Link(link) = run else {
                     return span.into_any_element();
                 };
+                // The line clips each span at its text, which would cut a ring
+                // down to a sliver, so focus underlines the link as cards do.
                 span.id(SharedString::from(format!("text-link-{}-{index}", link.id)))
-                    .keyboard_control(self.theme)
+                    .tab_index(0)
+                    .focus_visible(|style| style.underline())
                     .cursor_pointer()
                     .hover(|style| style.underline())
                     .on_click(cx.listener(move |view, _, window, cx| {
@@ -1129,9 +1132,10 @@ impl Music {
                     div()
                         .flex()
                         .items_center()
-                        .child(like)
-                        .child(dislike.ml(px(2.5)))
-                        .child(menu.ml(px(16.))),
+                        // The slot clips at the buttons' edges, so their rings sit inside them.
+                        .child(like.inset_keyboard_control(self.theme))
+                        .child(dislike.ml(px(2.5)).inset_keyboard_control(self.theme))
+                        .child(menu.ml(px(16.)).inset_keyboard_control(self.theme)),
                 );
             row = row.child(
                 div()

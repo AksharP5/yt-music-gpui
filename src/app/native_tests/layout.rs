@@ -8,9 +8,9 @@ use crate::app::{Music, Overlay, Playback, Route, sync::tests::page};
 use crate::catalog::{BrowseChoice, BrowseLink, ShelfLayout};
 use crate::theme::Theme;
 use gpui::{
-    App, AsyncApp, FocusHandle, Global, MouseButton, Pixels, PlatformInput, Point, ScrollDelta,
-    ScrollHandle, ScrollWheelEvent, SharedString, TextRun, Window, WindowHandle, font, point, px,
-    size,
+    App, AsyncApp, Bounds, FocusHandle, Global, MouseButton, Pixels, PlatformInput, Point,
+    ScrollDelta, ScrollHandle, ScrollWheelEvent, SharedString, TextRun, Window, WindowHandle, font,
+    point, px, size,
 };
 
 #[derive(Default)]
@@ -25,6 +25,21 @@ impl Global for ShownHint {}
 pub(in crate::app) fn observe_hint(text: &SharedString, cx: &mut App) {
     if cx.has_global::<ShownHint>() {
         cx.global_mut::<ShownHint>().0 = Some(text.clone());
+    }
+}
+
+/// Where the last tooltip was placed and the control it describes.
+#[derive(Default)]
+struct PlacedHint(Option<(Bounds<Pixels>, Bounds<Pixels>)>);
+impl Global for PlacedHint {}
+
+pub(in crate::app) fn observe_hint_bounds(
+    anchor: Bounds<Pixels>,
+    hint: Bounds<Pixels>,
+    cx: &mut App,
+) {
+    if cx.has_global::<PlacedHint>() {
+        cx.global_mut::<PlacedHint>().0 = Some((anchor, hint));
     }
 }
 
@@ -648,6 +663,7 @@ fn hovering_a_cut_short_song_title_shows_all_of_it() -> anyhow::Result<()> {
         let title = "A song title long enough that the row has to cut it short, ".repeat(4);
         ui.update(|view, win, cx| {
             cx.set_global(ShownHint::default());
+            cx.set_global(PlacedHint::default());
             win.resize(size(px(1470.), px(760.)));
             view.sidebar_collapsed = true;
             view.navigate(Route::Browse(BrowseLink::new("VLPLtooltip", "Playlist")), cx);
@@ -683,6 +699,14 @@ fn hovering_a_cut_short_song_title_shows_all_of_it() -> anyhow::Result<()> {
         ui.frame().await;
         let shown = ui.cx.update(|cx| cx.global::<ShownHint>().0.clone());
         assert_eq!(shown.as_deref(), Some(title.as_str()));
+        // Like the web, it hangs under the title instead of covering it at the pointer.
+        let (anchor, hint) = ui.cx.update(|cx| cx.global::<PlacedHint>().0).unwrap();
+        assert!(
+            anchor.contains(&position),
+            "{anchor:?} is the hovered title"
+        );
+        assert_eq!(hint.top(), anchor.bottom() + px(8.));
+        assert!((hint.center().x - anchor.center().x).abs() < px(1.));
     })
 }
 
@@ -717,14 +741,29 @@ fn account_edits_confirm_with_a_toast_without_moving_a_stacked_header() -> anyho
             )
         };
         let before = ui.update(|view, _, _| layout(view));
-        let edits: [fn(&mut Music, &mut gpui::Context<Music>); 2] = [
+        let edits: [fn(&mut Music, &mut gpui::Context<Music>); 3] = [
             |view, cx| {
                 let track = view.page.tracks()[0].clone();
                 view.toggle_like(&track, cx);
             },
             |view, cx| view.save_collection(view.page_collection().unwrap(), cx),
+            |view, cx| {
+                let artist = crate::catalog::Collection {
+                    id: "UCsubscribe".into(),
+                    title: "Artist".into(),
+                    subtitle: String::new(),
+                    thumbnail: None,
+                    details: Default::default(),
+                };
+                view.save_collection(artist, cx);
+            },
         ];
-        for (edit, toast) in edits.into_iter().zip([None, Some("Saved to library")]) {
+        // Subscribing is confirmed by the Subscribed button, not a library toast.
+        for (edit, toast) in edits
+            .into_iter()
+            .zip([None, Some("Saved to library"), None])
+        {
+            ui.update(|view, _, _| view.toast = None);
             ui.update(|view, _, cx| edit(view, cx));
             ui.frame().await;
             ui.update(|view, win, cx| {

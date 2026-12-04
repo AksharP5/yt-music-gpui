@@ -240,7 +240,10 @@ impl Music {
             cx.spawn_in(window, async move |view, cx| {
                 while let Ok(event) = events.recv().await {
                     if view
-                        .update_in(cx, |view, _, cx| view.desktop_event(event, cx))
+                        .update_in(cx, |view, window, cx| match event {
+                            media_controls::Event::Raise => window.activate_window(),
+                            event => view.desktop_event(event, cx),
+                        })
                         .is_err()
                     {
                         break;
@@ -280,6 +283,16 @@ impl Music {
                         .is_some_and(|account| Arc::ptr_eq(&account.session, session))
                     {
                         view.refresh_session(false, cx);
+                    }
+                }
+                SearchBoxEvent::RemoveHistory(token) => {
+                    if !view.mutate(
+                        Mutation::RemoveSearchHistory {
+                            token: token.clone(),
+                        },
+                        cx,
+                    ) {
+                        view.search_history_kept(token, cx);
                     }
                 }
                 SearchBoxEvent::Like(track) => view.toggle_like(track, cx),
@@ -359,6 +372,7 @@ impl Music {
             account_worker: Some(account_worker),
             account_operation,
             next_session_refresh: None,
+            restore_retries: 0,
             pending_mutations: HashMap::new(),
             queued_mutations: VecDeque::new(),
             ratings: HashMap::new(),
@@ -491,6 +505,7 @@ impl Music {
             ],
         };
         view.listening.restored = restored;
+        view.load_current_details(cx);
         view.notify_playback(cx);
         window.focus(&view.focus, cx);
         if startup != Startup::Restore || !auth::ACCOUNT_LOGIN_ENABLED {

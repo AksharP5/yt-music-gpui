@@ -91,8 +91,11 @@ pub(super) fn serve(
         published: published.clone(),
         events,
     };
+    let root = DesktopRoot {
+        events: player.events.clone(),
+    };
     let connection = Builder::session()?
-        .serve_at(PATH, DesktopRoot)?
+        .serve_at(PATH, root)?
         .serve_at(PATH, AppPlayer(player))?
         .name(NAME)?
         .build()?;
@@ -127,6 +130,18 @@ pub(super) fn serve(
     Ok(())
 }
 
+/// Ask the copy of the app already running to bring its window forward.
+pub fn raise_running() -> Result<()> {
+    Connection::session()?.call_method(
+        Some(NAME),
+        PATH,
+        Some("org.mpris.MediaPlayer2"),
+        "Raise",
+        &(),
+    )?;
+    Ok(())
+}
+
 fn emit_seeked(connection: &Connection, position: i64) -> zbus::Result<()> {
     connection.emit_signal(None::<&str>, PATH, PLAYER, "Seeked", &(position,))
 }
@@ -154,12 +169,16 @@ fn unsupported(operation: &str) -> fdo::Error {
     fdo::Error::NotSupported(format!("{operation} is not supported"))
 }
 
-struct DesktopRoot;
+struct DesktopRoot {
+    events: async_channel::Sender<Event>,
+}
 
 #[zbus::interface(name = "org.mpris.MediaPlayer2")]
 impl DesktopRoot {
     fn raise(&self) -> fdo::Result<()> {
-        Err(unsupported("Raise"))
+        self.events
+            .try_send(Event::Raise)
+            .map_err(|_| fdo::Error::Failed("The app is not responding".into()))
     }
     fn quit(&self) -> fdo::Result<()> {
         Err(unsupported("Quit"))
@@ -170,7 +189,7 @@ impl DesktopRoot {
     }
     #[zbus(property(emits_changed_signal = "const"))]
     fn can_raise(&self) -> bool {
-        false
+        true
     }
     #[zbus(property(emits_changed_signal = "const"))]
     fn has_track_list(&self) -> bool {
@@ -517,6 +536,17 @@ mod tests {
             events,
         };
         (mpris, player, updates)
+    }
+
+    #[test]
+    fn raise_asks_the_app_for_its_window() {
+        let (mpris, player, _) = fixture();
+        let root = DesktopRoot {
+            events: player.events.clone(),
+        };
+        assert!(root.can_raise());
+        root.raise().unwrap();
+        assert_eq!(mpris.events.try_recv().unwrap(), Event::Raise);
     }
 
     #[test]
