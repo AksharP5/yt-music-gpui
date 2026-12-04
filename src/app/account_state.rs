@@ -495,7 +495,6 @@ impl Music {
                 self.pending_mutations.insert(key, Vec::new());
                 self.error = self.sync.page_error.clone();
                 self.sync.playlist_metadata_error = None;
-                self.notice = Some("Saving to YouTube Music…".into());
                 true
             }
             Err(async_channel::TrySendError::Full(_)) => {
@@ -1013,8 +1012,10 @@ impl Music {
                             &mut self.ratings,
                             &mutation,
                         );
-                        if !matches!(mutation, Mutation::AddToPlaylist { .. }) {
-                            self.notice = Some("Saved to YouTube Music".into());
+                        if let Mutation::SongLibrary { save, .. }
+                        | Mutation::CollectionLibrary { save, .. } = mutation
+                        {
+                            self.show_library_toast(save, cx);
                         }
                         self.patch_confirmed(&mutation, cx);
                         match effect {
@@ -1117,7 +1118,6 @@ impl Music {
                         if let Some((id, rating)) = rollback {
                             self.set_rating(&id, rating);
                         }
-                        self.notice = None;
                         self.error = Some(error);
                     }
                 }
