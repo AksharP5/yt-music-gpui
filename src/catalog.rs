@@ -374,6 +374,10 @@ pub struct TrackDetails {
     pub wide_thumbnail: bool,
     #[serde(skip)]
     pub rank: Option<ChartRank>,
+    /// YouTube greys out a song it won't play here, such as a removed or
+    /// blocked video. The row stays visible but never joins a queue.
+    #[serde(skip)]
+    pub unavailable: bool,
 }
 
 impl TrackDetails {
@@ -611,6 +615,12 @@ pub enum Item {
 }
 
 impl Item {
+    pub fn playable_track(&self) -> Option<&Track> {
+        match self {
+            Self::Track(track) if !track.details.unavailable => Some(track),
+            _ => None,
+        }
+    }
     pub fn id(&self) -> &str {
         match self {
             Self::Track(t) => &t.id,
@@ -942,27 +952,24 @@ impl Page {
         }
     }
 
+    /// The position in `tracks()` of the playable song at this item.
     pub fn track_index(&self, item_index: usize) -> Option<usize> {
         let mut items = self.shelves.iter().flat_map(|shelf| &shelf.items);
         let preceding = items
             .by_ref()
             .take(item_index)
-            .filter(|item| matches!(item, Item::Track(_)))
+            .filter(|item| item.playable_track().is_some())
             .count();
-        matches!(items.next(), Some(Item::Track(_))).then_some(preceding)
+        items.next()?.playable_track().map(|_| preceding)
     }
 
+    /// The songs a queue built from this page plays, without greyed-out ones.
     pub fn tracks(&self) -> Vec<Track> {
         self.shelves
             .iter()
             .flat_map(|s| &s.items)
-            .filter_map(|item| {
-                if let Item::Track(track) = item {
-                    Some(track.clone())
-                } else {
-                    None
-                }
-            })
+            .filter_map(Item::playable_track)
+            .cloned()
             .collect()
     }
 }
@@ -1526,19 +1533,20 @@ fn description_links(description: &Value) -> Vec<(std::ops::Range<usize>, reqwes
             let text = run["text"].as_str()?;
             let start = offset;
             offset += text.len();
-            let url = reqwest::Url::parse(
-                run.pointer("/navigationEndpoint/urlEndpoint/url")?
-                    .as_str()?,
-            )
-            .ok()?;
-            (!text.is_empty()
-                && matches!(url.scheme(), "http" | "https")
-                && url.host_str().is_some()
-                && url.username().is_empty()
-                && url.password().is_none())
-            .then_some((start..offset, url))
+            let url = external_url(run.pointer("/navigationEndpoint/urlEndpoint/url")?)?;
+            (!text.is_empty()).then_some((start..offset, url))
         })
         .collect()
+}
+
+/// A web link from YouTube's text that is safe to hand to the browser.
+pub(crate) fn external_url(url: &Value) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(url.as_str()?).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then_some(url)
 }
 
 fn episode_timestamp(run: &Value, video_id: &str) -> Option<u32> {
@@ -1759,6 +1767,8 @@ pub(crate) fn parse_item(value: &Value) -> Option<Item> {
         details.explicit = explicit(row);
         details.wide_thumbnail = wide_thumbnail(row);
         details.rank = ChartRank::from_row(row);
+        details.unavailable =
+            row["musicItemRendererDisplayPolicy"] == "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT";
         return Some(Item::Track(Track {
             id: id.to_owned(),
             title,
@@ -4675,6 +4685,27 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn greyed_out_playlist_songs_stay_visible_but_out_of_queues() -> Result<()> {
+        let response: Value =
+            serde_json::from_str(include_str!("fixtures/playlists/unavailable-song.json"))?;
+        let page = parse_page(&response, "Playlist")?;
+        let rows: Vec<_> = page.shelves.iter().flat_map(|shelf| &shelf.items).collect();
+        let [Item::Track(available), Item::Track(greyed)] = rows[..] else {
+            panic!("expected two song rows");
+        };
+        assert!(!available.details.unavailable);
+        assert_eq!(greyed.title, "Since U Been Gone (Official Video)");
+        assert!(greyed.details.unavailable);
+        assert_eq!(
+            page.tracks().iter().map(|t| &t.id).collect::<Vec<_>>(),
+            [&available.id]
+        );
+        assert_eq!(page.track_index(0), Some(0));
+        assert_eq!(page.track_index(1), None);
+        Ok(())
     }
 
     #[test]

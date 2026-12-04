@@ -163,6 +163,11 @@ impl SearchBox {
         }
     }
 
+    /// Whether the field or its clear button has focus.
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus_handle(cx).is_focused(window) || self.clear_focus.is_focused(window)
+    }
+
     pub fn set_back(&mut self, back: bool, cx: &mut Context<Self>) {
         self.back = back;
         cx.notify();
@@ -734,7 +739,7 @@ impl Render for SearchBox {
         let large = window.viewport_size().width >= px(1364.);
         let typing = self.focus_handle(cx).is_focused(window);
         let open = self.open && typing;
-        let focused = typing || self.clear_focus.is_focused(window);
+        let focused = self.has_focus(window, cx);
         let empty = self.input.read(cx).value().is_empty();
         let edge = gpui::white().opacity(0.15);
         // The web brightens the icons while the box has focus, or on hover once it holds a query.

@@ -3,14 +3,15 @@
 use super::*;
 
 pub(in crate::app) fn primary_text_links<T: 'static>(
-    id: &'static str,
+    id: impl Into<ElementId>,
     text: StyledText,
     links: Vec<(std::ops::Range<usize>, T)>,
     follow: impl Fn(&T, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) -> Stateful<Div> {
-    let hovered = window.use_keyed_state((id, 0usize), cx, |_, _| false);
+    let id = id.into();
+    let hovered = window.use_keyed_state(id.clone(), cx, |_, _| false);
     let pointing = *hovered.read(cx);
     let set_hovered = move |over_link, cx: &mut App| {
         if *hovered.read(cx) != over_link {
@@ -194,13 +195,19 @@ impl RenderOnce for ChipRow {
             .children(chips);
         let edge = px(32.);
         let theme = self.theme;
-        let arrow = |id, glyph, label, direction: f32| {
+        let arrow = |id, glyph, label: &'static str, direction: f32| {
             let handle = scroll.clone();
             // Tab already reveals each chip, so the arrows serve the mouse alone.
             icon_button(id, glyph, theme.text, theme.raised, theme)
                 .size(edge)
                 .tab_stop(false)
-                .tooltip(move |_, cx| cx.new(|_| Hint { text: label, theme }).into())
+                .tooltip(move |_, cx| {
+                    cx.new(|_| Hint {
+                        text: label.into(),
+                        theme,
+                    })
+                    .into()
+                })
                 .on_click(move |_, window, _| {
                     let step = (handle.bounds().size.width - edge).max(edge);
                     let offset = (handle.offset().x + step * direction)
@@ -433,6 +440,11 @@ impl Music {
         if self.route.is_podcast_show() {
             self.reveal_episode_focus(window, cx);
         }
+        // GPUI reports the field's blur only in an active window, and not when
+        // focus leaves from the clear button.
+        if self.search_open && !self.search.read(cx).has_focus(window, cx) {
+            self.close_narrow_search(cx);
+        }
     }
 }
 
@@ -480,20 +492,42 @@ pub(in crate::app) fn icon(name: &'static str, edge: f32, color: Hsla) -> Svg {
     svg().path(name).size(px(edge)).text_color(color)
 }
 pub(in crate::app) struct Hint {
-    pub(in crate::app) text: &'static str,
+    pub(in crate::app) text: SharedString,
     pub(in crate::app) theme: Theme,
 }
 impl Render for Hint {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(all(test, unix))]
+        crate::app::native_tests::layout::observe_hint(&self.text, _cx);
         div()
+            .max_w(px(480.))
             .px(px(10.))
             .py(px(7.))
             .rounded(px(5.))
             .bg(self.theme.raised)
             .text_color(self.theme.text)
             .text_size(px(12.))
-            .child(self.text)
+            .child(self.text.clone())
     }
+}
+/// Like the web's title attribute: hovering a line that may be cut short shows all of it.
+/// Lines with the same text share an ID, which only shares the same tooltip.
+pub(in crate::app) fn full_text(
+    line: Div,
+    text: impl Into<SharedString>,
+    theme: Theme,
+) -> Stateful<Div> {
+    let text = text.into();
+    line.id(ElementId::Name(text.clone()))
+        .when(!text.trim().is_empty(), |line| {
+            line.tooltip(move |_, cx| {
+                cx.new(|_| Hint {
+                    text: text.clone(),
+                    theme,
+                })
+                .into()
+            })
+        })
 }
 pub(in crate::app) fn button(
     id: impl Into<ElementId>,
@@ -556,8 +590,13 @@ pub(in crate::app) fn tinted_button_with_hover(
         "history" => "History",
         _ => "Open",
     };
-    icon_button(id, name, color, hover, theme)
-        .tooltip(move |_, cx| cx.new(|_| Hint { text: label, theme }).into())
+    icon_button(id, name, color, hover, theme).tooltip(move |_, cx| {
+        cx.new(|_| Hint {
+            text: label.into(),
+            theme,
+        })
+        .into()
+    })
 }
 /// A round icon button without a tooltip.
 fn icon_button(
@@ -602,7 +641,7 @@ impl Music {
             .when(!menu_open, |button| {
                 button.tooltip(move |_, cx| {
                     cx.new(|_| Hint {
-                        text: "More options",
+                        text: "More options".into(),
                         theme,
                     })
                     .into()
