@@ -44,6 +44,8 @@ actions!(
         Paste,
         Cut,
         Copy,
+        Undo,
+        Redo,
         Submit,
         Blur,
     ]
@@ -56,6 +58,11 @@ pub struct SearchInput {
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
+    /// Text and selection before each edit, newest last, for Undo and Redo.
+    undo: Vec<(SharedString, Range<usize>)>,
+    redo: Vec<(SharedString, Range<usize>)>,
+    /// Whether the last edit inserted text at the caret, so more typing joins its undo step.
+    typing: bool,
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
@@ -93,6 +100,8 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-v", Paste, Some("SearchInput")),
         KeyBinding::new("secondary-c", Copy, Some("SearchInput")),
         KeyBinding::new("secondary-x", Cut, Some("SearchInput")),
+        KeyBinding::new("secondary-z", Undo, Some("SearchInput")),
+        KeyBinding::new("secondary-shift-z", Redo, Some("SearchInput")),
         KeyBinding::new("home", Home, Some("SearchInput")),
         KeyBinding::new("end", End, Some("SearchInput")),
         KeyBinding::new("shift-home", SelectHome, Some("SearchInput")),
@@ -100,6 +109,9 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("enter", Submit, Some("SearchInput")),
         KeyBinding::new("escape", Blur, Some("SearchInput")),
     ];
+    if !cfg!(target_os = "macos") {
+        bindings.push(KeyBinding::new("ctrl-y", Redo, Some("SearchInput")));
+    }
     // Mac text fields move and delete by word with Option and to the line's ends with
     // Command. Outside text, Option and an arrow still go back or forward.
     if cfg!(target_os = "macos") {
@@ -129,6 +141,9 @@ impl SearchInput {
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            typing: false,
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
@@ -156,6 +171,10 @@ impl SearchInput {
         self.selected_range = self.content.len()..self.content.len();
         self.selection_reversed = false;
         self.marked_range = None;
+        // As in a browser, text the app sets starts a new undo history.
+        self.undo.clear();
+        self.redo.clear();
+        self.typing = false;
         cx.notify();
     }
     fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
@@ -327,7 +346,59 @@ impl SearchInput {
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.typing = false;
             self.replace_text_in_range(None, &text.replace(['\n', '\r', '\t'], " "), window, cx);
+            self.typing = false;
+        }
+    }
+
+    fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(state) = self.undo.pop() {
+            let current = self.restore(state);
+            self.redo.push(current);
+            cx.emit(InputEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(state) = self.redo.pop() {
+            let current = self.restore(state);
+            self.undo.push(current);
+            cx.emit(InputEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    /// Show an earlier text and selection, returning the one it replaced.
+    fn restore(
+        &mut self,
+        (content, selected_range): (SharedString, Range<usize>),
+    ) -> (SharedString, Range<usize>) {
+        let current = (
+            std::mem::replace(&mut self.content, content),
+            std::mem::replace(&mut self.selected_range, selected_range),
+        );
+        self.selection_reversed = false;
+        self.marked_range = None;
+        self.typing = false;
+        current
+    }
+
+    /// Save the text before an edit. A run of typing and an IME composition each form
+    /// one step, as in a browser's text field.
+    fn remember(&mut self, join_typing: bool) {
+        if self.marked_range.is_some() || (join_typing && self.typing) {
+            return;
+        }
+        self.redo.clear();
+        if self
+            .undo
+            .last()
+            .is_none_or(|(content, _)| *content != self.content)
+        {
+            self.undo
+                .push((self.content.clone(), self.selected_range.clone()));
         }
     }
 
@@ -351,6 +422,7 @@ impl SearchInput {
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.selected_range = offset..offset;
+        self.typing = false;
         cx.notify()
     }
 
@@ -381,6 +453,7 @@ impl SearchInput {
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.typing = false;
         if self.selection_reversed {
             self.selected_range.start = offset
         } else {
@@ -479,9 +552,12 @@ impl EntityInputHandler for SearchInput {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let insertion = range_utf16.is_none() && !new_text.is_empty();
+        self.remember(insertion && self.selected_range.is_empty());
         let Some(inserted) = self.replace(range_utf16, new_text) else {
             return;
         };
+        self.typing = insertion;
         self.selected_range = inserted.end..inserted.end;
         self.marked_range = None;
         self.selection_reversed = false;
@@ -497,6 +573,7 @@ impl EntityInputHandler for SearchInput {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.remember(false);
         let Some(inserted) = self.replace(range_utf16, new_text) else {
             return;
         };
@@ -770,6 +847,8 @@ impl Render for SearchInput {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
