@@ -2,11 +2,21 @@
 
 use crate::{
     auth::Session,
-    catalog::{Catalog, Continuation, entries, find, text, thumbnail},
+    catalog::{Catalog, Continuation, entries, external_url, find, text, thumbnail},
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, ops::Range, sync::Arc};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CommentLink {
+    Web(reqwest::Url),
+    /// A moment in a song, such as "3:08", which the web seeks to while that song plays.
+    Timestamp {
+        video_id: String,
+        seconds: u32,
+    },
+}
 
 #[derive(Clone, Debug)]
 pub struct Comment {
@@ -15,6 +25,8 @@ pub struct Comment {
     pub avatar: Option<String>,
     pub published: String,
     pub text: String,
+    /// Byte ranges of `text` that open a web page or seek the song.
+    pub links: Vec<(Range<usize>, CommentLink)>,
     pub likes: String,
     pub liked: bool,
     pub creator: bool,
@@ -233,6 +245,7 @@ fn parse_comment(value: &Value, entities: &HashMap<&str, &Value>) -> Result<Comm
             avatar: thumbnail(&old["authorThumbnail"]),
             published: text(&old["publishedTimeText"]),
             text: text(&old["contentText"]),
+            links: run_links(&old["contentText"]),
             likes: text(&old["voteCount"]),
             liked: old["isLiked"] == true,
             creator: old["authorIsChannelOwner"] == true,
@@ -290,6 +303,7 @@ fn parse_comment(value: &Value, entities: &HashMap<&str, &Value>) -> Result<Comm
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned(),
+        links: command_links(&properties["content"]),
         likes: toolbar[if liked {
             "likeCountLiked"
         } else {
@@ -303,6 +317,71 @@ fn parse_comment(value: &Value, entities: &HashMap<&str, &Value>) -> Result<Comm
         verified: author["isVerified"] == true,
         pinned,
     })
+}
+
+fn comment_link(label: &str, command: &Value) -> Option<CommentLink> {
+    if label.is_empty() || label.contains(['\n', '\r']) {
+        return None;
+    }
+    if let Some(url) = command.pointer("/urlEndpoint/url") {
+        return external_url(url).map(CommentLink::Web);
+    }
+    let watch = command.get("watchEndpoint")?;
+    let seconds = match watch.get("startTimeSeconds") {
+        Some(seconds) => u32::try_from(seconds.as_u64()?).ok()?,
+        None if matches!(label, "0:00" | "00:00" | "0:00:00") => 0,
+        // A link to a whole video, not a moment in this one.
+        None => return None,
+    };
+    Some(CommentLink::Timestamp {
+        video_id: watch["videoId"].as_str()?.to_owned(),
+        seconds,
+    })
+}
+
+/// Links in an older comment's text runs.
+fn run_links(content: &Value) -> Vec<(Range<usize>, CommentLink)> {
+    let mut offset = 0;
+    entries(&content["runs"])
+        .filter_map(|run| {
+            let label = run["text"].as_str()?;
+            let start = offset;
+            offset += label.len();
+            Some((
+                start..offset,
+                comment_link(label, &run["navigationEndpoint"])?,
+            ))
+        })
+        .collect()
+}
+
+/// Links in a comment entity's text, whose runs count UTF-16 code units like JavaScript.
+fn command_links(content: &Value) -> Vec<(Range<usize>, CommentLink)> {
+    let text = content["content"].as_str().unwrap_or_default();
+    entries(&content["commandRuns"])
+        .filter_map(|run| {
+            let start = usize::try_from(run["startIndex"].as_u64().unwrap_or(0)).ok()?;
+            let length = usize::try_from(run["length"].as_u64()?).ok()?;
+            let range = utf16_range(text, start, start.checked_add(length)?)?;
+            let link = comment_link(text.get(range.clone())?, &run["onTap"]["innertubeCommand"])?;
+            Some((range, link))
+        })
+        .collect()
+}
+
+fn utf16_range(text: &str, start: usize, end: usize) -> Option<Range<usize>> {
+    let mut units = 0;
+    let mut begin = None;
+    for (byte, character) in text.char_indices() {
+        if units == start {
+            begin = Some(byte);
+        }
+        if units == end {
+            return Some(begin?..byte);
+        }
+        units += character.len_utf16();
+    }
+    (units == end && start < end).then_some(begin?..text.len())
 }
 
 #[cfg(test)]
@@ -362,6 +441,60 @@ mod tests {
         simplebox["prepareAccountEndpoint"] = Value::Null;
         simplebox["submitButton"] = json!({"buttonRenderer": {}});
         assert!(parse_page(&signed_in, None).unwrap().sign_in.is_none());
+    }
+
+    #[test]
+    fn comment_links_cover_their_text_after_wide_characters() {
+        let mut response = fixture("initial");
+        response["frameworkUpdates"]["entityBatchUpdate"]["mutations"][1]["payload"]["commentEntityPayload"]
+            ["properties"]["content"] = json!({
+            "content": "🤘🏼 3:08 the operatic part, more at https://example.com/live and a link to 4:10",
+            "commandRuns": [
+                {"startIndex": 5, "length": 4, "onTap": {"innertubeCommand": {
+                    "watchEndpoint": {"videoId": "fJ9rUzIMcZQ", "startTimeSeconds": 188}}}},
+                {"startIndex": 37, "length": 24, "onTap": {"innertubeCommand": {
+                    "urlEndpoint": {"url": "https://example.com/live"}}}},
+                {"startIndex": 76, "length": 4, "onTap": {"innertubeCommand": {
+                    "watchEndpoint": {"videoId": "another-vid"}}}}
+            ]
+        });
+        let mut legacy = fixture("continuation");
+        legacy.pointer_mut("/onResponseReceivedEndpoints/0/appendContinuationItemsAction/continuationItems/0/commentThreadRenderer/comment/commentRenderer/contentText").unwrap()["runs"] = json!([
+            {"text": "0:00", "navigationEndpoint": {"watchEndpoint": {"videoId": "fJ9rUzIMcZQ"}}},
+            {"text": " still a classic"}
+        ]);
+        let page = parse_page(&response, None).unwrap();
+        let legacy = parse_page(&legacy, None).unwrap();
+        let labeled = |comment: &Comment| {
+            comment
+                .links
+                .iter()
+                .map(|(range, link)| {
+                    (
+                        comment.text.get(range.clone()).unwrap().to_owned(),
+                        link.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let moment = |seconds| CommentLink::Timestamp {
+            video_id: "fJ9rUzIMcZQ".into(),
+            seconds,
+        };
+        assert_eq!(
+            labeled(&page.comments[1].comment),
+            [
+                ("3:08".to_owned(), moment(188)),
+                (
+                    "https://example.com/live".to_owned(),
+                    CommentLink::Web("https://example.com/live".parse().unwrap())
+                ),
+            ]
+        );
+        assert_eq!(
+            labeled(&legacy.comments[0].comment),
+            [("0:00".to_owned(), moment(0))]
+        );
     }
 
     #[test]

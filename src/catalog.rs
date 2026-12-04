@@ -1533,19 +1533,20 @@ fn description_links(description: &Value) -> Vec<(std::ops::Range<usize>, reqwes
             let text = run["text"].as_str()?;
             let start = offset;
             offset += text.len();
-            let url = reqwest::Url::parse(
-                run.pointer("/navigationEndpoint/urlEndpoint/url")?
-                    .as_str()?,
-            )
-            .ok()?;
-            (!text.is_empty()
-                && matches!(url.scheme(), "http" | "https")
-                && url.host_str().is_some()
-                && url.username().is_empty()
-                && url.password().is_none())
-            .then_some((start..offset, url))
+            let url = external_url(run.pointer("/navigationEndpoint/urlEndpoint/url")?)?;
+            (!text.is_empty()).then_some((start..offset, url))
         })
         .collect()
+}
+
+/// A web link from YouTube's text that is safe to hand to the browser.
+pub(crate) fn external_url(url: &Value) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(url.as_str()?).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then_some(url)
 }
 
 fn episode_timestamp(run: &Value, video_id: &str) -> Option<u32> {

@@ -1,7 +1,7 @@
 //! Comments UI. Only the song-details worker can perform its read continuations.
 
 use super::*;
-use crate::comments::{Page, SignInPrompt, Sort, Thread};
+use crate::comments::{CommentLink, Page, SignInPrompt, Sort, Thread};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Load {
@@ -798,7 +798,9 @@ impl Music {
             .child(
                 list(
                     rows,
-                    cx.processor(|view, index, _, cx| view.comment_list_row(index, cx)),
+                    cx.processor(|view, index, window, cx| {
+                        view.comment_list_row(index, window, cx)
+                    }),
                 )
                 .flex_1()
                 .min_h_0(),
@@ -806,14 +808,19 @@ impl Music {
             .into_any_element()
     }
 
-    fn comment_list_row(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn comment_list_row(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         #[cfg(test)]
         self.player_page.comments.rendered.insert(index);
         let Some(row) = self.player_page.comments.rows.get(index).copied() else {
             return div().into_any_element();
         };
         match row {
-            Row::Comment(index) => self.comment_row(index, cx),
+            Row::Comment(index) => self.comment_row(index, window, cx),
             Row::Toggle(index) => {
                 let indent = comment_indent(self.player_page.comments.entries[index].depth);
                 div()
@@ -904,6 +911,65 @@ impl Music {
                     .into_any_element()
             }
         }
+    }
+
+    /// Like the web, a timestamp seeks only while its song plays and web links open in the browser.
+    fn comment_text(
+        &self,
+        index: usize,
+        text: String,
+        links: Vec<(std::ops::Range<usize>, CommentLink)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let current = self.library.queue.current().map(|track| track.id.as_str());
+        let links: Vec<_> = links
+            .into_iter()
+            .filter(|(_, link)| match link {
+                CommentLink::Web(_) => true,
+                CommentLink::Timestamp { video_id, .. } => Some(video_id.as_str()) == current,
+            })
+            .collect();
+        if links.is_empty() {
+            return text.into_any_element();
+        }
+        let highlights = links.iter().map(|(range, _)| {
+            (
+                range.clone(),
+                HighlightStyle {
+                    color: Some(rgb(0x3ea6ff).into()),
+                    ..Default::default()
+                },
+            )
+        });
+        let text = StyledText::new(text).with_highlights(highlights);
+        #[cfg(all(test, unix))]
+        crate::app::native_tests::keyboard::observe_comment_text(text.layout(), cx);
+        let music = cx.weak_entity();
+        primary_text_links(
+            ("comment-text", index),
+            text,
+            links,
+            move |link, cx| match link {
+                CommentLink::Web(url) => cx.open_url(url.as_str()),
+                CommentLink::Timestamp { video_id, seconds } => {
+                    let _ = music.update(cx, |view, cx| {
+                        if let Some(track) = view
+                            .library
+                            .queue
+                            .current()
+                            .filter(|track| &track.id == video_id)
+                            .cloned()
+                        {
+                            view.play_chapter(track, *seconds, cx);
+                        }
+                    });
+                }
+            },
+            window,
+            cx,
+        )
+        .into_any_element()
     }
 
     fn comment_reply_toggle(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -1049,7 +1115,12 @@ impl Music {
             .into_any_element()
     }
 
-    fn comment_row(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn comment_row(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let entry = &self.player_page.comments.entries[index];
         let comment = entry.thread.comment.clone();
         let expanded = entry.expanded;
@@ -1067,6 +1138,7 @@ impl Music {
             .is_some()
             .then(|| self.player_page.comments.handle(Control::Reply(index), cx));
         let guides = self.comment_guides(index, Guide::Comment);
+        let text = self.comment_text(index, comment.text, comment.links, window, cx);
         let art = self.art(
             comment.avatar.as_deref(),
             if depth == 0 { 36. } else { 24. },
@@ -1132,7 +1204,7 @@ impl Music {
                             .when(long && !expanded, |text| {
                                 text.line_clamp(4).max_h(px(80.)).overflow_hidden()
                             })
-                            .child(comment.text),
+                            .child(text),
                     )
                     .when(long, |body| {
                         body.child(
@@ -1248,6 +1320,76 @@ mod tests {
         },
         std::time::{Duration, Instant},
     };
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires a native window, private D-Bus and isolated runtime/data; set YT_MUSIC_NATIVE_TESTS=1"]
+    fn native_comment_timestamp_seeks_the_song_it_names() -> Result<()> {
+        use crate::app::native_tests::keyboard::CommentTextLayout;
+
+        isolate()?;
+        let (finished, result) = async_channel::bounded::<Result<()>>(1);
+        gpui_platform::application().with_assets(crate::assets::Assets).run(move |cx| {
+            cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/Roboto.ttf").as_slice())]).unwrap();
+            crate::input::init(cx);
+            cx.set_global(CommentTextLayout::default());
+            let window = cx.open_window(WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(20.), px(20.)), size(px(1280.), px(800.))))),
+                titlebar: Some(TitlebarOptions { title: Some("Comment timestamp test".into()), ..Default::default() }),
+                focus: false,
+                kind: WindowKind::PopUp,
+                ..Default::default()
+            }, |window, cx| cx.new(|cx| {
+                let mut music = Music::new(Startup::Guest, None, window, cx);
+                for target in CatalogTarget::ALL { music.catalog_requests.cancel(target); }
+                // Without a player, starting a song only records where it would start.
+                music.player = None;
+                music.library.volume = 0.;
+                music.library.video = false;
+                let song: crate::catalog::Track = serde_json::from_value(serde_json::json!({"id":"fJ9rUzIMcZQ", "title":"Bohemian Rhapsody", "artist":"Queen"})).unwrap();
+                music.library.queue.replace(vec![song.clone()], 0);
+                music.player_open = true;
+                music.select_player_tab(PlayerTab::Comments, cx);
+                let mut response: serde_json::Value = serde_json::from_str(include_str!("../../fixtures/comments/initial.json")).unwrap();
+                let mutations = &mut response["frameworkUpdates"]["entityBatchUpdate"]["mutations"];
+                for (index, video) in ["fJ9rUzIMcZQ", "another-song"].into_iter().enumerate() {
+                    mutations[index]["payload"]["commentEntityPayload"]["properties"]["content"] = serde_json::json!({
+                        "content": "3:08 this is the part",
+                        "commandRuns": [{"startIndex": 0, "length": 4, "onTap": {"innertubeCommand": {
+                            "watchEndpoint": {"videoId": video, "startTimeSeconds": 188}}}}]
+                    });
+                }
+                let state = &mut music.player_page.comments;
+                state.track = song.id;
+                state.apply(crate::comments::parse_page(&response, None).unwrap(), Load::Initial);
+                music
+            })).unwrap();
+            cx.spawn(async move |cx| {
+                let outcome: Result<()> = async {
+                    wait_for_presented_frame(window, cx).await;
+                    // Only the comment about the playing song draws a link.
+                    let link = cx.update(|cx| cx.global::<CommentTextLayout>().0.clone()).context("no comment drew a timestamp link")?;
+                    let position = link.position_for_index(1).context("timestamp not laid out")? + point(px(1.), px(6.));
+                    cx.update_window(window.into(), |_, window, cx| {
+                        for event in left_click(position) {
+                            window.dispatch_event(event, cx);
+                        }
+                    })?;
+                    window.update(cx, |music, _, _| {
+                        ensure!(music.position == 188., "the timestamp did not seek: {}", music.position);
+                        ensure!(music.library.queue.current().is_some_and(|song| song.id == "fJ9rUzIMcZQ"));
+                        Ok(())
+                    })??;
+                    Ok(())
+                }.await;
+                let _ = finished.send(outcome).await;
+                cx.update(|cx| cx.quit());
+            }).detach();
+        });
+        result
+            .recv_blocking()
+            .context("Comment timestamp check did not finish")?
+    }
 
     #[test]
     fn account_reset_cancels_comments_and_discards_their_controls_and_tokens() {
