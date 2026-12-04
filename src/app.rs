@@ -104,6 +104,7 @@ pub struct Music {
     account_worker: Option<account::Worker>,
     account_operation: Option<AccountOperation>,
     next_session_refresh: Option<Instant>,
+    restore_retries: u32,
     pending_mutations: HashMap<String, Vec<Track>>,
     /// Edits waiting for an earlier edit with the same key, sent in order.
     queued_mutations: VecDeque<(Mutation, Vec<Track>)>,

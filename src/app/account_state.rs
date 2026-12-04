@@ -400,6 +400,8 @@ impl Music {
         if self.account_operation.is_some() {
             return;
         }
+        // Signing in by hand replaces any pending retry of the saved account.
+        self.restore_retries = 0;
         if !matches!(self.overlay, Some(Overlay::SignIn { .. })) {
             self.open_overlay(Overlay::SignIn { error: None }, window, cx);
         }
@@ -420,6 +422,47 @@ impl Music {
         }
         self.publish_desktop();
         cx.notify();
+    }
+
+    /// Try the saved account again after a restore that couldn't reach YouTube,
+    /// waiting 2, 4, 8 … seconds up to a minute between attempts.
+    fn retry_restore(&mut self, error: String, window: &mut Window, cx: &mut Context<Self>) {
+        const ATTEMPTS: u32 = 15;
+        if self.restore_retries >= ATTEMPTS {
+            return;
+        }
+        self.restore_retries += 1;
+        let attempt = self.restore_retries;
+        let delay = Duration::from_secs((1u64 << attempt).min(60));
+        cx.spawn_in(window, async move |view, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = view.update(cx, |view, cx| {
+                if view.restore_retries != attempt
+                    || view.account.is_some()
+                    || !matches!(
+                        view.account_operation,
+                        Some(AccountOperation::RestoreFailed)
+                    )
+                {
+                    return;
+                }
+                let operation = Operation::default();
+                if view
+                    .account_commands
+                    .try_send(account::Command::Restore(operation.clone()))
+                    .is_err()
+                {
+                    return;
+                }
+                view.account_operation = Some(AccountOperation::Restoring(operation));
+                if view.error.as_ref() == Some(&error) {
+                    view.error = None;
+                }
+                view.publish_desktop();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn set_sign_in_error(&mut self, error: Option<String>) {
@@ -653,6 +696,22 @@ impl Music {
                         self.history_generation,
                     );
                 }
+            }
+            account::Event::RestoreUnreachable { operation, error } => {
+                if !matches!(&self.account_operation, Some(AccountOperation::Restoring(active)) if active.matches(&operation))
+                {
+                    return;
+                }
+                self.account_event(
+                    account::Event::Connected {
+                        operation,
+                        result: Err(error.clone()),
+                        save_session: false,
+                    },
+                    window,
+                    cx,
+                );
+                self.retry_restore(error, window, cx);
             }
             account::Event::BrowserReady { operation, result } => {
                 let returned = match &self.account_operation {
