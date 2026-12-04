@@ -978,6 +978,13 @@ fn require_ram_backed(runtime: &Path) -> Result<()> {
 const ALREADY_RUNNING: &str =
     "YouTube Music is already running. Close its window before opening another instance.";
 
+#[cfg(any(target_os = "linux", windows))]
+pub fn instance_running(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(|cause| cause.to_string() == ALREADY_RUNNING)
+}
+
 #[cfg(unix)]
 pub fn lock_instance() -> Result<File> {
     lock_file(&private_runtime()?.join("yt-music-gpui.lock"))

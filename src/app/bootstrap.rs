@@ -240,7 +240,10 @@ impl Music {
             cx.spawn_in(window, async move |view, cx| {
                 while let Ok(event) = events.recv().await {
                     if view
-                        .update_in(cx, |view, _, cx| view.desktop_event(event, cx))
+                        .update_in(cx, |view, window, cx| match event {
+                            media_controls::Event::Raise => window.activate_window(),
+                            event => view.desktop_event(event, cx),
+                        })
                         .is_err()
                     {
                         break;
