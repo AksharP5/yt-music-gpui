@@ -46,6 +46,8 @@ pub(in crate::app) struct PlayerPage {
     comments: comments::State,
     related_list: ListState,
     pub(in crate::app) tabs_scroll: ScrollHandle,
+    /// Focus handles for the tabs, made on first render, so a focused tab can scroll into view.
+    pub(in crate::app) tab_focus: Option<[FocusHandle; PlayerTab::ALL.len()]>,
     /// Focus handles for each shelf's items, so keyboard focus can scroll its carousel.
     related_controls: Vec<(ScrollHandle, Vec<FocusHandle>)>,
     pub(in crate::app) queue_scroll: UniformListScrollHandle,
@@ -100,6 +102,7 @@ impl PlayerPage {
             comments: comments::State::new(),
             related_list: ListState::new(0, ListAlignment::Top, px(400.)),
             tabs_scroll: ScrollHandle::new(),
+            tab_focus: None,
             related_controls: Vec::new(),
             queue_scroll: UniformListScrollHandle::new(),
             followed: None,
@@ -497,7 +500,39 @@ impl Music {
             .into_any_element()
     }
 
-    fn player_tabs(&self, width: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn player_tabs(&mut self, width: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let focus = self
+            .player_page
+            .tab_focus
+            .get_or_insert_with(|| {
+                PlayerTab::ALL.map(|_| cx.focus_handle().tab_index(0).tab_stop(true))
+            })
+            .clone();
+        let scroll = self.player_page.tabs_scroll.clone();
+        // Tabbing onto a clipped tab scrolls it into view, as a browser does.
+        if window.last_input_was_keyboard()
+            && let Some(tab) = focus
+                .iter()
+                .position(|handle| handle.is_focused(window))
+                .and_then(|index| scroll.bounds_for_item(index))
+        {
+            let strip = scroll.bounds();
+            let shown = -scroll.offset().x;
+            let left = tab.left() - strip.left();
+            let right = tab.right() - strip.left();
+            let target = if left < shown {
+                left
+            } else if right > shown + strip.size.width {
+                right - strip.size.width
+            } else {
+                shown
+            };
+            if target != shown {
+                // Subtracting from zero keeps the start at +0: Pixels orders -0 below zero,
+                // which would leave the strip's Back arrow showing.
+                scroll.set_offset(point(px(0.) - target, scroll.offset().y));
+            }
+        }
         let selected = self.player_page.tab;
         let watch = self.current_watch();
         let available = |tab: PlayerTab| match tab {
@@ -506,7 +541,6 @@ impl Music {
             PlayerTab::Lyrics => watch.is_some_and(|watch| watch.lyrics.is_some()),
             PlayerTab::Related => watch.is_some_and(|watch| watch.related.is_some()),
         };
-        let scroll = self.player_page.tabs_scroll.clone();
         let tabs = div()
             .id("player-tabs")
             .flex_1()
@@ -515,13 +549,15 @@ impl Music {
             .track_scroll(&scroll)
             .h(px(48.))
             .flex()
-            .children(PlayerTab::ALL.into_iter().map(|tab| {
+            .children(PlayerTab::ALL.into_iter().zip(focus).map(|(tab, focus)| {
                 let active = tab == selected;
                 let enabled = available(tab);
                 // Tabs share spare width on top of their label, like the web's `flex: 1 0 auto`.
                 div()
                     .id(tab.label())
-                    .when(enabled, |tab| tab.inset_keyboard_control(self.theme))
+                    .when(enabled, |tab| {
+                        tab.track_focus(&focus).inset_keyboard_control(self.theme)
+                    })
                     .flex_auto()
                     .flex_shrink_0()
                     .whitespace_nowrap()

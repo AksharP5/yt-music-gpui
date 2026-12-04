@@ -2505,6 +2505,70 @@ fn short_player_window_keeps_video_and_queue_visible() -> Result<()> {
 
 #[test]
 #[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
+fn tabbing_onto_a_clipped_player_tab_scrolls_it_into_view() -> Result<()> {
+    super::navigation::check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
+        resize_for_render(&mut ui, (1240., 700.), |music, _, cx| {
+            let song = music.page.tracks().remove(0);
+            music.library.queue.replace(vec![song.clone()], 0);
+            music.now_playing = Some(crate::watch::Watch {
+                lyrics: Some("MPLYt_lyrics".into()),
+                related: Some("MPTRt_related".into()),
+                comments: crate::catalog::Continuation::from_response(
+                    "comments",
+                    &serde_json::json!({}),
+                    None,
+                )
+                .ok(),
+                ..watch_without_panels(song)
+            });
+            music.player_open = true;
+            music.select_player_tab(PlayerTab::UpNext, cx);
+        });
+        ui.frame().await;
+        ui.update(|music, window, cx| {
+            let strip = &music.player_page.tabs_scroll;
+            assert!(
+                strip.max_offset().x > px(0.),
+                "The four tabs must overflow the strip at this width"
+            );
+            assert_eq!(strip.offset().x, px(0.));
+            let comments = &music.player_page.tab_focus.as_ref().unwrap()[2];
+            window.focus(comments, cx);
+        });
+        key(ui.window, ui.cx, "tab").await;
+        ui.frame().await;
+        ui.update(|music, window, _| {
+            let focus = music.player_page.tab_focus.as_ref().unwrap();
+            assert!(
+                focus[3].is_focused(window),
+                "Tab moves from Comments to Related"
+            );
+            let strip = &music.player_page.tabs_scroll;
+            let related = strip.bounds_for_item(3).unwrap() + strip.offset();
+            let shown = strip.bounds();
+            assert!(
+                related.left() >= shown.left() && related.right() <= shown.right(),
+                "Related must be fully visible once focused: {related:?} in {shown:?}"
+            );
+        });
+        for _ in 0..3 {
+            key(ui.window, ui.cx, "shift-tab").await;
+        }
+        ui.update(|music, window, _| {
+            let focus = music.player_page.tab_focus.as_ref().unwrap();
+            assert!(focus[0].is_focused(window), "Shift-Tab returns to Up next");
+            // The strip shows its Back arrow while its offset orders below zero.
+            assert!(
+                music.player_page.tabs_scroll.offset().x >= px(0.),
+                "Up next scrolls the strip back to its start"
+            );
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
 fn up_next_centers_a_new_song_only_when_its_row_is_out_of_view() -> Result<()> {
     // Where the playing row's center sits relative to the list's center, in rows.
     fn rows_from_center(music: &Music) -> f32 {
