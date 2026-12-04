@@ -1466,6 +1466,43 @@ fn a_playlist_header_with_shuffle_selected_renders() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playlist only"]
+fn collection_shuffle_stays_on_the_open_page() -> Result<()> {
+    use crate::app::PlaybackQuery;
+
+    super::navigation::check_cache_window(async |window, cx| {
+        window
+            .update(cx, |view, window, cx| {
+                let (jobs, pending) = async_channel::bounded(1);
+                view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
+                view.account = None;
+                view.library
+                    .queue
+                    .replace(continuation_page(0..3, None).tracks(), 1);
+                view.library.queue.collection = Some(collection_source());
+                view.player_open = false;
+                window.focus(&view.focus, cx);
+            })
+            .unwrap();
+        for order in [PlaybackOrder::Shuffled, PlaybackOrder::Original] {
+            super::render::key(window, cx, "s").await;
+            window
+                .update(cx, |view, _, _| {
+                    let job = view.playback_jobs.captured().try_recv().unwrap();
+                    assert!(
+                        matches!(job.query, PlaybackQuery::Collection(source) if source.order == order)
+                    );
+                    assert!(
+                        !view.player_open,
+                        "Shuffle must not open the player page, as on the web"
+                    );
+                })
+                .unwrap();
+        }
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playlist responses only"]
 fn collection_shuffle_toggles_pending_requests_and_ignores_stale_results() -> Result<()> {
     use crate::app::{

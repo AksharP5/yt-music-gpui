@@ -150,7 +150,8 @@ impl Music {
     pub(in crate::app) fn shuffle_queue(&mut self, cx: &mut Context<Self>) {
         self.cancel_queue_drag();
         if let Some(collection) = self.collection_playback() {
-            self.start_queue(PlaybackQuery::Collection(collection.toggled()), cx);
+            // The web reloads the queue in the new order but stays on the current page.
+            self.start_queue_with_pause(PlaybackQuery::Collection(collection.toggled()), false, cx);
             return;
         }
         let session = self.account.as_ref().map(|account| &account.session);
