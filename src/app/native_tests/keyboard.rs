@@ -9,6 +9,57 @@ use gpui::{AppContext, MouseMoveEvent, PlatformInput, point};
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn tab_reaches_a_stacked_playlist_header_before_its_songs() -> anyhow::Result<()> {
+    use crate::app::sync::tests::page;
+
+    check_cache_window(async |window, cx| {
+        window
+            .update(cx, |view, window, cx| {
+                window.resize(gpui::size(gpui::px(1470.), gpui::px(760.)));
+                view.sidebar_collapsed = true;
+                view.navigate(Route::Browse(BrowseLink::new("VLtest", "Playlist")), cx);
+                view.page = page(40, false);
+                view.page.header = crate::catalog::parse_page(
+                    &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
+                        "title":{"simpleText":"Playlist"}
+                    }},"contents":[]}),
+                    "Playlist",
+                )
+                .unwrap()
+                .header;
+                view.rebuild_rows();
+                cx.notify();
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        window
+            .update(cx, |view, window, cx| {
+                assert!(
+                    !view.detail_list.inline_header,
+                    "the header stands beside the songs"
+                );
+                // Find sits above the first song, so the stop before it ends the header.
+                view.open_playlist_find(window, cx);
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+
+        key(window, cx, "shift-tab").await;
+        key(window, cx, "enter").await;
+        window
+            .update(cx, |view, _, _| {
+                assert!(matches!(&view.route, Route::Browse(link) if link.id == "VLtest"));
+                assert!(
+                    matches!(view.overlay, Some(Overlay::Collection(_))),
+                    "Shift+Tab from the songs must reach the header's menu"
+                );
+            })
+            .unwrap();
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn typing_in_playlist_find_leaves_playback_and_navigation_alone() -> anyhow::Result<()> {
     use crate::app::sync::tests::page;
 
