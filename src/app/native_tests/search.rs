@@ -121,6 +121,40 @@ fn episode_title_opens_notes_and_its_thumbnail_plays() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn a_disliked_song_row_fills_its_dislike_button() -> anyhow::Result<()> {
+    check_cache_window(async |window, cx| {
+        let mut ui = super::NativeWindow { window, cx };
+        ui.update(|view, _, cx| {
+            view.account = None;
+            view.route = Route::Search(Search::new("test", SearchScope::Catalog));
+            view.page = crate::app::sync::tests::page(1, false);
+            // Without a shelf title the first row starts at the top, under the hover point.
+            view.page.shelves[0].title.clear();
+            view.rebuild_rows();
+            cx.notify();
+        });
+        ui.frame().await;
+        // Hovering the row shows its Like and Dislike buttons.
+        ui.hover(point(px(426.), px(136.))).await;
+        ui.frame().await;
+        let neutral = ui.update(|_, window, _| capture(window, "row-not-disliked"));
+        ui.update(|view, _, cx| {
+            let track = view.page.tracks()[0].clone();
+            view.ratings
+                .insert(track.id, crate::catalog::Rating::Dislike);
+            cx.notify();
+        });
+        ui.frame().await;
+        let disliked = ui.update(|_, window, _| capture(window, "row-disliked"));
+        assert!(
+            neutral != disliked,
+            "Disliking a song must fill the Dislike button on its hovered row"
+        );
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn mouse_reaches_the_last_filter_in_a_clipped_search_row() -> anyhow::Result<()> {
     check_cache_window(async |window, cx| {
         let mut ui = super::NativeWindow { window, cx };
