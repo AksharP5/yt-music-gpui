@@ -115,6 +115,7 @@ impl Music {
     }
 
     pub(in crate::app) fn up_next(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.follow_current_row();
         let rows = self.up_next_layout().rows();
         let bounds = self.player_page.queue_bounds.clone();
         // Playing from, Save and Autoplay scroll with the rows on the web, so the
@@ -766,6 +767,51 @@ impl Music {
         } else {
             0.
         }
+    }
+
+    /// When another song starts, music.youtube.com centers its row if the row is out
+    /// of view and leaves the list alone otherwise, even after the list was scrolled away.
+    fn follow_current_row(&mut self) {
+        let queue = &self.library.queue;
+        let (Some(index), Some(current)) = (queue.index, queue.current()) else {
+            return;
+        };
+        let followed = &mut self.player_page.followed;
+        if followed
+            .as_ref()
+            .is_some_and(|(row, id)| *row == index && *id == current.id)
+        {
+            return;
+        }
+        *followed = Some((index, current.id.clone()));
+        let scroll = self.player_page.queue_scroll.0.borrow();
+        // A scroll asked for this frame, such as opening the page or moving focus, wins.
+        if scroll.deferred_scroll_to_item.is_some() {
+            return;
+        }
+        let Some(size) = scroll.last_item_size else {
+            drop(scroll);
+            self.player_page
+                .queue_scroll
+                .scroll_to_item(index, ScrollStrategy::Center);
+            return;
+        };
+        // Rows start below the header, which scrolls away with them, so the web's
+        // viewport is the header plus GPUI's padded list area.
+        let header = self.player_page.queue_header.get();
+        let below_header = size.item.height;
+        let row = px(ROW_HEIGHT);
+        let row_top = row * index as f32;
+        let offset = scroll.base_handle.offset();
+        let top = -offset.y;
+        if row_top >= top - header && row_top + row <= top + below_header {
+            return;
+        }
+        let end = (row * self.up_next_layout().rows() as f32 - below_header).max(px(0.));
+        let centered = row_top + (row + header - below_header) / 2.;
+        scroll
+            .base_handle
+            .set_offset(point(offset.x, -centered.clamp(px(0.), end)));
     }
 
     fn autoscroll_queue(&mut self, cx: &mut Context<Self>) -> bool {

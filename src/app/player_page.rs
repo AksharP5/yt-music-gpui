@@ -49,6 +49,8 @@ pub(in crate::app) struct PlayerPage {
     /// Focus handles for each shelf's items, so keyboard focus can scroll its carousel.
     related_controls: Vec<(ScrollHandle, Vec<FocusHandle>)>,
     pub(in crate::app) queue_scroll: UniformListScrollHandle,
+    /// The queue position and song Up next last followed, so it scrolls only on a change.
+    pub(in crate::app) followed: Option<(usize, String)>,
     pub(in crate::app) queue_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Up next's Playing from and Autoplay header, measured on the last frame.
     pub(in crate::app) queue_header: Rc<Cell<Pixels>>,
@@ -100,6 +102,7 @@ impl PlayerPage {
             tabs_scroll: ScrollHandle::new(),
             related_controls: Vec::new(),
             queue_scroll: UniformListScrollHandle::new(),
+            followed: None,
             queue_bounds: Rc::new(Cell::new(Bounds::default())),
             queue_header: Rc::new(Cell::new(px(132.))),
             queue_error_height: Default::default(),
