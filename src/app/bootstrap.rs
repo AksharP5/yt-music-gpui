@@ -299,7 +299,10 @@ impl Music {
                     }
                     Item::Navigation(_) => {}
                 },
-                SearchBoxEvent::Blur => window.focus(&view.focus, cx),
+                SearchBoxEvent::Blur => {
+                    window.focus(&view.focus, cx);
+                    view.close_narrow_search(cx);
+                }
                 SearchBoxEvent::Collapse => view.close_narrow_search(cx),
             });
         let activation = cx.observe_window_activation(window, Self::window_activated);
