@@ -895,13 +895,7 @@ impl Music {
                     rgb(0xe0e0e0).into()
                 })
             })
-            .tooltip(move |_, cx| {
-                cx.new(|_| Hint {
-                    text: label.into(),
-                    theme: Theme::load(),
-                })
-                .into()
-            })
+            .hint(label, self.theme)
             .child(icon(glyph_name, glyph, foreground))
             .on_click(cx.listener(|view, _, _, cx| view.play_page(cx)))
     }
