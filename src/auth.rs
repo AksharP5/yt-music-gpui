@@ -1465,6 +1465,7 @@ mod tests {
     fn only_sign_in_requires_a_ram_backed_runtime() {
         // The checkout is on disk, unlike /run/user.
         let runtime = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o700)).unwrap();
         validate_private_runtime(runtime.path()).unwrap();
         lock_file(&runtime.path().join("yt-music-gpui.lock")).unwrap();
         assert!(
