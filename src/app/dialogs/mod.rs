@@ -9,6 +9,7 @@ mod song_menu;
 
 use super::playback::queue::CollectionTrackSource;
 use super::*;
+use crate::catalog::CreditRun;
 use crate::playlist_choices::{ChoiceList, Destination};
 use share::Share;
 use std::sync::Weak;
@@ -1158,7 +1159,19 @@ impl Music {
                     move |view, _, cx| view.start_queue(query.clone(), cx),
                 ));
             }
-            if header {
+            if !header
+                && let Some(query) = PlaybackQuery::collection(collection, PlaybackOrder::Original)
+            {
+                actions.push(self.menu_action(
+                    "collection-play",
+                    "Play",
+                    cx,
+                    move |view, _, cx| {
+                        view.start_queue(query.clone(), cx);
+                    },
+                ));
+            }
+            if album || collection.id.starts_with("VL") {
                 let next = collection.clone();
                 actions.push(self.menu_action(
                     "menu-next",
@@ -1196,6 +1209,8 @@ impl Music {
                         )
                     },
                 ));
+            }
+            if header {
                 let saved = collection.clone();
                 actions.push(self.menu_action(
                     "menu-playlist",
@@ -1215,32 +1230,7 @@ impl Music {
                         )
                     },
                 ));
-                if album
-                    && let Some(HeaderArtist::Link(artist)) = self
-                        .page
-                        .header
-                        .as_ref()
-                        .and_then(|header| header.artist.clone())
-                {
-                    actions.push(self.menu_action(
-                        "menu-artist",
-                        "Go to artist",
-                        cx,
-                        move |view, _, cx| view.navigate(Route::Browse(artist.clone()), cx),
-                    ));
-                }
             } else {
-                if let Some(query) = PlaybackQuery::collection(collection, PlaybackOrder::Original)
-                {
-                    actions.push(self.menu_action(
-                        "collection-play",
-                        "Play",
-                        cx,
-                        move |view, _, cx| {
-                            view.start_queue(query.clone(), cx);
-                        },
-                    ));
-                }
                 let saved = self.is_saved(collection);
                 let selected = collection.clone();
                 actions.push(self.menu_action(
@@ -1260,6 +1250,33 @@ impl Music {
                         }
                         view.save_collection(selected.clone(), cx);
                     },
+                ));
+            }
+            // A card names its artist in its subtitle; the album's own page
+            // in its header.
+            let artist = if header {
+                self.page
+                    .header
+                    .as_ref()
+                    .and_then(|header| match &header.artist {
+                        Some(HeaderArtist::Link(artist)) => Some(artist.clone()),
+                        _ => None,
+                    })
+            } else {
+                collection
+                    .details
+                    .subtitle_runs
+                    .iter()
+                    .filter_map(CreditRun::link)
+                    .find(|link| link.id.starts_with("UC"))
+                    .cloned()
+            };
+            if album && let Some(artist) = artist {
+                actions.push(self.menu_action(
+                    "menu-artist",
+                    "Go to artist",
+                    cx,
+                    move |view, _, cx| view.navigate(Route::Browse(artist.clone()), cx),
                 ));
             }
             let shared = collection.clone();

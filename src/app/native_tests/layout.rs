@@ -741,14 +741,29 @@ fn account_edits_confirm_with_a_toast_without_moving_a_stacked_header() -> anyho
             )
         };
         let before = ui.update(|view, _, _| layout(view));
-        let edits: [fn(&mut Music, &mut gpui::Context<Music>); 2] = [
+        let edits: [fn(&mut Music, &mut gpui::Context<Music>); 3] = [
             |view, cx| {
                 let track = view.page.tracks()[0].clone();
                 view.toggle_like(&track, cx);
             },
             |view, cx| view.save_collection(view.page_collection().unwrap(), cx),
+            |view, cx| {
+                let artist = crate::catalog::Collection {
+                    id: "UCsubscribe".into(),
+                    title: "Artist".into(),
+                    subtitle: String::new(),
+                    thumbnail: None,
+                    details: Default::default(),
+                };
+                view.save_collection(artist, cx);
+            },
         ];
-        for (edit, toast) in edits.into_iter().zip([None, Some("Saved to library")]) {
+        // Subscribing is confirmed by the Subscribed button, not a library toast.
+        for (edit, toast) in edits
+            .into_iter()
+            .zip([None, Some("Saved to library"), None])
+        {
+            ui.update(|view, _, _| view.toast = None);
             ui.update(|view, _, cx| edit(view, cx));
             ui.frame().await;
             ui.update(|view, win, cx| {
