@@ -581,49 +581,60 @@ mod focus_return {
         })
     }
 
-    /// GPUI focuses a clicked control, and Space on a focused control clicks it. After a click,
-    /// Space must pause, as on the web, not restart the song; a control reached with Tab still
-    /// takes Space.
+    /// GPUI focuses a clicked control, and Space on a focused control clicks it. After clicking
+    /// Previous, Space must pause, as on the web, not go back another song; a control reached
+    /// with Tab still takes Space.
     #[test]
     #[ignore = "requires an isolated native window; records player commands without loading media"]
-    fn space_after_clicking_the_top_result_pauses_instead_of_restarting() -> anyhow::Result<()> {
+    fn space_after_clicking_previous_pauses_instead_of_going_back_again() -> anyhow::Result<()> {
+        use crate::app::Playback;
         use crate::player::record_play_requests;
 
         check_cache_window(async |window, cx| {
             let requests = window
                 .update(cx, |view, window, cx| {
-                    featured(view, window, cx);
+                    songs(view, window, cx);
                     super::super::isolate_playback(view);
                     view.account = None;
                     view.account_operation = None;
+                    view.library.queue.replace(page(3, false).tracks(), 2);
+                    view.active_id = Some(1);
+                    view.playback = Playback::Loaded {
+                        paused: false,
+                        buffering: false,
+                    };
+                    view.position = 0.;
                     let (player, requests) = record_play_requests();
                     view.player = Some(player);
+                    window.focus(&view.focus, cx);
                     cx.notify();
                     requests
                 })
                 .unwrap();
             wait_for_presented_frame(window, cx).await;
-            // On the card below its art, clear of the title links and buttons.
-            let card = window
-                .update(cx, |view, window, _| {
-                    let save = featured_save(view, window);
-                    point(save.x - px(266.), save.y + px(40.))
+            let previous = window
+                .update(cx, |_, window, _| {
+                    point(px(26.), window.viewport_size().height - px(36.))
                 })
                 .unwrap();
-            let [down, up] = super::super::left_click(card);
-            for event in [down, up] {
+            for event in super::super::left_click(previous) {
                 cx.update_window(window.into(), |_, window, cx| {
                     window.dispatch_event(event, cx);
                 })
                 .unwrap();
             }
             wait_for_presented_frame(window, cx).await;
-            let card_focus = window
+            let previous_focus = window
                 .update(cx, |view, window, cx| {
-                    assert_eq!(requests().len(), 1, "the click plays the top result");
+                    assert_eq!(
+                        view.library.queue.index,
+                        Some(1),
+                        "the click goes back a song"
+                    );
+                    assert_eq!(requests().len(), 1);
                     assert!(!view.playback.is_paused());
                     let focused = window.focused(cx).unwrap();
-                    assert_ne!(focused, view.focus, "the click focuses the card");
+                    assert_ne!(focused, view.focus, "the click focuses Previous");
                     focused
                 })
                 .unwrap();
@@ -631,7 +642,12 @@ mod focus_return {
             key(window, cx, "space").await;
             window
                 .update(cx, |view, window, _| {
-                    assert!(requests().is_empty(), "Space must not click the card again");
+                    assert_eq!(
+                        view.library.queue.index,
+                        Some(1),
+                        "Space must not press Previous again"
+                    );
+                    assert!(requests().is_empty());
                     assert!(view.playback.is_paused(), "Space pauses");
                     assert!(view.focus.is_focused(window));
                 })
@@ -639,16 +655,16 @@ mod focus_return {
 
             key(window, cx, "tab").await;
             window
-                .update(cx, |_, window, cx| window.focus(&card_focus, cx))
+                .update(cx, |_, window, cx| window.focus(&previous_focus, cx))
                 .unwrap();
             wait_for_presented_frame(window, cx).await;
             key(window, cx, "space").await;
             window
-                .update(cx, |_, _, _| {
+                .update(cx, |view, _, _| {
                     assert_eq!(
-                        requests().len(),
-                        1,
-                        "Space clicks a card reached by keyboard"
+                        view.library.queue.index,
+                        Some(0),
+                        "Space presses Previous reached by keyboard"
                     );
                 })
                 .unwrap();
