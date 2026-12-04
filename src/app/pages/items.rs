@@ -1099,12 +1099,20 @@ impl Music {
                     )
                     .children(checkbox)
             });
-            let dislike = button(("dislike", index), "thumb-down", self.theme)
-                .size(px(36.))
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    cx.stop_propagation();
-                    view.toggle_dislike(&track, window, cx);
-                }));
+            let dislike = button(
+                ("dislike", index),
+                if is_disliked(&self.ratings, &track) {
+                    "thumb-down-filled"
+                } else {
+                    "thumb-down"
+                },
+                self.theme,
+            )
+            .size(px(36.))
+            .on_click(cx.listener(move |view, _, window, cx| {
+                cx.stop_propagation();
+                view.toggle_dislike(&track, window, cx);
+            }));
             // Like the web, a hovered row shortens its text to make room for
             // the controls and hides the duration, so the page's backdrop
             // shows around them. The slot collapses rather than hiding, since

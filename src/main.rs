@@ -1,5 +1,7 @@
 mod account;
 mod app;
+#[cfg(target_os = "macos")]
+mod app_menu;
 mod artwork;
 mod assets;
 mod auth;
@@ -166,6 +168,8 @@ fn main() {
                 eprintln!("Could not load the interface font: {error:#}");
             }
             input::init(cx);
+            #[cfg(target_os = "macos")]
+            app_menu::init(cx);
             if let Err(error) = shutdown_on_signal(cx) {
                 eprintln!("Could not install shutdown signal handlers: {error}");
                 std::process::exit(1);

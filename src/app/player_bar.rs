@@ -156,7 +156,7 @@ impl Music {
         }
         let session = self.account.as_ref().map(|account| &account.session);
         match self.queue_source.shuffle(&mut self.library.queue, session) {
-            Ok(()) => self.notice = Some("Upcoming songs shuffled".into()),
+            Ok(()) => self.show_toast("Upcoming songs shuffled", cx),
             Err(error) => self.error = Some(error),
         }
         self.save();
@@ -429,14 +429,20 @@ impl Music {
                     .flex()
                     .items_center()
                     .gap(px(if compact { 0. } else { 32. }))
-                    .child(
-                        div()
-                            .w(px(if compact { 241. } else { 280. }))
+                    .child({
+                        // An hour-long track's time needs more than the web's
+                        // width, so it widens the controls instead of covering the artwork.
+                        let controls = div()
+                            .min_w(px(if compact { 241. } else { 280. }))
                             .pl(px(8.))
+                            .pr(px(16.))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap(px(12.))
+                            .gap(px(12.));
+                        #[cfg(all(test, unix))]
+                        let controls = native_tests::layout::observe_bar_time(controls);
+                        controls
                             .child(previous)
                             .child(
                                 div()
@@ -466,16 +472,13 @@ impl Music {
                                         clock(transport.duration)
                                     ),
                                 ))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .justify_center()
-                            .child(details),
-                    )
+                            })
+                    })
+                    .child(div().flex_1().min_w_0().flex().justify_center().child({
+                        #[cfg(all(test, unix))]
+                        let details = native_tests::layout::observe_bar_art(details);
+                        details
+                    }))
                     .child(
                         div()
                             .w(px(if compact { 241. } else { 280. + captions_width }))

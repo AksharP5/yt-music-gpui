@@ -581,6 +581,65 @@ fn collection_columns_share_extra_width_and_scroll_from_either_side() -> anyhow:
     })
 }
 
+/// Where the player bar drew its time and artwork, recorded only while a test asks.
+#[derive(Default)]
+struct BarLayout {
+    time: Option<gpui::Bounds<Pixels>>,
+    art: Option<gpui::Bounds<Pixels>>,
+}
+impl Global for BarLayout {}
+
+pub(in crate::app) fn observe_bar_time(controls: gpui::Div) -> gpui::Div {
+    controls.on_children_prepainted(|children, _, cx| {
+        if cx.has_global::<BarLayout>() {
+            // Previous, Play, Next, then the time.
+            cx.global_mut::<BarLayout>().time = children.get(3).copied();
+        }
+    })
+}
+
+pub(in crate::app) fn observe_bar_art(details: gpui::Div) -> gpui::Div {
+    details.on_children_prepainted(|children, _, cx| {
+        if cx.has_global::<BarLayout>() {
+            cx.global_mut::<BarLayout>().art = children.first().copied();
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn an_hour_long_track_time_stays_clear_of_the_artwork() -> anyhow::Result<()> {
+    check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
+        let track: crate::catalog::Track = serde_json::from_value(serde_json::json!({
+            "id": "dQw4w9WgXcQ",
+            "title": "A mix title long enough to fill the middle of the player bar ".repeat(3),
+            "artist": "Test",
+            "duration": 5738,
+        }))
+        .unwrap();
+        ui.update(|view, _, cx| {
+            cx.set_global(BarLayout::default());
+            view.library.queue.replace(vec![track], 0);
+            view.position = 717.;
+            cx.notify();
+        });
+        // The bar shows the time from 936 px, and folds its right controls below 1120 px.
+        for width in [940., 1060., 1280.] {
+            ui.update(|_, win, _| win.resize(size(px(width), px(700.))));
+            ui.frame().await;
+            ui.update(|_, _, cx| {
+                let layout = cx.global::<BarLayout>();
+                let (time, art) = (layout.time.unwrap(), layout.art.unwrap());
+                assert!(
+                    art.left() - time.right() >= px(15.),
+                    "11:57 / 1:35:38 crowds the artwork at {width}: {time:?}, {art:?}"
+                );
+            });
+        }
+    })
+}
+
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn hovering_a_cut_short_song_title_shows_all_of_it() -> anyhow::Result<()> {
@@ -695,6 +754,39 @@ fn account_edits_confirm_with_a_toast_without_moving_a_stacked_header() -> anyho
                 assert_eq!(view.toast.as_ref().map(|toast| toast.text.as_ref()), toast);
             });
         }
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn shuffling_the_queue_confirms_with_a_toast_without_moving_the_page() -> anyhow::Result<()> {
+    check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
+        ui.update(|view, win, cx| {
+            win.resize(size(px(1280.), px(760.)));
+            view.route = Route::Home;
+            view.page = page(8, false);
+            view.rebuild_rows();
+            let tracks = page(8, false).tracks();
+            view.library.queue.replace(tracks, 0);
+            cx.notify();
+        });
+        ui.frame().await;
+        let rows = |view: &Music| view.detail_list.state.viewport_bounds();
+        let before = ui.update(|view, _, _| rows(view));
+        ui.update(|view, _, cx| view.shuffle_queue(cx));
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert_eq!(
+                view.notice, None,
+                "shuffling leaves no lasting page message"
+            );
+            assert_eq!(rows(view), before);
+            assert_eq!(
+                view.toast.as_ref().map(|toast| toast.text.as_ref()),
+                Some("Upcoming songs shuffled")
+            );
+        });
     })
 }
 

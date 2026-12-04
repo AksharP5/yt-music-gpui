@@ -1971,7 +1971,7 @@ fn fallback_notice_survives_playback_and_shuffle_loads_the_whole_playlist() -> R
                     ensure!(queue.tracks.len() > initial_count, "Shuffle did not fetch continuation tracks");
                     ensure!(queue.current().is_some_and(|track| track.id == first) && queue.index == Some(0), "Shuffle moved the current track");
                     ensure!(queue.tracks.iter().skip(1).take(initial_count - 1).any(|track| !initial_ids.contains(&track.id)), "Continuation pages were not mixed into the upcoming queue");
-                    ensure!(music.notice.as_deref() == Some("Upcoming songs shuffled"));
+                    ensure!(music.toast.as_ref().map(|toast| toast.text.as_ref()) == Some("Upcoming songs shuffled"));
                     println!("SHUFFLE_LOADED initial={initial_count} total={} current_preserved=true", queue.tracks.len());
                     Ok(())
                 })??;
