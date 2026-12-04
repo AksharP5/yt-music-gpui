@@ -1457,6 +1457,75 @@ fn failed_startup_playback_activation_discards_early_home() -> Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn offline_restore_tries_again_but_never_after_youtube_refuses_the_session() -> Result<()> {
+    const OFFLINE: &str = "Could not reach YouTube Music. Check your connection and try again.";
+    startup_window(Startup::Restore, async |window, commands, cx| {
+        let restores = |commands: &async_channel::Receiver<account::Command>| {
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .filter_map(|command| match command {
+                    account::Command::Restore(operation) => Some(operation),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        window
+            .update(cx, |view, window, cx| {
+                let mut sent = restores(&commands);
+                assert_eq!(sent.len(), 1, "Startup restores once");
+                let operation = sent.pop().unwrap();
+                view.account_event(
+                    account::Event::RestoreUnreachable {
+                        operation,
+                        error: OFFLINE.into(),
+                    },
+                    window,
+                    cx,
+                );
+                assert!(matches!(
+                    view.account_operation,
+                    Some(AccountOperation::RestoreFailed)
+                ));
+                assert_eq!(view.error.as_deref(), Some(OFFLINE));
+            })
+            .unwrap();
+        // The first retry waits two seconds.
+        cx.background_executor()
+            .timer(Duration::from_millis(2500))
+            .await;
+        window
+            .update(cx, |view, window, cx| {
+                let mut sent = restores(&commands);
+                assert_eq!(sent.len(), 1, "An offline restore tries again by itself");
+                let operation = sent.pop().unwrap();
+                assert!(matches!(
+                    view.account_operation,
+                    Some(AccountOperation::Restoring(_))
+                ));
+                assert_eq!(view.error, None, "The retry replaces the offline message");
+                view.account_event(
+                    account::Event::Connected {
+                        operation,
+                        result: Err("Synthetic refused session".into()),
+                        save_session: false,
+                    },
+                    window,
+                    cx,
+                );
+            })
+            .unwrap();
+        // The next offline retry would have come after four seconds.
+        cx.background_executor()
+            .timer(Duration::from_millis(4500))
+            .await;
+        assert!(
+            restores(&commands).is_empty(),
+            "A session YouTube refused is not retried"
+        );
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn keyring_failure_keeps_guest_home_and_the_restore_error() -> Result<()> {
     guest_after_restore(Some("Synthetic keyring unavailable"))
 }

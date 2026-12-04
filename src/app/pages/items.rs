@@ -319,8 +319,11 @@ impl Music {
                 let CreditRun::Link(link) = run else {
                     return span.into_any_element();
                 };
+                // The line clips each span at its text, which would cut a ring
+                // down to a sliver, so focus underlines the link as cards do.
                 span.id(SharedString::from(format!("text-link-{}-{index}", link.id)))
-                    .keyboard_control(self.theme)
+                    .tab_index(0)
+                    .focus_visible(|style| style.underline())
                     .cursor_pointer()
                     .hover(|style| style.underline())
                     .on_click(cx.listener(move |view, _, window, cx| {
@@ -1096,12 +1099,20 @@ impl Music {
                     )
                     .children(checkbox)
             });
-            let dislike = button(("dislike", index), "thumb-down", self.theme)
-                .size(px(36.))
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    cx.stop_propagation();
-                    view.toggle_dislike(&track, window, cx);
-                }));
+            let dislike = button(
+                ("dislike", index),
+                if is_disliked(&self.ratings, &track) {
+                    "thumb-down-filled"
+                } else {
+                    "thumb-down"
+                },
+                self.theme,
+            )
+            .size(px(36.))
+            .on_click(cx.listener(move |view, _, window, cx| {
+                cx.stop_propagation();
+                view.toggle_dislike(&track, window, cx);
+            }));
             // Like the web, a hovered row shortens its text to make room for
             // the controls and hides the duration, so the page's backdrop
             // shows around them. The slot collapses rather than hiding, since
@@ -1121,9 +1132,10 @@ impl Music {
                     div()
                         .flex()
                         .items_center()
-                        .child(like)
-                        .child(dislike.ml(px(2.5)))
-                        .child(menu.ml(px(16.))),
+                        // The slot clips at the buttons' edges, so their rings sit inside them.
+                        .child(like.inset_keyboard_control(self.theme))
+                        .child(dislike.ml(px(2.5)).inset_keyboard_control(self.theme))
+                        .child(menu.ml(px(16.)).inset_keyboard_control(self.theme)),
                 );
             row = row.child(
                 div()
