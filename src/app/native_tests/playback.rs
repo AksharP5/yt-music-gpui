@@ -101,6 +101,47 @@ fn check_radio_tail(view: &mut Music, cx: &mut gpui::Context<Music>) {
 }
 
 #[test]
+#[ignore = "requires an isolated desktop; no player, synthetic queue and autoplay"]
+fn removing_the_playing_last_row_moves_on_like_next() -> Result<()> {
+    use crate::{library::Repeat, queue_source::tests::watch};
+
+    super::navigation::check_cache_window(async |window, cx| {
+        window
+            .update(cx, |view, _, cx| {
+                view.account = None;
+                view.account_operation = None;
+                view.startup_settled = false;
+                view.player = None;
+                view.library.autoplay = true;
+                let ids = ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc", "ddddddddddd"];
+                let songs = watch(&ids, None, None).queue;
+                let radio = watch(&ids[..1], Some("page-1"), None).continuation;
+                for (repeat, next, autoplay) in [
+                    (Repeat::Off, &songs[3], vec![]),
+                    (Repeat::All, &songs[0], vec![songs[3].clone()]),
+                ] {
+                    view.library.repeat = repeat;
+                    view.library.queue.replace(songs[..3].to_vec(), 2);
+                    view.autoplay_tracks = [songs[3].clone()].into();
+                    view.radio = radio.clone();
+                    view.active_id = Some(1);
+                    view.playback = Playback::Loaded {
+                        paused: false,
+                        buffering: false,
+                    };
+
+                    view.remove_queue_track(2, cx);
+                    assert_eq!(view.library.queue.current(), Some(next), "{repeat:?}");
+                    assert!(!view.library.queue.tracks.contains(&songs[2]));
+                    assert_eq!(view.autoplay_tracks, autoplay, "{repeat:?}");
+                    assert!(view.radio.is_some(), "Autoplay keeps its next page");
+                }
+            })
+            .unwrap();
+    })
+}
+
+#[test]
 #[ignore = "requires an isolated desktop, private D-Bus and libmpv; no audio playback"]
 fn now_playing_keeps_artist_links_missing_from_watch_details() -> Result<()> {
     use super::navigation::check_cache_window;
