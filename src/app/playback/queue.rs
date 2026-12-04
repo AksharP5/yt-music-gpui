@@ -28,6 +28,7 @@ fn prefetch_queue_source(
 
 impl Music {
     pub(in crate::app) fn start_queue(&mut self, query: PlaybackQuery, cx: &mut Context<Self>) {
+        self.player_open = true;
         self.start_queue_with_pause(query, false, cx);
     }
 
@@ -37,7 +38,6 @@ impl Music {
         paused: bool,
         cx: &mut Context<Self>,
     ) {
-        self.player_open = true;
         let loading = Playback::Loading {
             paused,
             retried: false,
