@@ -2534,7 +2534,7 @@ fn up_next_centers_a_new_song_only_when_its_row_is_out_of_view() -> Result<()> {
                 .library
                 .queue
                 .replace(crate::app::sync::tests::page(30, false).tracks(), 0);
-            music.player_open = true;
+            music.toggle_player_page(cx);
             music.select_player_tab(PlayerTab::UpNext, cx);
         });
         ui.frame().await;
