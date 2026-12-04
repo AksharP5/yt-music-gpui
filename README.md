@@ -88,6 +88,8 @@ For shortcuts marked CTRL/CMD, use Command on macOS and Ctrl on Linux or Windows
 
 On macOS, CMD + h hides the app, CMD + m minimizes the window and CMD + w closes it, as in the menu bar.
 
+In the search box, playlist Find and the playlist dialog, CTRL/CMD + z undoes an edit and CTRL/CMD + SHIFT + z redoes it.
+
 On macOS, the search box and playlist Find edit text as other Mac apps do: Option with an arrow or Delete moves or deletes by word, and Command with an arrow or Delete reaches the start or end of the line. ALT + left or right arrow goes back or forward only outside them.
 
 ### Playback

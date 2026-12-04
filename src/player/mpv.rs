@@ -450,6 +450,9 @@ pub(super) struct PlaybackState {
     pub(super) restarted: bool,
     pub(super) seek: Option<ActiveSeek>,
     pub(super) next_seek: Option<SeekRequest>,
+    /// Where the latest seek in the loaded file aimed. mpv can confirm a seek
+    /// into the last seconds at an earlier keyframe and then end at once.
+    pub(super) seek_target: Option<f64>,
     pub(super) position_observer: u64,
     /// Caption URLs of the loaded and upcoming tracks, by track ID.
     pub(super) captions: HashMap<u64, String>,
@@ -576,6 +579,7 @@ impl PlaybackState {
         events: &async_channel::Sender<PlayerEvent>,
     ) {
         if self.loaded && self.current == Some(request.track_id) && self.current == self.desired {
+            self.seek_target = Some(request.seconds);
             self.next_seek = Some(request);
         } else {
             Self::seek_finished(
@@ -693,6 +697,7 @@ impl PlaybackState {
                 self.seekable = false;
                 self.position = None;
                 self.duration = None;
+                self.seek_target = None;
                 self.current = value["playlist_entry_id"]
                     .as_u64()
                     .and_then(|id| self.entries.get(&id).copied());
@@ -767,10 +772,9 @@ impl PlaybackState {
             return None;
         }
         let position = self.position?;
-        let requested = self
-            .next_seek
-            .or_else(|| self.seek.as_ref().map(|seek| seek.request));
-        let end_position = requested.map_or(position, |seek| position.max(seek.seconds));
+        let end_position = self
+            .seek_target
+            .map_or(position, |target| position.max(target));
         match reason {
             Some("error") => Some(position),
             // libmpv also calls a truncated download EOF. Leave room for
@@ -1047,6 +1051,54 @@ pub(super) mod tests {
                 event => panic!("unexpected event at {target}s: {event:?}"),
             }
         }
+    }
+
+    #[test]
+    fn a_seek_to_the_end_finishes_the_track_even_when_mpv_lands_earlier() {
+        let (events, received) = async_channel::unbounded();
+        let mut state = PlaybackState {
+            desired: Some(1),
+            entries: HashMap::from([(42, 1)]),
+            ..PlaybackState::default()
+        };
+        for message in [
+            json!({"event":"start-file", "playlist_entry_id":42}),
+            json!({"event":"file-loaded"}),
+            json!({"event":"property-change", "name":"duration", "data":247.1}),
+            json!({"event":"property-change", "name":"time-pos", "id":1, "data":242.}),
+        ] {
+            state.message(message, &events);
+        }
+        state.queue_seek(seek_request(2, 247.1), &events);
+        // Seen with YouTube's WebM audio: mpv confirms the seek at the last
+        // keyframe, seconds before the end, then reports end of file.
+        state.seek = state.next_seek.take().map(|request| ActiveSeek {
+            request,
+            phase: SeekPhase::Position,
+        });
+        state.message(
+            json!({"event":"property-change", "name":"time-pos", "id":1, "data":241.9}),
+            &events,
+        );
+        state.message(
+            json!({"event":"end-file", "reason":"eof", "playlist_entry_id":42}),
+            &events,
+        );
+        let events: Vec<_> = std::iter::from_fn(|| received.try_recv().ok()).collect();
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    ..,
+                    PlayerEvent::SeekFinished {
+                        result: Ok(241.9),
+                        ..
+                    },
+                    PlayerEvent::Ended { track_id: 1 },
+                ]
+            ),
+            "{events:?}"
+        );
     }
 
     #[test]
