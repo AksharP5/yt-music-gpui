@@ -513,12 +513,14 @@ pub(in crate::app) fn full_text(
 ) -> Stateful<Div> {
     let text = text.into();
     line.id(ElementId::Name(text.clone()))
-        .tooltip(move |_, cx| {
-            cx.new(|_| Hint {
-                text: text.clone(),
-                theme,
+        .when(!text.trim().is_empty(), |line| {
+            line.tooltip(move |_, cx| {
+                cx.new(|_| Hint {
+                    text: text.clone(),
+                    theme,
+                })
+                .into()
             })
-            .into()
         })
 }
 pub(in crate::app) fn button(
