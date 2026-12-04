@@ -1012,6 +1012,7 @@ impl Music {
                                             view.refresh_current_account(cx);
                                         }
                                         view.finish_account_playback(resume, renewing, cx);
+                                        view.load_current_details(cx);
                                         if retry_change { view.error = Some("Your account is connected. Retry the failed change.".into()); }
                                         if save_session && view.account_commands.try_send(account::Command::Persist(session)).is_err() {
                                             view.error = Some("Connected for this session, but the account could not be queued for keyring storage.".into());

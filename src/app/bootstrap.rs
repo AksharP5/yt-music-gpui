@@ -495,6 +495,7 @@ impl Music {
             ],
         };
         view.listening.restored = restored;
+        view.load_current_details(cx);
         view.notify_playback(cx);
         window.focus(&view.focus, cx);
         if startup != Startup::Restore || !auth::ACCOUNT_LOGIN_ENABLED {
