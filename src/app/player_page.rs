@@ -943,13 +943,15 @@ impl Music {
                     .gap(px(3.))
                     .text_size(px(14.))
                     .line_height(px(16.8))
-                    .child(
+                    .child(full_text(
                         div()
                             .truncate()
                             .font_weight(FontWeight::MEDIUM)
                             .child(item.title().to_owned()),
-                    )
-                    .child(self.byline(explicit, self.linked_text(credits, cx), 14.)),
+                        item.title().to_owned(),
+                        self.theme,
+                    ))
+                    .child(self.byline(explicit, credits, 14., cx)),
             )
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);
