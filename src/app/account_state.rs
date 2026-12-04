@@ -1012,10 +1012,15 @@ impl Music {
                             &mut self.ratings,
                             &mutation,
                         );
-                        if let Mutation::SongLibrary { save, .. }
-                        | Mutation::CollectionLibrary { save, .. } = mutation
-                        {
-                            self.show_library_toast(save, cx);
+                        match &mutation {
+                            // An artist's Subscribed button is its own confirmation.
+                            Mutation::CollectionLibrary { collection, .. }
+                                if collection.id.starts_with("UC") => {}
+                            Mutation::SongLibrary { save, .. }
+                            | Mutation::CollectionLibrary { save, .. } => {
+                                self.show_library_toast(*save, cx)
+                            }
+                            _ => {}
                         }
                         self.patch_confirmed(&mutation, cx);
                         match effect {
