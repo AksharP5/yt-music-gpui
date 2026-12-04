@@ -687,6 +687,9 @@ impl Element for TextElement {
 
         let (display_text, text_color) = if content.is_empty() {
             (input.placeholder.clone(), input.theme.muted)
+        } else if content.contains(['\n', '\r']) {
+            // One line can't break, so line breaks show as spaces; the value keeps them.
+            (content.replace(['\n', '\r'], " ").into(), style.color)
         } else {
             (content, style.color)
         };

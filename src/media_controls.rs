@@ -16,6 +16,8 @@ use std::{
 #[cfg(target_os = "linux")]
 mod mpris;
 #[cfg(target_os = "linux")]
+pub use mpris::raise_running;
+#[cfg(target_os = "linux")]
 use mpris::serve;
 
 #[cfg(target_os = "macos")]
@@ -40,12 +42,20 @@ pub enum Event {
     Pause,
     PlayPause,
     Stop,
-    Seek { track_id: u64, offset: f64 },
-    SetPosition { track_id: u64, seconds: f64 },
+    Seek {
+        track_id: u64,
+        offset: f64,
+    },
+    SetPosition {
+        track_id: u64,
+        seconds: f64,
+    },
     Volume(f64),
     Rate(PlaybackSpeed),
     LoopStatus(Repeat),
     Shuffle(bool),
+    /// Another launch of the app asked for this window.
+    Raise,
     Error(String),
 }
 
