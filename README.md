@@ -90,6 +90,8 @@ On macOS, CMD + h hides the app, CMD + m minimizes the window and CMD + w closes
 
 In the search box, playlist Find and the playlist dialog, CTRL/CMD + z undoes an edit and CTRL/CMD + SHIFT + z redoes it.
 
+In the playlist description, ENTER starts a new line and CTRL/CMD + ENTER saves.
+
 On macOS, the search box and playlist Find edit text as other Mac apps do: Option with an arrow or Delete moves or deletes by word, and Command with an arrow or Delete reaches the start or end of the line. ALT + left or right arrow goes back or forward only outside them.
 
 ### Playback
