@@ -90,6 +90,8 @@ On macOS, CMD + h hides the app, CMD + m minimizes the window and CMD + w closes
 
 In the search box, playlist Find and the playlist dialog, CTRL/CMD + z undoes an edit and CTRL/CMD + SHIFT + z redoes it.
 
+In the playlist description, ENTER starts a new line and CTRL/CMD + ENTER saves.
+
 On macOS, the search box and playlist Find edit text as other Mac apps do: Option with an arrow or Delete moves or deletes by word, and Command with an arrow or Delete reaches the start or end of the line. ALT + left or right arrow goes back or forward only outside them.
 
 PAGE UP and PAGE DOWN scroll the page, the player page's open tab or an open dialog by most of a screen. HOME and END jump to the top or bottom, and the up and down arrows scroll a little, as in a browser. They scroll the guide instead while one of its playlists has focus and, with no control focused, the guide or album header under the pointer.
