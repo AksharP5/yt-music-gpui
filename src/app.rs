@@ -134,6 +134,7 @@ pub struct Music {
     hero_heading: Option<Pixels>,
     list_scroll: UniformListScrollHandle,
     detail_list: DetailList,
+    pending_detail_tabs: Option<PendingDetailTabs>,
     scroll_areas: ScrollAreas,
     /// The wide guide's mini state. Below 936px the guide is always mini.
     sidebar_collapsed: bool,
