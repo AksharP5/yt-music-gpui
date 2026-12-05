@@ -415,6 +415,24 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // GPUI paints a focused row that has scrolled away after the visible ones, so its
+        // neighbours in the Tab order are wrong until it scrolls back into place.
+        if let Some(item) = self.detail_list.hidden_focus(window, cx) {
+            self.detail_list.state.scroll_to_reveal_item(item);
+            cx.notify();
+            let view = cx.entity().downgrade();
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |window, cx| {
+                    view.update(cx, |view, cx| view.step_keyboard_focus(reverse, window, cx))
+                        .ok();
+                });
+            });
+            return;
+        }
+        self.step_keyboard_focus(reverse, window, cx);
+    }
+
+    fn step_keyboard_focus(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.move_comments_focus(reverse, window, cx) {
             return;
         }
@@ -472,6 +490,11 @@ impl Music {
         }
         if self.route.is_podcast_show() {
             self.reveal_episode_focus(window, cx);
+        }
+        // As on the web, the page follows focus onto a row it had scrolled past.
+        if let Some(item) = self.detail_list.hidden_focus(window, cx) {
+            self.detail_list.state.scroll_to_reveal_item(item);
+            cx.notify();
         }
         // GPUI reports the field's blur only in an active window, and not when
         // focus leaves from the clear button.

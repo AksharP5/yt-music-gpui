@@ -788,7 +788,7 @@ impl Music {
         let mut top = *old_top;
         let home = self.route.is_home() || matches!(self.route, Route::Explore);
         let index = if home {
-            self.detail_list.state.reset(self.page.shelves.len() + 1);
+            self.detail_list.reset(self.page.shelves.len() + 1);
             self.page.shelves.iter().position(|shelf| matches!(&anchor, RowAnchor::Shelf(title, layout) if shelf.title == *title && shelf.layout == *layout)).map(|index| index + 1)
         } else {
             self.list_rows

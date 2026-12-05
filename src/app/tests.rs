@@ -106,7 +106,7 @@ fn replacing_the_list_tail_preserves_scroll_and_the_empty_list_origin() {
     assert_eq!(details.state.item_count(), 201);
     assert_eq!(details.state.logical_scroll_top().item_ix, 31);
 
-    let empty = DetailList::new();
+    let mut empty = DetailList::new();
     empty.state.scroll_to(ListOffset {
         item_ix: 0,
         offset_in_item: px(0.),

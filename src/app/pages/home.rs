@@ -135,37 +135,31 @@ impl Music {
         };
         self.scroll_areas.page = Some(Scroller::List(self.detail_list.state.clone()));
         let count = self.page.shelves.len() + 1;
-        let state = &self.detail_list.state;
-        match state.item_count().cmp(&count) {
-            std::cmp::Ordering::Less => state.splice(
-                state.item_count()..state.item_count(),
-                count - state.item_count(),
-            ),
-            std::cmp::Ordering::Greater => state.reset(count),
+        let items = self.detail_list.state.item_count();
+        match items.cmp(&count) {
+            std::cmp::Ordering::Less => self.detail_list.splice(items..items, count - items),
+            std::cmp::Ordering::Greater => self.detail_list.reset(count),
             std::cmp::Ordering::Equal => {}
         }
         content.child(
-            list(
-                self.detail_list.state.clone(),
-                cx.processor(move |view, index: usize, window, cx| {
-                    if index == 0 {
-                        return view
-                            .home_filters(div().pr(px(bleed)), layout, cx)
-                            .into_any_element();
-                    }
-                    view.prefetch_page(index, view.page.shelves.len(), 2, cx);
-                    let shelf = &view.page.shelves[index - 1];
-                    if shelf.title.is_empty()
-                        && shelf
-                            .items
-                            .iter()
-                            .all(|item| matches!(item, Item::Navigation(_)))
-                    {
-                        return view.explore_tiles(index - 1, layout, cx);
-                    }
-                    view.shelf(index - 1, layout.inset, bleed, window, cx)
-                }),
-            )
+            self.page_list(cx, move |view, index: usize, window, cx| {
+                if index == 0 {
+                    return view
+                        .home_filters(div().pr(px(bleed)), layout, cx)
+                        .into_any_element();
+                }
+                view.prefetch_page(index, view.page.shelves.len(), 2, cx);
+                let shelf = &view.page.shelves[index - 1];
+                if shelf.title.is_empty()
+                    && shelf
+                        .items
+                        .iter()
+                        .all(|item| matches!(item, Item::Navigation(_)))
+                {
+                    return view.explore_tiles(index - 1, layout, cx);
+                }
+                view.shelf(index - 1, layout.inset, bleed, window, cx)
+            })
             .flex_1()
             .min_h_0()
             .when(bleed > 0., |list| {
