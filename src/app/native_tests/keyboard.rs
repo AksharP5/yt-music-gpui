@@ -1751,7 +1751,8 @@ fn tab_carries_on_from_a_focused_row_that_scrolled_away() -> anyhow::Result<()> 
                 .unwrap()
                 .header;
                 // Explore, where the window opens, may still be loading its next page.
-                view.catalog_requests.cancel(crate::app::CatalogTarget::Page);
+                view.catalog_requests
+                    .cancel(crate::app::CatalogTarget::Page);
                 view.rebuild_rows();
                 view.open_playlist_find(window, cx);
             })
@@ -1769,7 +1770,9 @@ fn tab_carries_on_from_a_focused_row_that_scrolled_away() -> anyhow::Result<()> 
 
         page_down(cx).await;
         let top = window
-            .update(cx, |view, _, _| view.detail_list.state.logical_scroll_top().item_ix)
+            .update(cx, |view, _, _| {
+                view.detail_list.state.logical_scroll_top().item_ix
+            })
             .unwrap();
         assert!(
             hidden(cx),
