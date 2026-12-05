@@ -43,7 +43,7 @@ def build(root, target, revision, scratch, name):
         # Distinguish the app's Cargo fingerprints without rebuilding shared dependencies.
         # Cargo can otherwise reuse a newer checkout's binary for an older source tree.
         output = subprocess.check_output([
-            "cargo", "rustc", *selection, "--release", "--locked", "--message-format=json",
+            "cargo", "rustc", *selection, "--release", "--locked", "--message-format=json-render-diagnostics",
             "--", "--cfg", f'ytm_benchmark_revision="{revision}"', *cfg,
         ], cwd=root, env=env, text=True)
         path, = (
