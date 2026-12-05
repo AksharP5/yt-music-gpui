@@ -811,7 +811,7 @@ YtMusicAccountIE._real_extract = extract
             // The loudness shape ytdlp_resolver.py reported for fJ9rUzIMcZQ.
             "printf '%s\\n' '{\"urls\":[\"https://rr1.googlevideo.com/full\"],\"loudness\":{\"audioConfig\":{\"trackAbsoluteLoudnessLkfs\":-11.71,\"loudnessTargetLkfs\":-14},\"format\":{\"loudnessDb\":2.29,\"trackAbsoluteLoudnessLkfs\":-11.71}}}'".into()
         };
-        fs::write(&interpreter, format!("#!/bin/sh\nprintf '%s\\n' '{{\"ready\":true}}'\nwhile IFS= read -r request; do {response}; done\n")).unwrap();
+        fs::write(&interpreter, format!("#!/bin/sh\nprintf '%s\\n' '{{\"ready\":true}}'\nprintf '%s\\n' \"$$\" > \"${{0%/*}}/warm.pid\"\nwhile IFS= read -r request; do {response}; done\n")).unwrap();
         fs::set_permissions(&interpreter, fs::Permissions::from_mode(0o700)).unwrap();
         let extractor = directory.join("extractor");
         fs::write(&extractor, format!("#!{}\n", interpreter.display())).unwrap();
