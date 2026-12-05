@@ -1,13 +1,17 @@
-//! Play through EOF with no Music renders between queue insertion and the next song.
+//! Exercise next-song preparation through the app and libmpv.
 use crate::{
     app::{CatalogRequests, Music, Playback, Startup},
-    player::{Player, PlayerOptions, tests::local_song_extractor},
+    library::Repeat,
+    player::{Player, PlayerEvent, PlayerOptions, tests::local_song_extractor},
     queue_source::tests::watch,
 };
 use anyhow::Result;
 use gpui::{AppContext, AsyncApp, WindowOptions};
 use std::{
+    cell::Cell,
     fs,
+    os::unix::fs::PermissionsExt as _,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -97,6 +101,194 @@ fn prepares_and_plays_the_next_song_without_rendering() -> Result<()> {
             })
         },
     )
+}
+
+#[test]
+#[ignore = "requires an isolated native desktop and libmpv; local streams and null audio"]
+fn a_failed_prepared_song_retries_before_preparing_the_following_song() -> Result<()> {
+    run_prepared_retry_case("Prepared stream retry with Repeat Off", Repeat::Off)
+}
+
+#[test]
+#[ignore = "requires an isolated native desktop and libmpv; local streams and null audio"]
+fn a_failed_prepared_song_retries_before_preparing_it_again_on_repeat_one() -> Result<()> {
+    run_prepared_retry_case("Prepared stream retry with Repeat One", Repeat::One)
+}
+
+fn run_prepared_retry_case(name: &'static str, repeat: Repeat) -> Result<()> {
+    super::run_window_test(name, Some(Duration::from_secs(30)), move |cx| {
+        cx.spawn(async move |cx| check_prepared_retry(cx, repeat).await)
+    })
+}
+
+async fn check_prepared_retry(cx: &mut AsyncApp, repeat: Repeat) {
+    let ids = ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"];
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let extractor = local_song_extractor(root, &[(ids[0], 30), (ids[1], 9), (ids[2], 13)]);
+    fs::rename(&extractor, root.join("local-extractor")).unwrap();
+    fs::write(
+        &extractor,
+        r#"#!/bin/sh
+for url do :; done
+id=${url##*=}
+dir=${0%/*}
+echo "$id" >> "$dir/requests"
+if [ "$id" = bbbbbbbbbbb ]; then
+    if [ -f "$dir/prepared-b" ]; then
+        while [ ! -f "$dir/release" ]; do
+            kill -0 "$PPID" || exit 1
+            sleep 0.02
+        done
+        printf 'file://%s/%s.test-stream.wav\n' "$dir" "$id"
+    else
+        touch "$dir/prepared-b"
+        printf 'file://%s/missing.test-stream.wav\n' "$dir"
+    fi
+else
+    exec "$dir/local-extractor" "$@"
+fi
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&extractor, fs::Permissions::from_mode(0o700)).unwrap();
+    let requests = || fs::read_to_string(root.join("requests")).unwrap_or_default();
+    let a_and_prepared_b = format!("{}\n{}\n", ids[0], ids[1]);
+    let through_retry = format!("{a_and_prepared_b}{}\n", ids[1]);
+    let player = Player::with_extractor(
+        PlayerOptions {
+            volume: 0.,
+            audio_output: Some("null".into()),
+            ..Default::default()
+        },
+        extractor,
+    )
+    .unwrap();
+    let events = player.events();
+    let mut songs = watch(&ids, None, None).queue;
+    let c = songs.pop().unwrap();
+    let window = cx
+        .open_window(WindowOptions::default(), |window, cx| {
+            cx.new(|cx| {
+                let mut view = Music::new_with_workers(
+                    Startup::Guest,
+                    window,
+                    cx,
+                    |_| anyhow::bail!("The test supplies the player and subscribes to its events"),
+                    crate::account::start,
+                    |_, _| CatalogRequests::new(),
+                );
+                super::isolate_playback(&mut view);
+                view.player = Some(player);
+                view.library.autoplay = false;
+                view.library.video = false;
+                view.library.repeat = Repeat::Off;
+                view.library.queue.replace(songs, 0);
+                view.play_current(cx);
+                view
+            })
+        })
+        .unwrap();
+    let music = window.entity(cx).unwrap();
+    let prepared = Rc::new(Cell::new(false));
+    let failed = Rc::new(Cell::new(None));
+    let forward_events = cx.spawn({
+        let (music, prepared, failed) = (music.clone(), prepared.clone(), failed.clone());
+        async move |cx| {
+            while let Ok(event) = events.recv().await {
+                music.update(cx, |view, cx| {
+                    match &event {
+                        PlayerEvent::Prepared { video_id } if video_id == ids[1] => {
+                            prepared.set(true);
+                        }
+                        PlayerEvent::Error { track_id, .. }
+                            if track_id.is_some() && *track_id == view.active_id =>
+                        {
+                            assert_eq!(view.library.queue.index, Some(1), "{event:?}");
+                            assert!(failed.replace(*track_id).is_none(), "{event:?}");
+                            // A has advanced to B. Choose Repeat One for B's retry only.
+                            view.library.repeat = repeat;
+                            eprintln!("{repeat:?} prepared B failed: {event:?}");
+                        }
+                        _ => {}
+                    }
+                    view.player_event(event, cx);
+                });
+            }
+        }
+    });
+    until(cx, "A playing and B appended", |cx| {
+        prepared.get()
+            && music.read_with(cx, |view, _| {
+                view.library.queue.index == Some(0) && view.position > 0.25
+            })
+    })
+    .await;
+    assert_eq!(requests(), a_and_prepared_b);
+    assert!(failed.get().is_none());
+    eprintln!("{repeat:?} A playing, B's unavailable stream appended");
+    music.update(cx, |view, cx| view.seek_current(29., cx));
+    until(cx, "B's full retry request", |_| {
+        failed.get().is_some() && requests() != a_and_prepared_b
+    })
+    .await;
+    let retry_id = music.update(cx, |view, cx| {
+        assert_eq!(view.library.queue.index, Some(1));
+        assert_eq!(view.library.queue.current().unwrap().id, ids[1]);
+        assert_eq!(
+            view.playback,
+            Playback::Loading {
+                paused: false,
+                retried: true,
+                full_lookup: true
+            }
+        );
+        let id = view.active_id.unwrap();
+        assert_ne!(Some(id), failed.get());
+        view.play_next(vec![c], cx);
+        id
+    });
+    // The extractor's reply is gated while the actor processes the successor.
+    cx.background_executor()
+        .timer(Duration::from_millis(300))
+        .await;
+    assert_eq!(
+        requests(),
+        through_retry,
+        "{repeat:?}: preparation ran during the retry"
+    );
+    eprintln!(
+        "{repeat:?} retry id={retry_id} held, requests={:?}",
+        requests().lines().collect::<Vec<_>>()
+    );
+    fs::write(root.join("release"), "").unwrap();
+    let successor = if repeat == Repeat::One {
+        ids[1]
+    } else {
+        ids[2]
+    };
+    let recovered = format!("{through_retry}{successor}\n");
+    until(
+        cx,
+        "B playing after the retry and the next preparation",
+        |cx| {
+            music.read_with(cx, |view, _| {
+                assert_eq!(view.library.queue.index, Some(1));
+                assert_eq!(view.active_id, Some(retry_id), "{:?}", view.error);
+                matches!(view.playback, Playback::Loaded { paused: false, .. })
+                    && view.transport().duration == 9.
+                    && view.position > 0.5
+                    && requests() == recovered
+            })
+        },
+    )
+    .await;
+    let position = music.read_with(cx, |view, _| view.position);
+    eprintln!(
+        "{repeat:?} B playing under id={retry_id} at {position:.3}s, requests={:?}",
+        requests().lines().collect::<Vec<_>>()
+    );
+    drop(forward_events);
 }
 
 // Xvfb has no window manager to handle minimize requests. Unmapping the
