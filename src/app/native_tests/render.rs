@@ -3122,6 +3122,85 @@ fn a_focused_song_row_button_shows_its_whole_focus_ring() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires an isolated X11 desktop and ImageMagick to read the top result's focus ring"]
+fn a_focused_top_result_shows_its_ring_inside_the_card() -> Result<()> {
+    use crate::app::ListRow;
+    use crate::catalog::{Item, ShelfLayout};
+
+    super::navigation::check_cache_window(async |window, cx| {
+        let mut page = crate::app::sync::tests::page(1, false);
+        let artist = crate::catalog::parse_page(&serde_json::json!({"contents":[{"musicCardShelfRenderer":{
+            "title":{"runs":[{"text":"Daft Punk","navigationEndpoint":{"browseEndpoint":{"browseId":"UCartist"}}}]},
+            "subtitle":{"simpleText":"Artist • 67.4M monthly audience"},
+            "buttons":[{"buttonRenderer":{"icon":{"iconType":"MUSIC_SHUFFLE"},"command":{"watchPlaylistEndpoint":{"playlistId":"RDAOshuffle"}}}}]
+        }}]}), "Top result").unwrap().shelves.remove(0).items.remove(0);
+        assert!(matches!(&artist, Item::Collection(_)));
+        page.shelves[0].items.insert(0, artist);
+        page.shelves[0].layout = ShelfLayout::Featured;
+        window
+            .update(cx, |music, window, cx| {
+                window.resize(size(px(1280.), px(800.)));
+                music.account = None;
+                music.route = Route::Search(crate::app::Search::new(
+                    "daft punk",
+                    crate::search::SearchScope::Catalog,
+                ));
+                music.page = page;
+                music.rebuild_rows();
+                window.focus(&music.focus, cx);
+                cx.notify();
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        // The top result's line in the page list, in device pixels.
+        let (left, top, right, bottom) = window
+            .update(cx, |music, window, _| {
+                let row = music
+                    .list_rows
+                    .iter()
+                    .position(|row| matches!(row, ListRow::Featured { .. }))
+                    .unwrap();
+                let card = music
+                    .detail_list
+                    .state
+                    .bounds_for_item(row + usize::from(music.detail_list.inline_header))
+                    .unwrap();
+                let device = |n: gpui::Pixels| (f32::from(n) * window.scale_factor()) as u32;
+                (
+                    device(card.left()),
+                    device(card.top()),
+                    device(card.right()),
+                    device(card.bottom()),
+                )
+            })
+            .unwrap();
+        let shot = |window: WindowHandle<Music>, cx: &mut AsyncApp| {
+            window
+                .update(cx, |_, window, _| capture(window, "top-result-focus"))
+                .unwrap()
+        };
+        let mut previous = shot(window, cx);
+        for _ in 0..60 {
+            key(window, cx, "tab").await;
+            let image = shot(window, cx);
+            let ring = new_ring_bounds(&previous, &image, (left, top, right, bottom));
+            previous = image;
+            // The card fills the left half beside its related songs; their rows start mid-way.
+            if let Some((l, _, r, _)) = ring
+                && r - l > 300
+            {
+                assert!(
+                    l < left + (right - left) / 3,
+                    "The first wide ring must be the top result card's, not a related song's"
+                );
+                return;
+            }
+        }
+        panic!("Focusing the top result card drew no visible ring");
+    })
+}
+
+#[test]
 #[ignore = "requires an isolated X11 desktop and ImageMagick to read player panel frames"]
 fn player_tabs_stop_loading_after_a_failed_or_missing_panel() -> Result<()> {
     use crate::app::playback::{PlaybackQuery, PlaybackResult, QueueUpdate};

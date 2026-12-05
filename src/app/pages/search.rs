@@ -236,6 +236,8 @@ impl Music {
                 index,
                 cx,
             )
+            // The panel clips at the card's edges, so its ring runs along the inside.
+            .inset_keyboard_control(self.theme)
             .relative()
             .flex_1()
             .min_w(px(280.))
