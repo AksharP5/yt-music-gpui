@@ -56,6 +56,26 @@ impl NativeWindow<'_> {
         self.frame().await;
     }
 
+    async fn press(&mut self, position: Point<Pixels>) {
+        let [down, _] = mouse_click(position, MouseButton::Left);
+        self.dispatch([down]);
+        self.frame().await;
+    }
+
+    async fn drag_to(&mut self, position: Point<Pixels>) {
+        self.dispatch([PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        })]);
+        self.frame().await;
+    }
+
+    fn release(&mut self, position: Point<Pixels>) {
+        let [_, up] = mouse_click(position, MouseButton::Left);
+        self.dispatch([up]);
+    }
+
     async fn frame(&mut self) {
         render::wait_for_presented_frame(self.window, self.cx).await;
     }
