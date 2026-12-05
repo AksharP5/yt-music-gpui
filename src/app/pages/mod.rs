@@ -96,6 +96,11 @@ pub(in crate::app) struct DetailList {
     pub(in crate::app) state: ListState,
     pub(in crate::app) inline_header: bool,
     pub(in crate::app) episode_focus: VirtualListFocus,
+    /// One per item, in list order. GPUI keeps rendering an item that holds keyboard focus
+    /// after it scrolls out of view only if the item came with a focus handle, so a focused
+    /// row keeps its place in the Tab order, as on the web. Items added since the last
+    /// frame are `None` until `attach_focus` gives them one.
+    focus: Vec<Option<FocusHandle>>,
 }
 impl DetailList {
     pub(in crate::app) fn new() -> Self {
@@ -103,7 +108,57 @@ impl DetailList {
             state: ListState::new(0, ListAlignment::Top, px(DETAIL_OVERDRAW)),
             inline_header: false,
             episode_focus: VirtualListFocus::default(),
+            focus: Vec::new(),
         }
+    }
+
+    pub(in crate::app) fn reset(&mut self, items: usize) {
+        self.state.reset(items);
+        self.focus = vec![None; items];
+    }
+
+    pub(in crate::app) fn splice(&mut self, range: std::ops::Range<usize>, items: usize) {
+        self.state.splice(range.clone(), items);
+        self.focus.splice(range, std::iter::repeat_n(None, items));
+    }
+
+    /// Gives the items added since the last frame their focus handles, keeping the scroll
+    /// position that splicing them again would reset.
+    fn attach_focus(&mut self, cx: &App) {
+        let top = self.state.logical_scroll_top();
+        let mut start = 0;
+        while let Some(offset) = self.focus[start..].iter().position(Option::is_none) {
+            let begin = start + offset;
+            let end = self.focus[begin..]
+                .iter()
+                .position(Option::is_some)
+                .map_or(self.focus.len(), |length| begin + length);
+            let handles = (begin..end)
+                .map(|_| Some(cx.focus_handle()))
+                .collect::<Vec<_>>();
+            self.state
+                .splice_focusable(begin..end, handles.iter().cloned());
+            self.focus.splice(begin..end, handles);
+            if (begin..end).contains(&top.item_ix) {
+                self.state.scroll_to(top);
+            }
+            start = end;
+        }
+    }
+
+    /// The item holding keyboard focus while it is scrolled entirely out of view.
+    pub(in crate::app) fn hidden_focus(&self, window: &Window, cx: &App) -> Option<usize> {
+        let item = self.focus.iter().position(|focus| {
+            focus
+                .as_ref()
+                .is_some_and(|focus| focus.contains_focused(window, cx))
+        })?;
+        let viewport = self.state.viewport_bounds();
+        let shown = self
+            .state
+            .bounds_for_item(item)
+            .is_some_and(|bounds| bounds.intersects(&viewport));
+        (!shown).then_some(item)
     }
 
     pub(in crate::app) fn retain_episode_focus(&mut self, window: &Window) {
@@ -115,22 +170,21 @@ impl DetailList {
                 .is_some_and(|bounds| bounds.top() < bottom)
         });
     }
-    pub(in crate::app) fn reset_rows(&self, rows: usize) {
+    pub(in crate::app) fn reset_rows(&mut self, rows: usize) {
         let top = self.state.logical_scroll_top();
-        self.state.reset(rows + usize::from(self.inline_header));
+        self.reset(rows + usize::from(self.inline_header));
         self.state.scroll_to(top);
     }
     /// Sizes the list to `rows` plus its inline header, keeping its position.
-    pub(in crate::app) fn set_rows(&self, rows: usize) {
+    pub(in crate::app) fn set_rows(&mut self, rows: usize) {
         if self.state.item_count() != rows + usize::from(self.inline_header) {
             self.reset_rows(rows);
         }
     }
-    pub(in crate::app) fn replace_tail(&self, start: usize, rows: usize) {
+    pub(in crate::app) fn replace_tail(&mut self, start: usize, rows: usize) {
         let top = self.state.logical_scroll_top();
         let end = self.state.item_count();
-        self.state
-            .splice(start + usize::from(self.inline_header)..end, rows);
+        self.splice(start + usize::from(self.inline_header)..end, rows);
         self.state.scroll_to(top);
     }
     pub(in crate::app) fn set_inline_header(&mut self, inline: bool) {
@@ -139,9 +193,9 @@ impl DetailList {
         }
         let top = self.state.logical_scroll_top();
         if inline {
-            self.state.splice(0..0, 1);
+            self.splice(0..0, 1);
         } else {
-            self.state.splice(0..1, 0);
+            self.splice(0..1, 0);
         }
         self.inline_header = inline;
         if top.item_ix == 0 && top.offset_in_item == px(0.) {
@@ -380,6 +434,25 @@ impl Music {
                 .rows
                 .iter()
                 .all(|item| matches!(item, Item::Collection(_)))
+    }
+
+    /// The page's virtual list, with each item wrapped in its focus handle.
+    pub(in crate::app) fn page_list(
+        &mut self,
+        cx: &mut Context<Self>,
+        render: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) -> AnyElement + 'static,
+    ) -> List {
+        self.detail_list.attach_focus(cx);
+        list(
+            self.detail_list.state.clone(),
+            cx.processor(move |view, index: usize, window, cx| {
+                let item = render(view, index, window, cx);
+                match view.detail_list.focus.get(index) {
+                    Some(Some(focus)) => div().track_focus(focus).child(item).into_any_element(),
+                    _ => item,
+                }
+            }),
+        )
     }
 
     pub(in crate::app) fn list_row(
@@ -747,71 +820,68 @@ impl Music {
                 self.detail_list.set_inline_header(!stacked);
                 self.scroll_areas.page = Some(Scroller::List(self.detail_list.state.clone()));
                 let inline = self.detail_list.inline_header;
-                list(
-                    self.detail_list.state.clone(),
-                    cx.processor(move |view, index: usize, window, cx| {
-                        if artist {
-                            return if index == 0 {
-                                view.artist_heading(inset, window, cx)
-                            } else {
-                                view.list_row(index - 1, inset, window, cx)
-                            };
-                        }
-                        // Stacked rows scroll up to the header, so the space
-                        // above them scrolls with the first row.
-                        if stacked {
-                            let row = view.list_row(index, 0., window, cx);
-                            return stacked_row(if index == 0 {
-                                div()
-                                    .pt(px(STACKED_TOP))
-                                    .children(
-                                        view.playlist_find_bar(cx)
-                                            .or_else(|| view.playlist_sort(cx)),
-                                    )
-                                    .child(row)
-                                    .into_any_element()
-                            } else {
-                                row
-                            });
-                        }
-                        if inline && index == 0 {
-                            let cover = if layout.tier >= Tier::Medium {
-                                240.
-                            } else {
-                                200.
-                            };
-                            let heading = view.page_heading(cover, layout, cx);
-                            let header = div()
-                                .w_full()
-                                .px(px(inset))
-                                .pb(px(32.))
-                                .flex()
-                                .justify_center()
-                                .child(div().w_full().max_w(px(500.)).child(heading).when(
-                                    empty_collection,
-                                    |d| {
-                                        d.child(
-                                            div()
-                                                .mt(px(24.))
-                                                .text_color(view.theme.muted)
-                                                .child("No songs here yet."),
-                                        )
-                                    },
-                                ));
-                            return div()
-                                .child(header)
+                self.page_list(cx, move |view, index: usize, window, cx| {
+                    if artist {
+                        return if index == 0 {
+                            view.artist_heading(inset, window, cx)
+                        } else {
+                            view.list_row(index - 1, inset, window, cx)
+                        };
+                    }
+                    // Stacked rows scroll up to the header, so the space
+                    // above them scrolls with the first row.
+                    if stacked {
+                        let row = view.list_row(index, 0., window, cx);
+                        return stacked_row(if index == 0 {
+                            div()
+                                .pt(px(STACKED_TOP))
                                 .children(
                                     view.playlist_find_bar(cx)
-                                        .map(|find| find.mx(px(inset)))
-                                        .or_else(|| {
-                                            view.playlist_sort(cx).map(|sort| sort.ml(px(inset)))
-                                        }),
+                                        .or_else(|| view.playlist_sort(cx)),
                                 )
-                                .into_any_element();
-                        }
-                        view.list_row(index - usize::from(inline), inset, window, cx)
-                    }),
-                )
+                                .child(row)
+                                .into_any_element()
+                        } else {
+                            row
+                        });
+                    }
+                    if inline && index == 0 {
+                        let cover = if layout.tier >= Tier::Medium {
+                            240.
+                        } else {
+                            200.
+                        };
+                        let heading = view.page_heading(cover, layout, cx);
+                        let header = div()
+                            .w_full()
+                            .px(px(inset))
+                            .pb(px(32.))
+                            .flex()
+                            .justify_center()
+                            .child(div().w_full().max_w(px(500.)).child(heading).when(
+                                empty_collection,
+                                |d| {
+                                    d.child(
+                                        div()
+                                            .mt(px(24.))
+                                            .text_color(view.theme.muted)
+                                            .child("No songs here yet."),
+                                    )
+                                },
+                            ));
+                        return div()
+                            .child(header)
+                            .children(
+                                view.playlist_find_bar(cx)
+                                    .map(|find| find.mx(px(inset)))
+                                    .or_else(|| {
+                                        view.playlist_sort(cx).map(|sort| sort.ml(px(inset)))
+                                    }),
+                            )
+                            .into_any_element();
+                    }
+                    view.list_row(index - usize::from(inline), inset, window, cx)
+                })
                 .flex_1()
                 .min_h_0()
                 .into_any_element()
@@ -820,25 +890,22 @@ impl Music {
                 // pages their title.
                 self.detail_list.set_inline_header(search || title_scrolls);
                 self.scroll_areas.page = Some(Scroller::List(self.detail_list.state.clone()));
-                list(
-                    self.detail_list.state.clone(),
-                    cx.processor(move |view, index, window, cx| {
-                        if search && index == 0 {
-                            return view
-                                .search_filters(div().w_full().flex().flex_col(), inset, cx)
-                                .into_any_element();
-                        }
-                        if title_scrolls && index == 0 {
-                            return view.browse_heading(inset, cx).into_any_element();
-                        }
-                        view.list_row(
-                            index - usize::from(search || title_scrolls),
-                            inset,
-                            window,
-                            cx,
-                        )
-                    }),
-                )
+                self.page_list(cx, move |view, index: usize, window, cx| {
+                    if search && index == 0 {
+                        return view
+                            .search_filters(div().w_full().flex().flex_col(), inset, cx)
+                            .into_any_element();
+                    }
+                    if title_scrolls && index == 0 {
+                        return view.browse_heading(inset, cx).into_any_element();
+                    }
+                    view.list_row(
+                        index - usize::from(search || title_scrolls),
+                        inset,
+                        window,
+                        cx,
+                    )
+                })
                 .flex_1()
                 .min_h_0()
                 .into_any_element()
@@ -873,20 +940,17 @@ impl Music {
                 self.detail_list.set_inline_header(true);
                 self.detail_list.set_rows(rows);
                 self.scroll_areas.page = Some(Scroller::List(self.detail_list.state.clone()));
-                list(
-                    self.detail_list.state.clone(),
-                    cx.processor(move |view, index: usize, _, cx| {
-                        let Some(row) = index.checked_sub(1) else {
-                            return view.browse_heading(inset, cx).into_any_element();
-                        };
-                        view.prefetch_page(row + 1, rows, 2, cx);
-                        // The web's library grid leaves 40px between rows.
-                        view.card_row(row, columns, card_width, gap, cards, cx)
-                            .px(px(inset))
-                            .pb(px(40.))
-                            .into_any_element()
-                    }),
-                )
+                self.page_list(cx, move |view, index: usize, _, cx| {
+                    let Some(row) = index.checked_sub(1) else {
+                        return view.browse_heading(inset, cx).into_any_element();
+                    };
+                    view.prefetch_page(row + 1, rows, 2, cx);
+                    // The web's library grid leaves 40px between rows.
+                    view.card_row(row, columns, card_width, gap, cards, cx)
+                        .px(px(inset))
+                        .pb(px(40.))
+                        .into_any_element()
+                })
                 .flex_1()
                 .min_h_0()
                 .into_any_element()

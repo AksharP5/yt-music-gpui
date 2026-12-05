@@ -1703,6 +1703,83 @@ fn scroll_keys_move_the_page_and_up_next_like_a_browser() -> anyhow::Result<()> 
     })
 }
 
+/// A browser keeps focus on a control that scrolls out of view, and Tab or Shift+Tab
+/// carries on from it.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn tab_carries_on_from_a_focused_row_that_scrolled_away() -> anyhow::Result<()> {
+    use crate::app::sync::tests::page;
+
+    check_cache_window(async |window, cx| {
+        let focused = |cx: &mut gpui::AsyncApp| {
+            window
+                .update(cx, |_, window, cx| window.focused(cx))
+                .unwrap()
+        };
+        let hidden = |cx: &mut gpui::AsyncApp| {
+            window
+                .update(cx, |view, window, cx| {
+                    view.detail_list.hidden_focus(window, cx).is_some()
+                })
+                .unwrap()
+        };
+        let page_down = async |cx: &mut gpui::AsyncApp| {
+            for _ in 0..3 {
+                key(window, cx, "pagedown").await;
+                wait_for_presented_frame(window, cx).await;
+            }
+        };
+        // Tab scrolls the row back before moving on, which takes a frame.
+        let tab = async |name: &str, cx: &mut gpui::AsyncApp| {
+            key(window, cx, name).await;
+            for _ in 0..3 {
+                wait_for_presented_frame(window, cx).await;
+            }
+        };
+        window
+            .update(cx, |view, window, cx| {
+                window.resize(gpui::size(gpui::px(1470.), gpui::px(760.)));
+                view.sidebar_collapsed = true;
+                view.navigate(Route::Browse(BrowseLink::new("VLtest", "Playlist")), cx);
+                view.page = page(60, false);
+                view.page.header = crate::catalog::parse_page(
+                    &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
+                        "title":{"simpleText":"Playlist"}
+                    }},"contents":[]}),
+                    "Playlist",
+                )
+                .unwrap()
+                .header;
+                view.rebuild_rows();
+                view.open_playlist_find(window, cx);
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        // Find, then Cancel, then the first song.
+        key(window, cx, "tab").await;
+        key(window, cx, "tab").await;
+        let row = focused(cx);
+        key(window, cx, "tab").await;
+        let next = focused(cx);
+        assert_ne!(next, row);
+        key(window, cx, "shift-tab").await;
+        assert_eq!(focused(cx), row);
+
+        page_down(cx).await;
+        assert!(hidden(cx), "Page Down must scroll the focused row away");
+        assert_eq!(focused(cx), row, "Scrolling must leave focus on the row");
+        tab("tab", cx).await;
+        assert_eq!(focused(cx), next);
+        assert!(!hidden(cx), "The page must follow focus back");
+
+        page_down(cx).await;
+        assert!(hidden(cx));
+        tab("shift-tab", cx).await;
+        assert_eq!(focused(cx), row);
+        assert!(!hidden(cx));
+    })
+}
+
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn scroll_keys_keep_moving_the_guide_after_its_focused_playlist_scrolls_away() -> anyhow::Result<()>
