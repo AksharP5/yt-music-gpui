@@ -644,6 +644,22 @@ fn focusing_the_empty_field_shows_only_an_accounts_recent_searches() -> anyhow::
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn tab_reaches_the_search_field_after_the_logo() -> anyhow::Result<()> {
+    check_cache_window(async |window, cx| {
+        window
+            .update(cx, |music, window, cx| window.focus(&music.focus, cx))
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        // The guide button, the logo, then the field, as on the web.
+        for _ in 0..3 {
+            key(window, cx, "tab").await;
+        }
+        assert!(search_focused(window, cx));
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn tab_reaches_the_clear_button() -> anyhow::Result<()> {
     check_cache_window(async |window, cx| {
         type_with_suggestions(window, cx).await;

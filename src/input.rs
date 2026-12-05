@@ -164,7 +164,8 @@ fn bindings() -> Vec<KeyBinding> {
 impl SearchInput {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
-            focus_handle: cx.focus_handle(),
+            // A text field is an ordinary Tab stop, as on the web.
+            focus_handle: cx.focus_handle().tab_stop(true),
             content: "".into(),
             placeholder: "Search songs, albums, artists, podcasts".into(),
             selected_range: 0..0,
@@ -1247,7 +1248,6 @@ impl Render for SearchInput {
                 "SearchInput"
             })
             .track_focus(&self.focus_handle(cx))
-            .tab_index(0)
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))

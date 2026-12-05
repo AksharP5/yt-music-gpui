@@ -418,7 +418,7 @@ mod focus_return {
             Row {
                 name: "Description, Escape",
                 prepare: collection,
-                tabs: 9,
+                tabs: 10,
                 open: Input::Keys(&["enter"]),
                 opened: |view| matches!(view.overlay, Some(Overlay::Description { .. })),
                 close: ESCAPE,
@@ -427,7 +427,7 @@ mod focus_return {
             Row {
                 name: "Chapters, click outside",
                 prepare: collection,
-                tabs: 13,
+                tabs: 14,
                 open: Input::Keys(&["enter"]),
                 opened: |view| matches!(view.overlay, Some(Overlay::Chapters(_))),
                 close: BACKDROP,
@@ -436,7 +436,7 @@ mod focus_return {
             Row {
                 name: "Playlist menu, Escape",
                 prepare: collection,
-                tabs: 12,
+                tabs: 13,
                 open: Input::Keys(&["enter"]),
                 opened: |view| matches!(view.overlay, Some(Overlay::Collection(_))),
                 close: ESCAPE,
@@ -445,7 +445,7 @@ mod focus_return {
             Row {
                 name: "Edit playlist form, Escape",
                 prepare: collection,
-                tabs: 14,
+                tabs: 15,
                 open: Input::Keys(&["enter"]),
                 opened: |view| matches!(view.overlay, Some(Overlay::PlaylistForm { .. })),
                 close: ESCAPE,
@@ -454,7 +454,7 @@ mod focus_return {
             Row {
                 name: "Delete playlist, Cancel",
                 prepare: collection,
-                tabs: 15,
+                tabs: 16,
                 open: Input::Keys(&["enter"]),
                 opened: |view| matches!(view.overlay, Some(Overlay::DeletePlaylist { .. })),
                 close: &[Input::Keys(&["shift-tab", "enter"])],
@@ -463,7 +463,7 @@ mod focus_return {
             Row {
                 name: "Country picker, Escape",
                 prepare: countries,
-                tabs: 8,
+                tabs: 9,
                 open: Input::Keys(&["enter"]),
                 opened: |view| matches!(view.overlay, Some(Overlay::CountryPicker(_))),
                 close: ESCAPE,

@@ -194,10 +194,10 @@ async fn keyboard_survives_replacement_and_scrolls_lists(
         })
         .unwrap();
     wait_for_presented_frame(window, cx).await;
-    // At this narrow width: four header tab stops, three primary navigation
+    // At this narrow width: five header tab stops, three primary navigation
     // controls, the guest's Sign in, then the card. Both carousel arrows are
     // disabled for one card.
-    for _ in 0..9 {
+    for _ in 0..10 {
         key(window, cx, "tab").await;
     }
     window
@@ -718,17 +718,17 @@ async fn inline_links_follow_row_order(window: WindowHandle<Music>, cx: &mut Asy
                     capture_frame(window, cx, name);
                 }
             }
-            // Four header controls, three sidebar controls, the guest's Sign in,
+            // Five header controls, three sidebar controls, the guest's Sign in,
             // three playlist actions, then the row, its two artists, its album
             // and row actions.
             let mut row_focused = None;
-            for step in 0..if reverse { 15 } else { 13 + index } {
+            for step in 0..if reverse { 16 } else { 14 + index } {
                 key(window, cx, "tab").await;
-                if idle.is_some() && step == 3 {
+                if idle.is_some() && step == 4 {
                     capture_frame(window, cx, "focus-white-button");
                 }
                 if let Some(idle) = &idle
-                    && step == 11
+                    && step == 12
                 {
                     let focused = capture_frame(window, cx, "track-controls-focused");
                     let title = |image: &image::RgbaImage| {
@@ -1348,8 +1348,8 @@ async fn artist_revisit_shows_hero(window: WindowHandle<Music>, cx: &mut AsyncAp
         })
         .unwrap();
     wait_for_presented_frame(window, cx).await;
-    // Four header controls and six expanded sidebar controls precede the artist link.
-    for _ in 0..11 {
+    // Five header controls and six expanded sidebar controls precede the artist link.
+    for _ in 0..12 {
         key(window, cx, "tab").await;
     }
     capture_frame(window, cx, "artist-revisit-link-focused");

@@ -143,6 +143,8 @@ impl Music {
                                 header.child(
                                     div()
                                         .id("search-open")
+                                        .keyboard_control(self.theme)
+                                        .rounded_full()
                                         .w(px(52.))
                                         .h(px(40.))
                                         // The web leaves 40px before the account controls.
