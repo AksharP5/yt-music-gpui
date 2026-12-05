@@ -408,6 +408,19 @@ impl VirtualListFocus {
     }
 }
 
+pub(super) struct PendingDetailTabs {
+    list_id: usize,
+    focus: FocusHandle,
+    directions: VecDeque<bool>,
+    reveal: Option<usize>,
+}
+
+impl PendingDetailTabs {
+    fn is_current(&self, list_id: usize, window: &Window) -> bool {
+        self.list_id == list_id && self.focus.is_focused(window)
+    }
+}
+
 impl Music {
     pub(super) fn move_keyboard_focus(
         &mut self,
@@ -415,21 +428,89 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // GPUI paints a focused row that has scrolled away after the visible ones, so its
-        // neighbours in the Tab order are wrong until it scrolls back into place.
-        if let Some(item) = self.detail_list.hidden_focus(window, cx) {
-            self.detail_list.state.scroll_to_reveal_item(item);
-            cx.notify();
-            let view = cx.entity().downgrade();
-            window.on_next_frame(move |window, _| {
-                window.on_next_frame(move |window, cx| {
-                    view.update(cx, |view, cx| view.step_keyboard_focus(reverse, window, cx))
-                        .ok();
-                });
-            });
+        if let Some(pending) = &mut self.pending_detail_tabs
+            && pending.is_current(self.list_id, window)
+        {
+            pending.directions.push_back(reverse);
             return;
         }
-        self.step_keyboard_focus(reverse, window, cx);
+        let Some(item) = self.detail_list.hidden_focus(window, cx) else {
+            self.step_keyboard_focus(reverse, window, cx);
+            return;
+        };
+        let Some(focus) = window.focused(cx) else {
+            return;
+        };
+        // Another key can open a dialog or leave the page before the next frame.
+        if self.pending_detail_tabs.is_none() {
+            Self::schedule_detail_tab(window, cx);
+        }
+        self.pending_detail_tabs = Some(PendingDetailTabs {
+            list_id: self.list_id,
+            focus,
+            directions: VecDeque::from([reverse]),
+            reveal: Some(item),
+        });
+    }
+
+    fn schedule_detail_tab(window: &Window, cx: &Context<Self>) {
+        let view = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            let _ = view.update(cx, |view, cx| view.advance_detail_tab(window, cx));
+        });
+    }
+
+    fn advance_detail_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut pending) = self.pending_detail_tabs.take() else {
+            return;
+        };
+        if self.overlay.is_some() || !pending.is_current(self.list_id, window) {
+            return;
+        }
+        let Some(&reverse) = pending.directions.front() else {
+            return;
+        };
+        if let Some(item) = pending.reveal.take() {
+            self.reveal_detail_tab_origin(item, reverse);
+            cx.notify();
+        } else {
+            pending.directions.pop_front();
+            self.step_keyboard_focus(reverse, window, cx);
+            if pending.directions.is_empty() {
+                return;
+            }
+            let Some(focus) = window.focused(cx) else {
+                return;
+            };
+            pending.focus = focus;
+            pending.reveal = self.detail_list.hidden_focus(window, cx);
+        }
+        // Draw the revealed rows, or the newly focused row's controls, before the next step.
+        self.pending_detail_tabs = Some(pending);
+        Self::schedule_detail_tab(window, cx);
+    }
+
+    fn reveal_detail_tab_origin(&self, item: usize, reverse: bool) {
+        // GPUI paints a focused row that has scrolled away after the visible ones. Bring
+        // it and its neighbour back into the rendered Tab order before moving focus.
+        let list = &self.detail_list.state;
+        list.scroll_to_reveal_item(item);
+        let adjacent = if reverse {
+            item.checked_sub(1)
+        } else {
+            (item + 1 < list.item_count()).then_some(item + 1)
+        };
+        let visible = |index| {
+            list.bounds_for_item(index)
+                .is_some_and(|bounds| bounds.intersects(&list.viewport_bounds()))
+        };
+        if let Some(adjacent) = adjacent.filter(|index| !visible(*index)) {
+            let origin = list.logical_scroll_top();
+            list.scroll_to_reveal_item(adjacent);
+            if !visible(item) {
+                list.scroll_to(origin);
+            }
+        }
     }
 
     fn step_keyboard_focus(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
