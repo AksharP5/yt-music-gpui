@@ -2463,6 +2463,106 @@ printf 'file://%s\n' "$file"
     #[cfg(unix)]
     #[test]
     #[ignore = "requires libmpv; uses a synthetic extractor, local silent audio, null audio and no network"]
+    fn natural_eof_does_not_reappend_the_prepared_song() -> Result<()> {
+        use super::mpv::request;
+        use std::os::fd::AsRawFd;
+
+        let directory = tempfile::tempdir()?;
+        // mpv quits when this IPC client closes. Keep both ends alive through Player::drop.
+        let (mut query, peer) = IpcStream::pair()?;
+        let (a, b, c) = ("aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc");
+        let extractor = local_song_extractor(directory.path(), &[(a, 1), (b, 4), (c, 4)]);
+        let player = Player::with_extractor(
+            PlayerOptions {
+                volume: 0.,
+                audio_output: Some("null".into()),
+                ..Default::default()
+            },
+            extractor,
+        )?;
+        let wait_for = |stage: &str, predicate: &dyn Fn(&PlayerEvent) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                assert!(Instant::now() < deadline, "timed out waiting for {stage}");
+                match player.try_recv() {
+                    Some(PlayerEvent::Error { message, .. }) => panic!("{stage}: {message}"),
+                    Some(event) if predicate(&event) => return event,
+                    Some(_) => {}
+                    None => thread::sleep(Duration::from_millis(5)),
+                }
+            }
+        };
+        let a_id = player.play(
+            a,
+            "A",
+            PlayOptions {
+                paused: true,
+                ..Default::default()
+            },
+        )?;
+        player.prepare_next(Some(b), PlayOptions::default())?;
+        wait_for(
+            "B to be queued",
+            &|event| matches!(event, PlayerEvent::Prepared { video_id } if video_id == b),
+        );
+        player.pause(false)?;
+        wait_for(
+            "A's EOF",
+            &|event| matches!(event, PlayerEvent::Ended { track_id } if *track_id == a_id),
+        );
+        let PlayerEvent::Started { track_id: b_id, .. } = wait_for(
+            "B's natural start",
+            &|event| matches!(event, PlayerEvent::Started { track_id, .. } if *track_id != a_id),
+        ) else {
+            panic!("expected B to start");
+        };
+        player.pause(true)?;
+        wait_for(
+            "B to pause",
+            &|event| matches!(event, PlayerEvent::Paused { track_id, paused: true } if *track_id == b_id),
+        );
+
+        // Attach the query client after the pause round trip so mpv processes
+        // any earlier append from the actor before it can answer the query.
+        player.command(json!([
+            "set_property",
+            "input-ipc-client",
+            format!("fd://{}", peer.as_raw_fd())
+        ]))?;
+        query.set_write_timeout(Some(Duration::from_secs(2)))?;
+        let playlist = request(
+            &mut query,
+            &mut Vec::new(),
+            json!(["get_property", "playlist"]),
+            |_| {},
+        )?;
+        let filename = format!("/{b}.test-stream.wav");
+        let copies = playlist
+            .as_array()
+            .context("mpv did not return a playlist")?
+            .iter()
+            .filter_map(|entry| entry["filename"].as_str())
+            .filter(|path| path.ends_with(&filename))
+            .count();
+        assert_eq!(copies, 1, "mpv playlist before adopting B: {playlist}");
+
+        assert_eq!(player.play(b, "B", PlayOptions::default())?, b_id);
+        player.prepare_next(Some(c), PlayOptions::default())?;
+        wait_for(
+            "B's EOF",
+            &|event| matches!(event, PlayerEvent::Ended { track_id } if *track_id == b_id),
+        );
+        let c_id = player.play(c, "C", PlayOptions::default())?;
+        wait_for(
+            "C to advance",
+            &|event| matches!(event, PlayerEvent::Position { track_id, seconds } if *track_id == c_id && *seconds > 0.2),
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires libmpv; uses a synthetic extractor, local silent audio, null audio and no network"]
     fn idle_player_plays_the_restored_song_from_its_preparation() {
         let directory = tempfile::tempdir().unwrap();
         let extractor = local_song_extractor(directory.path(), &[("abcdefghijk", 60)]);
