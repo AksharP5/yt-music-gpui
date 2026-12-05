@@ -101,6 +101,7 @@ pub(in crate::app) struct DetailList {
     /// row keeps its place in the Tab order, as on the web. Items added since the last
     /// frame are `None` until `attach_focus` gives them one.
     focus: Vec<Option<FocusHandle>>,
+    needs_focus_handles: bool,
 }
 impl DetailList {
     pub(in crate::app) fn new() -> Self {
@@ -109,22 +110,28 @@ impl DetailList {
             inline_header: false,
             episode_focus: VirtualListFocus::default(),
             focus: Vec::new(),
+            needs_focus_handles: false,
         }
     }
 
     pub(in crate::app) fn reset(&mut self, items: usize) {
         self.state.reset(items);
         self.focus = vec![None; items];
+        self.needs_focus_handles = items != 0;
     }
 
     pub(in crate::app) fn splice(&mut self, range: std::ops::Range<usize>, items: usize) {
         self.state.splice(range.clone(), items);
         self.focus.splice(range, std::iter::repeat_n(None, items));
+        self.needs_focus_handles |= items != 0;
     }
 
     /// Gives the items added since the last frame their focus handles, keeping the scroll
     /// position that splicing them again would reset.
     fn attach_focus(&mut self, cx: &App) {
+        if !std::mem::take(&mut self.needs_focus_handles) {
+            return;
+        }
         let top = self.state.logical_scroll_top();
         let mut start = 0;
         while let Some(offset) = self.focus[start..].iter().position(Option::is_none) {
@@ -148,10 +155,11 @@ impl DetailList {
 
     /// The item holding keyboard focus while it is scrolled entirely out of view.
     pub(in crate::app) fn hidden_focus(&self, window: &Window, cx: &App) -> Option<usize> {
+        let focused = window.focused(cx)?;
         let item = self.focus.iter().position(|focus| {
             focus
                 .as_ref()
-                .is_some_and(|focus| focus.contains_focused(window, cx))
+                .is_some_and(|focus| focus.contains(&focused, window))
         })?;
         let viewport = self.state.viewport_bounds();
         let shown = self
