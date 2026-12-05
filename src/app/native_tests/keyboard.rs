@@ -1740,7 +1740,7 @@ fn tab_carries_on_from_a_focused_row_that_scrolled_away() -> anyhow::Result<()> 
             .update(cx, |view, window, cx| {
                 window.resize(gpui::size(gpui::px(1470.), gpui::px(760.)));
                 view.sidebar_collapsed = true;
-                view.navigate(Route::Browse(BrowseLink::new("VLtest", "Playlist")), cx);
+                view.route = Route::Browse(BrowseLink::new("VLtest", "Playlist"));
                 view.page = page(60, false);
                 view.page.header = crate::catalog::parse_page(
                     &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
@@ -1750,6 +1750,8 @@ fn tab_carries_on_from_a_focused_row_that_scrolled_away() -> anyhow::Result<()> 
                 )
                 .unwrap()
                 .header;
+                // Explore, where the window opens, may still be loading its next page.
+                view.catalog_requests.cancel(crate::app::CatalogTarget::Page);
                 view.rebuild_rows();
                 view.open_playlist_find(window, cx);
             })
@@ -1766,7 +1768,13 @@ fn tab_carries_on_from_a_focused_row_that_scrolled_away() -> anyhow::Result<()> 
         assert_eq!(focused(cx), row);
 
         page_down(cx).await;
-        assert!(hidden(cx), "Page Down must scroll the focused row away");
+        let top = window
+            .update(cx, |view, _, _| view.detail_list.state.logical_scroll_top().item_ix)
+            .unwrap();
+        assert!(
+            hidden(cx),
+            "Page Down must scroll the focused row away; the top row is {top}"
+        );
         assert_eq!(focused(cx), row, "Scrolling must leave focus on the row");
         tab("tab", cx).await;
         assert_eq!(focused(cx), next);
