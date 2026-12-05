@@ -417,6 +417,7 @@ impl Music {
             shelf_render_times: Vec::new(),
             list_scroll: UniformListScrollHandle::new(),
             detail_list: DetailList::new(),
+            pending_detail_tabs: None,
             scroll_areas: Default::default(),
             sidebar_collapsed: false,
             guide_drawer: false,

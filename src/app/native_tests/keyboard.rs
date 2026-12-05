@@ -1708,7 +1708,7 @@ fn scroll_keys_move_the_page_and_up_next_like_a_browser() -> anyhow::Result<()> 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn tab_carries_on_from_a_focused_row_that_scrolled_away() -> anyhow::Result<()> {
-    use crate::app::sync::tests::page;
+    use crate::app::{pages::ListRow, sync::tests::page};
 
     check_cache_window(async |window, cx| {
         let focused = |cx: &mut gpui::AsyncApp| {
@@ -1719,28 +1719,57 @@ fn tab_carries_on_from_a_focused_row_that_scrolled_away() -> anyhow::Result<()> 
         let hidden = |cx: &mut gpui::AsyncApp| {
             window
                 .update(cx, |view, window, cx| {
-                    view.detail_list.hidden_focus(window, cx).is_some()
+                    view.detail_list.hidden_focus(window, cx)
                 })
                 .unwrap()
         };
         let page_down = async |cx: &mut gpui::AsyncApp| {
             for _ in 0..3 {
                 key(window, cx, "pagedown").await;
-                wait_for_presented_frame(window, cx).await;
             }
         };
-        // Tab scrolls the row back before moving on, which takes a frame.
-        let tab = async |name: &str, cx: &mut gpui::AsyncApp| {
-            key(window, cx, name).await;
+        let keys = async |names: &[&str], cx: &mut gpui::AsyncApp| {
+            cx.update_window(window.into(), |_, window, cx| {
+                for name in names {
+                    let keystroke = gpui::Keystroke::parse(name).unwrap();
+                    window.dispatch_keystroke(keystroke.clone(), cx);
+                    window.dispatch_event(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx);
+                }
+            })
+            .unwrap();
             for _ in 0..3 {
                 wait_for_presented_frame(window, cx).await;
             }
+        };
+        let find = async |cx: &mut gpui::AsyncApp| {
+            window
+                .update(cx, |view, window, cx| view.open_playlist_find(window, cx))
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+        };
+        let hide_song_two = async |cx: &mut gpui::AsyncApp| {
+            find(cx).await;
+            // Cancel, Song 1, Like, Dislike, Menu, Select, then Song 2.
+            for _ in 0..7 {
+                key(window, cx, "tab").await;
+            }
+            page_down(cx).await;
+            assert_eq!(hidden(cx), Some(2), "focus must stay on Song 2");
+        };
+        let open_song_one_menu = async |cx: &mut gpui::AsyncApp| {
+            key(window, cx, "enter").await;
+            window
+                .update(cx, |view, _, _| {
+                    assert!(matches!(&view.overlay, Some(Overlay::Track { track, .. }) if track.title == "Song 1"));
+                })
+                .unwrap();
+            key(window, cx, "escape").await;
         };
         window
             .update(cx, |view, window, cx| {
                 window.resize(gpui::size(gpui::px(1470.), gpui::px(760.)));
                 view.sidebar_collapsed = true;
-                view.route = Route::Browse(BrowseLink::new("VLtest", "Playlist"));
+                view.navigate(Route::Browse(BrowseLink::new("VLtest", "Playlist")), cx);
                 view.page = page(60, false);
                 view.page.header = crate::catalog::parse_page(
                     &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
@@ -1750,14 +1779,13 @@ fn tab_carries_on_from_a_focused_row_that_scrolled_away() -> anyhow::Result<()> 
                 )
                 .unwrap()
                 .header;
-                // Explore, where the window opens, may still be loading its next page.
                 view.catalog_requests
                     .cancel(crate::app::CatalogTarget::Page);
                 view.rebuild_rows();
-                view.open_playlist_find(window, cx);
             })
             .unwrap();
         wait_for_presented_frame(window, cx).await;
+        find(cx).await;
         // Find, then Cancel, then the first song.
         key(window, cx, "tab").await;
         key(window, cx, "tab").await;
@@ -1769,25 +1797,110 @@ fn tab_carries_on_from_a_focused_row_that_scrolled_away() -> anyhow::Result<()> 
         assert_eq!(focused(cx), row);
 
         page_down(cx).await;
-        let top = window
-            .update(cx, |view, _, _| {
-                view.detail_list.state.logical_scroll_top().item_ix
-            })
-            .unwrap();
         assert!(
-            hidden(cx),
-            "Page Down must scroll the focused row away; the top row is {top}"
+            hidden(cx).is_some(),
+            "Page Down must scroll the focused row away"
         );
         assert_eq!(focused(cx), row, "Scrolling must leave focus on the row");
-        tab("tab", cx).await;
+        keys(&["tab"], cx).await;
         assert_eq!(focused(cx), next);
-        assert!(!hidden(cx), "The page must follow focus back");
+        assert!(hidden(cx).is_none(), "The page must follow focus back");
 
         page_down(cx).await;
-        assert!(hidden(cx));
-        tab("shift-tab", cx).await;
+        assert!(hidden(cx).is_some());
+        keys(&["shift-tab"], cx).await;
         assert_eq!(focused(cx), row);
-        assert!(!hidden(cx));
+        assert!(hidden(cx).is_none());
+
+        hide_song_two(cx).await;
+        keys(&["shift-tab"], cx).await;
+        open_song_one_menu(cx).await;
+
+        hide_song_two(cx).await;
+        keys(&["shift-tab", "?"], cx).await;
+        window
+            .update(cx, |view, window, cx| {
+                assert!(matches!(view.overlay, Some(Overlay::Help)));
+                assert!(view.overlay_focus.contains_focused(window, cx));
+            })
+            .unwrap();
+        key(window, cx, "escape").await;
+
+        hide_song_two(cx).await;
+        keys(&["shift-tab", "shift-tab"], cx).await;
+        // Undo one of the two steps. Both must have run to reach Song 1's menu again.
+        key(window, cx, "tab").await;
+        open_song_one_menu(cx).await;
+
+        find(cx).await;
+        key(window, cx, "tab").await; // Cancel
+        page_down(cx).await;
+        let (source, position) = window
+            .update(cx, |view, window, _| {
+                let list = &view.detail_list.state;
+                let source = list.logical_scroll_top().item_ix + 1;
+                let row = list.bounds_for_item(source).unwrap();
+                (
+                    source,
+                    point(
+                        row.left() + super::row_left(view, window) + gpui::px(100.),
+                        row.center().y,
+                    ),
+                )
+            })
+            .unwrap();
+        let [down, _] = super::left_click(position);
+        let [_, up] = super::left_click(point(gpui::px(1.), position.y));
+        super::NativeWindow { window, cx }.dispatch([down, up]);
+        for _ in 0..4 {
+            key(window, cx, "tab").await;
+        }
+        for _ in 0..3 {
+            key(window, cx, "pageup").await;
+        }
+        assert_eq!(
+            hidden(cx),
+            Some(source),
+            "the focused song scrolled below the viewport"
+        );
+        let next_song = window
+            .update(cx, |view, _, _| {
+                let ListRow::Item(next) = view.list_rows[source + 1] else {
+                    panic!("the following row must be a song");
+                };
+                view.rows[next].title().to_owned()
+            })
+            .unwrap();
+        keys(&["tab"], cx).await;
+        key(window, cx, "enter").await;
+        window
+            .update(cx, |view, _, cx| {
+                let track = view
+                    .library
+                    .queue
+                    .current()
+                    .expect("Tab reaches the next song");
+                assert_eq!(track.title, next_song);
+                view.close_player_page();
+                cx.notify();
+            })
+            .unwrap();
+
+        hide_song_two(cx).await;
+        let list = window
+            .update(cx, |view, _, _| view.detail_list.state.clone())
+            .unwrap();
+        let before = list.logical_scroll_top();
+        keys(&["shift-tab", "alt-left"], cx).await;
+        window
+            .update(cx, |view, window, _| {
+                assert!(view.route == Route::Explore);
+                assert!(view.focus.is_focused(window));
+            })
+            .unwrap();
+        let after = list.logical_scroll_top();
+        assert_eq!(before.item_ix, after.item_ix);
+        assert_eq!(before.offset_in_item, after.offset_in_item);
     })
 }
 
