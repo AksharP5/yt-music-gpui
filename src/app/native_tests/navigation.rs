@@ -3173,7 +3173,8 @@ fn removing_the_last_queued_song_leaves_back_available() -> Result<()> {
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn clicking_a_queued_row_plays_it_and_dragging_reorders() -> Result<()> {
-    use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+    use super::NativeWindow;
+
     check_cache_window(async |window, cx| {
         let ids = window
             .update(cx, |view, _, cx| {
@@ -3210,30 +3211,6 @@ fn clicking_a_queued_row_plays_it_and_dragging_reorders() -> Result<()> {
                 queue.top() + px(57. * index as f32 + 28.),
             )
         };
-        let down = |position| {
-            PlatformInput::MouseDown(MouseDownEvent {
-                button: MouseButton::Left,
-                position,
-                modifiers: Default::default(),
-                click_count: 1,
-                first_mouse: false,
-            })
-        };
-        let up = |position| {
-            PlatformInput::MouseUp(MouseUpEvent {
-                button: MouseButton::Left,
-                position,
-                modifiers: Default::default(),
-                click_count: 1,
-            })
-        };
-        let hover = |position, pressed_button| {
-            PlatformInput::MouseMove(MouseMoveEvent {
-                position,
-                pressed_button,
-                modifiers: Default::default(),
-            })
-        };
         let order = |view: &Music| {
             view.library
                 .queue
@@ -3244,13 +3221,11 @@ fn clicking_a_queued_row_plays_it_and_dragging_reorders() -> Result<()> {
         };
         for (index, x) in [(2, 24.), (4, 80.)] {
             let position = row(index, x);
-            for event in [hover(position, None), down(position), up(position)] {
-                cx.update_window(window.into(), |_, window, cx| {
-                    window.dispatch_event(event, cx)
-                })
-                .unwrap();
-                wait_for_presented_frame(window, cx).await;
-            }
+            let mut ui = NativeWindow { window, cx };
+            ui.hover(position).await;
+            ui.press(position).await;
+            ui.release(position);
+            ui.frame().await;
             window
                 .update(cx, |view, _, _| {
                     assert_eq!(
@@ -3267,20 +3242,13 @@ fn clicking_a_queued_row_plays_it_and_dragging_reorders() -> Result<()> {
                 .unwrap();
         }
         let (start, end) = (row(1, 24.), row(3, 24.));
-        let held = Some(MouseButton::Left);
-        for event in [
-            hover(start, None),
-            down(start),
-            hover(row(2, 24.), held),
-            hover(end, held),
-            up(end),
-        ] {
-            cx.update_window(window.into(), |_, window, cx| {
-                window.dispatch_event(event, cx)
-            })
-            .unwrap();
-            wait_for_presented_frame(window, cx).await;
-        }
+        let mut ui = NativeWindow { window, cx };
+        ui.hover(start).await;
+        ui.press(start).await;
+        ui.drag_to(row(2, 24.)).await;
+        ui.drag_to(end).await;
+        ui.release(end);
+        ui.frame().await;
         window
             .update(cx, |view, _, _| {
                 let dropped = [0, 2, 3, 1, 4, 5].map(|index| ids[index].clone());
@@ -3298,13 +3266,10 @@ fn clicking_a_queued_row_plays_it_and_dragging_reorders() -> Result<()> {
             .unwrap();
 
         let start_drag = async |cx: &mut gpui::AsyncApp| {
-            for event in [hover(start, None), down(start), hover(end, held)] {
-                cx.update_window(window.into(), |_, window, cx| {
-                    window.dispatch_event(event, cx)
-                })
-                .unwrap();
-                wait_for_presented_frame(window, cx).await;
-            }
+            let mut ui = NativeWindow { window, cx };
+            ui.hover(start).await;
+            ui.press(start).await;
+            ui.drag_to(end).await;
             window
                 .update(cx, |view, _, _| {
                     let preview = view.player_page.reorder.unwrap();
@@ -3313,11 +3278,9 @@ fn clicking_a_queued_row_plays_it_and_dragging_reorders() -> Result<()> {
                 .unwrap();
         };
         let release_drag = async |cx: &mut gpui::AsyncApp| {
-            cx.update_window(window.into(), |_, window, cx| {
-                window.dispatch_event(up(end), cx)
-            })
-            .unwrap();
-            wait_for_presented_frame(window, cx).await;
+            let mut ui = NativeWindow { window, cx };
+            ui.release(end);
+            ui.frame().await;
         };
         let original = window.update(cx, |view, _, _| order(view)).unwrap();
         for shortcut in ["escape", "q", "alt-left"] {
@@ -3614,7 +3577,7 @@ fn saving_a_queue_keeps_its_songs_after_playback_changes() -> Result<()> {
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn dragging_a_playlist_song_moves_its_occurrence_across_loaded_shelves() -> Result<()> {
-    use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+    use super::NativeWindow;
     use serde_json::json;
 
     check_cache_window(async |window, cx| {
@@ -3682,53 +3645,17 @@ fn dragging_a_playlist_song_moves_its_occurrence_across_loaded_shelves() -> Resu
                 })
                 .unwrap();
 
-            let move_to = |position, pressed_button| {
-                PlatformInput::MouseMove(MouseMoveEvent {
-                    position,
-                    pressed_button,
-                    modifiers: Default::default(),
-                })
-            };
-            let press = || {
-                PlatformInput::MouseDown(MouseDownEvent {
-                    position: start,
-                    button: MouseButton::Left,
-                    click_count: 1,
-                    modifiers: Default::default(),
-                    first_mouse: false,
-                })
-            };
-            let release = || {
-                PlatformInput::MouseUp(MouseUpEvent {
-                    position: target,
-                    button: MouseButton::Left,
-                    click_count: 1,
-                    modifiers: Default::default(),
-                })
-            };
-            for event in [
-                move_to(start, None),
-                press(),
-                move_to(target, Some(MouseButton::Left)),
-            ] {
-                cx.update_window(window.into(), |_, window, cx| {
-                    window.dispatch_event(event, cx)
-                })
-                .unwrap();
-                wait_for_presented_frame(window, cx).await;
-            }
-            window
-                .update(cx, |_, _, cx| {
-                    assert!(cx.has_active_drag(), "The grip must start a playlist drag");
-                })
-                .unwrap();
+            let mut ui = NativeWindow { window, cx };
+            ui.hover(start).await;
+            ui.press(start).await;
+            ui.drag_to(target).await;
+            ui.update(|_, _, cx| {
+                assert!(cx.has_active_drag(), "The grip must start a playlist drag");
+            });
             if cancel {
-                super::render::key(window, cx, "escape").await;
+                super::render::key(window, ui.cx, "escape").await;
             }
-            cx.update_window(window.into(), |_, window, cx| {
-                window.dispatch_event(release(), cx)
-            })
-            .unwrap();
+            ui.release(target);
             if cancel || partial {
                 assert!(
                     submitted.is_empty(),
@@ -3804,7 +3731,7 @@ fn dragging_a_playlist_song_moves_its_occurrence_across_loaded_shelves() -> Resu
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_drag_scrolls_to_songs_outside_the_original_viewport() -> Result<()> {
-    use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+    use super::NativeWindow;
     use serde_json::json;
 
     check_cache_window(async |window, cx| {
@@ -3850,34 +3777,11 @@ fn playlist_drag_scrolls_to_songs_outside_the_original_viewport() -> Result<()> 
             })
             .unwrap();
 
-        let motion = |position, pressed_button| {
-            PlatformInput::MouseMove(MouseMoveEvent {
-                position,
-                pressed_button,
-                modifiers: Default::default(),
-            })
-        };
-        let held = Some(MouseButton::Left);
-        for event in [
-            motion(start, None),
-            PlatformInput::MouseDown(MouseDownEvent {
-                position: start,
-                button: MouseButton::Left,
-                modifiers: Default::default(),
-                click_count: 1,
-                first_mouse: false,
-            }),
-            motion(edge, held),
-        ] {
-            cx.update_window(window.into(), |_, window, cx| {
-                window.dispatch_event(event, cx)
-            })
-            .unwrap();
-            wait_for_presented_frame(window, cx).await;
-        }
-        window
-            .update(cx, |_, _, cx| assert!(cx.has_active_drag()))
-            .unwrap();
+        let mut ui = NativeWindow { window, cx };
+        ui.hover(start).await;
+        ui.press(start).await;
+        ui.drag_to(edge).await;
+        ui.update(|_, _, cx| assert!(cx.has_active_drag()));
 
         let deadline = Instant::now() + Duration::from_secs(4);
         let (drop_at, successor) = loop {
@@ -3919,21 +3823,10 @@ fn playlist_drag_scrolls_to_songs_outside_the_original_viewport() -> Result<()> 
                 .await;
         };
 
-        for event in [
-            motion(drop_at, held),
-            PlatformInput::MouseUp(MouseUpEvent {
-                position: drop_at,
-                button: MouseButton::Left,
-                modifiers: Default::default(),
-                click_count: 1,
-            }),
-        ] {
-            cx.update_window(window.into(), |_, window, cx| {
-                window.dispatch_event(event, cx)
-            })
-            .unwrap();
-            wait_for_presented_frame(window, cx).await;
-        }
+        let mut ui = NativeWindow { window, cx };
+        ui.drag_to(drop_at).await;
+        ui.release(drop_at);
+        ui.frame().await;
         let account::Command::Apply { mutation, .. } = submitted.try_recv().unwrap() else {
             panic!("Expected an edit after dropping the song");
         };
