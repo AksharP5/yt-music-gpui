@@ -273,12 +273,13 @@ with YoutubeDL({'quiet': True, 'allowed_extractors': ['^ytmusicaccount$']}) as y
 class WarmServerContract(unittest.TestCase):
     ACCOUNT = credentials({"authuser": "2", "delegated_session_id": "brand", "data_sync_id": "brand||user"})
 
-    def server(self, *, disabled=False, one_shot=False):
+    def server(self, *, disabled=False, one_shot=False, response_hook='normal'):
         # Patch the remote boundary only. The real plugin still selects authority,
         # verifies each response, and must be discovered by the server's CLI setup.
         code = r"""
 import sys
 zipapp = sys.argv.pop(1)
+response_hook = sys.argv.pop(1)
 if zipapp:
     sys.path.insert(0, zipapp)
 import yt_dlp
@@ -291,8 +292,7 @@ def no_network(*args, **kwargs):
 
 yt_dlp.YoutubeDL.urlopen = no_network
 YoutubeIE._real_initialize = lambda self: None
-# Only the first request sees a player response, so loudness and captions must not carry over.
-YoutubeIE._extract_player_responses = lambda self, *args, **kwargs: ([{
+player_responses = ([{
     'streamingData': {'adaptiveFormats': [{'itag': 251, 'loudnessDb': 2.5}]},
     'playerConfig': {'audioConfig': {'loudnessDb': float('nan'), 'loudnessTargetLkfs': -14}},
 }, {
@@ -309,6 +309,15 @@ YoutubeIE._extract_player_responses = lambda self, *args, **kwargs: ([{
     }},
 }], None)
 
+def extract_player_responses(self, *args, **kwargs):
+    # Extraction can still unpack the pair, but the metadata hook cannot index it.
+    return iter(player_responses) if response_hook == 'malformed' else player_responses
+
+if response_hook == 'missing':
+    del YoutubeIE._extract_player_responses
+else:
+    YoutubeIE._extract_player_responses = extract_player_responses
+
 def extract(self, url):
     self.calls = getattr(self, 'calls', 0) + 1
     assert self.IE_NAME == 'ytmusicaccount'
@@ -323,7 +332,8 @@ def extract(self, url):
         self._verify_server_identity({'DATASYNC_ID': 'other||account'})
     if not url.endswith('unconfirmed'):
         self._verify_server_identity({'DATASYNC_ID': 'brand||user'})
-    if self.calls == 1:
+    # In the normal case only the first request has metadata to check for carryover.
+    if response_hook != 'missing' and (self.calls == 1 or response_hook == 'malformed'):
         self._extract_player_responses()
     return {'id': 'abcdefghijk', 'title': 'Synthetic', 'formats': [
         {'format_id':'251', 'url':f'https://rr1.googlevideo.com/audio?itag=251&call={self.calls}',
@@ -338,7 +348,8 @@ if sys.argv[1] == 'one-shot':
 exec(sys.argv.pop(1))
 """
         server = subprocess.Popen([sys.executable, '-I', '-B', '-u', '-c', code,
-                                   zipapp or '', 'one-shot' if one_shot else server_script, zipapp or 'unused-script',
+                                   zipapp or '', response_hook, 'one-shot' if one_shot else server_script,
+                                   zipapp or 'unused-script',
                                    '--ignore-config', '--get-url', '--no-cache-dir', '--quiet', '--no-warnings',
                                    '--no-playlist', '--no-plugin-dirs', '--plugin-dirs', str(plugin_root),
                                    '--use-extractors', '^ytmusicaccount$',
@@ -380,6 +391,25 @@ exec(sys.argv.pop(1))
         self.assertNotIn('INVENTED_COOKIE', stdout)
         self.assertNotIn('other||account', stdout)
         self.assertNotIn('INVENTED_PRIVATE_DIAGNOSTIC', stdout)
+
+    def test_warm_server_selects_urls_without_a_usable_player_response_hook(self):
+        requests = [
+            {'url': 'https://music.youtube.com/watch?v=abcdefghijk', 'format': 'bestaudio'},
+            {'url': 'https://music.youtube.com/watch?v=dQw4w9WgXcQ', 'format': 'bestvideo+bestaudio'},
+        ]
+        for response_hook in ['missing', 'malformed']:
+            with self.subTest(response_hook=response_hook):
+                server = self.server(response_hook=response_hook)
+                stdout, stderr = server.communicate(
+                    self.ACCOUNT + ''.join(json.dumps(request) + '\n' for request in requests), timeout=15)
+                self.assertEqual(server.returncode, 0, stderr)
+                self.assertEqual([json.loads(line) for line in stdout.splitlines()], [
+                    {'ready': True},
+                    {'urls': ['https://rr1.googlevideo.com/audio?itag=251&call=1'],
+                     'loudness': None, 'captions': None},
+                    {'urls': ['https://rr1.googlevideo.com/video', 'https://rr1.googlevideo.com/audio?itag=251&call=2'],
+                     'loudness': None, 'captions': None},
+                ])
 
     def test_warm_server_refuses_startup_without_the_account_plugin(self):
         server = self.server(disabled=True)
