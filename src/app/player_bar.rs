@@ -1,6 +1,7 @@
 //! Player entity and its progress, transport, track, and volume controls.
 
 use super::*;
+use gpui::SharedString;
 
 pub(super) struct PlayerBar {
     music: WeakEntity<Music>,
@@ -50,22 +51,26 @@ impl Render for PlayerBar {
 fn control(
     id: impl Into<ElementId>,
     name: &'static str,
+    label: impl Into<SharedString>,
     theme: Theme,
     cx: &mut Context<Music>,
     action: impl Fn(&mut Music, &mut Window, &mut Context<Music>) + 'static,
 ) -> Stateful<Div> {
-    tinted_control(id, name, theme.text, theme, cx, action)
+    tinted_control(id, name, label, theme.text, theme, cx, action)
 }
 
 fn transport_control(
     name: &'static str,
+    label: &'static str,
     available: bool,
     theme: Theme,
     cx: &mut Context<Music>,
     action: fn(&mut Music, &mut Context<Music>),
 ) -> Stateful<Div> {
     if available {
-        return control(name, name, theme, cx, move |view, _, cx| action(view, cx));
+        return control(name, name, label, theme, cx, move |view, _, cx| {
+            action(view, cx)
+        });
     }
     div()
         .id(name)
@@ -85,12 +90,13 @@ const INACTIVE: u32 = 0x909090;
 fn tinted_control(
     id: impl Into<ElementId>,
     name: &'static str,
+    label: impl Into<SharedString>,
     color: impl Into<Hsla>,
     theme: Theme,
     cx: &mut Context<Music>,
     action: impl Fn(&mut Music, &mut Window, &mut Context<Music>) + 'static,
 ) -> Stateful<Div> {
-    tinted_button(id, name, color, theme)
+    tinted_button(id, name, label, color, theme)
         .size(px(36.))
         .on_click(cx.listener(move |view, _, window, cx| {
             cx.stop_propagation();
@@ -237,12 +243,20 @@ impl Music {
         let playing = transport.status == media_controls::PlaybackStatus::Playing;
         let previous = transport_control(
             "previous",
+            "Previous song",
             transport.can_go_previous,
             theme,
             cx,
             Music::previous,
         );
-        let next = transport_control("next", transport.can_go_next, theme, cx, Music::skip_next);
+        let next = transport_control(
+            "next",
+            "Next song",
+            transport.can_go_next,
+            theme,
+            cx,
+            Music::skip_next,
+        );
         // Sized to its content and centered, so the rating buttons follow the title as on the web.
         let mut details = div().min_w_0().max_w(px(660.)).flex().items_center();
         if let Some(track) = current {
@@ -338,6 +352,11 @@ impl Music {
                             d.child(control(
                                 "like-current",
                                 if liked { "thumb-up-filled" } else { "thumb-up" },
+                                if liked {
+                                    "Remove from liked music"
+                                } else {
+                                    "Like song"
+                                },
                                 theme,
                                 cx,
                                 move |view, _, cx| view.toggle_like(&like_track, cx),
@@ -348,6 +367,11 @@ impl Music {
                                     "thumb-down-filled"
                                 } else {
                                     "thumb-down"
+                                },
+                                if disliked {
+                                    "Remove dislike"
+                                } else {
+                                    "Dislike song"
                                 },
                                 theme,
                                 cx,
@@ -508,6 +532,7 @@ impl Music {
                                     tinted_control(
                                         "more-player-controls",
                                         "player-controls",
+                                        "More player controls",
                                         rgb(INACTIVE),
                                         theme,
                                         cx,
@@ -550,6 +575,11 @@ impl Music {
                                         "collapse"
                                     } else {
                                         "expand"
+                                    },
+                                    if self.player_open {
+                                        "Close player page"
+                                    } else {
+                                        "Open player page"
                                     },
                                     theme,
                                     cx,
@@ -611,6 +641,11 @@ impl Music {
                         } else {
                             "volume"
                         },
+                        if self.library.effective_volume() == 0. {
+                            "Unmute"
+                        } else {
+                            "Mute"
+                        },
                         rgb(INACTIVE),
                         theme,
                         cx,
@@ -625,6 +660,7 @@ impl Music {
                     } else {
                         "captions"
                     },
+                    "Captions",
                     rgb(INACTIVE),
                     theme,
                     cx,
@@ -638,6 +674,7 @@ impl Music {
                 } else {
                     "repeat"
                 },
+                "Cycle repeat: off, all, one",
                 if repeat == Repeat::Off {
                     rgb(INACTIVE).into()
                 } else {
@@ -650,6 +687,7 @@ impl Music {
             .child(tinted_control(
                 "shuffle",
                 "shuffle",
+                "Shuffle",
                 if self
                     .collection_playback()
                     .is_some_and(|collection| collection.order == PlaybackOrder::Shuffled)

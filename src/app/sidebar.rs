@@ -101,11 +101,12 @@ impl Music {
                             .flex()
                             .items_center()
                             .gap(px(12.))
-                            .child(button("guide-close", "close", self.theme).on_click(
-                                cx.listener(|view, _, window, cx| {
-                                    view.close_guide_drawer(window, cx);
-                                }),
-                            ))
+                            .child(
+                                button("guide-close", "close", "Close or remove", self.theme)
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        view.close_guide_drawer(window, cx);
+                                    })),
+                            )
                             .child(self.brand_home("drawer-brand-home", cx)),
                     )
                     .child(self.sidebar(false, true, cx)),

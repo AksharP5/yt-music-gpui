@@ -698,73 +698,38 @@ pub(in crate::app) fn full_text(
     line.id(ElementId::Name(text.clone()))
         .when(!text.trim().is_empty(), |line| line.hint(text, theme))
 }
+/// A round icon button. Its tooltip names what it does, which the icon alone can't:
+/// one icon serves several controls, and one control swaps icons with its state.
 pub(in crate::app) fn button(
     id: impl Into<ElementId>,
     name: &'static str,
+    label: impl Into<SharedString>,
     theme: Theme,
 ) -> Stateful<Div> {
-    tinted_button(id, name, theme.text, theme)
+    tinted_button(id, name, label, theme.text, theme)
 }
 /// An icon button drawn in `color`, such as the web's grey for inactive player controls.
 pub(in crate::app) fn tinted_button(
     id: impl Into<ElementId>,
     name: &'static str,
+    label: impl Into<SharedString>,
     color: impl Into<Hsla>,
     theme: Theme,
 ) -> Stateful<Div> {
-    tinted_button_with_hover(id, name, color, theme.raised, theme)
+    tinted_button_with_hover(id, name, label, color, theme.raised, theme)
 }
 
 pub(in crate::app) fn tinted_button_with_hover(
     id: impl Into<ElementId>,
     name: &'static str,
+    label: impl Into<SharedString>,
     color: impl Into<Hsla>,
     hover: Hsla,
     theme: Theme,
 ) -> Stateful<Div> {
-    icon_button(id, name, color, hover, theme).hint(icon_label(name), theme)
+    icon_button(id, name, color, hover, theme).hint(label, theme)
 }
 
-/// The tooltip of an icon button, named for what it does.
-fn icon_label(name: &str) -> &'static str {
-    match name {
-        "menu" => "Toggle sidebar",
-        "more" => "More options",
-        "thumb-up" => "Like song",
-        "thumb-up-filled" => "Remove from liked music",
-        "thumb-down" => "Dislike song",
-        "thumb-down-filled" => "Remove dislike",
-        "forward" => "Next items",
-        "play" => "Play",
-        "pause" => "Pause",
-        "previous" => "Previous song",
-        "next" => "Next song",
-        "shuffle" => "Shuffle",
-        "repeat" | "repeat-one" => "Cycle repeat: off, all, one",
-        "captions" | "captions-on" => "Captions",
-        "heart" => "Like song",
-        "heart-filled" => "Remove from liked music",
-        "expand" => "Open player page",
-        "collapse" => "Close player page",
-        "fullscreen" => "Fullscreen",
-        "exit-fullscreen" => "Exit fullscreen",
-        "volume" => "Mute",
-        "mute" => "Unmute",
-        "plus" => "Add",
-        "menu-save-playlist" => "Add to playlist",
-        "playlist-add" => "Save to playlist",
-        "menu-share" => "Share",
-        "menu-play-next" => "Play next",
-        "bookmark" => "Save to library",
-        "bookmark-filled" => "Remove from library",
-        "back" => "Go back",
-        "help" => "Keyboard shortcuts",
-        "settings" => "Settings",
-        "close" => "Close or remove",
-        "history" => "History",
-        _ => "Open",
-    }
-}
 /// A round icon button without a tooltip.
 fn icon_button(
     id: impl Into<ElementId>,
@@ -1028,13 +993,8 @@ pub(in crate::app) fn clock(seconds: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{HintPlacement, icon_label};
+    use super::HintPlacement;
     use gpui::{Bounds, point, px, size};
-
-    #[test]
-    fn repeat_keeps_its_tooltip_while_it_repeats_one_song() {
-        assert_eq!(icon_label("repeat-one"), icon_label("repeat"));
-    }
 
     #[test]
     fn hints_sit_under_their_control_and_stay_inside_the_window() {

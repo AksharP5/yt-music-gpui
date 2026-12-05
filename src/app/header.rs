@@ -109,7 +109,7 @@ impl Music {
                     .items_center()
                     .gap(px(12.))
                     .child(
-                        button("guide-toggle", "menu", self.theme)
+                        button("guide-toggle", "menu", "Toggle sidebar", self.theme)
                             .track_focus(&self.guide_toggle)
                             .size(px(40.))
                             .on_click(cx.listener(move |view, _, window, cx| {
@@ -170,12 +170,14 @@ impl Music {
                     })
                     // Signed in, the web keeps History here rather than in the library.
                     .when(avatar.is_some() && !search, |header| {
-                        header.child(button("history-nav", "history", self.theme).on_click(
-                            cx.listener(|view, _, window, cx| {
-                                window.focus(&view.focus, cx);
-                                view.navigate(Route::Recent, cx);
-                            }),
-                        ))
+                        header.child(
+                            button("history-nav", "history", "History", self.theme).on_click(
+                                cx.listener(|view, _, window, cx| {
+                                    window.focus(&view.focus, cx);
+                                    view.navigate(Route::Recent, cx);
+                                }),
+                            ),
+                        )
                     })
                     .when_some(avatar, |header, avatar| {
                         header.child(
@@ -204,17 +206,26 @@ impl Music {
                                 .flex()
                                 .items_center()
                                 .gap(px(8.))
-                                .child(button("guest-account-menu", "more", self.theme).on_click(
-                                    cx.listener(move |view, _, window, cx| {
-                                        view.open_overlay(Overlay::Account, window, cx);
-                                        // Like the web, the menu hangs from the button's bottom
-                                        // edge, its right edge level with the icon's.
-                                        view.overlay_anchor = Some(point(
-                                            window.viewport_size().width - px(account_inset + 391.),
-                                            px(52.),
-                                        ));
-                                    }),
-                                ))
+                                .child(
+                                    button(
+                                        "guest-account-menu",
+                                        "more",
+                                        "More options",
+                                        self.theme,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |view, _, window, cx| {
+                                            view.open_overlay(Overlay::Account, window, cx);
+                                            // Like the web, the menu hangs from the button's bottom
+                                            // edge, its right edge level with the icon's.
+                                            view.overlay_anchor = Some(point(
+                                                window.viewport_size().width
+                                                    - px(account_inset + 391.),
+                                                px(52.),
+                                            ));
+                                        },
+                                    )),
+                                )
                                 .child(
                                     div()
                                         .id("sign-in")

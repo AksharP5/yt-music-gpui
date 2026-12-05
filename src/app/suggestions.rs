@@ -393,15 +393,20 @@ impl Music {
                     ),
             )
             .child(
-                button(("suggestion-add", index), "menu-save-playlist", self.theme)
-                    .track_focus(&add_focus)
-                    .opacity(if enabled { 1. } else { 0.35 })
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        cx.stop_propagation();
-                        if enabled && view.list_id == visit {
-                            view.add_suggestion(add.clone(), cx);
-                        }
-                    })),
+                button(
+                    ("suggestion-add", index),
+                    "menu-save-playlist",
+                    "Add to playlist",
+                    self.theme,
+                )
+                .track_focus(&add_focus)
+                .opacity(if enabled { 1. } else { 0.35 })
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    cx.stop_propagation();
+                    if enabled && view.list_id == visit {
+                        view.add_suggestion(add.clone(), cx);
+                    }
+                })),
             )
             .cursor_pointer()
             .on_click(cx.listener(move |view, _, _, cx| {
