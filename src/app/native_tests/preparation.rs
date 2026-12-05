@@ -105,18 +105,20 @@ fn prepares_and_plays_the_next_song_without_rendering() -> Result<()> {
 
 #[test]
 #[ignore = "requires an isolated native desktop and libmpv; local streams and null audio"]
-fn a_failed_prepared_song_retries_before_resolving_another_preparation() -> Result<()> {
-    super::run_window_test(
-        "Prepared stream retry",
-        Some(Duration::from_secs(30)),
-        |cx| {
-            cx.spawn(async move |cx| {
-                for repeat in [Repeat::Off, Repeat::One] {
-                    check_prepared_retry(cx, repeat).await;
-                }
-            })
-        },
-    )
+fn a_failed_prepared_song_retries_before_preparing_the_following_song() -> Result<()> {
+    run_prepared_retry_case("Prepared stream retry with Repeat Off", Repeat::Off)
+}
+
+#[test]
+#[ignore = "requires an isolated native desktop and libmpv; local streams and null audio"]
+fn a_failed_prepared_song_retries_before_preparing_it_again_on_repeat_one() -> Result<()> {
+    run_prepared_retry_case("Prepared stream retry with Repeat One", Repeat::One)
+}
+
+fn run_prepared_retry_case(name: &'static str, repeat: Repeat) -> Result<()> {
+    super::run_window_test(name, Some(Duration::from_secs(30)), move |cx| {
+        cx.spawn(async move |cx| check_prepared_retry(cx, repeat).await)
+    })
 }
 
 async fn check_prepared_retry(cx: &mut AsyncApp, repeat: Repeat) {
@@ -287,9 +289,6 @@ fi
         requests().lines().collect::<Vec<_>>()
     );
     drop(forward_events);
-    window
-        .update(cx, |_, window, _| window.remove_window())
-        .unwrap();
 }
 
 // Xvfb has no window manager to handle minimize requests. Unmapping the
