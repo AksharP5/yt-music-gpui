@@ -229,9 +229,11 @@ impl Music {
                     .justify_between()
                     .gap(px(16.))
                     .child(div().text_size(px(20.)).child(title))
-                    .child(button("close-sign-in", "close", self.theme).on_click(
-                        cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
-                    )),
+                    .child(
+                        button("close-sign-in", "close", "Close or remove", self.theme).on_click(
+                            cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
+                        ),
+                    ),
             )
             .when_some(description, |body, description| {
                 body.child(

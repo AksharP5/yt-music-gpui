@@ -118,6 +118,11 @@ impl Music {
                             } else {
                                 "fullscreen"
                             },
+                            if fullscreen {
+                                "Exit fullscreen"
+                            } else {
+                                "Fullscreen"
+                            },
                             self.theme,
                         )
                         .on_click(cx.listener(|view, _, window, cx| {

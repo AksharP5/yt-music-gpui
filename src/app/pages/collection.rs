@@ -546,26 +546,33 @@ impl Music {
                 (theme.text, theme.panel, theme.raised)
             };
             actions = actions.child(self.play_all_button(true, cx)).child(
-                tinted_button_with_hover("playlist-shuffle", "shuffle", icon, hover, theme)
-                    .bg(background)
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        if let Some(shuffled) = view
-                            .page
-                            .header
-                            .as_mut()
-                            .and_then(|header| header.collection.playlist_shuffle.as_mut())
-                        {
-                            *shuffled = !*shuffled;
-                            cx.notify();
-                        }
-                    })),
+                tinted_button_with_hover(
+                    "playlist-shuffle",
+                    "shuffle",
+                    "Shuffle",
+                    icon,
+                    hover,
+                    theme,
+                )
+                .bg(background)
+                .on_click(cx.listener(|view, _, _, cx| {
+                    if let Some(shuffled) = view
+                        .page
+                        .header
+                        .as_mut()
+                        .and_then(|header| header.collection.playlist_shuffle.as_mut())
+                    {
+                        *shuffled = !*shuffled;
+                        cx.notify();
+                    }
+                })),
             );
         }
         if let Some(collection) = collection.as_ref() {
             if podcast {
                 let shared = collection.clone();
                 actions = actions.child(
-                    button("share-podcast", "menu-share", self.theme)
+                    button("share-podcast", "menu-share", "Share", self.theme)
                         .bg(self.theme.panel)
                         .on_click(cx.listener(move |view, _, window, cx| {
                             view.share_collection(&shared, window, cx);
@@ -578,6 +585,11 @@ impl Music {
                 button(
                     "save-collection",
                     if saved { "bookmark-filled" } else { "bookmark" },
+                    if saved {
+                        "Remove from library"
+                    } else {
+                        "Save to library"
+                    },
                     self.theme,
                 )
                 .bg(self.theme.panel)

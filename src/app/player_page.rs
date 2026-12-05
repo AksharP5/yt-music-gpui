@@ -412,12 +412,18 @@ impl Music {
                             .text_color(rgb(0xf1a6ae))
                             .child(div().flex_1().child(error))
                             .child(
-                                button("dismiss-player-error", "close", self.theme).on_click(
-                                    cx.listener(|view, _, _, cx| {
+                                button(
+                                    "dismiss-player-error",
+                                    "close",
+                                    "Close or remove",
+                                    self.theme,
+                                )
+                                .on_click(cx.listener(
+                                    |view, _, _, cx| {
                                         view.error = None;
                                         cx.notify();
-                                    }),
-                                ),
+                                    },
+                                )),
                             ),
                     )
                 },
@@ -676,6 +682,7 @@ impl Music {
             button(
                 "player-tabs-scroll",
                 if back { "back" } else { "forward" },
+                if back { "Go back" } else { "Next items" },
                 self.theme,
             )
             .size(px(48.))
@@ -1041,9 +1048,13 @@ impl Music {
                     .into_any_element()
             })
             .collect::<Vec<_>>();
-        let arrow = |id: &'static str, name: &'static str, enabled: bool, step: f32| {
+        let arrow = |id: &'static str,
+                     name: &'static str,
+                     label: &'static str,
+                     enabled: bool,
+                     step: f32| {
             let scroll = scroll.clone();
-            button((id, index), name, self.theme)
+            button((id, index), name, label, self.theme)
                 .tab_stop(enabled)
                 .size(px(36.))
                 .border_1()
@@ -1088,12 +1099,14 @@ impl Music {
                             .child(arrow(
                                 "related-previous",
                                 "back",
+                                "Go back",
                                 scroll.offset().x < px(-1.),
                                 stride,
                             ))
                             .child(arrow(
                                 "related-next",
                                 "forward",
+                                "Next items",
                                 -f32::from(scroll.offset().x) + side + 1.
                                     < count as f32 * stride - gap,
                                 -stride,

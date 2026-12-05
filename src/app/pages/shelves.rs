@@ -292,9 +292,9 @@ impl Music {
                     .children(columns),
             );
         let header_height = (heading_size * 1.2).max(36.);
-        let arrow = |name, glyph, disabled: bool, step: Pixels| {
+        let arrow = |name, glyph, label, disabled: bool, step: Pixels| {
             let scroll = scroll.clone();
-            button((name, index), glyph, self.theme)
+            button((name, index), glyph, label, self.theme)
                 .size(px(36.))
                 .tab_stop(!disabled)
                 .border_1()
@@ -379,8 +379,20 @@ impl Music {
                             }))
                             .when(overflows, |controls| {
                                 controls
-                                    .child(arrow("shelf-previous", "back", at_start, page_step))
-                                    .child(arrow("shelf-next", "forward", at_end, -page_step))
+                                    .child(arrow(
+                                        "shelf-previous",
+                                        "back",
+                                        "Go back",
+                                        at_start,
+                                        page_step,
+                                    ))
+                                    .child(arrow(
+                                        "shelf-next",
+                                        "forward",
+                                        "Next items",
+                                        at_end,
+                                        -page_step,
+                                    ))
                             }),
                     ),
             )

@@ -169,9 +169,13 @@ impl Music {
                     .items_center()
                     .justify_between()
                     .child(div().text_size(px(16.)).line_height(px(22.)).child("Share"))
-                    .child(button("close-share", "close", theme).mr(px(-3.)).on_click(
-                        cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
-                    )),
+                    .child(
+                        button("close-share", "close", "Close or remove", theme)
+                            .mr(px(-3.))
+                            .on_click(
+                                cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
+                            ),
+                    ),
             )
             .child(link)
             .children(start_at);

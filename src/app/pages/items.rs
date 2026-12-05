@@ -1016,6 +1016,11 @@ impl Music {
         let like = button(
             ("like", index),
             if liked { "thumb-up-filled" } else { "thumb-up" },
+            if liked {
+                "Remove from liked music"
+            } else {
+                "Like song"
+            },
             self.theme,
         )
         .size(px(36.))
@@ -1099,12 +1104,18 @@ impl Music {
                     )
                     .children(checkbox)
             });
+            let disliked = is_disliked(&self.ratings, &track);
             let dislike = button(
                 ("dislike", index),
-                if is_disliked(&self.ratings, &track) {
+                if disliked {
                     "thumb-down-filled"
                 } else {
                     "thumb-down"
+                },
+                if disliked {
+                    "Remove dislike"
+                } else {
+                    "Dislike song"
                 },
                 self.theme,
             )
