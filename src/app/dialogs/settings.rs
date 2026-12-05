@@ -290,7 +290,7 @@ impl Music {
                     .justify_between()
                     .child(div().text_size(px(20.)).child("Settings"))
                     .child(
-                        button("close-settings", "close", self.theme)
+                        button("close-settings", "close", "Close or remove", self.theme)
                             .size(px(24.))
                             .on_click(
                                 cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),

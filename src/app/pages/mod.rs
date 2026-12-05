@@ -552,7 +552,7 @@ impl Music {
                     .flex()
                     .items_center()
                     .child(
-                        button("back", "back", self.theme)
+                        button("back", "back", "Go back", self.theme)
                             .on_click(cx.listener(|view, _, _, cx| view.go_back(cx))),
                     ),
             );
@@ -567,7 +567,7 @@ impl Music {
                     .items_center()
                     .when(!self.back.is_empty(), |d| {
                         d.child(
-                            button("back", "back", self.theme)
+                            button("back", "back", "Go back", self.theme)
                                 .on_click(cx.listener(|view, _, _, cx| view.go_back(cx))),
                         )
                     }),
@@ -642,7 +642,7 @@ impl Music {
                     .text_size(px(14.))
                     .child(message.flex_1())
                     .child(
-                        button("dismiss-error", "close", self.theme)
+                        button("dismiss-error", "close", "Close or remove", self.theme)
                             .flex_shrink_0()
                             .on_click(cx.listener(|view, _, _, cx| {
                                 if view.error.is_none() || view.error == view.sync.page_error {

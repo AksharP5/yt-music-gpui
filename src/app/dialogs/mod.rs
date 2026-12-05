@@ -768,7 +768,7 @@ impl Music {
                             }),
                     )
                     .child(
-                        button("close-overlay", "close", self.theme)
+                        button("close-overlay", "close", "Close or remove", self.theme)
                             .when(
                                 matches!(
                                     kind,
@@ -1493,11 +1493,17 @@ impl Music {
                             .child("Save to playlist"),
                     )
                     .child(
-                        tinted_button("close-overlay", "close", rgb(0xaaaaaa), theme)
-                            .mr(px(17.))
-                            .on_click(
-                                cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
-                            ),
+                        tinted_button(
+                            "close-overlay",
+                            "close",
+                            "Close or remove",
+                            rgb(0xaaaaaa),
+                            theme,
+                        )
+                        .mr(px(17.))
+                        .on_click(
+                            cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
+                        ),
                     ),
             );
         if count > 0 {

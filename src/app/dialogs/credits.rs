@@ -50,7 +50,7 @@ impl Music {
                             .child(title.to_owned()),
                     )
                     .child(
-                        button("close-overlay", "close", theme)
+                        button("close-overlay", "close", "Close or remove", theme)
                             .mr(px(-12.))
                             .on_click(
                                 cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),

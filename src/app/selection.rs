@@ -119,8 +119,8 @@ impl Music {
             return None;
         }
         let theme = self.theme;
-        let action = |id: &'static str, glyph: &'static str| {
-            tinted_button(id, glyph, theme.text, theme).size(px(40.))
+        let action = |id: &'static str, glyph: &'static str, label: &'static str| {
+            tinted_button(id, glyph, label, theme.text, theme).size(px(40.))
         };
         Some(
             div()
@@ -147,9 +147,15 @@ impl Music {
                         .flex()
                         .items_center()
                         .child(
-                            tinted_button("selection-dismiss", "close", rgb(CHECKBOX), theme)
-                                .size(px(40.))
-                                .on_click(cx.listener(|view, _, _, cx| view.clear_selection(cx))),
+                            tinted_button(
+                                "selection-dismiss",
+                                "close",
+                                "Close or remove",
+                                rgb(CHECKBOX),
+                                theme,
+                            )
+                            .size(px(40.))
+                            .on_click(cx.listener(|view, _, _, cx| view.clear_selection(cx))),
                         )
                         .child(
                             div()
@@ -159,11 +165,13 @@ impl Music {
                                 .line_height(px(22.))
                                 .child(format!("{} selected", self.selected_songs.len())),
                         )
-                        .child(action("selection-save", "playlist-add").on_click(
-                            cx.listener(|view, _, window, cx| view.save_selection(window, cx)),
-                        ))
                         .child(
-                            action("selection-next", "menu-play-next")
+                            action("selection-save", "playlist-add", "Save to playlist").on_click(
+                                cx.listener(|view, _, window, cx| view.save_selection(window, cx)),
+                            ),
+                        )
+                        .child(
+                            action("selection-next", "menu-play-next", "Play next")
                                 .ml(px(8.))
                                 .on_click(
                                     cx.listener(|view, _, _, cx| view.play_selection_next(cx)),

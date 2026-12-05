@@ -713,6 +713,35 @@ fn hovering_a_cut_short_song_title_shows_all_of_it() -> anyhow::Result<()> {
     })
 }
 
+/// Below 1120 wide the bar folds volume, repeat and shuffle behind one button, named as on the web.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn the_narrow_player_bars_controls_button_names_itself() -> anyhow::Result<()> {
+    check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
+        ui.update(|view, win, cx| {
+            cx.set_global(ShownHint::default());
+            win.resize(size(px(1000.), px(700.)));
+            view.library.queue.replace(page(1, false).tracks(), 0);
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            cx.notify();
+        });
+        ui.frame().await;
+        // Right of it: the bar's 16px edge, the player page toggle and the group's gap.
+        ui.hover(point(px(1000. - 78.), px(700. - 36.))).await;
+        ui.cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(800))
+            .await;
+        ui.frame().await;
+        let shown = ui.cx.update(|cx| cx.global::<ShownHint>().0.clone());
+        assert_eq!(shown.as_deref(), Some("More player controls"));
+    })
+}
+
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn account_edits_confirm_with_a_toast_without_moving_a_stacked_header() -> anyhow::Result<()> {
