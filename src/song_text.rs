@@ -1,19 +1,13 @@
 //! Song details loaded on demand: lyrics, comments, credits and related music.
 
 use crate::{
-    auth::{self, Session},
+    auth::Session,
     catalog::{BrowseLink, Catalog, ORIGIN, Page, entries, read_response, text, thumbnail},
+    latest_worker::{self, LatestWorker},
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
-    thread,
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 pub enum Query {
     Lyrics(String),
@@ -81,114 +75,36 @@ pub enum Content {
     Comments(Box<crate::comments::Page>),
 }
 
-struct Request {
-    id: u64,
-    query: Query,
-    session: Option<Arc<Session>>,
-}
-
-pub struct Event {
-    pub id: u64,
-    pub result: Result<Content, String>,
-    pub session_rejected: bool,
-}
-
-pub struct Worker {
-    requests: async_channel::Sender<Request>,
-    pending: async_channel::Receiver<Request>,
-    generation: Arc<AtomicU64>,
-}
+pub type Event = latest_worker::Event<Content>;
+pub type Worker = LatestWorker<(Query, Option<Arc<Session>>)>;
 
 impl Worker {
     pub fn start() -> (Self, async_channel::Receiver<Event>) {
-        let mut catalog = None;
-        Self::spawn(move |request| {
-            let catalog = catalog
-                .get_or_insert_with(Catalog::new)
-                .as_ref()
-                .map_err(|error| anyhow::anyhow!("{error:#}"))?
-                .for_session(request.session.clone());
-            match &request.query {
-                Query::Comments(token) => catalog
-                    .comments(token)
-                    .map(|page| Content::Comments(Box::new(page))),
-                Query::Lyrics(id) => catalog.lyrics(id).map(Content::Lyrics),
-                Query::Credits(id) => catalog.credits(id).map(Content::Credits),
-                Query::Related(id) => catalog
-                    .browse(&BrowseLink::new(id.clone(), "Related"))
-                    .map(|page| Content::Related(Box::new(page))),
+        Self::spawn("song-text", "start song text worker", || {
+            let mut catalog = None;
+            move |(query, session)| {
+                let catalog = catalog
+                    .get_or_insert_with(Catalog::new)
+                    .as_ref()
+                    .map_err(|error| anyhow::anyhow!("{error:#}"))?
+                    .for_session(session);
+                match query {
+                    Query::Comments(token) => catalog
+                        .comments(&token)
+                        .map(|page| Content::Comments(Box::new(page))),
+                    Query::Lyrics(id) => catalog.lyrics(&id).map(Content::Lyrics),
+                    Query::Credits(id) => catalog.credits(&id).map(Content::Credits),
+                    Query::Related(id) => catalog
+                        .browse(&BrowseLink::new(id, "Related"))
+                        .map(|page| Content::Related(Box::new(page))),
+                }
             }
         })
     }
 
-    #[expect(
-        clippy::expect_used,
-        reason = "the app cannot run without this worker, and spawning one fails only when the OS is out of threads"
-    )]
-    fn spawn(
-        mut load: impl FnMut(&Request) -> Result<Content> + Send + 'static,
-    ) -> (Self, async_channel::Receiver<Event>) {
-        let (requests, pending) = async_channel::bounded::<Request>(1);
-        let (events, completed) = async_channel::unbounded();
-        let generation = Arc::new(AtomicU64::new(0));
-        let current = generation.clone();
-        let jobs = pending.clone();
-        thread::Builder::new()
-            .name("song-text".into())
-            .spawn(move || {
-                while let Ok(request) = jobs.recv_blocking() {
-                    if request.id != current.load(Ordering::Acquire) {
-                        continue;
-                    }
-                    let result = load(&request);
-                    let session_rejected = result.as_ref().is_err_and(auth::session_was_rejected);
-                    let result = result.map_err(|error| format!("{error:#}"));
-                    if request.id == current.load(Ordering::Acquire)
-                        && events
-                            .send_blocking(Event {
-                                id: request.id,
-                                result,
-                                session_rejected,
-                            })
-                            .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
-            .expect("start song text worker");
-        (
-            Self {
-                requests,
-                pending,
-                generation,
-            },
-            completed,
-        )
-    }
-
     pub fn load(&self, query: Query, session: Option<Arc<Session>>) -> Result<u64> {
-        let id = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
-        self.requests
-            .force_send(Request { id, query, session })
-            .map_err(|_| {
-                anyhow::anyhow!(
-                    "The song details connection stopped. Restart the app to reconnect."
-                )
-            })?;
-        Ok(id)
-    }
-
-    pub fn cancel(&self) {
-        self.generation.fetch_add(1, Ordering::AcqRel);
-        let _ = self.pending.try_recv();
-    }
-}
-
-impl Drop for Worker {
-    fn drop(&mut self) {
-        self.cancel();
-        self.requests.close();
+        self.submit((query, session))
+            .context("The song details connection stopped. Restart the app to reconnect.")
     }
 }
 
@@ -479,19 +395,20 @@ mod tests {
     fn cancelled_and_superseded_text_never_replace_the_latest_request() {
         let (started, began) = mpsc::channel();
         let (release, resume) = mpsc::channel();
-        let (worker, completed) = Worker::spawn(move |request| {
-            let Query::Lyrics(id) = &request.query else {
-                panic!()
-            };
-            started.send(id.clone()).unwrap();
-            if id == "blocked" {
-                resume.recv().unwrap();
-            }
-            Ok(Content::Lyrics(Lyrics {
-                text: LyricsText::Plain(id.clone()),
-                source: None,
-            }))
-        });
+        let (worker, completed) =
+            Worker::spawn("test-song-text", "start test song text worker", move || {
+                move |(query, _)| {
+                    let Query::Lyrics(id) = query else { panic!() };
+                    started.send(id.clone()).unwrap();
+                    if id == "blocked" {
+                        resume.recv().unwrap();
+                    }
+                    Ok(Content::Lyrics(Lyrics {
+                        text: LyricsText::Plain(id),
+                        source: None,
+                    }))
+                }
+            });
         worker.load(Query::Lyrics("blocked".into()), None).unwrap();
         assert_eq!(
             began.recv_timeout(Duration::from_secs(2)).unwrap(),

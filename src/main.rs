@@ -11,6 +11,7 @@ mod country_picker;
 mod dirs;
 mod history;
 mod input;
+mod latest_worker;
 mod library;
 mod listening;
 mod media_controls;
