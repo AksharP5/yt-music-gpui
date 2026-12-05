@@ -293,7 +293,11 @@ try:
                 executable = str(targets['yt-music-gpui']).replace('%', '%%')
                 for character in ['\\', '"', '`', '$']:
                     executable = executable.replace(character, '\\' + character)
-                content = content.replace(b'Exec=yt-music-gpui\n', f'Exec="{executable}"\n'.encode())
+                # Desktop entries unescape the value before parsing the command.
+                executable = executable.replace('\\', '\\\\')
+                # GIO checks the first word before expanding literal percent escapes.
+                command = r'/bin/sh -c "exec \\"\\$1\\"" sh'
+                content = content.replace(b'Exec=yt-music-gpui\n', f'Exec={command} "{executable}"\n'.encode())
             mode = 0o755 if name in ('yt-music-gpui', 'yt-dlp', 'deno') else 0o644
             dest = targets[name]
             previous = saved.get(name)
