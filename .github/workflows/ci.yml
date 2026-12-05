@@ -25,7 +25,7 @@ jobs:
       - uses: ./.github/actions/setup
       - name: Check Firefox desktop entry resolution and URI handoff
         run: |
-          sudo apt-get install -y --no-install-recommends python3-gi gir1.2-glib-2.0
+          sudo apt-get install -y --no-install-recommends python3-gi gir1.2-glib-2.0 libglib2.0-bin
           /usr/bin/python3 -I -B src/browser_session_gio_test.py
       - run: bin/test-apt-fallback
       - run: cargo fmt --check

@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -137,6 +138,25 @@ class InstallerTests(unittest.TestCase):
         (stage / 'yt-dlp').write_text('fixture extractor')
         (stage / 'deno').write_text('fixture runtime')
         return stage
+
+    @unittest.skipUnless(shutil.which('gio'), 'requires the GIO desktop launcher')
+    def test_desktop_launcher_runs_the_installed_path(self):
+        home = self.root / 'Music $100% "guest" \\'
+        home.mkdir(mode=0o700)
+        data = home / 'data'
+        self.env.update(HOME=str(home), XDG_DATA_HOME=str(data), DISPLAY='', WAYLAND_DISPLAY='',
+                        DBUS_SESSION_BUS_ADDRESS='unix:path=/nonexistent')
+        stage = self.stage_release()
+        shutil.copyfile(ROOT / 'packaging/yt-music-gpui.desktop', stage / 'yt-music-gpui.desktop')
+        (stage / 'yt-music-gpui').write_text('#!/bin/sh\nprintf "%s\\n" "$0"\n')
+        result = self.helper_run('install', stage, stage / 'yt-dlp', stage / 'deno')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        entry = data / 'applications/yt-music-gpui.desktop'
+        launched = subprocess.run(['gio', 'launch', entry], env=self.env, capture_output=True,
+                                  text=True, timeout=5)
+        self.assertEqual(launched.returncode, 0, launched.stderr)
+        self.assertEqual(launched.stdout.splitlines(), [str(home / '.local/bin/yt-music-gpui')])
 
     def test_install_upgrade_uninstall_preserves_library_and_refuses_parent_symlink(self):
         stage = self.stage_release()
