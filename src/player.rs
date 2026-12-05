@@ -2516,6 +2516,10 @@ printf 'file://%s\n' "$file"
         ) else {
             panic!("expected B to start");
         };
+        wait_for(
+            "B's initial duration",
+            &|event| matches!(event, PlayerEvent::Duration { track_id, seconds } if *track_id == b_id && (seconds - 4.).abs() < 0.01),
+        );
         player.pause(true)?;
         wait_for(
             "B to pause",
@@ -2548,6 +2552,19 @@ printf 'file://%s\n' "$file"
 
         assert_eq!(player.play(b, "B", PlayOptions::default())?, b_id);
         player.prepare_next(Some(c), PlayOptions::default())?;
+        // The caller could miss metadata emitted before it adopted B.
+        wait_for(
+            "B's seekability after adoption",
+            &|event| matches!(event, PlayerEvent::Seekable { track_id, seekable: true } if *track_id == b_id),
+        );
+        wait_for(
+            "B's duration after adoption",
+            &|event| matches!(event, PlayerEvent::Duration { track_id, seconds } if *track_id == b_id && (seconds - 4.).abs() < 0.01),
+        );
+        wait_for(
+            "B to advance after adoption",
+            &|event| matches!(event, PlayerEvent::Position { track_id, seconds } if *track_id == b_id && *seconds > 0.2),
+        );
         wait_for(
             "B's EOF",
             &|event| matches!(event, PlayerEvent::Ended { track_id } if *track_id == b_id),
