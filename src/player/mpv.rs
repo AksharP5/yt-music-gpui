@@ -450,9 +450,9 @@ pub(super) struct PlaybackState {
     pub(super) restarted: bool,
     pub(super) seek: Option<ActiveSeek>,
     pub(super) next_seek: Option<SeekRequest>,
-    /// Where the latest seek in the loaded file aimed. mpv can confirm a seek
-    /// into the last seconds at an earlier keyframe and then end at once.
-    pub(super) seek_target: Option<f64>,
+    /// Where the last seek accepted by mpv aimed. A seek into the last seconds
+    /// can land at an earlier keyframe and then end at once.
+    pub(super) accepted_seek_target: Option<f64>,
     pub(super) position_observer: u64,
     /// Caption URLs of the loaded and upcoming tracks, by track ID.
     pub(super) captions: HashMap<u64, String>,
@@ -570,6 +570,7 @@ impl PlaybackState {
     pub(super) fn invalidate_seeks(&mut self) {
         self.seek = None;
         self.next_seek = None;
+        self.accepted_seek_target = None;
         self.restarted = false;
     }
 
@@ -579,7 +580,6 @@ impl PlaybackState {
         events: &async_channel::Sender<PlayerEvent>,
     ) {
         if self.loaded && self.current == Some(request.track_id) && self.current == self.desired {
-            self.seek_target = Some(request.seconds);
             self.next_seek = Some(request);
         } else {
             Self::seek_finished(
@@ -697,7 +697,7 @@ impl PlaybackState {
                 self.seekable = false;
                 self.position = None;
                 self.duration = None;
-                self.seek_target = None;
+                self.accepted_seek_target = None;
                 self.current = value["playlist_entry_id"]
                     .as_u64()
                     .and_then(|id| self.entries.get(&id).copied());
@@ -772,9 +772,14 @@ impl PlaybackState {
             return None;
         }
         let position = self.position?;
-        let end_position = self
-            .seek_target
-            .map_or(position, |target| position.max(target));
+        // EOF can arrive before the latest seek's reply. Once mpv rejects it,
+        // that request is gone and can no longer make an early EOF look normal.
+        let seek_target = self
+            .next_seek
+            .or_else(|| self.seek.as_ref().map(|seek| seek.request))
+            .map(|request| request.seconds)
+            .or(self.accepted_seek_target);
+        let end_position = seek_target.map_or(position, |target| position.max(target));
         match reason {
             Some("error") => Some(position),
             // libmpv also calls a truncated download EOF. Leave room for
@@ -888,6 +893,7 @@ impl PlaybackState {
             .take_if(|seek| seek.request.revision == id && seek.phase == SeekPhase::Acceptance)
         {
             if value["error"] == "success" {
+                self.accepted_seek_target = Some(seek.request.seconds);
                 seek.phase = SeekPhase::Start;
                 self.seek = Some(seek);
             } else {
@@ -1054,8 +1060,78 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_rejected_end_seek_preserves_early_eof_recovery() {
+        for (seekable, newer_seek) in [(false, false), (true, false), (true, true)] {
+            let (events, received) = async_channel::unbounded();
+            let (mut socket, mut mpv) = IpcStream::pair().unwrap();
+            let mut state = PlaybackState {
+                desired: Some(1),
+                entries: HashMap::from([(42, 1)]),
+                ..Default::default()
+            };
+            for message in [
+                json!({"event":"start-file", "playlist_entry_id":42}),
+                json!({"event":"file-loaded"}),
+                json!({"event":"playback-restart"}),
+                json!({"event":"property-change", "name":"duration", "data":30.008}),
+                json!({"event":"property-change", "name":"time-pos", "id":1, "data":7.4}),
+            ] {
+                state.message(message, &events);
+            }
+            while received.try_recv().is_ok() {}
+
+            state.queue_seek(seek_request(2, 30.008), &events);
+            let rejection = if seekable {
+                let command = accepted_seek_command(&mut state, &mut socket, &mut mpv, &events);
+                json!({"request_id":command["request_id"], "error":"error running command"})
+            } else {
+                state.write_seek(&mut socket).unwrap();
+                let check = socket_message(&mut mpv);
+                json!({"request_id":check["request_id"], "error":"success", "data":false})
+            };
+            if newer_seek {
+                state.queue_seek(seek_request(3, 30.), &events);
+            }
+            state.message(rejection, &events);
+            assert!(matches!(
+                received.try_recv(),
+                Ok(PlayerEvent::SeekFinished {
+                    revision: 2,
+                    result: Err(_),
+                    ..
+                })
+            ));
+
+            state.message(
+                json!({"event":"end-file", "reason":"eof", "playlist_entry_id":42}),
+                &events,
+            );
+            if newer_seek {
+                assert!(matches!(
+                    received.try_recv(),
+                    Ok(PlayerEvent::SeekFinished {
+                        revision: 3,
+                        result: Err(_),
+                        ..
+                    })
+                ));
+            }
+            let outcome = received.try_recv().unwrap();
+            match outcome {
+                PlayerEvent::Ended { track_id: 1 } if newer_seek => {}
+                PlayerEvent::StreamInterrupted {
+                    track_id: 1,
+                    seconds: 7.4,
+                } if !newer_seek => {}
+                event => panic!("unexpected EOF after rejection, seekable={seekable}: {event:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn a_seek_to_the_end_finishes_the_track_even_when_mpv_lands_earlier() {
         let (events, received) = async_channel::unbounded();
+        let (mut socket, mut mpv) = IpcStream::pair().unwrap();
         let mut state = PlaybackState {
             desired: Some(1),
             entries: HashMap::from([(42, 1)]),
@@ -1064,6 +1140,7 @@ pub(super) mod tests {
         for message in [
             json!({"event":"start-file", "playlist_entry_id":42}),
             json!({"event":"file-loaded"}),
+            json!({"event":"playback-restart"}),
             json!({"event":"property-change", "name":"duration", "data":247.1}),
             json!({"event":"property-change", "name":"time-pos", "id":1, "data":242.}),
         ] {
@@ -1072,12 +1149,19 @@ pub(super) mod tests {
         state.queue_seek(seek_request(2, 247.1), &events);
         // Seen with YouTube's WebM audio: mpv confirms the seek at the last
         // keyframe, seconds before the end, then reports end of file.
-        state.seek = state.next_seek.take().map(|request| ActiveSeek {
-            request,
-            phase: SeekPhase::Position,
-        });
+        let command = accepted_seek_command(&mut state, &mut socket, &mut mpv, &events);
+        for message in [
+            json!({"request_id":command["request_id"], "error":"success"}),
+            json!({"event":"seek"}),
+            json!({"event":"playback-restart"}),
+        ] {
+            state.message(message, &events);
+        }
+        state.write_seek(&mut socket).unwrap();
+        socket_message(&mut mpv);
+        let observer = socket_message(&mut mpv);
         state.message(
-            json!({"event":"property-change", "name":"time-pos", "id":1, "data":241.9}),
+            json!({"event":"property-change", "name":"time-pos", "id":observer["command"][1], "data":241.9}),
             &events,
         );
         state.message(
