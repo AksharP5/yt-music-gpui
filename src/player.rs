@@ -1731,6 +1731,86 @@ os.kill(os.getpid(), signal.SIGSTOP)
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires libmpv and a private XDG_RUNTIME_DIR; no network or display"]
+    fn quitting_the_player_reaps_the_warm_resolver() {
+        let directory = tempfile::tempdir().unwrap();
+        let extractor = synthetic_full_extractor(directory.path(), false);
+        let player = Player::with_extractor(
+            PlayerOptions {
+                volume: 0.,
+                audio_output: Some("null".into()),
+                ..Default::default()
+            },
+            extractor,
+        )
+        .unwrap();
+        let pid_file = directory.path().join("warm.pid");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut ipc_ready = false;
+        let pid = loop {
+            match player.try_recv() {
+                Some(PlayerEvent::Speed(_)) => ipc_ready = true,
+                Some(PlayerEvent::Error { message, .. }) => panic!("player startup: {message}"),
+                _ => {}
+            }
+            match fs::read_to_string(&pid_file) {
+                Ok(pid) if ipc_ready && !pid.is_empty() => break pid.trim().parse().unwrap(),
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => panic!("read warm resolver PID: {error}"),
+            }
+            assert!(
+                Instant::now() < deadline,
+                "player or warm resolver did not start"
+            );
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert!(pid > 0);
+        let wait_for_resolver = || {
+            let waited = unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
+            if waited < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(waited)
+            }
+        };
+        assert_eq!(
+            wait_for_resolver().unwrap(),
+            0,
+            "warm resolver {pid} exited before Quit"
+        );
+
+        let events = player.events();
+        let (quit, finished) = mpsc::channel();
+        thread::spawn(move || {
+            drop(player);
+            let _ = quit.send(());
+        });
+        finished
+            .recv_timeout(Duration::from_secs(5))
+            .expect("player did not quit");
+
+        // If Quit forgot to reap the child, Linux still kills it when the actor
+        // thread exits. Reap it here before failing so the test leaves no zombie.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match wait_for_resolver() {
+                Err(error) if error.raw_os_error() == Some(libc::ECHILD) => break,
+                Ok(0) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+                Ok(0) => panic!("warm resolver {pid} was still running after Quit"),
+                Ok(_) => panic!("Quit left warm resolver {pid} for the test to reap"),
+                Err(error) => panic!("wait for warm resolver {pid}: {error}"),
+            }
+        }
+        while let Ok(event) = events.try_recv() {
+            if let PlayerEvent::Error { message, .. } = event {
+                panic!("player shutdown: {message}");
+            }
+        }
+    }
+
     /// A lookup server that answers every request: the page with visitor data,
     /// and a player response for the requested video.
     #[cfg(target_os = "linux")]
