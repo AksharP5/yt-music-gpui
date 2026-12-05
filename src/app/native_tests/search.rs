@@ -259,23 +259,59 @@ fn a_playlist_description_keeps_its_lines_through_an_edit() -> anyhow::Result<()
 
 #[test]
 #[ignore = "requires an isolated native window"]
-fn editing_a_playlist_title_sends_its_description_back_unchanged() -> anyhow::Result<()> {
-    use crate::account::{Command, Mutation};
-    use crate::catalog::BrowseLink;
-    const DESCRIPTION: &str = "First line\nSecond line\r\n\nLast line";
+fn a_playlist_rename_is_applied_after_the_form_closes() -> anyhow::Result<()> {
+    use super::navigation::{confirm, deliver_page, reply, take_page_request};
+    use crate::account::{Command, Mutation, Privacy};
+    use crate::app::sync::tests::page;
+    use crate::catalog::{BrowseLink, Collection, Item};
+    use std::sync::Arc;
 
-    check_cache_window(async |window, cx| {
+    const ID: &str = "VLPLlines";
+    const OLD_TITLE: &str = "Line";
+    const NEW_TITLE: &str = "Lines";
+    const DESCRIPTION: &str = "First line\nSecond line\r\n\nLast line";
+    let check_playlist = |view: &Music, title: &str| {
+        assert!(matches!(&view.route, Route::Browse(link) if link.id == ID));
+        assert_eq!(view.page.title, title, "Playlist title");
+        assert_eq!(view.page.description, DESCRIPTION);
+        assert_eq!(view.page.privacy.as_deref(), Some("PRIVATE"));
+        let [Item::Track(track)] = view.rows.as_slice() else {
+            panic!("The playlist must still show one track");
+        };
+        assert_eq!(track.details.set_video_id.as_deref(), Some("occurrence-0"));
+        let [entry] = view.sidebar_playlists.as_slice() else {
+            panic!("The guide must still show one playlist");
+        };
+        assert_eq!((entry.id.as_str(), entry.title.as_str()), (ID, title));
+    };
+
+    check_cache_window(async move |window, cx| {
         let (sender, commands) = async_channel::unbounded();
+        let (initial, stale_read) = window
+            .update(cx, |view, _, cx| {
+                view.account_commands = sender;
+                view.navigate(Route::Browse(BrowseLink::new(ID, OLD_TITLE)), cx);
+                let mut initial = page(1, false);
+                initial.title = OLD_TITLE.into();
+                initial.description = DESCRIPTION.into();
+                initial.editable = true;
+                initial.privacy = Some("PRIVATE".into());
+                reply(view, initial.clone(), cx);
+                view.sidebar_playlists = vec![Collection {
+                    id: ID.into(),
+                    title: OLD_TITLE.into(),
+                    subtitle: "1 track".into(),
+                    thumbnail: None,
+                    details: Default::default(),
+                }];
+                view.revalidate_page(cx);
+                (initial, take_page_request(view))
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
         window
             .update(cx, |view, window, cx| {
-                view.account_commands = sender;
-                view.route = Route::Browse(BrowseLink::new("VLlines", "Lines"));
-                view.page = crate::app::sync::tests::page(0, false);
-                view.page.title = "Lines".into();
-                view.page.description = DESCRIPTION.into();
-                view.page.editable = true;
-                view.page.privacy = Some("PRIVATE".into());
-                view.playlist_form(true, Vec::new(), window, cx);
+                view.playlist_form(true, Vec::new(), window, cx)
             })
             .unwrap();
         // Enter in the one-line title saves the form.
@@ -283,19 +319,49 @@ fn editing_a_playlist_title_sends_its_description_back_unchanged() -> anyhow::Re
         for keystroke in ["s", "enter"] {
             key(window, cx, keystroke).await;
         }
-        let Ok(Command::Apply { mutation, .. }) = commands.try_recv() else {
+        let Ok(Command::Apply { session, mutation }) = commands.try_recv() else {
             panic!("Saving the form must send the edit")
         };
-        let Mutation::EditPlaylist {
-            title, description, ..
-        } = *mutation
-        else {
-            panic!("Expected a playlist edit")
-        };
-        assert_eq!(title, "Liness");
-        assert_eq!(
-            description, DESCRIPTION,
-            "An untouched description must go back to YouTube byte for byte"
+        assert!(
+            matches!(&*mutation, Mutation::EditPlaylist { id, title, description, privacy }
+            if id == ID && title == NEW_TITLE && description == DESCRIPTION && *privacy == Privacy::Private),
+            "Expected the submitted title with the untouched description and privacy"
+        );
+        window
+            .update(cx, |view, window, cx| {
+                assert!(Arc::ptr_eq(
+                    &session,
+                    &view.account.as_ref().unwrap().session
+                ));
+                assert!(
+                    view.overlay.is_none(),
+                    "Saving closes the form before acknowledgement"
+                );
+                check_playlist(view, OLD_TITLE);
+                confirm(view, window, *mutation, cx);
+            })
+            .unwrap();
+        wait_for_presented_frame(window, cx).await;
+        window
+            .update(cx, |view, _, cx| {
+                assert!(
+                    view.overlay.is_none(),
+                    "Acknowledgement must leave the form closed"
+                );
+                check_playlist(view, NEW_TITLE);
+                deliver_page(view, stale_read, Ok(initial), cx);
+                check_playlist(view, NEW_TITLE);
+
+                view.navigate(Route::Explore, cx);
+            })
+            .unwrap();
+        key(window, cx, "alt-left").await;
+        window
+            .update(cx, |view, _, _| check_playlist(view, NEW_TITLE))
+            .unwrap();
+        assert!(
+            matches!(commands.try_recv(), Err(async_channel::TryRecvError::Empty)),
+            "The form submits exactly one edit"
         );
     })
 }
