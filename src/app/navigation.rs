@@ -1156,6 +1156,7 @@ impl Music {
                     let anchor = self.page_anchor();
                     if self.sync.page_reload.is_some() || retained_coverage.is_some() {
                         sync::keep_partial_view(&mut self.page, &mut page);
+                        replayed_changes |= sync::finish_playlist_edits(&mut page, 0);
                         self.sync.page_coverage = retained_coverage.unwrap_or(sync::PageCoverage {
                             first_page_len: page.shelves.len(),
                             continued: false,
@@ -1175,16 +1176,13 @@ impl Music {
                     let was_grouped = self.grouped_rows();
                     self.page.continuation = page.continuation;
                     self.page.shelves.extend(page.shelves);
-                    sync::remember_playlist_additions(
-                        &mut self.page,
-                        &page.pending_playlist_additions,
-                    );
-                    let replayed_addition = sync::finish_playlist_additions(&mut self.page);
-                    replayed_changes |= replayed_addition;
-                    let filled_previous_shelf =
-                        replayed_addition && self.page.shelves.len() == first_shelf;
+                    self.page.playlist_edits.merge(page.playlist_edits);
+                    let repaired_rows = sync::finish_playlist_edits(&mut self.page, first_shelf);
+                    replayed_changes |= repaired_rows;
+                    let changed_previous_shelf =
+                        repaired_rows && self.page.shelves.len() == first_shelf;
                     // A second titled shelf can turn a plain list into sections.
-                    if filled_previous_shelf
+                    if changed_previous_shelf
                         || self.history_groups()
                         || self.grouped_rows() != was_grouped
                     {
@@ -1198,6 +1196,7 @@ impl Music {
                     }
                     self.update_playlist_rows_snapshot();
                 } else {
+                    replayed_changes |= sync::finish_playlist_edits(&mut page, 0);
                     self.sync.page_coverage = retained_coverage.unwrap_or(sync::PageCoverage {
                         first_page_len: page.shelves.len(),
                         continued: false,
@@ -1392,8 +1391,8 @@ impl CatalogRequests {
                                 }
                                 Query::PlaylistMetadata(refresh) => catalog.playlist_metadata(
                                     &refresh.id,
-                                    &refresh.addition_ids(),
-                                    &refresh.removals,
+                                    &refresh.edits.addition_ids(),
+                                    &refresh.edits.removals,
                                     refresh.order_page(),
                                     current,
                                 ),

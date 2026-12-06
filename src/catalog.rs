@@ -872,8 +872,8 @@ pub struct Page {
     pub continuation: Option<Continuation>,
     /// A revalidation kept a tail from an earlier browse. It may have moved or missing rows.
     pub(crate) retained_previous_tail: bool,
-    /// Acknowledged rows whose location is beyond this visit's loaded pages.
-    pub(crate) pending_playlist_additions: Vec<Track>,
+    /// Acknowledged edits that older continuation pages can still omit or undo.
+    pub(crate) playlist_edits: PlaylistEdits,
     pub editable: bool,
     pub description: String,
     pub privacy: Option<String>,
@@ -888,6 +888,12 @@ pub struct Page {
     /// A playlist's Sort menu, such as Default ordering, Title and Artist.
     pub playlist_sort: Vec<SortChoice>,
     pub podcast: Option<PodcastFilters>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PlaylistEdits {
+    pub additions: Vec<Arc<Track>>,
+    pub removals: Vec<String>,
 }
 
 /// A library page's filter chips, sort menu and empty state.

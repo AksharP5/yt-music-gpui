@@ -539,6 +539,89 @@ fn playlist_reload_verifies_confirmed_removals() -> Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn confirmed_playlist_removal_survives_an_older_reload_continuation() -> Result<()> {
+    check_playlist(|view, window, cx| {
+        for (id, details_first) in [
+            ("before-head", true),
+            ("after-head", false),
+            ("stale-inflight", true),
+            ("fresh-inflight", true),
+            ("late-complete-reload", true),
+        ] {
+            let first = || playlist_snapshot(&[1, 2], 5, true);
+            let tail = playlist_snapshot(&[0, 50, 4], 5, false);
+            let mut second = tail.clone();
+            second.shelves[0].items.pop();
+            second.continuation = response(&[], Some("old-page-three"), true).continuation;
+            open_two_page_playlist(view, id, id, [first(), second], cx);
+
+            let inflight = id.ends_with("-inflight").then(|| {
+                view.prefetch_page(4, 4, 0, cx);
+                super::navigation::take_page_request(view)
+            });
+            confirm(view, window, remove_row(id, 0), cx);
+            let metadata = view.catalog_requests.pending.try_recv().unwrap();
+            let Query::PlaylistMetadata(refresh) = &metadata.query else {
+                panic!("The removal must request playlist details");
+            };
+            let details = playlist_snapshot(&[1, 2], 4, true);
+            assert!(crate::catalog::playlist_metadata_visible(
+                &details,
+                &refresh.edits.addition_ids(),
+                &refresh.edits.removals
+            ));
+            let mut readback = Some((metadata, details));
+            let late_reload = id == "late-complete-reload";
+            let reload = (inflight.is_none() && !late_reload).then(|| reload_jobs(view, cx));
+            if details_first {
+                let (job, details) = readback.take().unwrap();
+                deliver(view, job, Ok(details), cx);
+            }
+            if late_reload {
+                let (page, guide_read) = reload_jobs(view, cx);
+                let complete = playlist_snapshot(&[1, 2, 0, 50, 4], 5, false);
+                deliver(view, page, Ok(complete), cx);
+                deliver(view, guide_read, Ok(guide(id, "4 tracks")), cx);
+            } else if let Some((page, guide_read)) = reload {
+                deliver(view, page, Ok(first()), cx);
+                if let Some((job, details)) = readback {
+                    deliver(view, job, Ok(details), cx);
+                }
+                deliver(view, guide_read, Ok(guide(id, "5 tracks")), cx);
+                view.prefetch_page(2, 2, 0, cx);
+                assert!(matches!(
+                    reply(view, tail, cx),
+                    Query::More { token, .. } if token.token() == "next"
+                ));
+            } else {
+                let rows: &[_] = if id == "fresh-inflight" {
+                    &[4]
+                } else {
+                    &[0, 4]
+                };
+                deliver(
+                    view,
+                    inflight.unwrap(),
+                    Ok(playlist_snapshot(rows, 4, false)),
+                    cx,
+                );
+            }
+            PlaylistModel {
+                rows: vec![1, 2, 50, 4],
+            }
+            .check_rows(view, id);
+            assert!(view.error.is_none(), "{id}");
+            assert_eq!(
+                view.sync.page_fetched_at.is_some(),
+                id == "fresh-inflight",
+                "{id}"
+            );
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_readback_failure_keeps_edits_behind_a_page_error() -> Result<()> {
     check_playlist(|view, window, cx| {
         view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
@@ -611,7 +694,7 @@ fn playlist_edits_coalesce_while_one_readback_is_loading() -> Result<()> {
             deliver(view, initial, Err("Earlier read failed".into()), cx);
             assert!(view.error.is_none(), "An old read cannot report failure for a newer set of edits");
             let latest = view.catalog_requests.pending.try_recv().unwrap();
-            assert!(matches!(&latest.query, Query::PlaylistMetadata(refresh) if refresh.removals.len()==3));
+            assert!(matches!(&latest.query, Query::PlaylistMetadata(refresh) if refresh.edits.removals.len()==3));
             assert!(view.catalog_requests.pending.is_empty(), "Only one successor is submitted");
             let mut fresh = playlist(4, false, "1 track");
             fresh.shelves[0].items.drain(..3);
@@ -1293,8 +1376,8 @@ fn confirmed_playlist_addition_survives_an_older_terminal_continuation() -> Resu
             new_head.continuation = response(&[], Some("new-head-tail"), true).continuation;
             assert!(crate::catalog::playlist_metadata_visible(
                 &new_head,
-                &refresh.addition_ids(),
-                &refresh.removals
+                &refresh.edits.addition_ids(),
+                &refresh.edits.removals
             ));
             let mut metadata = Some((details, new_head.clone()));
             if id != "tail-first" && !inflight {
@@ -1402,8 +1485,8 @@ fn opening_a_playlist_after_save_keeps_the_confirmed_tail() -> Result<()> {
             let first = playlist_snapshot(&[0, 1], 4, true);
             assert!(crate::catalog::playlist_metadata_visible(
                 &first,
-                &refresh.addition_ids(),
-                &refresh.removals
+                &refresh.edits.addition_ids(),
+                &refresh.edits.removals
             ));
             let interrupted = (destination == "interrupted").then(|| {
                 view.navigate(route.clone(), cx);
@@ -1692,7 +1775,7 @@ fn playlist_refreshes_keep_independent_edits_and_scope_failures() -> Result<()> 
             assert!(view.catalog_requests.pending.is_empty());
             deliver(view, older_alpha, Err("Superseded metadata failure".into()), cx);
             let alpha = view.catalog_requests.pending.try_recv().unwrap();
-            assert!(matches!(&alpha.query, Query::PlaylistMetadata(refresh) if refresh.additions.is_empty() && refresh.removals.contains(&"occurrence-0".into()) && refresh.removals.contains(&"new-occurrence".into()) && refresh.moved && refresh.rows.is_some()), "The single successor retains the removal, move and undone addition");
+            assert!(matches!(&alpha.query, Query::PlaylistMetadata(refresh) if refresh.edits.additions.is_empty() && refresh.edits.removals.contains(&"occurrence-0".into()) && refresh.edits.removals.contains(&"new-occurrence".into()) && refresh.moved && refresh.rows.is_some()), "The single successor retains the removal, move and undone addition");
             assert!(view.error.is_none(), "An obsolete readback cannot publish an error or consume the current refresh");
 
             confirm(view, window, Mutation::EditPlaylist {
@@ -1776,7 +1859,7 @@ fn playlist_edits_refresh_details_without_replacing_loaded_songs() -> Result<()>
             confirm(view, window, removal, cx);
             assert!(view.rows.is_empty(), "Confirmed removal immediately removes the row");
             let job = view.catalog_requests.pending.try_recv().expect("Confirmed removal refreshes the playlist details");
-            assert!(matches!(&job.query, Query::PlaylistMetadata(refresh) if refresh.id=="synthetic" && refresh.removals==["occurrence-0"]));
+            assert!(matches!(&job.query, Query::PlaylistMetadata(refresh) if refresh.id=="synthetic" && refresh.edits.removals==["occurrence-0"]));
             let mut fresh = initial.clone();
             // Keep an old row in this response to prove that metadata publication
             // cannot undo the confirmed edit, even if service reads disagree.
