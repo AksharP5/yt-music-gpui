@@ -269,8 +269,13 @@ impl Music {
                         for track in watch.current.iter_mut().chain(&mut watch.queue) {
                             if !fresh {
                                 track.details.clear_account_state();
-                            } else if let Some(pending) = &pending {
-                                pending.replay_library_edit(track);
+                            } else {
+                                if let Some(pending) = &pending {
+                                    pending.replay_library_edit(track);
+                                }
+                                if self.sync.rating_overrides.contains(&track.id) {
+                                    track.details.rating = self.ratings.get(&track.id).copied();
+                                }
                             }
                         }
                         if let Some(issued) = &mut watch.current
