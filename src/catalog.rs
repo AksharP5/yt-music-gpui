@@ -3664,9 +3664,7 @@ pub(crate) mod tests {
                 {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"The album","navigationEndpoint":{"browseEndpoint":{"browseId":"MPREalbum"}}}]}}}
             ]
         }});
-        let Some(Item::Track(track)) = parse_item(&row) else {
-            panic!("expected a song");
-        };
+        let track = parsed_track(&row);
         assert_eq!(track.artist, "Artist A & Artist B");
         assert_eq!(track.details.plays.as_deref(), Some("1.2B plays"));
         assert_eq!(track.album.as_deref(), Some("The album"));
@@ -3688,9 +3686,7 @@ pub(crate) mod tests {
                 {"text":" • 1.2B plays"}
             ]}
         }});
-        let Some(Item::Track(track)) = parse_item(&mixed) else {
-            panic!("expected a song");
-        };
+        let track = parsed_track(&mixed);
         assert_eq!(track.artist, "Artist A & Artist B");
         assert!(
             track.details.plays.is_none(),
@@ -3715,9 +3711,7 @@ pub(crate) mod tests {
                 {"musicResponsiveListItemFlexColumnRenderer":{"text":{}}}
             ]
         }});
-        let Some(Item::Track(track)) = parse_item(&row) else {
-            panic!("expected a song");
-        };
+        let track = parsed_track(&row);
         assert_eq!(
             track.details.byline.as_deref(),
             Some("Song • Artist • 28M plays")
@@ -4197,9 +4191,7 @@ pub(crate) mod tests {
     fn explore_episode_has_distinct_page_show_and_play_destinations() {
         let value =
             serde_json::from_str(include_str!("fixtures/explore/popular-episode.json")).unwrap();
-        let Some(Item::Track(track)) = parse_item(&value) else {
-            panic!("expected an episode");
-        };
+        let track = parsed_track(&value);
         let episode = track.details.episode.unwrap();
         let page = episode.page_link.unwrap();
         let show = episode.show_link.unwrap();
@@ -4217,9 +4209,7 @@ pub(crate) mod tests {
             serde_json::from_str(include_str!("fixtures/explore/popular-episode.json")).unwrap();
         value["musicMultiRowListItemRenderer"]["secondTitle"]["runs"][0]["navigationEndpoint"]["browseEndpoint"]
             ["params"] = json!("%");
-        let Some(Item::Track(track)) = parse_item(&value) else {
-            panic!("expected an episode");
-        };
+        let track = parsed_track(&value);
         assert_eq!(track.artist, "The No Jumper Show");
         let episode = track.details.episode.unwrap();
         assert_eq!(
@@ -4326,9 +4316,7 @@ pub(crate) mod tests {
         linked["musicMultiRowListItemRenderer"]["secondTitle"] = json!({"runs":[{
             "text":"A different show","navigationEndpoint":{"browseEndpoint":{"browseId":"MPSPPLother"}}
         }]});
-        let Some(Item::Track(track)) = parse_item(&linked) else {
-            panic!("expected an episode")
-        };
+        let track = parsed_track(&linked);
         assert_eq!(track.artist, "A different show");
         assert_eq!(
             track.details.episode.unwrap().show_id.as_deref(),
@@ -4506,9 +4494,7 @@ pub(crate) mod tests {
 
     #[test]
     fn episode_metadata_persists_without_playback_params_or_account_progress() {
-        let Some(Item::Track(mut track)) = parse_item(&episode_row()) else {
-            panic!("expected an episode")
-        };
+        let mut track = parsed_track(&episode_row());
         let serialized = serde_json::to_value(&track).unwrap();
         let encoded = serialized.to_string();
         assert!(
@@ -4598,6 +4584,20 @@ pub(crate) mod tests {
         assert_eq!(shows(&final_page), [inherited]);
     }
 
+    #[track_caller]
+    fn bind_first_page(catalog: &Catalog, response: &Value, title: &str) -> Result<Page> {
+        catalog.bind_page(parse_page(response, title).unwrap(), response, None)
+    }
+
+    fn synthetic_session(authuser: &str, data_sync_id: &str) -> Arc<Session> {
+        let data = json!({
+            "cookie":"SAPISID=synthetic", "playback_cookie":"# Netscape HTTP Cookie File\n",
+            "authuser":authuser, "delegated_session_id":null, "data_sync_id":data_sync_id,
+            "client_version":"test"
+        });
+        Arc::new(serde_json::from_value(data).unwrap())
+    }
+
     fn continued_page(visitor: Value, token: &str) -> Value {
         json!({
             "responseContext":{"visitorData":visitor},
@@ -4619,9 +4619,7 @@ pub(crate) mod tests {
     fn continuation_keeps_its_page_token_and_originating_visitor() {
         let catalog = Catalog::new().unwrap();
         let response = continued_page(json!("original-visitor"), "page-token");
-        let page = catalog
-            .bind_page(parse_page(&response, "More").unwrap(), &response, None)
-            .unwrap();
+        let page = bind_first_page(&catalog, &response, "More").unwrap();
         assert_eq!(page.shelves.len(), 1);
         assert_eq!(page.shelves[0].items.len(), 1);
         let first = page.continuation.unwrap();
@@ -4833,9 +4831,7 @@ pub(crate) mod tests {
     fn playlist_suggestions_keep_tracks_count_and_play_all_separate() {
         let catalog = Catalog::new().unwrap();
         let response = playlist_suggestions_seed();
-        let page = catalog
-            .bind_page(parse_page(&response, "Playlist").unwrap(), &response, None)
-            .unwrap();
+        let page = bind_first_page(&catalog, &response, "Playlist").unwrap();
         let header = page.header.as_ref().unwrap();
         let seed = header.suggestions.as_ref().unwrap();
         assert_eq!(seed.token(), "suggestions-seed");
@@ -4894,18 +4890,14 @@ pub(crate) mod tests {
         let catalog = Catalog::new().unwrap();
         let mut response = playlist_suggestions_seed();
         response.pointer_mut(SECONDARY_SECTIONS).unwrap()["contents"] = json!([]);
-        let page = catalog
-            .bind_page(parse_page(&response, "Playlist").unwrap(), &response, None)
-            .unwrap();
+        let page = bind_first_page(&catalog, &response, "Playlist").unwrap();
         assert!(page.tracks().is_empty());
         assert!(page.continuation.is_none());
         assert!(page.header.unwrap().suggestions.is_some());
 
         response.pointer_mut(SECONDARY_SECTIONS).unwrap()["continuations"][0]["nextContinuationData"]
             ["continuation"] = json!("invalid seed");
-        let page = catalog
-            .bind_page(parse_page(&response, "Playlist").unwrap(), &response, None)
-            .unwrap();
+        let page = bind_first_page(&catalog, &response, "Playlist").unwrap();
         assert!(page.header.unwrap().suggestions.is_none());
     }
 
@@ -4917,9 +4909,7 @@ pub(crate) mod tests {
             ["sectionListRenderer"]["contents"][0] = json!({"musicResponsiveHeaderRenderer":{
             "title":{"simpleText":"Someone else's playlist"}
         }});
-        let page = catalog
-            .bind_page(parse_page(&response, "Playlist").unwrap(), &response, None)
-            .unwrap();
+        let page = bind_first_page(&catalog, &response, "Playlist").unwrap();
         assert!(!page.editable);
         assert!(page.header.unwrap().suggestions.is_none());
     }
@@ -4959,18 +4949,10 @@ pub(crate) mod tests {
 
     #[test]
     fn suggestion_continuations_keep_the_originating_session_and_visitor() {
-        let session = Arc::new(
-            serde_json::from_value::<Session>(json!({
-                "cookie":"SAPISID=synthetic", "playback_cookie":"# Netscape HTTP Cookie File\n",
-                "authuser":"2", "delegated_session_id":null, "data_sync_id":"synthetic-account||",
-                "client_version":"test"
-            }))
-            .unwrap(),
-        );
+        let session = synthetic_session("2", "synthetic-account||");
         let catalog = Catalog::with_session(Some(session.clone())).unwrap();
         let response = playlist_suggestions_seed();
-        let seed = catalog
-            .bind_page(parse_page(&response, "Playlist").unwrap(), &response, None)
+        let seed = bind_first_page(&catalog, &response, "Playlist")
             .unwrap()
             .header
             .unwrap()
@@ -5037,19 +5019,11 @@ pub(crate) mod tests {
 
     #[test]
     fn continuation_requires_the_exact_account_snapshot_before_preparing_a_request() {
-        let session =
-            || {
-                Arc::new(serde_json::from_value::<Session>(json!({
-                "cookie":"SAPISID=synthetic", "playback_cookie":"# Netscape HTTP Cookie File\n",
-                "authuser":"2", "delegated_session_id":null, "data_sync_id":"user||",
-                "client_version":"test"
-            })).unwrap())
-            };
+        let session = || synthetic_session("2", "user||");
         let expected = session();
         let catalog = Catalog::with_session(Some(expected.clone())).unwrap();
         let response = continued_page(json!("visitor"), "token");
-        let continuation = catalog
-            .bind_page(parse_page(&response, "More").unwrap(), &response, None)
+        let continuation = bind_first_page(&catalog, &response, "More")
             .unwrap()
             .continuation
             .unwrap();
@@ -5070,8 +5044,7 @@ pub(crate) mod tests {
             );
         }
         let guest = Catalog::new().unwrap();
-        let guest_context = guest
-            .bind_page(parse_page(&response, "More").unwrap(), &response, None)
+        let guest_context = bind_first_page(&guest, &response, "More")
             .unwrap()
             .continuation
             .unwrap();
@@ -5272,23 +5245,14 @@ pub(crate) mod tests {
 
     #[test]
     fn library_chips_and_sort_follow_the_service_and_stay_with_the_account() {
-        let session = Arc::new(
-            serde_json::from_value::<Session>(json!({
-                "cookie":"SAPISID=synthetic", "playback_cookie":"# Netscape HTTP Cookie File\n",
-                "authuser":"0", "delegated_session_id":null, "data_sync_id":"user||",
-                "client_version":"test"
-            }))
-            .unwrap(),
-        );
+        let session = synthetic_session("0", "user||");
         let catalog = Catalog::with_session(Some(session)).unwrap();
         let categories = [
             ("Playlists", "FEmusic_liked_playlists"),
             ("Songs", "FEmusic_liked_videos"),
         ];
         let response = library_page(&categories, None);
-        let page = catalog
-            .bind_page(parse_page(&response, "Library").unwrap(), &response, None)
-            .unwrap();
+        let page = bind_first_page(&catalog, &response, "Library").unwrap();
         assert_eq!(page.shelves[0].items[0].id(), "VLLM");
         let filters = page.library.unwrap();
         assert!(filters.clear.is_none());
@@ -5361,9 +5325,7 @@ pub(crate) mod tests {
             json!("private-visitor\r\ninjected:value"),
         ] {
             let response = continued_page(visitor, "token");
-            let error = catalog
-                .bind_page(parse_page(&response, "More").unwrap(), &response, None)
-                .unwrap_err();
+            let error = bind_first_page(&catalog, &response, "More").unwrap_err();
             let message = format!("{error:#}");
             assert!(message.contains("invalid page visitor"));
             assert!(!message.contains("private-visitor") && !message.contains("injected"));
@@ -5783,9 +5745,7 @@ pub(crate) mod tests {
                 {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"An artist","navigationEndpoint":{"browseEndpoint":{"browseId":"UCartist"}}},{"text":" • "},{"text":"3:42"}]}}}
             ]
         }});
-        let Some(Item::Track(track)) = parse_item(&row) else {
-            panic!("expected a track")
-        };
+        let track = parsed_track(&row);
         assert_eq!(track.artist, "An artist");
         assert_eq!(track.duration, Some(222));
         let mut invalid = row.clone();
@@ -5795,9 +5755,10 @@ pub(crate) mod tests {
         assert!(parse_item(&json!({})).is_none());
     }
 
-    fn parsed_song(row: &Value) -> Track {
+    #[track_caller]
+    fn parsed_track(row: &Value) -> Track {
         let Some(Item::Track(track)) = parse_item(row) else {
-            panic!("expected a song")
+            panic!("expected a track")
         };
         track
     }
@@ -5833,7 +5794,7 @@ pub(crate) mod tests {
                         }
                     }
                     row["flexColumns"] = json!(columns);
-                    parsed_song(&json!({"musicResponsiveListItemRenderer":row}))
+                    parsed_track(&json!({"musicResponsiveListItemRenderer":row}))
                 };
                 let baseline = parse("An album");
                 assert_eq!(baseline.duration, seconds);
@@ -5883,9 +5844,7 @@ pub(crate) mod tests {
                 "watchEndpoint":{"videoId":"lmnopqrstuv", "playlistId":"RDAMVMlmnopqrstuv", "params":"wAEB"}
             }}}]}}
         }});
-        let Some(Item::Track(valid)) = parse_item(&row) else {
-            panic!("expected a song")
-        };
+        let valid = parsed_track(&row);
         assert!(
             valid.details.watch.is_some(),
             "Menu destinations are not the row's click target"
@@ -5911,9 +5870,7 @@ pub(crate) mod tests {
             let mut invalid = row.clone();
             invalid["musicResponsiveListItemRenderer"]["title"]["runs"][0]["navigationEndpoint"]
                 ["watchEndpoint"][field] = value;
-            let Some(Item::Track(track)) = parse_item(&invalid) else {
-                panic!("expected a song")
-            };
+            let track = parsed_track(&invalid);
             assert!(
                 track.details.watch.is_none(),
                 "Invalid {field} must not become a destination"
@@ -5923,15 +5880,11 @@ pub(crate) mod tests {
         conflicting["musicResponsiveListItemRenderer"]["overlay"] = json!({"musicItemThumbnailOverlayRenderer":{"content":{"musicPlayButtonRenderer":{
             "playNavigationEndpoint":{"watchEndpoint":{"videoId":"lmnopqrstuv"}}
         }}}});
-        let Some(Item::Track(track)) = parse_item(&conflicting) else {
-            panic!("expected a song")
-        };
+        let track = parsed_track(&conflicting);
         assert!(track.details.watch.is_none());
         let mut menu_only = row;
         menu_only["musicResponsiveListItemRenderer"]["title"] = json!({"simpleText":"Song"});
-        let Some(Item::Track(track)) = parse_item(&menu_only) else {
-            panic!("expected a song")
-        };
+        let track = parsed_track(&menu_only);
         assert!(
             track.details.watch.is_none(),
             "An unrelated menu must never supply a click destination"
@@ -6118,7 +6071,7 @@ pub(crate) mod tests {
                     {"musicResponsiveListItemFlexColumnRenderer":{"text":{"simpleText":"Voyager"}}},
                     {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":runs}}}]
             }});
-            let baseline = parsed_song(&row);
+            let baseline = parsed_track(&row);
             assert_eq!(
                 baseline.details.artist_id.as_deref(),
                 expected.first().copied()
@@ -6148,7 +6101,7 @@ pub(crate) mod tests {
                     "icon":{"iconType":icon}, "text":{"simpleText":"Go to artist"},
                     "navigationEndpoint":{"browseEndpoint":{"browseId":menu_id}}
                 }}]}});
-                let with_menu = parsed_song(&row);
+                let with_menu = parsed_track(&row);
                 assert_eq!(with_menu.details.links, baseline.details.links);
                 assert_eq!(
                     with_menu.details.artist_id.as_deref(),
