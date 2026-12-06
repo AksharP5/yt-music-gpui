@@ -1,6 +1,6 @@
 use super::NativeWindow;
 use crate::app::{
-    CatalogTarget, Music, Overlay, Playback, Route, Startup,
+    CatalogTarget, Music, Overlay, PageSort, Playback, Route, Startup,
     playback::{PlaybackJob, PlaybackResult, QueueUpdate},
     player_page::PlayerTab,
 };
@@ -493,7 +493,10 @@ async fn library_sort_and_compact_layouts(window: WindowHandle<Music>, cx: &mut 
     key(window, cx, "enter").await;
     let first = window
         .update(cx, |music, window, cx| {
-            assert!(matches!(music.overlay, Some(Overlay::LibrarySort)));
+            assert!(matches!(
+                music.overlay,
+                Some(Overlay::PageSort(PageSort::Library))
+            ));
             assert!(music.overlay_focus.contains_focused(window, cx));
             window.focused(cx).unwrap()
         })
@@ -3276,6 +3279,77 @@ fn player_tabs_stop_loading_after_a_failed_or_missing_panel() -> Result<()> {
                 "{tab:?} still shows Loading"
             );
         }
+    })
+}
+
+#[test]
+#[ignore = "requires X11, ImageMagick, private D-Bus and isolated runtime/data"]
+fn scrolling_past_the_playlist_sort_button_restores_keyboard_controls() -> Result<()> {
+    use crate::catalog::{BrowseLink, Continuation, SortChoice};
+    use serde_json::{Value, json};
+
+    super::navigation::check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
+        ui.update(|music, window, cx| {
+            window.resize(size(px(1280.), px(800.)));
+            music.navigate(Route::Browse(BrowseLink::new("VLPLsort", "Sort songs")), cx);
+            let mut page = crate::app::sync::tests::response(
+                &[("Songs", (0..180).collect())], None, false,
+            );
+            page.header = crate::catalog::parse_page(
+                &json!({"header":{"musicResponsiveHeaderRenderer":{"title":{"simpleText":"Sort songs"}}},"contents":[]}),
+                "Sort songs",
+            ).unwrap().header;
+            assert!(page.header.is_some());
+            page.playlist_sort = ["Default", "Newest"].into_iter().map(|label| SortChoice {
+                label: label.into(),
+                selected: label == "Default",
+                reload: Continuation::from_response(label, &Value::Null, None).unwrap(),
+            }).collect();
+            super::navigation::reply(music, page, cx);
+        });
+        ui.frame().await;
+        ui.update(|music, window, cx| {
+            assert!(music.focus.contains(&music.sort_focus, window));
+            window.focus(&music.sort_focus, cx);
+        });
+        key(ui.window, ui.cx, "enter").await;
+        ui.update(|music, window, cx| {
+            assert!(matches!(
+                music.overlay,
+                Some(Overlay::PageSort(PageSort::Playlist))
+            ));
+            assert!(music.overlay_focus.contains_focused(window, cx));
+        });
+        scroll_wheel(ui.window, ui.cx, 1, 0.79, px(530.), point(px(0.), px(-5.))).await;
+        ui.frame().await;
+        ui.update(|music, _, _| assert!(music.overlay.is_some()));
+        scroll_wheel(
+            ui.window,
+            ui.cx,
+            2,
+            0.79,
+            px(530.),
+            point(px(0.), px(-6000.)),
+        )
+        .await;
+        ui.frame().await;
+        ui.update(|music, window, _| {
+            assert!(
+                music.detail_list.state.logical_scroll_top().item_ix > 0,
+                "The playlist must scroll past the Sort button"
+            );
+            assert!(
+                music.overlay.is_none(),
+                "The sort menu must close when its button scrolls away"
+            );
+            assert!(
+                music.focus.is_focused(window),
+                "Keyboard focus must return to the page"
+            );
+        });
+        key(ui.window, ui.cx, "?").await;
+        ui.update(|music, _, _| assert!(matches!(music.overlay, Some(Overlay::Help))));
     })
 }
 
