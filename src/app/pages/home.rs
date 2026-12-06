@@ -133,7 +133,6 @@ impl Music {
         } else {
             0.
         };
-        self.scroll_areas.page = Some(Scroller::List(self.detail_list.state.clone()));
         let count = self.page.shelves.len() + 1;
         let items = self.detail_list.state.item_count();
         match items.cmp(&count) {
@@ -160,8 +159,6 @@ impl Music {
                 }
                 view.shelf(index - 1, layout.inset, bleed, window, cx)
             })
-            .flex_1()
-            .min_h_0()
             .when(bleed > 0., |list| {
                 list.w(px(layout.column + 2. * layout.inset + bleed))
             }),
