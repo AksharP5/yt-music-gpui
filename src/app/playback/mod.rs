@@ -114,6 +114,20 @@ pub(in crate::app) struct QueueAdvance {
     pub(in crate::app) natural: bool,
     pub(in crate::app) playback: Playback,
 }
+
+impl QueueAdvance {
+    pub(in crate::app) fn waiting_playback(self) -> Playback {
+        match self.playback {
+            Playback::Stopped => Playback::Stopped,
+            playback => Playback::Loading {
+                paused: playback.is_paused(),
+                retried: false,
+                full_lookup: false,
+            },
+        }
+    }
+}
+
 impl Playback {
     pub(in crate::app) fn is_paused(self) -> bool {
         matches!(
@@ -740,11 +754,7 @@ impl Music {
             .or(self.autoplay_waiting.as_mut())
         {
             intent.playback = intent.playback.toggled();
-            self.playback = Playback::Loading {
-                paused: intent.playback.is_paused(),
-                retried: false,
-                full_lookup: false,
-            };
+            self.playback = intent.waiting_playback();
             self.notify_playback(cx);
             return;
         }

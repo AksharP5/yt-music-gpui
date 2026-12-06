@@ -217,11 +217,7 @@ impl Music {
             self.extend_autoplay(cx);
         }
         if self.radio_loading || self.watch_pending.is_some() {
-            self.playback = Playback::Loading {
-                paused: intent.playback.is_paused(),
-                retried: false,
-                full_lookup: false,
-            };
+            self.playback = intent.waiting_playback();
         } else {
             self.autoplay_waiting = None;
             self.playback = Playback::Stopped;
@@ -575,13 +571,7 @@ impl Music {
                     self.error = None;
                 }
                 if let Some(intent) = self.queue_waiting {
-                    if intent.playback != Playback::Stopped {
-                        self.playback = Playback::Loading {
-                            paused: intent.playback.is_paused(),
-                            retried: false,
-                            full_lookup: false,
-                        };
-                    }
+                    self.playback = intent.waiting_playback();
                     self.notice = Some("Loading more queued songs".into());
                 }
             }
@@ -897,13 +887,7 @@ impl Music {
             self.notice = None;
             if wait_for_queue {
                 self.queue_waiting = Some(intent);
-                if intent.playback != Playback::Stopped {
-                    self.playback = Playback::Loading {
-                        paused: intent.playback.is_paused(),
-                        retried: false,
-                        full_lookup: false,
-                    };
-                }
+                self.playback = intent.waiting_playback();
                 self.notice = Some("Loading more queued songs".into());
                 self.notify_playback(cx);
                 return;
@@ -920,13 +904,7 @@ impl Music {
                             self.error = None;
                         }
                         self.queue_waiting = Some(intent);
-                        if intent.playback != Playback::Stopped {
-                            self.playback = Playback::Loading {
-                                paused: intent.playback.is_paused(),
-                                retried: false,
-                                full_lookup: false,
-                            };
-                        }
+                        self.playback = intent.waiting_playback();
                         self.notice = Some("Loading more queued songs".into());
                     }
                     Ok(false) => {

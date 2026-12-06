@@ -212,11 +212,7 @@ impl Music {
                     && let Some(track) = self.library.queue.current().cloned()
                 {
                     self.autoplay_waiting = Some(intent);
-                    self.playback = Playback::Loading {
-                        paused: intent.playback.is_paused(),
-                        retried: false,
-                        full_lookup: false,
-                    };
+                    self.playback = intent.waiting_playback();
                     self.playback_request(
                         PlaybackQuery::Watch {
                             track: Box::new(track),
