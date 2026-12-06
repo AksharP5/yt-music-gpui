@@ -3,9 +3,7 @@
 use super::navigation::{check_cache_window, reply};
 use crate::{
     account::{self, Effect, Mutation},
-    app::{
-        CatalogTarget, Job, ListRow, Music, Overlay, Query, Route, suggestions::SuggestionsResult,
-    },
+    app::{CatalogResult, CatalogTarget, Job, ListRow, Music, Overlay, Query, Route},
     catalog::{
         BrowseLink, Collection, Item, Page, PlaylistSuggestion, PlaylistSuggestions, Shelf,
         ShelfLayout,
@@ -102,15 +100,7 @@ fn deliver(
     cx: &mut Context<Music>,
 ) {
     assert!(matches!(job.query, Query::PlaylistSuggestions { .. }));
-    view.suggestions_result(
-        SuggestionsResult {
-            job,
-            result,
-            session_rejected: false,
-        },
-        window,
-        cx,
-    );
+    view.suggestions_result(CatalogResult::fixture(job, result), window, cx);
 }
 
 fn load_suggestions_for_add(

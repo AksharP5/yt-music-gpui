@@ -33,12 +33,6 @@ impl Suggestions {
     }
 }
 
-pub(super) struct SuggestionsResult {
-    pub job: Job,
-    pub result: Result<PlaylistSuggestions, String>,
-    pub session_rejected: bool,
-}
-
 impl Music {
     pub(super) fn playlist_rows_end(&self) -> usize {
         self.list_rows
@@ -181,7 +175,7 @@ impl Music {
 
     pub(super) fn suggestions_result(
         &mut self,
-        response: SuggestionsResult,
+        response: CatalogResult<PlaylistSuggestions>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {

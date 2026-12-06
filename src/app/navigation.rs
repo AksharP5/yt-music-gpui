@@ -1,7 +1,7 @@
 //! Routes, catalog workers, request generations, navigation history, and page loading.
 
 use super::*;
-use crate::catalog::{BrowseChoice, LibraryFilters};
+use crate::catalog::{BrowseChoice, LibraryFilters, PlaylistSuggestions};
 use crate::playlist_choices::{ChoiceList, Choices, LIKED_MUSIC_ART};
 use crate::search::SearchChips;
 use std::sync::{Mutex, PoisonError, mpsc};
@@ -136,27 +136,35 @@ pub(in crate::app) struct Job {
     pub(in crate::app) session: Option<Arc<Session>>,
     search_chips: Option<Arc<SearchChips>>,
 }
-pub(in crate::app) struct CatalogResult {
-    pub(in crate::app) id: u64,
-    pub(in crate::app) account_revision: u64,
-    pub(in crate::app) account_generation: u64,
-    pub(in crate::app) history_generation: u64,
-    pub(in crate::app) append: bool,
-    pub(in crate::app) revalidate: bool,
-    pub(in crate::app) result: Result<Page, String>,
-    pub(in crate::app) session_rejected: bool,
-    pub(in crate::app) target: CatalogTarget,
-}
-pub(in crate::app) struct PlaylistChoicesResult {
+pub(in crate::app) struct CatalogResult<T = Page> {
     pub(in crate::app) job: Job,
-    pub(in crate::app) result: Result<Choices, String>,
+    pub(in crate::app) result: Result<T, String>,
     pub(in crate::app) session_rejected: bool,
+}
+
+impl<T> CatalogResult<T> {
+    fn from_read(job: Job, result: anyhow::Result<T>) -> Box<Self> {
+        Box::new(Self {
+            job,
+            session_rejected: result.as_ref().is_err_and(auth::session_was_rejected),
+            result: result.map_err(|error| format!("{error:#}")),
+        })
+    }
+
+    #[cfg(all(test, unix))]
+    pub(in crate::app) fn fixture(job: Job, result: Result<T, String>) -> Self {
+        Self {
+            job,
+            result,
+            session_rejected: false,
+        }
+    }
 }
 
 enum CatalogEvent {
     Page(Box<CatalogResult>),
-    PlaylistChoices(Box<PlaylistChoicesResult>),
-    Suggestions(Box<suggestions::SuggestionsResult>),
+    PlaylistChoices(Box<CatalogResult<Choices>>),
+    Suggestions(Box<CatalogResult<PlaylistSuggestions>>),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum CatalogTarget {
@@ -972,7 +980,7 @@ impl Music {
 
     pub(in crate::app) fn playlist_choices_result(
         &mut self,
-        response: PlaylistChoicesResult,
+        response: CatalogResult<Choices>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1054,12 +1062,13 @@ impl Music {
     }
 
     pub(in crate::app) fn catalog_result(&mut self, result: CatalogResult, cx: &mut Context<Self>) {
+        let target = result.job.query.target();
         // Quarantine early responses before finish(), refresh, ratings, page/cache,
         // or sidebar state can observe them. Activation consumes each held request.
         if let Some(restoring) = &mut self.catalog_requests.restoring
-            && result.account_revision == restoring.account_revision
-            && let Some(request) = &mut restoring.requests[result.target as usize]
-            && result.id == request.id
+            && result.job.account_revision == restoring.account_revision
+            && let Some(request) = &mut restoring.requests[target as usize]
+            && result.job.id == request.id
         {
             if result.session_rejected {
                 self.catalog_requests.discard_restore();
@@ -1068,27 +1077,25 @@ impl Music {
             }
             return;
         }
-        if result.account_revision != self.account_revision
-            || !self.catalog_requests.finish(result.target, result.id)
+        if result.job.account_revision != self.account_revision
+            || !self.catalog_requests.finish(target, result.job.id)
         {
             return;
         }
         if result.session_rejected {
             self.refresh_session(false, cx);
         }
-        if result.target == CatalogTarget::PlaylistMetadata {
-            self.playlist_metadata_result(result.result, result.account_generation, cx);
+        if target == CatalogTarget::PlaylistMetadata {
+            self.playlist_metadata_result(result.result, result.job.account_generation, cx);
             return;
         }
-        if result.target == CatalogTarget::Sidebar {
+        let append = matches!(result.job.query, Query::More { .. } | Query::SidebarMore(_));
+        let revalidate = matches!(result.job.query, Query::Revalidate(_));
+        if target == CatalogTarget::Sidebar {
             match result.result {
                 Ok(page) => {
-                    self.sync.update_sidebar(
-                        &mut self.sidebar_playlists,
-                        page,
-                        result.append,
-                        result.revalidate,
-                    );
+                    self.sync
+                        .update_sidebar(&mut self.sidebar_playlists, page, append, revalidate);
                     self.sidebar_error = None;
                 }
                 Err(error) => {
@@ -1113,7 +1120,7 @@ impl Music {
         match result.result {
             Ok(mut page) => {
                 // A playlist sorted in place arrives without its header.
-                if !result.append
+                if !append
                     && page.header.is_none()
                     && !page.playlist_sort.is_empty()
                     && let Some(header) = &self.page.header
@@ -1123,9 +1130,9 @@ impl Music {
                     page.description = self.page.description.clone();
                     page.background = self.page.background.clone();
                 }
-                let reload_verified = result.append
+                let reload_verified = append
                     || self.sync.page_reload.is_none()
-                    || self.playlist_reloaded(&page, result.account_generation, cx);
+                    || self.playlist_reloaded(&page, result.job.account_generation, cx);
                 // The view now has newer content for this route than any cached copy,
                 // however the user leaves it (link, Back, or another Back).
                 self.page_cache.retain(|entry| {
@@ -1135,21 +1142,17 @@ impl Music {
                 let mut replayed_changes = false;
                 let mut retained_coverage = None;
                 for change in self.sync.page_changes.drain(..) {
-                    replayed_changes |= change.apply(
-                        &mut page,
-                        &self.route,
-                        !result.append,
-                        &mut retained_coverage,
-                    );
+                    replayed_changes |=
+                        change.apply(&mut page, &self.route, !append, &mut retained_coverage);
                 }
                 replayed_changes |=
-                    self.replay_playlist_edits(&mut page, !result.append, &mut retained_coverage);
+                    self.replay_playlist_edits(&mut page, !append, &mut retained_coverage);
                 self.remember_track_ratings(&page);
                 self.sync.page_error = None;
-                if !result.append && self.sync.page_reload.is_some() {
+                if !append && self.sync.page_reload.is_some() {
                     self.clear_failed_public_recommendations();
                 }
-                if result.revalidate {
+                if revalidate {
                     let anchor = self.page_anchor();
                     if self.sync.page_reload.is_some() || retained_coverage.is_some() {
                         sync::keep_partial_view(&mut self.page, &mut page);
@@ -1166,7 +1169,7 @@ impl Music {
                     if self.sync.page_reload.is_none() {
                         self.restore_page_anchor(&anchor);
                     }
-                } else if result.append {
+                } else if append {
                     self.sync.page_coverage.continued = true;
                     let first_shelf = self.page.shelves.len();
                     let was_grouped = self.grouped_rows();
@@ -1209,18 +1212,18 @@ impl Music {
                     (!replayed_changes && reload_verified).then(Instant::now);
                 if let Some(active) = &mut self.forward_page
                     && active.list_id == self.list_id
-                    && !result.append
-                    && (!result.revalidate || self.sync.page_reload.is_some())
+                    && !append
+                    && (!revalidate || self.sync.page_reload.is_some())
                 {
-                    active.account_generation = result.account_generation;
-                    active.history_generation = result.history_generation;
+                    active.account_generation = result.job.account_generation;
+                    active.history_generation = result.job.history_generation;
                     active.fetched_at = self.sync.page_fetched_at;
                 }
                 if self.sync.page_reload.is_some() {
                     self.rebuild_rows();
                     self.continue_page_reload(cx);
                 }
-                if !result.append {
+                if !append {
                     self.load_suggestions(false, cx);
                 }
             }
@@ -1321,16 +1324,19 @@ impl CatalogRequests {
             let mut catalog = None;
             while let Ok(job) = receiver.recv_blocking() {
                 let target = job.query.target();
-                if generations[target as usize].load(Ordering::Relaxed) != job.id {
+                let id = job.id;
+                let current = || generations[target as usize].load(Ordering::Relaxed) == id;
+                if !current() {
                     continue;
                 }
-                let catalog = catalog.get_or_insert_with(Catalog::new);
-                if let Query::PlaylistSuggestions { playlist, token } = &job.query {
-                    let result = catalog
-                        .as_ref()
-                        .map_err(|error| anyhow::anyhow!("{error:#}"))
-                        .and_then(|catalog| {
-                            let catalog = catalog.for_session(job.session.clone());
+                let catalog = catalog
+                    .get_or_insert_with(Catalog::new)
+                    .as_ref()
+                    .map(|catalog| catalog.for_session(job.session.clone()))
+                    .map_err(|error| anyhow::anyhow!("{error:#}"));
+                let event = match &job.query {
+                    Query::PlaylistSuggestions { playlist, token } => {
+                        let result = catalog.and_then(|catalog| {
                             let seed = match token {
                                 Some(token) => token.clone(),
                                 None => catalog
@@ -1339,137 +1345,83 @@ impl CatalogRequests {
                                     .and_then(|header| header.suggestions)
                                     .ok_or_else(|| anyhow::anyhow!("No suggestions available"))?,
                             };
-                            anyhow::ensure!(
-                                generations[target as usize].load(Ordering::Relaxed) == job.id,
-                                "Suggestions read was superseded"
-                            );
+                            anyhow::ensure!(current(), "Suggestions read was superseded");
                             catalog.playlist_suggestions(&seed, &playlist.id)
                         });
-                    if generations[target as usize].load(Ordering::Relaxed) != job.id {
-                        continue;
+                        CatalogEvent::Suggestions(CatalogResult::from_read(job, result))
                     }
-                    let session_rejected = result.as_ref().is_err_and(auth::session_was_rejected);
-                    if results
-                        .send_blocking(CatalogEvent::Suggestions(Box::new(
-                            suggestions::SuggestionsResult {
-                                job,
-                                result: result.map_err(|error| format!("{error:#}")),
-                                session_rejected,
+                    Query::PlaylistChoices(video_ids) => {
+                        let result =
+                            catalog.and_then(|catalog| catalog.playlist_choices(video_ids));
+                        CatalogEvent::PlaylistChoices(CatalogResult::from_read(job, result))
+                    }
+                    query => {
+                        let query = match query {
+                            Query::Revalidate(query) => query.as_ref(),
+                            query => query,
+                        };
+                        // The first Home job takes the prefetch, and uses it only as a guest.
+                        let prefetched = matches!(query, Query::Home)
+                            .then(|| {
+                                prefetch
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .take()
+                            })
+                            .flatten()
+                            .filter(|_| job.session.is_none());
+                        let result = match catalog {
+                            Err(error) => Err(error),
+                            Ok(catalog) => match query {
+                                Query::Home => prefetched
+                                    .and_then(|home| home.0.recv().ok())
+                                    .unwrap_or_else(|| catalog.home()),
+                                Query::Explore => catalog.explore(),
+                                Query::Library(section) => catalog.library(*section),
+                                Query::SidebarPlaylists => catalog.library(Section::Playlists),
+                                Query::SidebarMore(token) => catalog.more(token),
+                                Query::Reload(token) => {
+                                    catalog.more(token).map(|page| page.with_reload(token))
+                                }
+                                Query::Revalidate(_) => Err(anyhow::anyhow!("Nested revalidation")),
+                                Query::PlaylistChoices(_) => {
+                                    Err(anyhow::anyhow!("Invalid playlist destination request"))
+                                }
+                                Query::PlaylistSuggestions { .. } => {
+                                    Err(anyhow::anyhow!("Invalid suggestions request"))
+                                }
+                                Query::PlaylistMetadata(refresh) => catalog.playlist_metadata(
+                                    &refresh.id,
+                                    &refresh.addition_ids(),
+                                    &refresh.removals,
+                                    refresh.order_page(),
+                                    current,
+                                ),
+                                Query::Search(search) => {
+                                    let Some(result) =
+                                        catalog.search(search, job.search_chips.as_deref())
+                                    else {
+                                        continue;
+                                    };
+                                    result
+                                }
+                                Query::Browse(link) => catalog.browse(link),
+                                Query::More {
+                                    token,
+                                    search: Some(search),
+                                } => catalog.search_more(search, token),
+                                Query::More {
+                                    token,
+                                    search: None,
+                                } => catalog.more(token),
                             },
-                        )))
-                        .is_err()
-                    {
-                        break;
-                    }
-                    continue;
-                }
-                if let Query::PlaylistChoices(video_ids) = &job.query {
-                    let result = catalog
-                        .as_ref()
-                        .map_err(|error| anyhow::anyhow!("{error:#}"))
-                        .and_then(|catalog| {
-                            catalog
-                                .for_session(job.session.clone())
-                                .playlist_choices(video_ids)
-                        });
-                    if generations[target as usize].load(Ordering::Relaxed) != job.id {
-                        continue;
-                    }
-                    let session_rejected = result.as_ref().is_err_and(auth::session_was_rejected);
-                    if results
-                        .send_blocking(CatalogEvent::PlaylistChoices(Box::new(
-                            PlaylistChoicesResult {
-                                job,
-                                result: result.map_err(|error| format!("{error:#}")),
-                                session_rejected,
-                            },
-                        )))
-                        .is_err()
-                    {
-                        break;
-                    }
-                    continue;
-                }
-                let append = matches!(job.query, Query::More { .. } | Query::SidebarMore(_));
-                let revalidate = matches!(job.query, Query::Revalidate(_));
-                let query = match &job.query {
-                    Query::Revalidate(query) => query.as_ref(),
-                    query => query,
-                };
-                // The first Home job takes the prefetch, and uses it only as a guest.
-                let prefetched = matches!(query, Query::Home)
-                    .then(|| {
-                        prefetch
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .take()
-                    })
-                    .flatten()
-                    .filter(|_| job.session.is_none());
-                let result = match catalog {
-                    Err(e) => Err(anyhow::anyhow!("{e:#}")),
-                    Ok(catalog) => {
-                        let catalog = catalog.for_session(job.session);
-                        match query {
-                            Query::Home => prefetched
-                                .and_then(|home| home.0.recv().ok())
-                                .unwrap_or_else(|| catalog.home()),
-                            Query::Explore => catalog.explore(),
-                            Query::Library(section) => catalog.library(*section),
-                            Query::SidebarPlaylists => catalog.library(Section::Playlists),
-                            Query::SidebarMore(token) => catalog.more(token),
-                            Query::Reload(token) => {
-                                catalog.more(token).map(|page| page.with_reload(token))
-                            }
-                            Query::Revalidate(_) => Err(anyhow::anyhow!("Nested revalidation")),
-                            Query::PlaylistChoices(_) => {
-                                Err(anyhow::anyhow!("Invalid playlist destination request"))
-                            }
-                            Query::PlaylistSuggestions { .. } => {
-                                Err(anyhow::anyhow!("Invalid suggestions request"))
-                            }
-                            Query::PlaylistMetadata(refresh) => catalog.playlist_metadata(
-                                &refresh.id,
-                                &refresh.addition_ids(),
-                                &refresh.removals,
-                                refresh.order_page(),
-                                || generations[target as usize].load(Ordering::Relaxed) == job.id,
-                            ),
-                            Query::Search(search) => {
-                                let Some(result) =
-                                    catalog.search(search, job.search_chips.as_deref())
-                                else {
-                                    continue;
-                                };
-                                result
-                            }
-                            Query::Browse(link) => catalog.browse(link),
-                            Query::More {
-                                token,
-                                search: Some(search),
-                            } => catalog.search_more(search, token),
-                            Query::More {
-                                token,
-                                search: None,
-                            } => catalog.more(token),
-                        }
+                        };
+                        CatalogEvent::Page(CatalogResult::from_read(job, result))
                     }
                 };
-                let session_rejected = result.as_ref().is_err_and(auth::session_was_rejected);
-                let result = result.map_err(|error| format!("{error:#}"));
-                if results
-                    .send_blocking(CatalogEvent::Page(Box::new(CatalogResult {
-                        id: job.id,
-                        account_revision: job.account_revision,
-                        account_generation: job.account_generation,
-                        history_generation: job.history_generation,
-                        append,
-                        revalidate,
-                        result,
-                        session_rejected,
-                        target,
-                    })))
-                    .is_err()
+                // Page replies also go through the saved-account restore check.
+                if (matches!(event, CatalogEvent::Page(_)) || current())
+                    && results.send_blocking(event).is_err()
                 {
                     break;
                 }

@@ -217,20 +217,7 @@ async fn keyboard_survives_replacement_and_scrolls_lists(
             let job = std::iter::from_fn(|| music.catalog_requests.pending.try_recv().ok())
                 .find(|job| job.query.target() == CatalogTarget::Page)
                 .unwrap();
-            music.catalog_result(
-                CatalogResult {
-                    id: job.id,
-                    account_revision: job.account_revision,
-                    account_generation: job.account_generation,
-                    history_generation: job.history_generation,
-                    append: false,
-                    revalidate: true,
-                    result: Ok(page(0, false)),
-                    session_rejected: false,
-                    target: CatalogTarget::Page,
-                },
-                cx,
-            );
+            music.catalog_result(CatalogResult::fixture(job, Ok(page(0, false))), cx);
         })
         .unwrap();
     wait_for_presented_frame(window, cx).await;
@@ -1339,20 +1326,7 @@ async fn artist_revisit_shows_hero(window: WindowHandle<Music>, cx: &mut AsyncAp
             let mut home = crate::app::sync::tests::page(0, false);
             home.shelves[0].layout = ShelfLayout::Cards;
             home.shelves[0].items.push(Item::Navigation(artist.clone()));
-            music.catalog_result(
-                CatalogResult {
-                    id: job.id,
-                    account_revision: job.account_revision,
-                    account_generation: job.account_generation,
-                    history_generation: job.history_generation,
-                    append: false,
-                    revalidate: false,
-                    result: Ok(home),
-                    session_rejected: false,
-                    target: CatalogTarget::Page,
-                },
-                cx,
-            );
+            music.catalog_result(CatalogResult::fixture(job, Ok(home)), cx);
         })
         .unwrap();
     wait_for_presented_frame(window, cx).await;
