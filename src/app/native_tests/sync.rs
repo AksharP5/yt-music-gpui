@@ -1,5 +1,5 @@
 //! Synthetic account UI checks. Never reads a saved account or sends network writes.
-use super::navigation::{check_cache_window, confirm, reply};
+use super::navigation::{check_cache_window, confirm, deliver_page as deliver, reply};
 use crate::app::sync::tests::{page, response};
 use crate::{
     account::{self, Connection, Effect, Mutation},
@@ -111,23 +111,6 @@ fn added_row(
         }),
         session_rejected: false,
     }
-}
-
-fn deliver(view: &mut Music, job: Job, result: Result<Page, String>, cx: &mut Context<Music>) {
-    view.catalog_result(
-        CatalogResult {
-            id: job.id,
-            account_revision: job.account_revision,
-            account_generation: job.account_generation,
-            history_generation: job.history_generation,
-            append: matches!(job.query, Query::More { .. } | Query::SidebarMore(_)),
-            revalidate: matches!(job.query, Query::Revalidate(_)),
-            result,
-            session_rejected: false,
-            target: job.query.target(),
-        },
-        cx,
-    );
 }
 
 fn reload_jobs(view: &mut Music, cx: &mut Context<Music>) -> (Job, Job) {
@@ -363,7 +346,9 @@ fn playlist_confirmed_edits_survive_overlapping_page_details_and_guide() -> Resu
                                     let stale = playlist_snapshot(&initial[..50], initial.len(), true);
                                     deliver(view, page.take().unwrap(), Ok(stale), cx);
                                 }
-                                Guide => deliver(view, guide_read.take().unwrap(), Ok(guide(&id, "Guide owner • 100 tracks")), cx),
+                                Guide => {
+                                    deliver(view, guide_read.take().unwrap(), Ok(guide(&id, "Guide owner • 100 tracks")), cx);
+                                }
                             }
                             model.check_rows(view, (step("delivered reply"), event));
                             assert_eq!(view.page.header.as_ref().unwrap().stats, verified_total, "{id} {event:?}");
@@ -1246,8 +1231,12 @@ fn playlist_guide_replay_ends_with_its_read() -> Result<()> {
                 deliver(view, metadata, Ok(playlist(2, false, "2 tracks")), cx);
                 assert_eq!(view.sidebar_playlists[0].subtitle, "2 tracks");
                 match terminal {
-                    "continuation" => deliver(view, older_guide, Ok(page(0, false)), cx),
-                    "failure" => deliver(view, older_guide, Err("Guide read failed".into()), cx),
+                    "continuation" => {
+                        deliver(view, older_guide, Ok(page(0, false)), cx);
+                    }
+                    "failure" => {
+                        deliver(view, older_guide, Err("Guide read failed".into()), cx);
+                    }
                     _ => {
                         view.request(Query::SidebarPlaylists, cx);
                         let newer_guide = view.catalog_requests.pending.try_recv().unwrap();

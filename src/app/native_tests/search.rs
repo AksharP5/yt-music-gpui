@@ -262,7 +262,7 @@ fn a_playlist_description_keeps_its_lines_through_an_edit() -> anyhow::Result<()
 fn a_playlist_rename_is_applied_after_the_form_closes() -> anyhow::Result<()> {
     use super::navigation::{confirm, deliver_page, reply, take_page_request};
     use crate::account::{Command, Mutation, Privacy};
-    use crate::app::sync::tests::page;
+    use crate::app::{Query, sync::tests::page};
     use crate::catalog::{BrowseLink, Collection, Item};
     use std::sync::Arc;
 
@@ -287,7 +287,7 @@ fn a_playlist_rename_is_applied_after_the_form_closes() -> anyhow::Result<()> {
 
     check_cache_window(async move |window, cx| {
         let (sender, commands) = async_channel::unbounded();
-        let (initial, stale_read) = window
+        let (initial, stale_read, guide, stale_guide) = window
             .update(cx, |view, _, cx| {
                 view.account_commands = sender;
                 view.navigate(Route::Browse(BrowseLink::new(ID, OLD_TITLE)), cx);
@@ -305,7 +305,14 @@ fn a_playlist_rename_is_applied_after_the_form_closes() -> anyhow::Result<()> {
                     details: Default::default(),
                 }];
                 view.revalidate_page(cx);
-                (initial, take_page_request(view))
+                let stale_read = take_page_request(view);
+                let mut guide = page(0, false);
+                guide.shelves[0]
+                    .items
+                    .push(Item::Collection(view.sidebar_playlists[0].clone()));
+                view.request(Query::SidebarPlaylists, cx);
+                let stale_guide = view.catalog_requests.pending.try_recv().unwrap();
+                (initial, stale_read, guide, stale_guide)
             })
             .unwrap();
         wait_for_presented_frame(window, cx).await;
@@ -350,6 +357,8 @@ fn a_playlist_rename_is_applied_after_the_form_closes() -> anyhow::Result<()> {
                 );
                 check_playlist(view, NEW_TITLE);
                 deliver_page(view, stale_read, Ok(initial), cx);
+                check_playlist(view, NEW_TITLE);
+                deliver_page(view, stale_guide, Ok(guide), cx);
                 check_playlist(view, NEW_TITLE);
 
                 view.navigate(Route::Explore, cx);
