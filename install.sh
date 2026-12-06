@@ -22,7 +22,6 @@ install_main() {
     esac
     [ "$#" -eq 0 ] || { printf '%s\n' 'Unknown option. Use --help.' >&2; exit 1; }
     : "${HOME:?HOME must be set}"
-    data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
     private_dir="$HOME/.local/share/yt-music-gpui"
     manager=unknown
     for candidate in pacman apt-get dnf zypper; do
@@ -351,14 +350,8 @@ except (OSError, ValueError, KeyError, tarfile.TarError, zipfile.BadZipFile) as 
     sys.exit(str(error))
 PY
     helper() { python3 -I -B "$work/helper.py" "$@"; }
-    desktop_update() {
-        if command -v update-desktop-database >/dev/null 2>&1; then
-            update-desktop-database "$data_home/applications"
-        fi
-    }
     if [ "$action" = uninstall ]; then
         helper uninstall
-        desktop_update
         printf '%s\n' 'Uninstalled. Library, settings and saved account were kept.'
         exit 0
     fi
@@ -466,7 +459,6 @@ if not hasattr(Gio, "DesktopAppInfo"):
     fi
     if grep -q 'not found' "$work/ldd"; then cat "$work/ldd" >&2; exit 1; fi
     "$HOME/.local/bin/yt-music-gpui" --version
-    desktop_update
     printf '%s\n' 'YouTube Music is installed. Launch it from your app launcher.'
     case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) printf 'For terminal use, add %s/.local/bin to PATH.\n' "$HOME" ;; esac
 }

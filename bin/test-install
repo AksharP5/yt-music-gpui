@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -30,6 +31,17 @@ class InstallerTests(unittest.TestCase):
     def helper_run(self, *args, timeout=None):
         return subprocess.run(['python3', '-I', '-B', str(self.helper), *map(str, args)],
                               env=self.env, capture_output=True, text=True, check=False, timeout=timeout)
+
+    @unittest.skipIf(sys.platform != 'linux' or os.geteuid() == 0, 'installer requires non-root Linux')
+    def test_uninstall_without_an_applications_directory(self):
+        updater = self.root / 'update-desktop-database'
+        updater.write_text('#!/bin/sh\ntest -d "$1"\n')
+        updater.chmod(0o700)
+        env = {**self.env, 'PATH': f'{self.root}:{self.env["PATH"]}'}
+        result = subprocess.run(['sh', str(ROOT / 'install.sh'), '--uninstall'],
+                                env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.home / 'data' / 'applications').exists())
 
     def archive(self, extra=None):
         archive = self.root / 'yt-music-gpui-0.1.0-x86_64-linux.tar.gz'
