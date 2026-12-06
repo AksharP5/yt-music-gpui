@@ -69,6 +69,12 @@ fn check_radio_tail(view: &mut Music, cx: &mut gpui::Context<Music>) {
             assert!(view.transport().can_go_next, "tail={tail} paged={paged}");
             view.skip_next(cx);
             if paged {
+                assert_eq!(
+                    view.transport().status,
+                    crate::media_controls::PlaybackStatus::Stopped,
+                    "Next while stopped must keep Play available during the recommendation request"
+                );
+                view.desktop_event(crate::media_controls::Event::Pause, cx);
                 // The first page has no playable recommendation either.
                 for (token, song, more) in [
                     ("page-1", &songs[3], Some("page-2")),
