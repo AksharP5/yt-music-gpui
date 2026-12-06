@@ -814,7 +814,7 @@ pub(crate) mod tests {
         write_account_extractor,
     };
     use super::*;
-    use crate::os::{IpcStream, ipc_path};
+    use crate::os::ipc_path;
     #[cfg(target_os = "linux")]
     use std::io::Read;
     #[cfg(unix)]
@@ -2365,7 +2365,7 @@ printf 'file://%s\n' "$file"
 
         let directory = tempfile::tempdir()?;
         // mpv quits when this IPC client closes. Keep both ends alive through Player::drop.
-        let (query, peer) = IpcStream::pair()?;
+        let (query, peer) = crate::os::IpcStream::pair()?;
         query.set_write_timeout(Some(Duration::from_secs(2)))?;
         let mut query = MpvConnection::new(query);
         let (a, b, c) = ("aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc");
