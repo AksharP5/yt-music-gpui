@@ -8,37 +8,18 @@ use anyhow::{Context as _, Result, ensure};
 use gpui::{
     AppContext, Bounds, TitlebarOptions, WindowBounds, WindowKind, WindowOptions, point, px, size,
 };
-use std::{
-    process::Command,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 const TEST: &str = "app::native_tests::resume::the_last_song_continues_after_process_restart";
+const PHASES: &[&str] = &["play", "restore", "previous"];
 const SONG: &str = "dQw4w9WgXcQ";
 
 #[test]
 #[ignore = "requires isolated desktop/D-Bus, network and yt-dlp; set YT_MUSIC_NATIVE_TESTS=1"]
 fn the_last_song_continues_after_process_restart() -> Result<()> {
-    super::isolate()?;
-    let Ok(phase) = std::env::var("YT_MUSIC_RESUME_PHASE") else {
-        for phase in ["play", "restore", "previous"] {
-            let output = Command::new(std::env::current_exe()?)
-                .args(["--ignored", "--exact", TEST, "--nocapture"])
-                .env("YT_MUSIC_RESUME_PHASE", phase)
-                .output()?;
-            println!("{}", String::from_utf8_lossy(&output.stdout));
-            ensure!(
-                output.status.success(),
-                "Resume {phase} process failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
+    let Some(phase) = super::restart_phase(TEST, "YT_MUSIC_RESUME_PHASE", PHASES)? else {
         return Ok(());
     };
-    ensure!(
-        matches!(phase.as_str(), "play" | "restore" | "previous"),
-        "Unknown resume phase"
-    );
     let (completed, result) = async_channel::bounded::<Result<()>>(1);
     gpui_platform::application().with_assets(crate::assets::Assets).run(move |cx| {
         cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/Roboto.ttf").as_slice())]).unwrap();
@@ -107,7 +88,7 @@ fn the_last_song_continues_after_process_restart() -> Result<()> {
                     ensure!(Instant::now() < deadline, "{phase}: playback stalled at {position:.1}s");
                     cx.background_executor().timer(Duration::from_millis(100)).await;
                 }
-                Ok(())
+                super::report_restart_phase(&phase)
             }.await;
             if let Err(error) = &outcome { eprintln!("Native resume check: {error:#}"); }
             let _ = completed.send_blocking(outcome);

@@ -12,67 +12,31 @@ use anyhow::{Context as _, Result, ensure};
 use gpui::{
     AppContext, Bounds, TitlebarOptions, WindowBounds, WindowKind, WindowOptions, point, px, size,
 };
-use std::{
-    io::Write,
-    process::Command,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 const TEST: &str = "app::native_tests::restart::partial_playlist_continues_after_process_restart";
+const PHASES: &[&str] = &[
+    "save-browse",
+    "restore-browse",
+    "save-issued",
+    "restore-issued",
+    "save-radio",
+    "restore-radio",
+    "save-chip",
+    "restore-chip",
+    "save-search",
+    "restore-search",
+    "save-autoplay",
+    "restore-autoplay",
+];
 const PLAYLIST: &str = "VLPL0GvsLQil0MmYC96KEs_7dTNsLm1PS6JX";
 
 #[test]
 #[ignore = "requires isolated desktop/D-Bus, network and yt-dlp; set YT_MUSIC_NATIVE_TESTS=1"]
 fn partial_playlist_continues_after_process_restart() -> Result<()> {
-    super::isolate()?;
-    let Ok(phase) = std::env::var("YT_MUSIC_RESTART_PHASE") else {
-        for phase in [
-            "save-browse",
-            "restore-browse",
-            "save-issued",
-            "restore-issued",
-            "save-radio",
-            "restore-radio",
-            "save-chip",
-            "restore-chip",
-            "save-search",
-            "restore-search",
-            "save-autoplay",
-            "restore-autoplay",
-        ] {
-            let output = Command::new(std::env::current_exe()?)
-                .args(["--ignored", "--exact", TEST, "--nocapture"])
-                .env("YT_MUSIC_RESTART_PHASE", phase)
-                .output()?;
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            println!("{stdout}");
-            let completed = format!("RESTART_PHASE_PASSED {phase}");
-            ensure!(
-                output.status.success() && stdout.lines().any(|line| line == completed),
-                "Restart {phase} process failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
+    let Some(phase) = super::restart_phase(TEST, "YT_MUSIC_RESTART_PHASE", PHASES)? else {
         return Ok(());
     };
-    ensure!(
-        matches!(
-            phase.as_str(),
-            "save-browse"
-                | "restore-browse"
-                | "save-issued"
-                | "restore-issued"
-                | "save-radio"
-                | "restore-radio"
-                | "save-chip"
-                | "restore-chip"
-                | "save-search"
-                | "restore-search"
-                | "save-autoplay"
-                | "restore-autoplay"
-        ),
-        "Unknown restart phase"
-    );
     let (completed, result) = async_channel::bounded::<Result<()>>(1);
     gpui_platform::application().with_assets(crate::assets::Assets).run(move |cx| {
         cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/Roboto.ttf").as_slice())]).unwrap();
@@ -232,11 +196,7 @@ fn partial_playlist_continues_after_process_restart() -> Result<()> {
                     cx.background_executor().timer(Duration::from_millis(300)).await;
                     window.update(cx, |_, window, _| { super::render::capture(window, &format!("{phase}-next")); })?;
                 }
-                // Report success before AppKit can terminate the test process.
-                let mut stdout = std::io::stdout().lock();
-                writeln!(stdout, "RESTART_PHASE_PASSED {phase}")?;
-                stdout.flush()?;
-                Ok(())
+                super::report_restart_phase(&phase)
             }.await;
             if let Err(error) = &outcome { eprintln!("Native restart check: {error:#}"); }
             let _ = completed.send_blocking(outcome);
