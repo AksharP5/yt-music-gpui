@@ -723,7 +723,7 @@ fn quick_edits_to_one_playlist_are_sent_in_order() -> Result<()> {
         let (commands, pending) = async_channel::unbounded();
         view.account_commands = commands;
         let remove = |video: &str| Mutation::RemoveFromPlaylist {
-            id: "PLquick".into(),
+            id: "VLPLquick".into(),
             video_id: video.into(),
             set_video_id: format!("{video}-occurrence"),
         };
@@ -732,6 +732,14 @@ fn quick_edits_to_one_playlist_are_sent_in_order() -> Result<()> {
             view.mutate(remove("second"), cx),
             "a second edit must not be dropped"
         );
+        assert!(view.mutate(
+            Mutation::AddToPlaylist {
+                id: "PLquick".into(),
+                video_ids: vec!["00000000000".into()],
+                duplicates: false,
+            },
+            cx,
+        ));
         let sent = |pending: &async_channel::Receiver<account::Command>| {
             let Ok(account::Command::Apply { mutation, .. }) = pending.try_recv() else {
                 return None;
@@ -742,11 +750,19 @@ fn quick_edits_to_one_playlist_are_sent_in_order() -> Result<()> {
             Some(video_id)
         };
         assert_eq!(sent(&pending).as_deref(), Some("first"));
-        assert_eq!(sent(&pending), None, "the second edit waits for the first");
+        assert!(pending.is_empty(), "Both later edits wait for the first");
         confirm(view, window, remove("first"), cx);
         assert_eq!(sent(&pending).as_deref(), Some("second"));
+        assert!(pending.is_empty(), "The save waits for the second edit");
         confirm(view, window, remove("second"), cx);
-        assert!(view.pending_mutations.is_empty());
+        let account::Command::Apply { mutation, .. } = pending.try_recv().unwrap() else {
+            panic!("Expected the queued save");
+        };
+        assert!(
+            matches!(*mutation, Mutation::AddToPlaylist { id, video_ids, duplicates: false }
+            if id == "PLquick" && video_ids == ["00000000000"])
+        );
+        assert!(view.queued_mutations.is_empty());
     })
 }
 
