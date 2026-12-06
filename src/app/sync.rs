@@ -13,6 +13,8 @@ pub(in crate::app) struct SyncState {
     pub page_coverage: PageCoverage,
     pub page_error: Option<String>,
     pub page_reload: Option<PageReload>,
+    // Library and guide reads can lag a deletion the service has confirmed.
+    deleted_playlists: HashSet<String>,
     // One record per playlist. Only queued records compete for the readback worker.
     pub playlist_refreshes: VecDeque<PlaylistRefresh>,
     pub playlist_metadata_error: Option<(String, String)>,
@@ -339,6 +341,18 @@ pub(super) fn merge_page(loaded: &mut Page, mut fresh: Page, coverage: &mut Page
 }
 
 impl SyncState {
+    pub(super) fn hide_deleted_playlists(&self, page: &mut Page) {
+        if self.deleted_playlists.is_empty() {
+            return;
+        }
+        for shelf in &mut page.shelves {
+            shelf.items.retain(|item| {
+                !matches!(item, Item::Collection(collection)
+                    if self.deleted_playlists.contains(collection.id.trim_start_matches("VL")))
+            });
+        }
+    }
+
     pub(super) fn cancel_playlist_refreshes(&mut self) {
         self.playlist_refreshes.clear();
         self.playlist_metadata_error = None;
@@ -1280,12 +1294,14 @@ impl Music {
             }
         }
         if let Mutation::DeletePlaylist { id } = mutation {
+            let id = id.trim_start_matches("VL");
+            self.sync.deleted_playlists.insert(id.to_owned());
             self.cancel_playlist_refresh(id, cx);
             let mut index = 0;
             let first_page_len = &mut self.sync.sidebar_coverage.first_page_len;
             let boundary = *first_page_len;
             self.sidebar_playlists.retain(|collection| {
-                let keep = collection.id.trim_start_matches("VL") != id.trim_start_matches("VL");
+                let keep = collection.id.trim_start_matches("VL") != id;
                 if !keep && index < boundary {
                     *first_page_len -= 1;
                 }

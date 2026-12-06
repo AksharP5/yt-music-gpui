@@ -152,6 +152,54 @@ fn guide(id: &str, stats: &str) -> Page {
     page
 }
 
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn confirmed_playlist_deletion_survives_stale_library_and_guide_replies() -> Result<()> {
+    use crate::{account::Section, catalog::Item};
+
+    check_playlist(|view, window, cx| {
+        let deleted = "VLalpha";
+        let remaining = "VLbeta";
+        let mut stale = guide("alpha", "1 track");
+        stale.shelves[0]
+            .items
+            .extend(guide("beta", "2 tracks").shelves.remove(0).items);
+        let guide_ids = |view: &Music| {
+            view.sidebar_playlists
+                .iter()
+                .map(|entry| entry.id.clone())
+                .collect::<Vec<_>>()
+        };
+        view.request(Query::SidebarPlaylists, cx);
+        let initial = std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok())
+            .find(|job| matches!(job.query, Query::SidebarPlaylists))
+            .expect("Expected a guide read");
+        deliver(view, initial, Ok(stale.clone()), cx);
+        assert_eq!(guide_ids(view), [deleted, remaining]);
+
+        confirm(
+            view,
+            window,
+            Mutation::DeletePlaylist { id: "alpha".into() },
+            cx,
+        );
+        assert_eq!(guide_ids(view), [remaining]);
+        assert!(matches!(view.route, Route::Library(Section::Playlists)));
+        let guide = view.catalog_requests.pending.try_recv().unwrap();
+        assert!(guide.query.target() == CatalogTarget::Sidebar);
+        reply(view, stale.clone(), cx);
+        deliver(view, guide, Ok(stale), cx);
+
+        let items = &view.page.shelves[0].items;
+        let remaining_guide = guide_ids(view);
+        assert!(
+            matches!(items.as_slice(), [Item::Collection(entry)] if entry.id == remaining)
+                && remaining_guide == [remaining],
+            "Stale replies sent after a confirmed deletion returned {items:?} and {remaining_guide:?}",
+        );
+    })
+}
+
 // The service can use the same video ID for several independent playlist rows.
 fn recording(occurrence: usize) -> String {
     format!(
