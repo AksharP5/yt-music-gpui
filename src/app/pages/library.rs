@@ -43,10 +43,14 @@ impl Music {
                         }))
                     }),
             );
-        let sort = self
-            .page
-            .selected_sort()
-            .map(|current| self.sort_button(current.label.clone(), &filters.sort, cx));
+        let sort = self.page.selected_sort().map(|current| {
+            self.page_sort_menu(
+                PageSort::Library,
+                menu_chip("library-sort", current.label.clone(), self.theme),
+                &filters.sort,
+                cx,
+            )
+        });
         // Measured on the web: chips sit 32px under the header and the grid
         // starts 42px below them.
         content = content.child(
@@ -63,103 +67,6 @@ impl Music {
                 .children(sort),
         );
         content
-    }
-
-    fn sort_button(
-        &self,
-        label: String,
-        choices: &[crate::catalog::SortChoice],
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let theme = self.theme;
-        let bounds = Rc::new(Cell::new(Bounds::default()));
-        let measured = bounds.clone();
-        let button = menu_chip("library-sort", label, theme)
-            .track_focus(&self.sort_focus)
-            .relative()
-            .child(
-                canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
-                    .absolute()
-                    .inset_0(),
-            )
-            .on_click(cx.listener(|view, _, window, cx| {
-                view.toggle_sort_menu(window, cx);
-            }));
-        let mut anchor = div().relative().flex_shrink_0().child(button);
-        if matches!(self.overlay, Some(Overlay::LibrarySort)) {
-            let options = choices.iter().enumerate().map(|(index, choice)| {
-                let reload = choice.reload.clone();
-                let selected = choice.selected;
-                div()
-                    .id(("library-sort-option", index))
-                    .keyboard_control(theme)
-                    .h(px(48.))
-                    .px(px(16.))
-                    .flex()
-                    .items_center()
-                    .gap(px(14.))
-                    .text_size(px(14.))
-                    .cursor_pointer()
-                    .hover(|row| row.bg(gpui::white().opacity(0.1)))
-                    .child(
-                        div()
-                            .size(px(24.))
-                            .flex_shrink_0()
-                            .when(selected, |mark| mark.child(icon("check", 24., theme.text))),
-                    )
-                    .child(choice.label.clone())
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.close_overlay(window, cx);
-                        if !selected {
-                            view.request(Query::Reload(reload.clone()), cx);
-                        }
-                    }))
-            });
-            let menu = div()
-                .id("library-sort-menu")
-                .track_focus(&self.overlay_focus)
-                .tab_group()
-                .tab_stop(false)
-                .absolute()
-                .top(px(46.))
-                .right_0()
-                .w(px(307.))
-                .rounded(px(2.))
-                .bg(rgb(0x212121))
-                .border_1()
-                .border_color(gpui::white().opacity(0.1))
-                .shadow_lg()
-                .occlude()
-                .child(
-                    div()
-                        .h(px(64.))
-                        .px(px(28.))
-                        .flex()
-                        .items_center()
-                        .text_size(px(14.))
-                        .border_b_1()
-                        .border_color(gpui::white().opacity(0.1))
-                        .child("Sort by"),
-                )
-                .child(div().py(px(8.)).children(options))
-                .on_mouse_down_out(
-                    cx.listener(move |view, event: &MouseDownEvent, window, cx| {
-                        if !bounds.get().contains(&event.position) {
-                            view.close_overlay(window, cx);
-                        }
-                    }),
-                );
-            anchor = anchor.child(deferred(menu).with_priority(1));
-        }
-        anchor
-    }
-
-    fn toggle_sort_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.overlay, Some(Overlay::LibrarySort)) {
-            self.close_overlay(window, cx);
-        } else {
-            self.open_overlay(Overlay::LibrarySort, window, cx);
-        }
     }
 
     /// The web's centered empty library message.

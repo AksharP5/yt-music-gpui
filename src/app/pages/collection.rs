@@ -989,8 +989,6 @@ impl Music {
         }
         let theme = self.theme;
         let text = rgb(0xf1f1f1);
-        let bounds = Rc::new(Cell::new(Bounds::default()));
-        let measured = bounds.clone();
         let sort_name = podcast.and_then(|_| {
             self.page
                 .playlist_sort
@@ -1017,76 +1015,7 @@ impl Music {
                 .child(icon("sort", 24., text.into()))
                 .child("Sort")
         };
-        let button = button
-            .track_focus(&self.sort_focus)
-            .relative()
-            .child(
-                canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
-                    .absolute()
-                    .inset_0(),
-            )
-            .on_click(cx.listener(|view, _, window, cx| {
-                if matches!(view.overlay, Some(Overlay::PlaylistSort)) {
-                    view.close_overlay(window, cx);
-                } else {
-                    view.open_overlay(Overlay::PlaylistSort, window, cx);
-                }
-            }));
-        let mut anchor = div().relative().flex().child(button);
-        if matches!(self.overlay, Some(Overlay::PlaylistSort)) {
-            let options = self
-                .page
-                .playlist_sort
-                .iter()
-                .enumerate()
-                .map(|(index, choice)| {
-                    let reload = choice.reload.clone();
-                    let selected = choice.selected;
-                    div()
-                        .id(("playlist-sort-option", index))
-                        .keyboard_control(theme)
-                        .h(px(48.))
-                        .px(px(16.))
-                        .flex()
-                        .items_center()
-                        .whitespace_nowrap()
-                        .text_size(px(14.))
-                        .line_height(px(20.))
-                        .text_color(text)
-                        .cursor_pointer()
-                        .when(selected, |row| row.bg(gpui::white().opacity(0.1)))
-                        .hover(|row| row.bg(gpui::white().opacity(0.1)))
-                        .child(choice.label.clone())
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.close_overlay(window, cx);
-                            if !selected {
-                                view.request(Query::Reload(reload.clone()), cx);
-                            }
-                        }))
-                });
-            let menu = div()
-                .id("playlist-sort-menu")
-                .track_focus(&self.overlay_focus)
-                .tab_group()
-                .tab_stop(false)
-                .absolute()
-                .top(px(36.))
-                .left_0()
-                .py(px(8.))
-                .rounded(px(12.))
-                .bg(rgb(0x282828))
-                .shadow_lg()
-                .occlude()
-                .children(options)
-                .on_mouse_down_out(
-                    cx.listener(move |view, event: &MouseDownEvent, window, cx| {
-                        if !bounds.get().contains(&event.position) {
-                            view.close_overlay(window, cx);
-                        }
-                    }),
-                );
-            anchor = anchor.child(deferred(menu).with_priority(1));
-        }
+        let anchor = self.page_sort_menu(PageSort::Playlist, button, &self.page.playlist_sort, cx);
         if let Some(podcast) = podcast {
             return Some(
                 div()

@@ -410,6 +410,148 @@ impl PageLayout {
 }
 
 impl Music {
+    fn page_sort_menu(
+        &self,
+        kind: PageSort,
+        button: Stateful<Div>,
+        choices: &[crate::catalog::SortChoice],
+        cx: &Context<Self>,
+    ) -> Div {
+        let theme = self.theme;
+        let playlist = kind == PageSort::Playlist;
+        let open = matches!(self.overlay, Some(Overlay::PageSort(open)) if open == kind);
+        let owner = open.then(|| cx.weak_entity());
+        let bounds = Rc::new(Cell::new(Bounds::default()));
+        let measured = bounds.clone();
+        let button = button
+            .track_focus(&self.sort_focus)
+            .relative()
+            .child(
+                canvas(
+                    move |rect, window, cx| {
+                        measured.set(rect);
+                        // A focused list row can stay in the dispatch tree off screen.
+                        if let Some(owner) = &owner
+                            && !window.content_mask().bounds.intersects(&rect)
+                        {
+                            let owner = owner.clone();
+                            window.defer(cx, move |window, cx| {
+                                let _ = owner.update(cx, |view, cx| {
+                                    if matches!(view.overlay, Some(Overlay::PageSort(open)) if open == kind) {
+                                        view.overlay_opener = None;
+                                        view.close_overlay(window, cx);
+                                    }
+                                });
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .on_click(cx.listener(move |view, _, window, cx| {
+                if matches!(view.overlay, Some(Overlay::PageSort(open)) if open == kind) {
+                    view.close_overlay(window, cx);
+                } else {
+                    view.open_overlay(Overlay::PageSort(kind), window, cx);
+                }
+            }));
+        let anchor = div()
+            .relative()
+            .when(playlist, |anchor| anchor.flex())
+            .when(!playlist, |anchor| anchor.flex_shrink_0())
+            .child(button);
+        if !open {
+            return anchor;
+        }
+        let (menu_id, option_id) = if playlist {
+            ("playlist-sort-menu", "playlist-sort-option")
+        } else {
+            ("library-sort-menu", "library-sort-option")
+        };
+        let highlight = gpui::white().opacity(0.1);
+        let options = choices.iter().enumerate().map(|(index, choice)| {
+            let reload = choice.reload.clone();
+            let selected = choice.selected;
+            div()
+                .id((option_id, index))
+                .keyboard_control(theme)
+                .h(px(48.))
+                .px(px(16.))
+                .flex()
+                .items_center()
+                .text_size(px(14.))
+                .cursor_pointer()
+                .hover(move |row| row.bg(highlight))
+                .when(playlist, |row| {
+                    row.whitespace_nowrap()
+                        .line_height(px(20.))
+                        .text_color(rgb(0xf1f1f1))
+                        .when(selected, |row| row.bg(highlight))
+                })
+                .when(!playlist, |row| {
+                    row.gap(px(14.)).child(
+                        div()
+                            .size(px(24.))
+                            .flex_shrink_0()
+                            .when(selected, |mark| mark.child(icon("check", 24., theme.text))),
+                    )
+                })
+                .child(choice.label.clone())
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.close_overlay(window, cx);
+                    if !selected {
+                        view.request(Query::Reload(reload.clone()), cx);
+                    }
+                }))
+        });
+        let menu = div()
+            .id(menu_id)
+            .track_focus(&self.overlay_focus)
+            .tab_group()
+            .tab_stop(false)
+            .absolute()
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down_out(
+                cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                    if !bounds.get().contains(&event.position) {
+                        view.close_overlay(window, cx);
+                    }
+                }),
+            );
+        let menu = if playlist {
+            menu.top(px(36.))
+                .left_0()
+                .py(px(8.))
+                .rounded(px(12.))
+                .bg(rgb(0x282828))
+                .children(options)
+        } else {
+            menu.top(px(46.))
+                .right_0()
+                .w(px(307.))
+                .rounded(px(2.))
+                .bg(rgb(0x212121))
+                .border_1()
+                .border_color(highlight)
+                .child(
+                    div()
+                        .h(px(64.))
+                        .px(px(28.))
+                        .flex()
+                        .items_center()
+                        .text_size(px(14.))
+                        .border_b_1()
+                        .border_color(highlight)
+                        .child("Sort by"),
+                )
+                .child(div().py(px(8.)).children(options))
+        };
+        anchor.child(deferred(menu).with_priority(1))
+    }
+
     pub(in crate::app) fn page_layout(&self, window: &Window) -> PageLayout {
         let width = f32::from(window.viewport_size().width);
         let sidebar = if self.sidebar_compact(width) {

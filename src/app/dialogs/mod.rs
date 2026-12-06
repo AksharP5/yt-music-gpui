@@ -27,6 +27,12 @@ impl QueueMenuEntry {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum PageSort {
+    Library,
+    Playlist,
+}
+
 // Music holds a single overlay, so the inline song in `Track` costs nothing worth a box.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone)]
@@ -79,10 +85,8 @@ pub(in crate::app) enum Overlay {
         id: u64,
         content: Option<Result<SongText, String>>,
     },
-    /// The library's Sort by menu, drawn in the page under its button.
-    LibrarySort,
-    /// A playlist's Sort menu, drawn in the page under its button.
-    PlaylistSort,
+    /// A collection or library sort menu, drawn under its button.
+    PageSort(PageSort),
     /// The Comments tab's sort menu, drawn in the panel under its button.
     CommentSort,
     Share(Share),
@@ -92,10 +96,7 @@ impl Overlay {
     /// Popovers drawn in the page beside their button rather than above it. They leave the
     /// rest of the page clickable.
     pub(in crate::app) fn in_page(&self) -> bool {
-        matches!(
-            self,
-            Self::LibrarySort | Self::PlaylistSort | Self::CommentSort
-        )
+        matches!(self, Self::PageSort(_) | Self::CommentSort)
     }
 
     /// Arrow keys move between a menu's items, and choosing one closes the menu.
@@ -107,8 +108,7 @@ impl Overlay {
                 | Self::Selection
                 | Self::SettingChoices(..)
                 | Self::Account
-                | Self::LibrarySort
-                | Self::PlaylistSort
+                | Self::PageSort(_)
                 | Self::CommentSort
         )
     }
@@ -471,8 +471,7 @@ impl Music {
             Overlay::Track { .. }
                 | Overlay::Collection(_)
                 | Overlay::Selection
-                | Overlay::LibrarySort
-                | Overlay::PlaylistSort
+                | Overlay::PageSort(_)
         );
         self.overlay_opener = window.focused(cx);
         self.overlay = Some(overlay);
@@ -762,8 +761,7 @@ impl Music {
                                 Overlay::PlaylistForm { .. }
                                 | Overlay::Selection
                                 | Overlay::CountryPicker(_)
-                                | Overlay::LibrarySort
-                                | Overlay::PlaylistSort
+                                | Overlay::PageSort(_)
                                 | Overlay::CommentSort => String::new(),
                             }),
                     )
