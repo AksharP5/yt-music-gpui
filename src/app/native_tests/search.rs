@@ -983,11 +983,18 @@ fn back_to_search_after_deleting_the_featured_playlist() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         for card_first in [true, false] {
             ui.update(|music, window, cx| {
+                // Each row order uses its own playlist because deletion survives later reads.
+                let id = if card_first {
+                    "PLdeleteFirst"
+                } else {
+                    "PLdeleteLast"
+                };
+                let browse_id = format!("VL{id}");
                 let mut results = crate::app::sync::tests::page(1, false);
                 let mut card = parse_page(
                     &json!({"contents": [{"musicCardShelfRenderer": {
                         "title": {"runs": [{"text": "My playlist", "navigationEndpoint": {
-                            "browseEndpoint": {"browseId": "VLPLdelete"}
+                            "browseEndpoint": {"browseId": browse_id}
                         }}]},
                         "subtitle": {"simpleText": "Playlist"}
                     }}]}),
@@ -1008,17 +1015,12 @@ fn back_to_search_after_deleting_the_featured_playlist() -> anyhow::Result<()> {
                 );
                 reply(music, results, cx);
                 music.play_item(usize::from(!card_first), cx);
-                assert!(matches!(&music.route, Route::Browse(link) if link.id == "VLPLdelete"));
+                assert!(matches!(&music.route, Route::Browse(link) if link.id == browse_id));
                 reply(music, crate::app::sync::tests::page(1, false), cx);
 
                 let (sender, commands) = async_channel::bounded(1);
                 music.account_commands = sender;
-                assert!(music.mutate(
-                    Mutation::DeletePlaylist {
-                        id: "PLdelete".into()
-                    },
-                    cx
-                ));
+                assert!(music.mutate(Mutation::DeletePlaylist { id: id.into() }, cx));
                 let Command::Apply { mutation, .. } = commands.try_recv().unwrap() else {
                     panic!("Expected playlist deletion");
                 };

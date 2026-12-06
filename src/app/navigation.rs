@@ -1061,7 +1061,11 @@ impl Music {
         }
     }
 
-    pub(in crate::app) fn catalog_result(&mut self, result: CatalogResult, cx: &mut Context<Self>) {
+    pub(in crate::app) fn catalog_result(
+        &mut self,
+        mut result: CatalogResult,
+        cx: &mut Context<Self>,
+    ) {
         let target = result.job.query.target();
         // Quarantine early responses before finish(), refresh, ratings, page/cache,
         // or sidebar state can observe them. Activation consumes each held request.
@@ -1088,6 +1092,9 @@ impl Music {
         if target == CatalogTarget::PlaylistMetadata {
             self.playlist_metadata_result(result.result, result.job.account_generation, cx);
             return;
+        }
+        if let Ok(page) = &mut result.result {
+            self.sync.hide_deleted_playlists(page);
         }
         let append = matches!(result.job.query, Query::More { .. } | Query::SidebarMore(_));
         let revalidate = matches!(result.job.query, Query::Revalidate(_));
