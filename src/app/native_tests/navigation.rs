@@ -78,13 +78,13 @@ fn page(title: &str, token: &str) -> Page {
 }
 
 fn check_cache(check: fn(&mut Music, &mut Window, &mut Context<Music>)) -> Result<()> {
-    check_cache_window(async move |window, cx| {
-        window.update(cx, check).unwrap();
+    check_cache_window(async move |mut ui| {
+        ui.update(check);
     })
 }
 
 pub(super) fn check_cache_window(
-    check: impl AsyncFnOnce(gpui::WindowHandle<Music>, &mut gpui::AsyncApp) + 'static,
+    check: impl AsyncFnOnce(super::NativeWindow<'_>) + 'static,
 ) -> Result<()> {
     super::run_window_test("Cache regression check", None, move |cx| {
         let window = navigation_window(cx, |view, cx| {
@@ -95,7 +95,7 @@ pub(super) fn check_cache_window(
         });
         cx.spawn(async move |cx| {
             wait_for_presented_frame(window, cx).await;
-            check(window, cx).await;
+            check(super::NativeWindow { window, cx }).await;
             wait_for_presented_frame(window, cx).await;
         })
     })
@@ -171,88 +171,81 @@ fn visit_explore(view: &mut Music, cx: &mut Context<Music>) {
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_add_does_not_copy_a_saved_song_from_an_invalidated_page() -> Result<()> {
-    check_cache_window(async |window, cx| {
-        let track = window
-            .update(cx, |view, window, cx| {
-                view.navigate(
-                    Route::Search(Search {
-                        query: "song to save".into(),
-                        filter: SearchFilter::Songs,
-                        scope: SearchScope::Catalog,
-                        params: None,
+    check_cache_window(async |mut ui| {
+        let track = ui.update(|view, window, cx| {
+            view.navigate(
+                Route::Search(Search {
+                    query: "song to save".into(),
+                    filter: SearchFilter::Songs,
+                    scope: SearchScope::Catalog,
+                    params: None,
+                }),
+                cx,
+            );
+            let mut unsaved = page("Unsaved song", "search-tail");
+            let crate::catalog::Item::Track(track) = &mut unsaved.shelves[0].items[0] else {
+                panic!()
+            };
+            track.details.in_library = Some(false);
+            let mut track = track.clone();
+            reply(view, unsaved, cx);
+            view.navigate(
+                Route::Browse(BrowseLink::new("VLdestination", "Destination")),
+                cx,
+            );
+            reply(
+                view,
+                crate::app::sync::tests::response(&[("Songs", (100..200).collect())], None, true),
+                cx,
+            );
+            confirm(
+                view,
+                window,
+                Mutation::SongLibrary {
+                    track: track.clone(),
+                    save: true,
+                },
+                cx,
+            );
+            view.back.clear();
+            track.details.in_library = Some(true);
+            view.account_event(
+                account::Event::Applied {
+                    session: view.account.as_ref().unwrap().session.clone(),
+                    mutation: Box::new(Mutation::AddToPlaylist {
+                        id: "destination".into(),
+                        tracks: vec![track.clone()],
+                        duplicates: false,
                     }),
-                    cx,
-                );
-                let mut unsaved = page("Unsaved song", "search-tail");
-                let crate::catalog::Item::Track(track) = &mut unsaved.shelves[0].items[0] else {
-                    panic!()
-                };
-                track.details.in_library = Some(false);
-                let mut track = track.clone();
-                reply(view, unsaved, cx);
-                view.navigate(
-                    Route::Browse(BrowseLink::new("VLdestination", "Destination")),
-                    cx,
-                );
-                reply(
-                    view,
-                    crate::app::sync::tests::response(
-                        &[("Songs", (100..200).collect())],
-                        None,
-                        true,
-                    ),
-                    cx,
-                );
-                confirm(
-                    view,
-                    window,
-                    Mutation::SongLibrary {
-                        track: track.clone(),
-                        save: true,
-                    },
-                    cx,
-                );
-                view.back.clear();
-                track.details.in_library = Some(true);
-                view.account_event(
-                    account::Event::Applied {
-                        session: view.account.as_ref().unwrap().session.clone(),
-                        mutation: Box::new(Mutation::AddToPlaylist {
-                            id: "destination".into(),
-                            tracks: vec![track.clone()],
-                            duplicates: false,
-                        }),
-                        result: Ok(Effect::PlaylistAdded {
-                            additions: vec![super::sync::with_occurrence(
-                                track.clone(),
-                                "added-occurrence",
-                            )],
-                            toast: None,
-                        }),
-                        session_rejected: false,
-                    },
-                    window,
-                    cx,
-                );
-                assert!(
-                    view.page
-                        .tracks()
-                        .iter()
-                        .all(|item| item.id != track.id || item.details.in_library == Some(true)),
-                    "Adding a song must not resurrect the cached pre-save library state"
-                );
-                assert!(!view.catalog_requests.is_loading(CatalogTarget::Page));
-                assert!(view.page.tracks().iter().any(|item| item.id == track.id));
+                    result: Ok(Effect::PlaylistAdded {
+                        additions: vec![super::sync::with_occurrence(
+                            track.clone(),
+                            "added-occurrence",
+                        )],
+                        toast: None,
+                    }),
+                    session_rejected: false,
+                },
+                window,
+                cx,
+            );
+            assert!(
+                view.page
+                    .tracks()
+                    .iter()
+                    .all(|item| item.id != track.id || item.details.in_library == Some(true)),
+                "Adding a song must not resurrect the cached pre-save library state"
+            );
+            assert!(!view.catalog_requests.is_loading(CatalogTarget::Page));
+            assert!(view.page.tracks().iter().any(|item| item.id == track.id));
 
-                let metadata = view.catalog_requests.pending.try_recv().unwrap();
-                reply_playlist_metadata(view, metadata, cx);
+            let metadata = view.catalog_requests.pending.try_recv().unwrap();
+            reply_playlist_metadata(view, metadata, cx);
 
-                track
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |view, window, cx| {
+            track
+        });
+        ui.frame().await;
+        ui.update(|view, window, cx| {
                 super::render::capture(window, "playlist-added-from-submission");
                 assert!(
                     view.page.tracks().iter().any(|item| item.id == track.id),
@@ -293,8 +286,7 @@ fn playlist_add_does_not_copy_a_saved_song_from_an_invalidated_page() -> Result<
                     reply(view, page("Updated destination", "new-tail"), cx),
                     Query::Browse(_)
                 ));
-            })
-            .unwrap();
+            });
     })
 }
 
@@ -416,7 +408,8 @@ fn explore_pages_keep_their_titled_shelves() -> Result<()> {
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn history_buttons_restore_visited_pages() -> Result<()> {
-    check_cache_window(async |window, cx| {
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
         let navigate = |direction, window: gpui::WindowHandle<Music>, cx: &mut gpui::AsyncApp| {
             cx.update_window(window.into(), |_, window, cx| {
                 let position = point(px(640.), px(400.));
@@ -444,97 +437,77 @@ fn history_buttons_restore_visited_pages() -> Result<()> {
             .unwrap();
         };
         let playlist = Route::Browse(BrowseLink::new("VLback", "Back target"));
-        window
-            .update(cx, |view, _, cx| {
-                view.navigate(playlist.clone(), cx);
-                reply(view, page("Back target", "back-tail"), cx);
-                prefetch_songs(view, 100..200, Some("loaded-tail"), true, cx);
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        navigate(gpui::NavigationDirection::Back, window, cx);
-        wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |view, window, cx| {
-                assert!(matches!(view.route, Route::Explore));
-                confirm(
-                    view,
-                    window,
-                    Mutation::RemoveFromPlaylist {
-                        id: "back".into(),
-                        set_video_id: "occurrence-149".into(),
-                        video_id: format!("{:011}", 149),
-                    },
-                    cx,
-                );
-            })
-            .unwrap();
-        window
-            .update(cx, |view, _, cx| {
-                view.overlay = Some(crate::app::Overlay::Help);
-                cx.notify();
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        navigate(gpui::NavigationDirection::Forward, window, cx);
-        window
-            .update(cx, |view, _, cx| {
-                assert!(
-                    matches!(view.route, Route::Explore),
-                    "The dialog blocks mouse Forward"
-                );
-                view.overlay = None;
-                cx.notify();
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        navigate(gpui::NavigationDirection::Forward, window, cx);
-        wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |view, _, _| {
-                assert!(view.route == playlist, "Mouse Forward restores the visit");
-                assert_eq!(
-                    view.rows.len(),
-                    199,
-                    "Forward keeps the loaded tail with confirmed edits"
-                );
-                assert_eq!(
-                    view.page.continuation.as_ref().unwrap().token(),
-                    "loaded-tail"
-                );
-                assert!(
-                    view.page
-                        .tracks()
-                        .iter()
-                        .all(|track| track.id != format!("{:011}", 149))
-                );
-            })
-            .unwrap();
+        ui.update(|view, _, cx| {
+            view.navigate(playlist.clone(), cx);
+            reply(view, page("Back target", "back-tail"), cx);
+            prefetch_songs(view, 100..200, Some("loaded-tail"), true, cx);
+        });
+        ui.frame().await;
+        navigate(gpui::NavigationDirection::Back, window, ui.cx);
+        ui.frame().await;
+        ui.update(|view, window, cx| {
+            assert!(matches!(view.route, Route::Explore));
+            confirm(
+                view,
+                window,
+                Mutation::RemoveFromPlaylist {
+                    id: "back".into(),
+                    set_video_id: "occurrence-149".into(),
+                    video_id: format!("{:011}", 149),
+                },
+                cx,
+            );
+        });
+        ui.update(|view, _, cx| {
+            view.overlay = Some(crate::app::Overlay::Help);
+            cx.notify();
+        });
+        ui.frame().await;
+        navigate(gpui::NavigationDirection::Forward, window, ui.cx);
+        ui.update(|view, _, cx| {
+            assert!(
+                matches!(view.route, Route::Explore),
+                "The dialog blocks mouse Forward"
+            );
+            view.overlay = None;
+            cx.notify();
+        });
+        ui.frame().await;
+        navigate(gpui::NavigationDirection::Forward, window, ui.cx);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(view.route == playlist, "Mouse Forward restores the visit");
+            assert_eq!(
+                view.rows.len(),
+                199,
+                "Forward keeps the loaded tail with confirmed edits"
+            );
+            assert_eq!(
+                view.page.continuation.as_ref().unwrap().token(),
+                "loaded-tail"
+            );
+            assert!(
+                view.page
+                    .tracks()
+                    .iter()
+                    .all(|track| track.id != format!("{:011}", 149))
+            );
+        });
 
-        super::render::key(window, cx, "alt-left").await;
-        window
-            .update(cx, |view, _, _| {
-                assert!(matches!(view.route, Route::Explore))
-            })
-            .unwrap();
-        super::render::key(window, cx, "alt-right").await;
-        window
-            .update(cx, |view, _, _| assert!(view.route == playlist))
-            .unwrap();
+        ui.key("alt-left").await;
+        ui.update(|view, _, _| assert!(matches!(view.route, Route::Explore)));
+        ui.key("alt-right").await;
+        ui.update(|view, _, _| assert!(view.route == playlist));
 
-        super::render::key(window, cx, "alt-left").await;
-        window
-            .update(cx, |view, _, cx| {
-                view.navigate(Route::Library(Section::Songs), cx);
-                reply(view, page("Songs", "songs-tail"), cx);
-            })
-            .unwrap();
-        super::render::key(window, cx, "alt-right").await;
-        window
-            .update(cx, |view, _, _| {
-                assert!(matches!(view.route, Route::Library(Section::Songs)));
-            })
-            .unwrap();
+        ui.key("alt-left").await;
+        ui.update(|view, _, cx| {
+            view.navigate(Route::Library(Section::Songs), cx);
+            reply(view, page("Songs", "songs-tail"), cx);
+        });
+        ui.key("alt-right").await;
+        ui.update(|view, _, _| {
+            assert!(matches!(view.route, Route::Library(Section::Songs)));
+        });
     })
 }
 
@@ -823,8 +796,7 @@ fn playback_report_invalidates_cached_and_inflight_history_only() -> Result<()> 
 #[test]
 #[ignore = "requires an isolated native window"]
 fn retry_reloads_explore_after_the_first_request_fails() -> Result<()> {
-    check_cache_window(async |window, cx| {
-        let mut ui = super::NativeWindow { window, cx };
+    check_cache_window(async |mut ui| {
         ui.update(|view, win, cx| {
             win.resize(size(px(900.), px(800.)));
             view.account = None;
@@ -1234,60 +1206,55 @@ fn back_owns_each_visits_loaded_page_and_ignores_forward_cache() -> Result<()> {
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn refresh_after_back_supersedes_the_forward_cache_entry() -> Result<()> {
-    use super::render::key;
-    check_cache_window(async |window, cx| {
+    check_cache_window(async |mut ui| {
         for leave_with_back in [false, true] {
             let link = BrowseLink::new(format!("VLrefresh-{leave_with_back}"), "Playlist");
             let route = Route::Browse(link.clone());
-            window
-                .update(cx, |view, _, cx| {
-                    assert!(matches!(view.route, Route::Explore));
-                    view.navigate(route.clone(), cx);
-                    reply(view, page("Original", "original-tail"), cx);
-                    view.navigate(Route::Home, cx);
-                    reply_if_loading(view, "Home", "home-tail", cx);
-                })
-                .unwrap();
-            wait_for_presented_frame(window, cx).await;
-            key(window, cx, "alt-left").await;
-            window.update(cx, |view, _, cx| {
+            ui.update(|view, _, cx| {
+                assert!(matches!(view.route, Route::Explore));
+                view.navigate(route.clone(), cx);
+                reply(view, page("Original", "original-tail"), cx);
+                view.navigate(Route::Home, cx);
+                reply_if_loading(view, "Home", "home-tail", cx);
+            });
+            ui.frame().await;
+            ui.key("alt-left").await;
+            ui.update(|view, _, cx| {
                 assert_eq!(view.page.title, "Original");
                 assert!(matches!(reply(view, page("Refreshed", "refreshed-tail"), cx),
                     Query::Revalidate(query) if matches!(query.as_ref(), Query::Browse(target) if target == &link)));
                 assert_eq!(view.page.title, "Refreshed");
-            }).unwrap();
+            });
             if leave_with_back {
-                wait_for_presented_frame(window, cx).await;
-                key(window, cx, "alt-left").await;
+                ui.frame().await;
+                ui.key("alt-left").await;
             }
-            window
-                .update(cx, |view, _, cx| {
-                    if !leave_with_back {
-                        view.navigate(Route::Explore, cx);
-                    }
-                    view.navigate(route.clone(), cx);
-                    assert!(
-                        view.rows.is_empty(),
-                        "A newer Back response supersedes the old forward entry"
-                    );
-                    assert!(matches!(reply(view, page("Current", "current-tail"), cx),
+            ui.update(|view, _, cx| {
+                if !leave_with_back {
+                    view.navigate(Route::Explore, cx);
+                }
+                view.navigate(route.clone(), cx);
+                assert!(
+                    view.rows.is_empty(),
+                    "A newer Back response supersedes the old forward entry"
+                );
+                assert!(matches!(reply(view, page("Current", "current-tail"), cx),
                     Query::Browse(target) if target == link));
 
-                    view.navigate(Route::Home, cx);
-                    view.navigate(route.clone(), cx);
-                    assert_eq!(
-                        view.page.title, "Current",
-                        "A newer forward visit can be reused"
-                    );
-                    assert_eq!(
-                        view.page.continuation.as_ref().unwrap().token(),
-                        "current-tail"
-                    );
-                    assert!(!view.catalog_requests.is_loading(CatalogTarget::Page));
+                view.navigate(Route::Home, cx);
+                view.navigate(route.clone(), cx);
+                assert_eq!(
+                    view.page.title, "Current",
+                    "A newer forward visit can be reused"
+                );
+                assert_eq!(
+                    view.page.continuation.as_ref().unwrap().token(),
+                    "current-tail"
+                );
+                assert!(!view.catalog_requests.is_loading(CatalogTarget::Page));
 
-                    visit_explore(view, cx);
-                })
-                .unwrap();
+                visit_explore(view, cx);
+            });
         }
     })
 }
@@ -1489,108 +1456,101 @@ fn check_home_history_visit(view: &Music) {
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn history_restores_each_visit_while_reads_complete_out_of_order() -> Result<()> {
-    use super::render::key;
-    check_cache_window(async |window, cx| {
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
         for (first_sorted, late_first) in
             [(false, false), (false, true), (true, false), (true, true)]
         {
-            let (mut earlier, earlier_generation) =
-                load_song_visit(window, cx, "Earlier songs", 1000..1108, first_sorted, 4217.).await;
-            window
-                .update(cx, |view, window, cx| {
-                    earlier.check(view);
-                    view.navigate(Route::Home, cx);
-                    acknowledge_unrelated_song_rating(view, window, cx);
-                    reply_if_loading(view, "Between visits", "divider-tail", cx);
-                })
-                .unwrap();
-            wait_for_presented_frame(window, cx).await;
+            let (mut earlier, earlier_generation) = load_song_visit(
+                window,
+                ui.cx,
+                "Earlier songs",
+                1000..1108,
+                first_sorted,
+                4217.,
+            )
+            .await;
+            ui.update(|view, window, cx| {
+                earlier.check(view);
+                view.navigate(Route::Home, cx);
+                acknowledge_unrelated_song_rating(view, window, cx);
+                reply_if_loading(view, "Between visits", "divider-tail", cx);
+            });
+            ui.frame().await;
 
             let (later, later_generation) =
-                load_song_visit(window, cx, "Later songs", 2000..2122, true, 4435.).await;
+                load_song_visit(window, ui.cx, "Later songs", 2000..2122, true, 4435.).await;
             assert!(later_generation > earlier_generation);
-            window
-                .update(cx, |view, _, cx| {
-                    later.check(view);
-                    visit_explore(view, cx);
-                })
-                .unwrap();
-            wait_for_presented_frame(window, cx).await;
+            ui.update(|view, _, cx| {
+                later.check(view);
+                visit_explore(view, cx);
+            });
+            ui.frame().await;
 
-            key(window, cx, "alt-left").await;
-            let late = window
-                .update(cx, |view, _, _| {
-                    later.check(view);
-                    take_page_request(view)
-                })
-                .unwrap();
-            key(window, cx, "alt-left").await;
-            window
-                .update(cx, |view, _, _| check_home_history_visit(view))
-                .unwrap();
+            ui.key("alt-left").await;
+            let late = ui.update(|view, _, _| {
+                later.check(view);
+                take_page_request(view)
+            });
+            ui.key("alt-left").await;
+            ui.update(|view, _, _| check_home_history_visit(view));
 
-            key(window, cx, "alt-left").await;
-            window
-                .update(cx, |view, _, cx| {
+            ui.key("alt-left").await;
+            ui.update(|view, _, cx| {
+                earlier.check(view);
+                let job = take_page_request(view);
+                assert_eq!(job.account_generation, late.account_generation);
+                assert!(
+                    match revalidation_query(&job) {
+                        Query::Reload(token) => earlier.sorted && token.token() == SORT_CURSOR,
+                        Query::Library(Section::Songs) => !earlier.sorted,
+                        _ => false,
+                    },
+                    "Back must revalidate the sort selected on this visit"
+                );
+
+                let stale = song_visit_page(
+                    view,
+                    "Late later visit",
+                    vec![9999],
+                    "wrong-tail",
+                    !earlier.sorted,
+                );
+                // The service inserted a row ahead of the already-loaded continuation.
+                let head = std::iter::once(999)
+                    .chain(earlier.songs.iter().take(VISIT_HEAD_ROWS).copied())
+                    .collect();
+                let fresh = song_visit_page(
+                    view,
+                    "Earlier songs refreshed",
+                    head,
+                    "revalidated-next",
+                    earlier.sorted,
+                );
+                if late_first {
+                    deliver_page(view, late, Ok(stale), cx);
                     earlier.check(view);
-                    let job = take_page_request(view);
-                    assert_eq!(job.account_generation, late.account_generation);
-                    assert!(
-                        match revalidation_query(&job) {
-                            Query::Reload(token) => earlier.sorted && token.token() == SORT_CURSOR,
-                            Query::Library(Section::Songs) => !earlier.sorted,
-                            _ => false,
-                        },
-                        "Back must revalidate the sort selected on this visit"
-                    );
-
-                    let stale = song_visit_page(
-                        view,
-                        "Late later visit",
-                        vec![9999],
-                        "wrong-tail",
-                        !earlier.sorted,
-                    );
-                    // The service inserted a row ahead of the already-loaded continuation.
-                    let head = std::iter::once(999)
-                        .chain(earlier.songs.iter().take(VISIT_HEAD_ROWS).copied())
-                        .collect();
-                    let fresh = song_visit_page(
-                        view,
-                        "Earlier songs refreshed",
-                        head,
-                        "revalidated-next",
-                        earlier.sorted,
-                    );
-                    if late_first {
-                        deliver_page(view, late, Ok(stale), cx);
-                        earlier.check(view);
-                        assert!(view.catalog_requests.is_loading(CatalogTarget::Page));
-                        deliver_page(view, job, Ok(fresh), cx);
-                    } else {
-                        deliver_page(view, job, Ok(fresh), cx);
-                        deliver_page(view, late, Ok(stale), cx);
-                    }
-                })
-                .unwrap();
+                    assert!(view.catalog_requests.is_loading(CatalogTarget::Page));
+                    deliver_page(view, job, Ok(fresh), cx);
+                } else {
+                    deliver_page(view, job, Ok(fresh), cx);
+                    deliver_page(view, late, Ok(stale), cx);
+                }
+            });
             earlier.title = "Earlier songs refreshed";
             earlier.songs.insert(0, 999);
-            wait_for_presented_frame(window, cx).await;
-            window.update(cx, |view, _, _| earlier.check(view)).unwrap();
+            ui.frame().await;
+            ui.update(|view, _, _| earlier.check(view));
 
-            key(window, cx, "alt-right").await;
-            window
-                .update(cx, |view, _, _| check_home_history_visit(view))
-                .unwrap();
-            key(window, cx, "alt-right").await;
-            window
-                .update(cx, |view, _, cx| {
-                    later.check(view);
-                    revalidation_query(&take_page_request(view));
-                    visit_explore(view, cx);
-                })
-                .unwrap();
-            wait_for_presented_frame(window, cx).await;
+            ui.key("alt-right").await;
+            ui.update(|view, _, _| check_home_history_visit(view));
+            ui.key("alt-right").await;
+            ui.update(|view, _, cx| {
+                later.check(view);
+                revalidation_query(&take_page_request(view));
+                visit_explore(view, cx);
+            });
+            ui.frame().await;
         }
     })
 }
@@ -1634,57 +1594,51 @@ fn an_earlier_generation_reply_cannot_enter_the_forward_cache() -> Result<()> {
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn default_order_revalidation_clears_the_sort_on_an_expired_revisit() -> Result<()> {
-    use super::render::key;
-    check_cache_window(async |window, cx| {
+    check_cache_window(async |mut ui| {
         let songs = Route::Library(Section::Songs);
-        window
-            .update(cx, |view, _, cx| {
-                view.navigate(songs.clone(), cx);
-                let default =
-                    song_visit_page(view, "Default", (0..64).collect(), "default-tail", false);
-                reply(view, default.clone(), cx);
-                view.request(Query::Reload(super::session_cursor(view, SORT_CURSOR)), cx);
-                let sorted =
-                    song_visit_page(view, "Sorted", (100..164).collect(), "sorted-tail", true);
-                reply(view, sorted, cx);
-                assert_eq!(view.page.selected_sort().unwrap().label, ALPHABETICAL);
+        ui.update(|view, _, cx| {
+            view.navigate(songs.clone(), cx);
+            let default =
+                song_visit_page(view, "Default", (0..64).collect(), "default-tail", false);
+            reply(view, default.clone(), cx);
+            view.request(Query::Reload(super::session_cursor(view, SORT_CURSOR)), cx);
+            let sorted = song_visit_page(view, "Sorted", (100..164).collect(), "sorted-tail", true);
+            reply(view, sorted, cx);
+            assert_eq!(view.page.selected_sort().unwrap().label, ALPHABETICAL);
 
-                // The server stopped honoring the old sort and returned default order.
-                view.revalidate_page(cx);
-                assert!(matches!(reply(view, default, cx), Query::Revalidate(query)
+            // The server stopped honoring the old sort and returned default order.
+            view.revalidate_page(cx);
+            assert!(matches!(reply(view, default, cx), Query::Revalidate(query)
                 if matches!(query.as_ref(), Query::Reload(token) if token.token() == SORT_CURSOR)));
-                assert!(view.page.selected_sort().is_none());
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        key(window, cx, "secondary-r").await;
-        window
-            .update(cx, |view, _, cx| {
-                let default = song_visit_page(
-                    view,
-                    "Default refreshed",
-                    (200..264).collect(),
-                    "new-tail",
-                    false,
-                );
-                assert!(matches!(reply(view, default, cx), Query::Revalidate(query)
+            assert!(view.page.selected_sort().is_none());
+        });
+        ui.frame().await;
+        ui.key("secondary-r").await;
+        ui.update(|view, _, cx| {
+            let default = song_visit_page(
+                view,
+                "Default refreshed",
+                (200..264).collect(),
+                "new-tail",
+                false,
+            );
+            assert!(matches!(reply(view, default, cx), Query::Revalidate(query)
                 if matches!(*query, Query::Library(Section::Songs))));
-                view.forward_page.as_mut().unwrap().fetched_at =
-                    Instant::now().checked_sub(Duration::from_secs(181));
-                view.navigate(Route::Home, cx);
-                view.navigate(songs, cx);
-                assert_eq!(view.page.title, "Default refreshed");
-                assert!(view.page.selected_sort().is_none());
-                assert_eq!(view.page.continuation.as_ref().unwrap().token(), "new-tail");
-                assert!(
-                    matches!(
-                        take_page_request(view).query,
-                        Query::Library(Section::Songs)
-                    ),
-                    "An expired visit must refresh in the last displayed order"
-                );
-            })
-            .unwrap();
+            view.forward_page.as_mut().unwrap().fetched_at =
+                Instant::now().checked_sub(Duration::from_secs(181));
+            view.navigate(Route::Home, cx);
+            view.navigate(songs, cx);
+            assert_eq!(view.page.title, "Default refreshed");
+            assert!(view.page.selected_sort().is_none());
+            assert_eq!(view.page.continuation.as_ref().unwrap().token(), "new-tail");
+            assert!(
+                matches!(
+                    take_page_request(view).query,
+                    Query::Library(Section::Songs)
+                ),
+                "An expired visit must refresh in the last displayed order"
+            );
+        });
     })
 }
 
@@ -1912,35 +1866,33 @@ const COVERS: [(&str, &str, &str); 5] = [
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn keyboard_reaches_offscreen_save_destinations() -> Result<()> {
-    check_cache_window(async |window, cx| {
-        let submitted = window
-            .update(cx, |view, window, cx| {
-                let (commands, submitted) = async_channel::bounded(1);
-                view.account_commands = commands;
-                view.sidebar_playlists = (0..40)
-                    .map(|index| crate::catalog::Collection {
-                        id: format!("VLPLkeyboard-{index}"),
-                        title: format!("Playlist {index:02}"),
-                        subtitle: String::new(),
-                        thumbnail: None,
-                        details: crate::catalog::CollectionDetails {
-                            editable: true,
-                            ..Default::default()
-                        },
-                    })
-                    .collect();
-                let tracks = view.page.tracks()[..2].to_vec();
-                view.playlist_picker(tracks, window, cx);
-                submitted
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
+    check_cache_window(async |mut ui| {
+        let submitted = ui.update(|view, window, cx| {
+            let (commands, submitted) = async_channel::bounded(1);
+            view.account_commands = commands;
+            view.sidebar_playlists = (0..40)
+                .map(|index| crate::catalog::Collection {
+                    id: format!("VLPLkeyboard-{index}"),
+                    title: format!("Playlist {index:02}"),
+                    subtitle: String::new(),
+                    thumbnail: None,
+                    details: crate::catalog::CollectionDetails {
+                        editable: true,
+                        ..Default::default()
+                    },
+                })
+                .collect();
+            let tracks = view.page.tracks()[..2].to_vec();
+            view.playlist_picker(tracks, window, cx);
+            submitted
+        });
+        ui.frame().await;
         // Close is the first stop, then the playlist destinations in order.
         for _ in 0..18 {
-            super::render::key(window, cx, "tab").await;
+            ui.key("tab").await;
         }
-        super::render::key(window, cx, "shift-tab").await;
-        super::render::key(window, cx, "enter").await;
+        ui.key("shift-tab").await;
+        ui.key("enter").await;
         let account::Command::Apply { mutation, .. } = submitted
             .try_recv()
             .expect("Enter must select the destination reached with Tab")
@@ -1953,35 +1905,31 @@ fn keyboard_reaches_offscreen_save_destinations() -> Result<()> {
             mutation.key(),
         );
 
-        window
-            .update(cx, |view, window, cx| {
-                let tracks = view.page.tracks()[..2].to_vec();
-                view.playlist_picker(tracks, window, cx);
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        super::render::key(window, cx, "tab").await;
-        super::render::key(window, cx, "tab").await;
-        window
-            .update(cx, |view, window, cx| {
-                let job = playlist_choices_job(view);
-                let mut destinations = view.playlist_picker_choices().rows(0..40);
-                destinations.rotate_left(1);
-                view.playlist_choices_result(
-                    CatalogResult::fixture(
-                        job,
-                        Ok(crate::playlist_choices::Choices {
-                            destinations,
-                            empty: None,
-                        }),
-                    ),
-                    window,
-                    cx,
-                );
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        super::render::key(window, cx, "enter").await;
+        ui.update(|view, window, cx| {
+            let tracks = view.page.tracks()[..2].to_vec();
+            view.playlist_picker(tracks, window, cx);
+        });
+        ui.frame().await;
+        ui.key("tab").await;
+        ui.key("tab").await;
+        ui.update(|view, window, cx| {
+            let job = playlist_choices_job(view);
+            let mut destinations = view.playlist_picker_choices().rows(0..40);
+            destinations.rotate_left(1);
+            view.playlist_choices_result(
+                CatalogResult::fixture(
+                    job,
+                    Ok(crate::playlist_choices::Choices {
+                        destinations,
+                        empty: None,
+                    }),
+                ),
+                window,
+                cx,
+            );
+        });
+        ui.frame().await;
+        ui.key("enter").await;
         let account::Command::Apply { mutation, .. } = submitted
             .try_recv()
             .expect("Enter must retain its destination after a reorder")
@@ -2000,37 +1948,34 @@ fn keyboard_reaches_offscreen_save_destinations() -> Result<()> {
 fn refreshing_save_destinations_does_not_retarget_a_mouse_click() -> Result<()> {
     use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
 
-    check_cache_window(async |window, cx| {
-        let submitted = window
-            .update(cx, |view, window, cx| {
-                let (commands, submitted) = async_channel::bounded(1);
-                view.account_commands = commands;
-                view.sidebar_playlists = ["First", "Second"]
-                    .into_iter()
-                    .map(|name| crate::catalog::Collection {
-                        id: format!("VLPL{name}"),
-                        title: name.into(),
-                        subtitle: String::new(),
-                        thumbnail: None,
-                        details: crate::catalog::CollectionDetails {
-                            editable: true,
-                            ..Default::default()
-                        },
-                    })
-                    .collect();
-                view.playlist_picker(view.page.tracks()[..2].to_vec(), window, cx);
-                submitted
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        let position = window
-            .update(cx, |view, _, _| {
-                let scroll = view.picker_scroll.0.borrow();
-                let bounds = scroll.base_handle.bounds();
-                let row_height = scroll.last_item_size.unwrap().item.height;
-                point(bounds.center().x, bounds.top() + row_height / 2.)
-            })
-            .unwrap();
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let submitted = ui.update(|view, window, cx| {
+            let (commands, submitted) = async_channel::bounded(1);
+            view.account_commands = commands;
+            view.sidebar_playlists = ["First", "Second"]
+                .into_iter()
+                .map(|name| crate::catalog::Collection {
+                    id: format!("VLPL{name}"),
+                    title: name.into(),
+                    subtitle: String::new(),
+                    thumbnail: None,
+                    details: crate::catalog::CollectionDetails {
+                        editable: true,
+                        ..Default::default()
+                    },
+                })
+                .collect();
+            view.playlist_picker(view.page.tracks()[..2].to_vec(), window, cx);
+            submitted
+        });
+        ui.frame().await;
+        let position = ui.update(|view, _, _| {
+            let scroll = view.picker_scroll.0.borrow();
+            let bounds = scroll.base_handle.bounds();
+            let row_height = scroll.last_item_size.unwrap().item.height;
+            point(bounds.center().x, bounds.top() + row_height / 2.)
+        });
         let dispatch = |event, cx: &mut gpui::AsyncApp| {
             cx.update_window(window.into(), |_, window, cx| {
                 window.dispatch_event(event, cx)
@@ -2060,37 +2005,35 @@ fn refreshing_save_destinations_does_not_retarget_a_mouse_click() -> Result<()> 
                 pressed_button: None,
                 modifiers: Default::default(),
             }),
-            cx,
+            ui.cx,
         );
-        dispatch(down(), cx);
-        wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |view, window, cx| {
-                let job = playlist_choices_job(view);
-                let mut destinations = view.playlist_picker_choices().rows(0..2);
-                destinations.swap(0, 1);
-                view.playlist_choices_result(
-                    CatalogResult::fixture(
-                        job,
-                        Ok(crate::playlist_choices::Choices {
-                            destinations,
-                            empty: None,
-                        }),
-                    ),
-                    window,
-                    cx,
-                );
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        dispatch(up(), cx);
+        dispatch(down(), ui.cx);
+        ui.frame().await;
+        ui.update(|view, window, cx| {
+            let job = playlist_choices_job(view);
+            let mut destinations = view.playlist_picker_choices().rows(0..2);
+            destinations.swap(0, 1);
+            view.playlist_choices_result(
+                CatalogResult::fixture(
+                    job,
+                    Ok(crate::playlist_choices::Choices {
+                        destinations,
+                        empty: None,
+                    }),
+                ),
+                window,
+                cx,
+            );
+        });
+        ui.frame().await;
+        dispatch(up(), ui.cx);
         assert!(
             submitted.is_empty(),
             "Releasing on a different destination must not save"
         );
-        wait_for_presented_frame(window, cx).await;
-        dispatch(down(), cx);
-        dispatch(up(), cx);
+        ui.frame().await;
+        dispatch(down(), ui.cx);
+        dispatch(up(), ui.cx);
         let account::Command::Apply { mutation, .. } = submitted
             .try_recv()
             .expect("A new click must select the refreshed destination")
@@ -2108,71 +2051,62 @@ fn playlist_picker_scrolls_its_full_width_without_moving_the_background() -> Res
         MouseButton, MouseDownEvent, PlatformInput, ScrollDelta, ScrollWheelEvent, TouchPhase,
     };
 
-    check_cache_window(async |window, cx| {
-        window
-            .update(cx, |view, window, cx| {
-                view.navigate(Route::Library(Section::Songs), cx);
-                reply(view, page("Songs", "songs-tail"), cx);
-                view.sidebar_playlists = (0..40)
-                    .map(|index| crate::catalog::Collection {
-                        id: format!("VLscroll{index}"),
-                        title: format!("Playlist {index:02}"),
-                        subtitle: "Synthetic account • 30 songs".into(),
-                        thumbnail: None,
-                        details: crate::catalog::CollectionDetails {
-                            editable: true,
-                            ..Default::default()
-                        },
-                    })
-                    .collect();
-                let track = view.page.tracks()[0].clone();
-                view.playlist_picker(vec![track], window, cx);
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        let background = window
-            .update(cx, |view, _, _| {
-                assert!(view.list_scroll.0.borrow().base_handle.max_offset().y > px(0.));
-                view.list_scroll.0.borrow().base_handle.offset()
-            })
-            .unwrap();
-        let before = window
-            .update(cx, |_, window, _| {
-                super::render::capture(window, "playlist-scroll-before")
-            })
-            .unwrap();
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        ui.update(|view, window, cx| {
+            view.navigate(Route::Library(Section::Songs), cx);
+            reply(view, page("Songs", "songs-tail"), cx);
+            view.sidebar_playlists = (0..40)
+                .map(|index| crate::catalog::Collection {
+                    id: format!("VLscroll{index}"),
+                    title: format!("Playlist {index:02}"),
+                    subtitle: "Synthetic account • 30 songs".into(),
+                    thumbnail: None,
+                    details: crate::catalog::CollectionDetails {
+                        editable: true,
+                        ..Default::default()
+                    },
+                })
+                .collect();
+            let track = view.page.tracks()[0].clone();
+            view.playlist_picker(vec![track], window, cx);
+        });
+        ui.frame().await;
+        let background = ui.update(|view, _, _| {
+            assert!(view.list_scroll.0.borrow().base_handle.max_offset().y > px(0.));
+            view.list_scroll.0.borrow().base_handle.offset()
+        });
+        let before =
+            ui.update(|_, window, _| super::render::capture(window, "playlist-scroll-before"));
         for (name, position) in [
             ("list-right", point(px(800.), px(400.))),
             ("list-left", point(px(490.), px(400.))),
             ("backdrop", point(px(1000.), px(400.))),
         ] {
-            cx.update_window(window.into(), |_, window, cx| {
-                window.dispatch_event(
-                    PlatformInput::ScrollWheel(ScrollWheelEvent {
-                        position,
-                        delta: ScrollDelta::Pixels(point(px(0.), px(-300.))),
-                        modifiers: Default::default(),
-                        touch_phase: TouchPhase::Moved,
-                    }),
-                    cx,
-                );
-            })
-            .unwrap();
-            wait_for_presented_frame(window, cx).await;
-            let image = window
-                .update(cx, |_, window, _| {
-                    super::render::capture(window, &format!("playlist-scroll-{name}"))
-                })
-                .unwrap();
-            window
-                .update(cx, |view, _, _| {
-                    assert_eq!(
-                        view.list_scroll.0.borrow().base_handle.offset(),
-                        background,
-                        "Scrolling {name} must not move the page behind Save to playlist"
+            ui.cx
+                .update_window(window.into(), |_, window, cx| {
+                    window.dispatch_event(
+                        PlatformInput::ScrollWheel(ScrollWheelEvent {
+                            position,
+                            delta: ScrollDelta::Pixels(point(px(0.), px(-300.))),
+                            modifiers: Default::default(),
+                            touch_phase: TouchPhase::Moved,
+                        }),
+                        cx,
                     );
                 })
                 .unwrap();
+            ui.frame().await;
+            let image = ui.update(|_, window, _| {
+                super::render::capture(window, &format!("playlist-scroll-{name}"))
+            });
+            ui.update(|view, _, _| {
+                assert_eq!(
+                    view.list_scroll.0.borrow().base_handle.offset(),
+                    background,
+                    "Scrolling {name} must not move the page behind Save to playlist"
+                );
+            });
             if name == "list-right" {
                 let changed = before
                     .enumerate_pixels()
@@ -2196,47 +2130,40 @@ fn playlist_picker_scrolls_its_full_width_without_moving_the_background() -> Res
                 );
             }
         }
-        cx.update_window(window.into(), |_, window, cx| {
-            window.dispatch_event(
-                PlatformInput::MouseDown(MouseDownEvent {
-                    button: MouseButton::Right,
-                    position: point(px(380.), px(400.)),
-                    modifiers: Default::default(),
-                    click_count: 1,
-                    first_mouse: false,
-                }),
-                cx,
+        ui.cx
+            .update_window(window.into(), |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Right,
+                        position: point(px(380.), px(400.)),
+                        modifiers: Default::default(),
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(
+                matches!(
+                    view.overlay,
+                    Some(crate::app::Overlay::PlaylistPicker { .. })
+                ),
+                "Right-clicking the dimmed page must not replace the dialog with a song menu"
             );
-        })
-        .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |view, _, _| {
-                assert!(
-                    matches!(
-                        view.overlay,
-                        Some(crate::app::Overlay::PlaylistPicker { .. })
-                    ),
-                    "Right-clicking the dimmed page must not replace the dialog with a song menu"
-                );
-            })
-            .unwrap();
-        window
-            .update(cx, |view, window, cx| {
-                window.resize(size(px(1280.), px(560.)));
-                view.catalog_requests.playlist_choices_error = Some(
-                    "Could not connect to YouTube Music. Check your connection and try again."
-                        .into(),
-                );
-                cx.notify();
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        let compact = window
-            .update(cx, |_, window, _| {
-                super::render::capture(window, "playlist-scroll-retry-compact")
-            })
-            .unwrap();
+        });
+        ui.update(|view, window, cx| {
+            window.resize(size(px(1280.), px(560.)));
+            view.catalog_requests.playlist_choices_error = Some(
+                "Could not connect to YouTube Music. Check your connection and try again.".into(),
+            );
+            cx.notify();
+        });
+        ui.frame().await;
+        let compact = ui
+            .update(|_, window, _| super::render::capture(window, "playlist-scroll-retry-compact"));
         let panel = compact.get_pixel(450, 280);
         assert_ne!(
             compact.get_pixel(450, 0),
@@ -2254,60 +2181,58 @@ fn playlist_picker_scrolls_its_full_width_without_moving_the_background() -> Res
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; public artwork; synthetic accounts only"]
 fn save_to_playlist_opens_from_loaded_playlists_and_confirms_with_a_toast() -> Result<()> {
-    check_cache_window(async |window, cx| {
+    check_cache_window(async |mut ui| {
         let urls: Vec<&str> = COVERS.iter().map(|(_, _, url)| *url).collect();
-        window
-            .update(cx, |view, window, cx| {
-                view.sidebar_playlists = COVERS
-                    .iter()
-                    .enumerate()
-                    .map(
-                        |(index, (title, subtitle, url))| crate::catalog::Collection {
-                            id: format!("VLsynthetic{index}"),
-                            title: (*title).into(),
-                            subtitle: (*subtitle).into(),
-                            thumbnail: Some((*url).into()),
-                            details: crate::catalog::CollectionDetails {
-                                editable: true,
-                                ..Default::default()
-                            },
+        ui.update(|view, window, cx| {
+            view.sidebar_playlists = COVERS
+                .iter()
+                .enumerate()
+                .map(
+                    |(index, (title, subtitle, url))| crate::catalog::Collection {
+                        id: format!("VLsynthetic{index}"),
+                        title: (*title).into(),
+                        subtitle: (*subtitle).into(),
+                        thumbnail: Some((*url).into()),
+                        details: crate::catalog::CollectionDetails {
+                            editable: true,
+                            ..Default::default()
                         },
-                    )
-                    .collect();
-                let track = view.page.tracks()[0].clone();
-                while view.catalog_requests.pending.try_recv().is_ok() {}
-                view.playlist_picker(vec![track], window, cx);
-                let requests = std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok())
-                    .collect::<Vec<_>>();
-                assert!(
-                    requests.len() == 1 && matches!(requests[0].query, Query::PlaylistChoices(_)),
-                    "Loaded rows must appear immediately while the selection's destinations are read"
-                );
-                assert_eq!(view.playlist_picker_choices().rows(1..2)[0].title, "Road trip");
-            })
-            .unwrap();
+                    },
+                )
+                .collect();
+            let track = view.page.tracks()[0].clone();
+            while view.catalog_requests.pending.try_recv().is_ok() {}
+            view.playlist_picker(vec![track], window, cx);
+            let requests = std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok())
+                .collect::<Vec<_>>();
+            assert!(
+                requests.len() == 1 && matches!(requests[0].query, Query::PlaylistChoices(_)),
+                "Loaded rows must appear immediately while the selection's destinations are read"
+            );
+            assert_eq!(
+                view.playlist_picker_choices().rows(1..2)[0].title,
+                "Road trip"
+            );
+        });
         for attempt in 0..250 {
-            wait_for_presented_frame(window, cx).await;
-            let loaded = window
-                .update(cx, |view, _, _| {
-                    urls.iter()
-                        .all(|url| view.artwork.get(url, size(px(44.), px(44.))).is_some())
-                })
-                .unwrap();
+            ui.frame().await;
+            let loaded = ui.update(|view, _, _| {
+                urls.iter()
+                    .all(|url| view.artwork.get(url, size(px(44.), px(44.))).is_some())
+            });
             if loaded {
                 break;
             }
             assert!(attempt < 249, "Playlist covers must load");
-            cx.background_executor()
+            ui.cx
+                .background_executor()
                 .timer(Duration::from_millis(20))
                 .await;
         }
-        wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |_, window, _| {
-                super::render::capture(window, "playlist-picker");
-            })
-            .unwrap();
+        ui.frame().await;
+        ui.update(|_, window, _| {
+            super::render::capture(window, "playlist-picker");
+        });
         let saved = |toast: Option<&'static str>| {
             move |view: &mut Music, window: &mut Window, cx: &mut Context<Music>| {
                 let track = view.page.tracks()[0].clone();
@@ -2336,150 +2261,134 @@ fn save_to_playlist_opens_from_loaded_playlists_and_confirms_with_a_toast() -> R
                 view.toast.as_ref().unwrap().text.to_string()
             }
         };
-        let text = window.update(cx, saved(None)).unwrap();
+        let text = ui.update(saved(None));
         assert_eq!(text, "Saved to Road trip");
-        let text = window
-            .update(cx, saved(Some("Saved to Road trip (from YouTube)")))
-            .unwrap();
+        let text = ui.update(saved(Some("Saved to Road trip (from YouTube)")));
         assert_eq!(
             text, "Saved to Road trip (from YouTube)",
             "YouTube's own text wins"
         );
-        window
-            .update(cx, |view, _, cx| {
-                // A current song shows the player bar, which the toast sits above.
-                let track = view.page.tracks()[0].clone();
-                view.library.queue.replace(vec![track], 0);
-                cx.notify();
-            })
-            .unwrap();
-        window.update(cx, saved(None)).unwrap();
-        cx.background_executor()
+        ui.update(|view, _, cx| {
+            // A current song shows the player bar, which the toast sits above.
+            let track = view.page.tracks()[0].clone();
+            view.library.queue.replace(vec![track], 0);
+            cx.notify();
+        });
+        ui.update(saved(None));
+        ui.cx
+            .background_executor()
             .timer(Duration::from_millis(400))
             .await;
-        wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |_, window, _| {
-                super::render::capture(window, "playlist-saved");
-            })
-            .unwrap();
-        cx.background_executor()
+        ui.frame().await;
+        ui.update(|_, window, _| {
+            super::render::capture(window, "playlist-saved");
+        });
+        ui.cx
+            .background_executor()
             .timer(Duration::from_millis(4000))
             .await;
-        wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |view, _, _| {
-                assert!(view.toast.is_none(), "The toast closes after four seconds")
-            })
-            .unwrap();
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(view.toast.is_none(), "The toast closes after four seconds")
+        });
     })
 }
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_choices_keep_fallback_rows_and_never_toggle_an_existing_like() -> Result<()> {
-    check_cache_window(async |window, cx| {
+    check_cache_window(async |mut ui| {
         let (commands, submitted) = async_channel::bounded(1);
-        window
-            .update(cx, |view, window, cx| {
-                view.account_commands = commands;
-                view.sidebar_playlists = vec![crate::catalog::Collection {
-                    id: "VLfallback".into(),
-                    title: "Loaded playlist".into(),
-                    subtitle: "3 songs".into(),
-                    thumbnail: None,
-                    details: crate::catalog::CollectionDetails {
-                        editable: true,
-                        ..Default::default()
-                    },
-                }];
-                let track = view.page.tracks()[0].clone();
-                view.ratings.insert(track.id.clone(), Rating::Like);
-                view.playlist_picker(vec![track], window, cx);
-                let choices = view.playlist_picker_choices();
-                assert_eq!(choices.len(), 2);
-                let rows = choices.rows(0..2);
-                assert_eq!(rows[0].title, "Liked Music");
-                assert!(rows[0].byline.is_empty());
-                let job = playlist_choices_job(view);
-                let mut destinations = rows;
-                destinations[0].byline = "4 songs".into();
-                destinations[0].pinned = true;
-                destinations[1].title = "Road trip".into();
-                destinations[1].byline = "8 songs".into();
-                destinations[1].privacy = Some(crate::account::Privacy::Private);
-                view.playlist_choices_result(
-                    CatalogResult::fixture(
-                        job,
-                        Ok(crate::playlist_choices::Choices {
-                            destinations,
-                            empty: None,
-                        }),
+        ui.update(|view, window, cx| {
+            view.account_commands = commands;
+            view.sidebar_playlists = vec![crate::catalog::Collection {
+                id: "VLfallback".into(),
+                title: "Loaded playlist".into(),
+                subtitle: "3 songs".into(),
+                thumbnail: None,
+                details: crate::catalog::CollectionDetails {
+                    editable: true,
+                    ..Default::default()
+                },
+            }];
+            let track = view.page.tracks()[0].clone();
+            view.ratings.insert(track.id.clone(), Rating::Like);
+            view.playlist_picker(vec![track], window, cx);
+            let choices = view.playlist_picker_choices();
+            assert_eq!(choices.len(), 2);
+            let rows = choices.rows(0..2);
+            assert_eq!(rows[0].title, "Liked Music");
+            assert!(rows[0].byline.is_empty());
+            let job = playlist_choices_job(view);
+            let mut destinations = rows;
+            destinations[0].byline = "4 songs".into();
+            destinations[0].pinned = true;
+            destinations[1].title = "Road trip".into();
+            destinations[1].byline = "8 songs".into();
+            destinations[1].privacy = Some(crate::account::Privacy::Private);
+            view.playlist_choices_result(
+                CatalogResult::fixture(
+                    job,
+                    Ok(crate::playlist_choices::Choices {
+                        destinations,
+                        empty: None,
+                    }),
+                ),
+                window,
+                cx,
+            );
+            assert_eq!(
+                view.playlist_picker_choices().rows(1..2)[0].title,
+                "Road trip"
+            );
+        });
+        ui.frame().await;
+        ui.update(|_, window, _| {
+            super::render::capture(window, "playlist-destinations");
+        });
+        ui.update(|view, window, cx| {
+            view.refresh_playlist_choices(cx);
+            let job = playlist_choices_job(view);
+            view.playlist_choices_result(
+                CatalogResult::fixture(
+                    job,
+                    Err(
+                        "Could not reach YouTube Music. Check your connection and try again."
+                            .into(),
                     ),
-                    window,
-                    cx,
-                );
-                assert_eq!(
-                    view.playlist_picker_choices().rows(1..2)[0].title,
-                    "Road trip"
-                );
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |_, window, _| {
-                super::render::capture(window, "playlist-destinations");
-            })
-            .unwrap();
-        window
-            .update(cx, |view, window, cx| {
-                view.refresh_playlist_choices(cx);
-                let job = playlist_choices_job(view);
-                view.playlist_choices_result(
-                    CatalogResult::fixture(
-                        job,
-                        Err(
-                            "Could not reach YouTube Music. Check your connection and try again."
-                                .into(),
-                        ),
-                    ),
-                    window,
-                    cx,
-                );
-                assert!(view.catalog_requests.playlist_choices_error.is_some());
-                assert_eq!(
-                    view.playlist_picker_choices().rows(1..2)[0].title,
-                    "Loaded playlist"
-                );
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |_, window, _| {
-                super::render::capture(window, "playlist-destinations-retry");
-            })
-            .unwrap();
+                ),
+                window,
+                cx,
+            );
+            assert!(view.catalog_requests.playlist_choices_error.is_some());
+            assert_eq!(
+                view.playlist_picker_choices().rows(1..2)[0].title,
+                "Loaded playlist"
+            );
+        });
+        ui.frame().await;
+        ui.update(|_, window, _| {
+            super::render::capture(window, "playlist-destinations-retry");
+        });
         // Close is followed by Liked Music. Enter must save, even if it is already liked.
-        super::render::key(window, cx, "tab").await;
-        super::render::key(window, cx, "tab").await;
-        super::render::key(window, cx, "enter").await;
+        ui.key("tab").await;
+        ui.key("tab").await;
+        ui.key("enter").await;
         let account::Command::Apply { mutation, .. } = submitted.try_recv().unwrap() else {
             panic!("Expected an explicit Like request")
         };
         assert!(
             matches!(*mutation, Mutation::RateSong { ref track, rating:Rating::Like } if track.id == "00000000000")
         );
-        window
-            .update(cx, |view, _, _| {
-                assert!(view.overlay.is_none());
-                assert_eq!(view.ratings.get("00000000000"), Some(&Rating::Like));
-                assert!(
-                    !view
-                        .catalog_requests
-                        .is_loading(CatalogTarget::PlaylistChoices)
-                );
-            })
-            .unwrap();
+        ui.update(|view, _, _| {
+            assert!(view.overlay.is_none());
+            assert_eq!(view.ratings.get("00000000000"), Some(&Rating::Like));
+            assert!(
+                !view
+                    .catalog_requests
+                    .is_loading(CatalogTarget::PlaylistChoices)
+            );
+        });
     })
 }
 
@@ -2567,24 +2476,23 @@ fn playlist_choices_ignore_closed_reopened_and_changed_account_responses() -> Re
 fn playlist_picker_shows_a_rejected_save_inside_the_dialog() -> Result<()> {
     use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
 
-    check_cache_window(async |window, cx| {
-        window
-            .update(cx, |view, _, cx| {
-                view.request(
-                    Query::More {
-                        token: view.page.continuation.clone().unwrap(),
-                        search: None,
-                    },
-                    cx,
-                );
-                let job = std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok())
-                    .filter(|job| matches!(job.query, Query::More { .. }))
-                    .last()
-                    .unwrap();
-                deliver_page(view, job, Err("Could not load more songs".into()), cx);
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        ui.update(|view, _, cx| {
+            view.request(
+                Query::More {
+                    token: view.page.continuation.clone().unwrap(),
+                    search: None,
+                },
+                cx,
+            );
+            let job = std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok())
+                .filter(|job| matches!(job.query, Query::More { .. }))
+                .last()
+                .unwrap();
+            deliver_page(view, job, Err("Could not load more songs".into()), cx);
+        });
+        ui.frame().await;
         let page_error_pixels = |cx: &mut gpui::AsyncApp, name| {
             window
                 .update(cx, |_, window, _| {
@@ -2600,53 +2508,44 @@ fn playlist_picker_shows_a_rejected_save_inside_the_dialog() -> Result<()> {
                 })
                 .unwrap()
         };
-        let page_error_before = page_error_pixels(cx, "page-error-before-picker");
+        let page_error_before = page_error_pixels(ui.cx, "page-error-before-picker");
         assert!(
             page_error_before > 100,
             "Show the continuation failure before saving"
         );
 
-        window
-            .update(cx, |view, window, cx| {
-                let (commands, submitted) = async_channel::bounded(1);
-                drop(submitted);
-                view.account_commands = commands;
-                view.sidebar_playlists.clear();
-                let track = view.page.tracks()[0].clone();
-                view.playlist_picker(vec![track], window, cx);
-            })
-            .unwrap();
-        super::render::key(window, cx, "tab").await;
-        super::render::key(window, cx, "tab").await;
-        wait_for_presented_frame(window, cx).await;
-        let before = window
-            .update(cx, |_, window, _| {
-                super::render::capture(window, "playlist-save-before-rejection")
-            })
-            .unwrap();
-        super::render::key(window, cx, "enter").await;
-        wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |view, _, _| {
-                let Some(crate::app::Overlay::PlaylistPicker { error, .. }) = &view.overlay else {
-                    panic!("A rejected save must keep the picker open")
-                };
-                assert_eq!(
-                    error.as_deref(),
-                    Some("The account connection stopped. Restart the app to reconnect.")
-                );
-                assert!(
-                    view.error.is_none(),
-                    "A picker submission error must not move the background page"
-                );
-                assert!(view.pending_mutations.is_empty());
-            })
-            .unwrap();
-        let after = window
-            .update(cx, |_, window, _| {
-                super::render::capture(window, "playlist-save-rejected")
-            })
-            .unwrap();
+        ui.update(|view, window, cx| {
+            let (commands, submitted) = async_channel::bounded(1);
+            drop(submitted);
+            view.account_commands = commands;
+            view.sidebar_playlists.clear();
+            let track = view.page.tracks()[0].clone();
+            view.playlist_picker(vec![track], window, cx);
+        });
+        ui.key("tab").await;
+        ui.key("tab").await;
+        ui.frame().await;
+        let before = ui.update(|_, window, _| {
+            super::render::capture(window, "playlist-save-before-rejection")
+        });
+        ui.key("enter").await;
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            let Some(crate::app::Overlay::PlaylistPicker { error, .. }) = &view.overlay else {
+                panic!("A rejected save must keep the picker open")
+            };
+            assert_eq!(
+                error.as_deref(),
+                Some("The account connection stopped. Restart the app to reconnect.")
+            );
+            assert!(
+                view.error.is_none(),
+                "A picker submission error must not move the background page"
+            );
+            assert!(view.pending_mutations.is_empty());
+        });
+        let after =
+            ui.update(|_, window, _| super::render::capture(window, "playlist-save-rejected"));
         let x = after.width() / 2 - 190;
         let center = after.height() / 2;
         let footer = before.get_pixel(x, center + 90);
@@ -2664,20 +2563,18 @@ fn playlist_picker_shows_a_rejected_save_inside_the_dialog() -> Result<()> {
                 .all(|y| (0..440).all(|x| before.get_pixel(x, y) == after.get_pixel(x, y))),
             "Submission feedback must leave the page behind the picker unchanged"
         );
-        super::render::key(window, cx, "escape").await;
+        ui.key("escape").await;
         assert!(
-            page_error_pixels(cx, "page-error-after-picker") >= page_error_before,
+            page_error_pixels(ui.cx, "page-error-after-picker") >= page_error_before,
             "Closing Save to playlist must keep the continuation error visible"
         );
 
-        window
-            .update(cx, |view, _, cx| {
-                assert!(view.overlay.is_none());
-                view.error = Some("Could not start playback".into());
-                cx.notify();
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
+        ui.update(|view, _, cx| {
+            assert!(view.overlay.is_none());
+            view.error = Some("Could not start playback".into());
+            cx.notify();
+        });
+        ui.frame().await;
         let dismiss = |cx: &mut gpui::AsyncApp| {
             cx.update_window(window.into(), |_, window, cx| {
                 let position = point(px(1154.), px(84.));
@@ -2703,74 +2600,63 @@ fn playlist_picker_shows_a_rejected_save_inside_the_dialog() -> Result<()> {
             })
             .unwrap();
         };
-        dismiss(cx);
-        wait_for_presented_frame(window, cx).await;
+        dismiss(ui.cx);
+        ui.frame().await;
         assert!(
-            page_error_pixels(cx, "page-error-after-dismiss") >= page_error_before,
+            page_error_pixels(ui.cx, "page-error-after-dismiss") >= page_error_before,
             "Dismissing another warning must reveal the continuation failure"
         );
-        dismiss(cx);
-        wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |view, _, _| assert!(view.sync.page_error.is_none()))
-            .unwrap();
+        dismiss(ui.cx);
+        ui.frame().await;
+        ui.update(|view, _, _| assert!(view.sync.page_error.is_none()));
     })
 }
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn already_added_shows_a_rejected_retry_inside_the_dialog() -> Result<()> {
-    check_cache_window(async |window, cx| {
-        window
-            .update(cx, |view, window, cx| {
-                let (commands, submitted) = async_channel::bounded(1);
-                drop(submitted);
-                view.account_commands = commands;
-                view.error = None;
-                view.notice = None;
-                view.account_event(
-                    account::Event::Applied {
-                        session: view.account.as_ref().unwrap().session.clone(),
-                        mutation: Box::new(Mutation::AddToPlaylist {
-                            id: "PLduplicate".into(),
-                            tracks: vec![super::account::track("00000000000")],
-                            duplicates: false,
-                        }),
-                        result: Ok(Effect::AlreadyAdded),
-                        session_rejected: false,
-                    },
-                    window,
-                    cx,
-                );
-                window.focus(&view.overlay_focus, cx);
-            })
-            .unwrap();
-        super::render::key(window, cx, "tab").await;
-        super::render::key(window, cx, "tab").await;
-        let before = window
-            .update(cx, |_, window, _| {
-                super::render::capture(window, "duplicate-save-before-rejection")
-            })
-            .unwrap();
-        super::render::key(window, cx, "enter").await;
-        window
-            .update(cx, |view, _, _| {
-                let Some(crate::app::Overlay::AlreadyAdded { error, .. }) = &view.overlay else {
-                    panic!("A rejected duplicate save must keep the dialog open")
-                };
-                assert_eq!(
-                    error.as_deref(),
-                    Some("The account connection stopped. Restart the app to reconnect.")
-                );
-                assert!(view.error.is_none());
-                assert!(view.pending_mutations.is_empty());
-            })
-            .unwrap();
-        let after = window
-            .update(cx, |_, window, _| {
-                super::render::capture(window, "duplicate-save-rejected")
-            })
-            .unwrap();
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            let (commands, submitted) = async_channel::bounded(1);
+            drop(submitted);
+            view.account_commands = commands;
+            view.error = None;
+            view.notice = None;
+            view.account_event(
+                account::Event::Applied {
+                    session: view.account.as_ref().unwrap().session.clone(),
+                    mutation: Box::new(Mutation::AddToPlaylist {
+                        id: "PLduplicate".into(),
+                        tracks: vec![super::account::track("00000000000")],
+                        duplicates: false,
+                    }),
+                    result: Ok(Effect::AlreadyAdded),
+                    session_rejected: false,
+                },
+                window,
+                cx,
+            );
+            window.focus(&view.overlay_focus, cx);
+        });
+        ui.key("tab").await;
+        ui.key("tab").await;
+        let before = ui.update(|_, window, _| {
+            super::render::capture(window, "duplicate-save-before-rejection")
+        });
+        ui.key("enter").await;
+        ui.update(|view, _, _| {
+            let Some(crate::app::Overlay::AlreadyAdded { error, .. }) = &view.overlay else {
+                panic!("A rejected duplicate save must keep the dialog open")
+            };
+            assert_eq!(
+                error.as_deref(),
+                Some("The account connection stopped. Restart the app to reconnect.")
+            );
+            assert!(view.error.is_none());
+            assert!(view.pending_mutations.is_empty());
+        });
+        let after =
+            ui.update(|_, window, _| super::render::capture(window, "duplicate-save-rejected"));
         let left = after.width() / 2 - 240;
         let error_pixels = (0..after.height())
             .flat_map(|y| (left..left + 480).map(move |x| (x, y)))
@@ -2789,30 +2675,25 @@ fn already_added_shows_a_rejected_retry_inside_the_dialog() -> Result<()> {
             "Duplicate save feedback must leave the surrounding page unchanged"
         );
         let (commands, submitted) = async_channel::bounded(1);
-        window
-            .update(cx, |view, _, _| {
-                view.account_commands = commands;
-                view.account_operation = Some(crate::app::AccountOperation::RestoreFailed);
-            })
-            .unwrap();
-        super::render::key(window, cx, "enter").await;
-        window
-            .update(cx, |view, _, _| {
-                let Some(crate::app::Overlay::AlreadyAdded { error, .. }) = &view.overlay else {
-                    panic!("An account change must keep the duplicate dialog open")
-                };
-                assert_eq!(
-                    error.as_deref(),
-                    Some("Finish the account change before saving edits.")
-                );
-                assert!(view.error.is_none());
-                assert!(submitted.is_empty());
-                view.account_operation = None;
-            })
-            .unwrap();
-        super::render::key(window, cx, "enter").await;
-        window
-            .update(cx, |view, _, _| {
+        ui.update(|view, _, _| {
+            view.account_commands = commands;
+            view.account_operation = Some(crate::app::AccountOperation::RestoreFailed);
+        });
+        ui.key("enter").await;
+        ui.update(|view, _, _| {
+            let Some(crate::app::Overlay::AlreadyAdded { error, .. }) = &view.overlay else {
+                panic!("An account change must keep the duplicate dialog open")
+            };
+            assert_eq!(
+                error.as_deref(),
+                Some("Finish the account change before saving edits.")
+            );
+            assert!(view.error.is_none());
+            assert!(submitted.is_empty());
+            view.account_operation = None;
+        });
+        ui.key("enter").await;
+        ui.update(|view, _, _| {
                 assert!(
                     view.overlay.is_none(),
                     "An accepted retry closes the dialog"
@@ -2834,17 +2715,15 @@ fn already_added_shows_a_rejected_retry_inside_the_dialog() -> Result<()> {
                     if id == "PLduplicate" && matches!(tracks.as_slice(), [track] if track.id == "00000000000"))
                 );
                 assert!(view.pending_mutations.contains_key("PLduplicate"));
-            })
-            .unwrap();
+            });
     })
 }
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn a_queue_can_create_its_first_playlist_without_losing_songs() -> Result<()> {
-    use super::{NativeWindow, render::key};
-    check_cache_window(async |window, cx| {
-        let mut ui = NativeWindow { window, cx };
+    use super::render::key;
+    check_cache_window(async |mut ui| {
         let (commands, submitted) = async_channel::unbounded();
         ui.update(|view, _, cx| {
             view.account_commands = commands;
@@ -2967,11 +2846,10 @@ fn a_queue_can_create_its_first_playlist_without_losing_songs() -> Result<()> {
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn background_play_next_cannot_retarget_an_open_queue_menu() -> Result<()> {
-    use super::{NativeWindow, render::key};
+    use super::render::key;
     use gpui::MouseButton;
 
-    check_cache_window(async |window, cx| {
-        let mut ui = NativeWindow { window, cx };
+    check_cache_window(async |mut ui| {
         let (complete, pending) = async_channel::bounded(1);
         let (loaded, inserted) = ui.update(|view, window, cx| {
             view.account = None;
@@ -3036,94 +2914,85 @@ fn background_play_next_cannot_retarget_an_open_queue_menu() -> Result<()> {
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic tracks only"]
 fn removing_the_last_queued_song_leaves_back_available() -> Result<()> {
-    use super::render::key;
     use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
 
-    check_cache_window(async |window, cx| {
-        window
-            .update(cx, |view, window, cx| {
-                view.navigate(
-                    Route::Browse(BrowseLink::new("VLemptyQueue", "Playlist")),
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        ui.update(|view, window, cx| {
+            view.navigate(
+                Route::Browse(BrowseLink::new("VLemptyQueue", "Playlist")),
+                cx,
+            );
+            reply(view, page("Playlist", "playlist-tail"), cx);
+            view.library
+                .queue
+                .replace(view.page.tracks()[..1].to_vec(), 0);
+            window.focus(&view.focus, cx);
+            cx.notify();
+        });
+        ui.key("q").await;
+
+        let position = ui.update(|view, _, _| {
+            assert!(view.player_open);
+            let queue = view.player_page.queue_bounds.get();
+            point(queue.left() + px(80.), queue.top() + px(28.))
+        });
+        ui.cx
+            .update_window(window.into(), |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Right,
+                        position,
+                        modifiers: Default::default(),
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
                     cx,
                 );
-                reply(view, page("Playlist", "playlist-tail"), cx);
-                view.library
-                    .queue
-                    .replace(view.page.tracks()[..1].to_vec(), 0);
-                window.focus(&view.focus, cx);
-                cx.notify();
+                window.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Right,
+                        position,
+                        modifiers: Default::default(),
+                        click_count: 1,
+                    }),
+                    cx,
+                );
             })
             .unwrap();
-        key(window, cx, "q").await;
-
-        let position = window
-            .update(cx, |view, _, _| {
-                assert!(view.player_open);
-                let queue = view.player_page.queue_bounds.get();
-                point(queue.left() + px(80.), queue.top() + px(28.))
-            })
-            .unwrap();
-        cx.update_window(window.into(), |_, window, cx| {
-            window.dispatch_event(
-                PlatformInput::MouseDown(MouseDownEvent {
-                    button: MouseButton::Right,
-                    position,
-                    modifiers: Default::default(),
-                    click_count: 1,
-                    first_mouse: false,
-                }),
-                cx,
-            );
-            window.dispatch_event(
-                PlatformInput::MouseUp(MouseUpEvent {
-                    button: MouseButton::Right,
-                    position,
-                    modifiers: Default::default(),
-                    click_count: 1,
-                }),
-                cx,
-            );
-        })
-        .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |view, _, _| {
-                assert!(matches!(
-                    view.overlay,
-                    Some(crate::app::Overlay::Track {
-                        queue_entry: Some(crate::app::dialogs::QueueMenuEntry { index: 0, .. }),
-                        ..
-                    })
-                ));
-            })
-            .unwrap();
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(matches!(
+                view.overlay,
+                Some(crate::app::Overlay::Track {
+                    queue_entry: Some(crate::app::dialogs::QueueMenuEntry { index: 0, .. }),
+                    ..
+                })
+            ));
+        });
 
         // The synthetic song has no library actions before Remove from queue.
-        key(window, cx, "home").await;
+        ui.key("home").await;
         for _ in 0..5 {
-            key(window, cx, "down").await;
+            ui.key("down").await;
         }
-        key(window, cx, "enter").await;
-        window
-            .update(cx, |view, _, _| {
-                assert!(view.library.queue.tracks.is_empty());
-                assert!(matches!(&view.route, Route::Browse(link) if link.id == "VLemptyQueue"));
-                assert_eq!(
-                    view.toast.as_ref().map(|toast| toast.text.as_ref()),
-                    Some("Removed from queue")
-                );
-            })
-            .unwrap();
+        ui.key("enter").await;
+        ui.update(|view, _, _| {
+            assert!(view.library.queue.tracks.is_empty());
+            assert!(matches!(&view.route, Route::Browse(link) if link.id == "VLemptyQueue"));
+            assert_eq!(
+                view.toast.as_ref().map(|toast| toast.text.as_ref()),
+                Some("Removed from queue")
+            );
+        });
 
-        key(window, cx, "alt-left").await;
-        window
-            .update(cx, |view, _, _| {
-                assert!(
-                    matches!(view.route, Route::Explore),
-                    "The first Back must leave the playlist after removing the last queued song"
-                );
-            })
-            .unwrap();
+        ui.key("alt-left").await;
+        ui.update(|view, _, _| {
+            assert!(
+                matches!(view.route, Route::Explore),
+                "The first Back must leave the playlist after removing the last queued song"
+            );
+        });
     })
 }
 
@@ -3132,35 +3001,32 @@ fn removing_the_last_queued_song_leaves_back_available() -> Result<()> {
 fn clicking_a_queued_row_plays_it_and_dragging_reorders() -> Result<()> {
     use super::NativeWindow;
 
-    check_cache_window(async |window, cx| {
-        let ids = window
-            .update(cx, |view, _, cx| {
-                view.account = None;
-                view.player = Some(
-                    crate::player::Player::new(crate::player::PlayerOptions {
-                        volume: 0.,
-                        audio_output: Some("null".into()),
-                        ..Default::default()
-                    })
-                    .unwrap(),
-                );
-                view.library
-                    .queue
-                    .replace(view.page.tracks()[..6].to_vec(), 0);
-                view.player_open = true;
-                cx.notify();
-                view.library
-                    .queue
-                    .tracks
-                    .iter()
-                    .map(|track| track.id.clone())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        let queue = window
-            .update(cx, |view, _, _| view.player_page.queue_bounds.get())
-            .unwrap();
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let ids = ui.update(|view, _, cx| {
+            view.account = None;
+            view.player = Some(
+                crate::player::Player::new(crate::player::PlayerOptions {
+                    volume: 0.,
+                    audio_output: Some("null".into()),
+                    ..Default::default()
+                })
+                .unwrap(),
+            );
+            view.library
+                .queue
+                .replace(view.page.tracks()[..6].to_vec(), 0);
+            view.player_open = true;
+            cx.notify();
+            view.library
+                .queue
+                .tracks
+                .iter()
+                .map(|track| track.id.clone())
+                .collect::<Vec<_>>()
+        });
+        ui.frame().await;
+        let queue = ui.update(|view, _, _| view.player_page.queue_bounds.get());
         // A 57 px row whose 32 px artwork starts 8 px in, followed by the title.
         let row = |index: usize, x: f32| {
             point(
@@ -3178,49 +3044,45 @@ fn clicking_a_queued_row_plays_it_and_dragging_reorders() -> Result<()> {
         };
         for (index, x) in [(2, 24.), (4, 80.)] {
             let position = row(index, x);
-            let mut ui = NativeWindow { window, cx };
+
             ui.hover(position).await;
             ui.press(position).await;
             ui.release(position);
             ui.frame().await;
-            window
-                .update(cx, |view, _, _| {
-                    assert_eq!(
-                        view.library.queue.index,
-                        Some(index),
-                        "Clicking row {index} at x={x} must select it"
-                    );
-                    assert!(
-                        view.active_id.is_some() && view.playback != crate::app::Playback::Stopped,
-                        "Clicking row {index} at x={x} must start playing it"
-                    );
-                    assert_eq!(order(view), ids, "A click must not reorder the queue");
-                })
-                .unwrap();
+            ui.update(|view, _, _| {
+                assert_eq!(
+                    view.library.queue.index,
+                    Some(index),
+                    "Clicking row {index} at x={x} must select it"
+                );
+                assert!(
+                    view.active_id.is_some() && view.playback != crate::app::Playback::Stopped,
+                    "Clicking row {index} at x={x} must start playing it"
+                );
+                assert_eq!(order(view), ids, "A click must not reorder the queue");
+            });
         }
         let (start, end) = (row(1, 24.), row(3, 24.));
-        let mut ui = NativeWindow { window, cx };
+
         ui.hover(start).await;
         ui.press(start).await;
         ui.drag_to(row(2, 24.)).await;
         ui.drag_to(end).await;
         ui.release(end);
         ui.frame().await;
-        window
-            .update(cx, |view, _, _| {
-                let dropped = [0, 2, 3, 1, 4, 5].map(|index| ids[index].clone());
-                assert_eq!(
-                    order(view),
-                    dropped,
-                    "Dragging row 1 onto row 3 must reorder the queue"
-                );
-                assert_eq!(
-                    view.library.queue.index,
-                    Some(4),
-                    "A drag must not change the playing song"
-                );
-            })
-            .unwrap();
+        ui.update(|view, _, _| {
+            let dropped = [0, 2, 3, 1, 4, 5].map(|index| ids[index].clone());
+            assert_eq!(
+                order(view),
+                dropped,
+                "Dragging row 1 onto row 3 must reorder the queue"
+            );
+            assert_eq!(
+                view.library.queue.index,
+                Some(4),
+                "A drag must not change the playing song"
+            );
+        });
 
         let start_drag = async |cx: &mut gpui::AsyncApp| {
             let mut ui = NativeWindow { window, cx };
@@ -3239,189 +3101,168 @@ fn clicking_a_queued_row_plays_it_and_dragging_reorders() -> Result<()> {
             ui.release(end);
             ui.frame().await;
         };
-        let original = window.update(cx, |view, _, _| order(view)).unwrap();
+        let original = ui.update(|view, _, _| order(view));
         for shortcut in ["escape", "q", "alt-left"] {
-            start_drag(cx).await;
+            start_drag(ui.cx).await;
 
-            super::render::key(window, cx, shortcut).await;
-            release_drag(cx).await;
-            window
-                .update(cx, |view, _, _| {
-                    assert_eq!(
-                        order(view),
-                        original,
-                        "{shortcut} must cancel the queue move before release"
-                    );
-                    assert_eq!(view.player_open, shortcut == "escape");
-                    assert!(view.player_page.reorder.is_none());
-                    assert_eq!(view.library.queue.index, Some(4));
-                })
-                .unwrap();
+            ui.key(shortcut).await;
+            release_drag(ui.cx).await;
+            ui.update(|view, _, _| {
+                assert_eq!(
+                    order(view),
+                    original,
+                    "{shortcut} must cancel the queue move before release"
+                );
+                assert_eq!(view.player_open, shortcut == "escape");
+                assert!(view.player_page.reorder.is_none());
+                assert_eq!(view.library.queue.index, Some(4));
+            });
             if shortcut == "escape" {
-                super::render::key(window, cx, "escape").await;
-                window
-                    .update(cx, |view, _, _| {
-                        assert!(!view.player_open, "Second Escape closes the player");
-                    })
-                    .unwrap();
+                ui.key("escape").await;
+                ui.update(|view, _, _| {
+                    assert!(!view.player_open, "Second Escape closes the player");
+                });
             }
-            super::render::key(window, cx, "q").await;
+            ui.key("q").await;
         }
 
-        let reply = window
-            .update(cx, |view, _, cx| {
-                use crate::{
-                    app::{PlaybackQuery, PlaybackResult, QueueUpdate},
-                    catalog::PlaylistTarget,
-                    watch::Watch,
-                };
-                let (jobs, pending) = async_channel::bounded(1);
-                view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
-                let source = PlaylistTarget::from_navigation(&serde_json::json!({
-                    "watchPlaylistEndpoint":{"playlistId":"PLreplacement"}
-                }))
-                .unwrap();
-                view.start_queue(PlaybackQuery::Playlist(source.into()), cx);
-                let job = view.playback_jobs.captured().try_recv().unwrap();
-                let replacement = crate::app::sync::tests::response(
-                    &[("Replacement", (20..26).collect())],
-                    None,
-                    true,
-                )
-                .tracks();
-                PlaybackResult::Watch {
-                    id: job.id,
-                    account_revision: job.account_revision,
-                    update: QueueUpdate::Replace,
-                    collection: None,
-                    result: Ok(Box::new(Watch {
-                        current: Some(replacement[0].clone()),
-                        current_index: Some(0),
-                        queue: replacement,
-                        source: Some("Replacement playlist".into()),
-                        lyrics: None,
-                        related: None,
-                        comments: None,
-                        alternatives: None,
-                        continuation: None,
-                        source_target: None,
-                        chips: Vec::new(),
-                        shuffle: None,
-                    })),
-                    session_rejected: false,
-                }
-            })
+        let reply = ui.update(|view, _, cx| {
+            use crate::{
+                app::{PlaybackQuery, PlaybackResult, QueueUpdate},
+                catalog::PlaylistTarget,
+                watch::Watch,
+            };
+            let (jobs, pending) = async_channel::bounded(1);
+            view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
+            let source = PlaylistTarget::from_navigation(&serde_json::json!({
+                "watchPlaylistEndpoint":{"playlistId":"PLreplacement"}
+            }))
             .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        start_drag(cx).await;
-        let replacement = window
-            .update(cx, |view, _, cx| {
-                view.playback_result(reply, cx);
-                order(view)
-            })
-            .unwrap();
+            view.start_queue(PlaybackQuery::Playlist(source.into()), cx);
+            let job = view.playback_jobs.captured().try_recv().unwrap();
+            let replacement = crate::app::sync::tests::response(
+                &[("Replacement", (20..26).collect())],
+                None,
+                true,
+            )
+            .tracks();
+            PlaybackResult::Watch {
+                id: job.id,
+                account_revision: job.account_revision,
+                update: QueueUpdate::Replace,
+                collection: None,
+                result: Ok(Box::new(Watch {
+                    current: Some(replacement[0].clone()),
+                    current_index: Some(0),
+                    queue: replacement,
+                    source: Some("Replacement playlist".into()),
+                    lyrics: None,
+                    related: None,
+                    comments: None,
+                    alternatives: None,
+                    continuation: None,
+                    source_target: None,
+                    chips: Vec::new(),
+                    shuffle: None,
+                })),
+                session_rejected: false,
+            }
+        });
+        ui.frame().await;
+        start_drag(ui.cx).await;
+        let replacement = ui.update(|view, _, cx| {
+            view.playback_result(reply, cx);
+            order(view)
+        });
         assert_eq!(
             replacement,
             (20..26).map(|i| format!("{i:011}")).collect::<Vec<_>>()
         );
-        wait_for_presented_frame(window, cx).await;
-        release_drag(cx).await;
-        window
-            .update(cx, |view, _, _| {
-                assert_eq!(
-                    order(view),
-                    replacement,
-                    "A drag from the old queue must not reorder the replacement"
-                );
-                assert_eq!(view.library.queue.index, Some(0));
-                assert!(view.player_page.reorder.is_none());
-            })
-            .unwrap();
+        ui.frame().await;
+        release_drag(ui.cx).await;
+        ui.update(|view, _, _| {
+            assert_eq!(
+                order(view),
+                replacement,
+                "A drag from the old queue must not reorder the replacement"
+            );
+            assert_eq!(view.library.queue.index, Some(0));
+            assert!(view.player_page.reorder.is_none());
+        });
 
-        start_drag(cx).await;
-        super::render::key(window, cx, "s").await;
-        let shuffled = window
-            .update(cx, |view, _, _| {
-                assert!(
-                    view.library.queue.shuffled,
-                    "S must shuffle the local queue"
-                );
-                order(view)
-            })
-            .unwrap();
-        release_drag(cx).await;
-        window
-            .update(cx, |view, _, _| {
-                assert_eq!(
-                    order(view),
-                    shuffled,
-                    "Release must preserve the shuffled queue"
-                );
-                assert_eq!(view.library.queue.index, Some(0));
-                assert!(view.player_page.reorder.is_none());
-            })
-            .unwrap();
+        start_drag(ui.cx).await;
+        ui.key("s").await;
+        let shuffled = ui.update(|view, _, _| {
+            assert!(
+                view.library.queue.shuffled,
+                "S must shuffle the local queue"
+            );
+            order(view)
+        });
+        release_drag(ui.cx).await;
+        ui.update(|view, _, _| {
+            assert_eq!(
+                order(view),
+                shuffled,
+                "Release must preserve the shuffled queue"
+            );
+            assert_eq!(view.library.queue.index, Some(0));
+            assert!(view.player_page.reorder.is_none());
+        });
 
-        start_drag(cx).await;
-        window
-            .update(cx, |view, _, cx| {
-                let song = view.page.tracks()[26].clone();
-                view.enqueue(song, cx);
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        release_drag(cx).await;
-        window
-            .update(cx, |view, _, _| {
-                let expected = [0, 2, 3, 1, 4, 5].map(|index| shuffled[index].as_str());
-                let mut expected = expected.to_vec();
-                expected.push("00000000026");
-                assert_eq!(
-                    order(view),
-                    expected,
-                    "Appending a song must preserve the drag"
-                );
-                assert_eq!(view.library.queue.index, Some(0));
-            })
-            .unwrap();
+        start_drag(ui.cx).await;
+        ui.update(|view, _, cx| {
+            let song = view.page.tracks()[26].clone();
+            view.enqueue(song, cx);
+        });
+        ui.frame().await;
+        release_drag(ui.cx).await;
+        ui.update(|view, _, _| {
+            let expected = [0, 2, 3, 1, 4, 5].map(|index| shuffled[index].as_str());
+            let mut expected = expected.to_vec();
+            expected.push("00000000026");
+            assert_eq!(
+                order(view),
+                expected,
+                "Appending a song must preserve the drag"
+            );
+            assert_eq!(view.library.queue.index, Some(0));
+        });
     })
 }
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_song_menu_moves_the_selected_occurrence_across_shelves() -> Result<()> {
-    use super::render::key;
     use crate::catalog::Item;
 
-    check_cache_window(async |window, cx| {
+    check_cache_window(async |mut ui| {
         let (commands, submitted) = async_channel::bounded(2);
         for (offset, destination) in [(6, "occurrence-0"), (7, "occurrence-3")] {
-            window
-                .update(cx, |view, window, cx| {
-                    view.account_commands = commands.clone();
-                    let id = format!("VLmenu-{offset}");
-                    view.route = Route::Browse(BrowseLink::new(id, "Editable playlist"));
-                    view.page = crate::app::sync::tests::response(
-                        &[("Songs", vec![0, 1]), ("More songs", vec![2, 3])],
-                        None,
-                        true,
-                    );
-                    view.page.editable = true;
-                    // Two occurrences of the same video, each with its own playlist ID.
-                    let Item::Track(duplicate) = &mut view.page.shelves[0].items[1] else {
-                        panic!("The fixture must contain song rows");
-                    };
-                    duplicate.id = "00000000000".into();
-                    view.rebuild_rows();
-                    view.open_item_menu(1, window, cx);
-                })
-                .unwrap();
-            wait_for_presented_frame(window, cx).await;
-            key(window, cx, "home").await;
+            ui.update(|view, window, cx| {
+                view.account_commands = commands.clone();
+                let id = format!("VLmenu-{offset}");
+                view.route = Route::Browse(BrowseLink::new(id, "Editable playlist"));
+                view.page = crate::app::sync::tests::response(
+                    &[("Songs", vec![0, 1]), ("More songs", vec![2, 3])],
+                    None,
+                    true,
+                );
+                view.page.editable = true;
+                // Two occurrences of the same video, each with its own playlist ID.
+                let Item::Track(duplicate) = &mut view.page.shelves[0].items[1] else {
+                    panic!("The fixture must contain song rows");
+                };
+                duplicate.id = "00000000000".into();
+                view.rebuild_rows();
+                view.open_item_menu(1, window, cx);
+            });
+            ui.frame().await;
+            ui.key("home").await;
             for _ in 0..offset {
-                key(window, cx, "down").await;
+                ui.key("down").await;
             }
-            key(window, cx, "enter").await;
+            ui.key("enter").await;
             let account::Command::Apply { mutation, .. } = submitted.try_recv().unwrap() else {
                 panic!("Expected a playlist move");
             };
@@ -3435,39 +3276,36 @@ fn playlist_song_menu_moves_the_selected_occurrence_across_shelves() -> Result<(
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn saving_a_queue_keeps_its_songs_after_playback_changes() -> Result<()> {
-    use super::render::key;
     use crate::app::sync::tests::page as playlist;
 
-    check_cache_window(async |window, cx| {
+    check_cache_window(async |mut ui| {
         let (commands, submitted) = async_channel::bounded(1);
-        let songs = window
-            .update(cx, |view, window, cx| {
-                view.account_commands = commands;
-                view.sidebar_playlists = vec![crate::catalog::Collection {
-                    id: "VLPLtarget".into(),
-                    title: "Target".into(),
-                    subtitle: String::new(),
-                    thumbnail: None,
-                    details: crate::catalog::CollectionDetails {
-                        editable: true,
-                        ..Default::default()
-                    },
-                }];
-                let mut tracks = playlist(2, false).tracks();
-                for (index, track) in tracks.iter_mut().enumerate() {
-                    track.id = format!("queueSong0{index}");
-                    track.title = format!("Queue song {index}");
-                }
-                view.library.queue.replace(tracks.clone(), 0);
-                view.playlist_picker(view.library.queue.tracks.to_vec(), window, cx);
-                let _ = playlist_choices_job(view);
-                tracks
-            })
-            .unwrap();
+        let songs = ui.update(|view, window, cx| {
+            view.account_commands = commands;
+            view.sidebar_playlists = vec![crate::catalog::Collection {
+                id: "VLPLtarget".into(),
+                title: "Target".into(),
+                subtitle: String::new(),
+                thumbnail: None,
+                details: crate::catalog::CollectionDetails {
+                    editable: true,
+                    ..Default::default()
+                },
+            }];
+            let mut tracks = playlist(2, false).tracks();
+            for (index, track) in tracks.iter_mut().enumerate() {
+                track.id = format!("queueSong0{index}");
+                track.title = format!("Queue song {index}");
+            }
+            view.library.queue.replace(tracks.clone(), 0);
+            view.playlist_picker(view.library.queue.tracks.to_vec(), window, cx);
+            let _ = playlist_choices_job(view);
+            tracks
+        });
 
-        key(window, cx, "tab").await;
-        key(window, cx, "tab").await;
-        key(window, cx, "enter").await;
+        ui.key("tab").await;
+        ui.key("tab").await;
+        ui.key("enter").await;
         let account::Command::Apply { session, mutation } = submitted.try_recv().unwrap() else {
             panic!("Expected the Save to playlist selection");
         };
@@ -3476,8 +3314,7 @@ fn saving_a_queue_keeps_its_songs_after_playback_changes() -> Result<()> {
             if id == "PLtarget" && tracks == &songs)
         );
 
-        window
-            .update(cx, |view, window, cx| {
+        ui.update(|view, window, cx| {
                 assert!(view.overlay.is_none());
                 view.clear_queue(cx);
                 view.library.queue.replace(playlist(500, false).tracks(), 0);
@@ -3545,84 +3382,76 @@ fn saving_a_queue_keeps_its_songs_after_playback_changes() -> Result<()> {
                     view.catalog_requests
                         .is_loading(CatalogTarget::PlaylistMetadata)
                 );
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
+            });
+        ui.frame().await;
     })
 }
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn dragging_a_playlist_song_moves_its_occurrence_across_loaded_shelves() -> Result<()> {
-    use super::NativeWindow;
     use serde_json::json;
 
-    check_cache_window(async |window, cx| {
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
         let (commands, submitted) = async_channel::bounded(2);
-        window
-            .update(cx, |view, _, cx| {
-                view.account_commands = commands;
-                view.route = Route::Browse(BrowseLink::new("VLPLdrag", "Editable playlist"));
-                view.page = crate::app::sync::tests::response(
-                    &[("", vec![0, 1]), ("", vec![2, 3])],
-                    None,
-                    true,
-                );
-                view.page.header = crate::catalog::parse_page(
-                    &json!({"header":{"musicResponsiveHeaderRenderer":{
+        ui.update(|view, _, cx| {
+            view.account_commands = commands;
+            view.route = Route::Browse(BrowseLink::new("VLPLdrag", "Editable playlist"));
+            view.page = crate::app::sync::tests::response(
+                &[("", vec![0, 1]), ("", vec![2, 3])],
+                None,
+                true,
+            );
+            view.page.header = crate::catalog::parse_page(
+                &json!({"header":{"musicResponsiveHeaderRenderer":{
                         "title":{"simpleText":"Editable playlist"}
                     }},"contents":[]}),
-                    "Editable playlist",
-                )
-                .unwrap()
-                .header;
-                assert!(view.page.header.is_some());
-                view.page.editable = true;
-                let crate::catalog::Item::Track(duplicate) = &mut view.page.shelves[0].items[1]
-                else {
-                    panic!("Expected a song");
-                };
-                duplicate.id = "00000000000".into();
-                view.rebuild_rows();
-                cx.notify();
-            })
-            .unwrap();
+                "Editable playlist",
+            )
+            .unwrap()
+            .header;
+            assert!(view.page.header.is_some());
+            view.page.editable = true;
+            let crate::catalog::Item::Track(duplicate) = &mut view.page.shelves[0].items[1] else {
+                panic!("Expected a song");
+            };
+            duplicate.id = "00000000000".into();
+            view.rebuild_rows();
+            cx.notify();
+        });
         for (cancel, partial) in [(false, false), (true, false), (false, true)] {
             if partial {
-                window
-                    .update(cx, |view, _, cx| {
-                        view.page.continuation = Some(
-                            crate::catalog::Continuation::from_response(
-                                "playlist-drag-unloaded-tail",
-                                &json!({}),
-                                view.account.as_ref().map(|account| account.session.clone()),
-                            )
-                            .unwrap(),
-                        );
-                        cx.notify();
-                    })
-                    .unwrap();
+                ui.update(|view, _, cx| {
+                    view.page.continuation = Some(
+                        crate::catalog::Continuation::from_response(
+                            "playlist-drag-unloaded-tail",
+                            &json!({}),
+                            view.account.as_ref().map(|account| account.session.clone()),
+                        )
+                        .unwrap(),
+                    );
+                    cx.notify();
+                });
             }
-            wait_for_presented_frame(window, cx).await;
-            let (start, target) = window
-                .update(cx, |view, window, _| {
-                    let row = |index| {
+            ui.frame().await;
+            let (start, target) = ui.update(|view, window, _| {
+                let row =
+                    |index| {
                         let ix = view.list_rows.iter().position(|row| {
                         matches!(row, crate::app::ListRow::Item(item) if *item == index)
                     }).unwrap() + usize::from(view.detail_list.inline_header);
                         view.detail_list.state.bounds_for_item(ix).unwrap()
                     };
-                    let source = row(1);
-                    let target = row(if partial { 3 } else { 2 });
-                    let inset = super::row_left(view, window);
-                    (
-                        point(source.left() + inset + px(28.), source.top() + px(34.)),
-                        point(target.left() + inset + px(180.), target.top() + px(53.)),
-                    )
-                })
-                .unwrap();
+                let source = row(1);
+                let target = row(if partial { 3 } else { 2 });
+                let inset = super::row_left(view, window);
+                (
+                    point(source.left() + inset + px(28.), source.top() + px(34.)),
+                    point(target.left() + inset + px(180.), target.top() + px(53.)),
+                )
+            });
 
-            let mut ui = NativeWindow { window, cx };
             ui.hover(start).await;
             ui.press(start).await;
             ui.drag_to(target).await;
@@ -3638,12 +3467,10 @@ fn dragging_a_playlist_song_moves_its_occurrence_across_loaded_shelves() -> Resu
                     submitted.is_empty(),
                     "An aborted drop must not submit a move"
                 );
-                window
-                    .update(cx, |view, _, cx| {
-                        assert!(!cx.has_active_drag());
-                        assert!(view.library.queue.tracks.is_empty());
-                    })
-                    .unwrap();
+                ui.update(|view, _, cx| {
+                    assert!(!cx.has_active_drag());
+                    assert!(view.library.queue.tracks.is_empty());
+                });
                 continue;
             }
 
@@ -3658,49 +3485,47 @@ fn dragging_a_playlist_song_moves_its_occurrence_across_loaded_shelves() -> Resu
                 Mutation::MoveInPlaylist { id, set_video_id, before: Some(before) }
                     if id == "VLPLdrag" && set_video_id == "occurrence-1" && before == "occurrence-3"
             ));
-            window
-                .update(cx, |view, window, cx| {
-                    let order = |view: &Music| {
-                        view.page
-                            .tracks()
-                            .into_iter()
-                            .map(|song| song.details.set_video_id.unwrap())
-                            .collect::<Vec<_>>()
-                    };
-                    assert_eq!(
-                        order(view),
-                        [
-                            "occurrence-0",
-                            "occurrence-1",
-                            "occurrence-2",
-                            "occurrence-3"
-                        ]
-                    );
-                    assert!(
-                        view.library.queue.tracks.is_empty(),
-                        "Dragging a song must not play it"
-                    );
-                    view.account_event(
-                        account::Event::Applied {
-                            session,
-                            mutation,
-                            result: Ok(Effect::Changed),
-                            session_rejected: false,
-                        },
-                        window,
-                        cx,
-                    );
-                    assert_eq!(
-                        order(view),
-                        [
-                            "occurrence-0",
-                            "occurrence-2",
-                            "occurrence-1",
-                            "occurrence-3"
-                        ]
-                    );
-                })
-                .unwrap();
+            ui.update(|view, window, cx| {
+                let order = |view: &Music| {
+                    view.page
+                        .tracks()
+                        .into_iter()
+                        .map(|song| song.details.set_video_id.unwrap())
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(
+                    order(view),
+                    [
+                        "occurrence-0",
+                        "occurrence-1",
+                        "occurrence-2",
+                        "occurrence-3"
+                    ]
+                );
+                assert!(
+                    view.library.queue.tracks.is_empty(),
+                    "Dragging a song must not play it"
+                );
+                view.account_event(
+                    account::Event::Applied {
+                        session,
+                        mutation,
+                        result: Ok(Effect::Changed),
+                        session_rejected: false,
+                    },
+                    window,
+                    cx,
+                );
+                assert_eq!(
+                    order(view),
+                    [
+                        "occurrence-0",
+                        "occurrence-2",
+                        "occurrence-1",
+                        "occurrence-3"
+                    ]
+                );
+            });
         }
     })
 }
@@ -3708,53 +3533,46 @@ fn dragging_a_playlist_song_moves_its_occurrence_across_loaded_shelves() -> Resu
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_drag_scrolls_to_songs_outside_the_original_viewport() -> Result<()> {
-    use super::NativeWindow;
     use serde_json::json;
 
-    check_cache_window(async |window, cx| {
+    check_cache_window(async |mut ui| {
         let (commands, submitted) = async_channel::bounded(1);
-        window
-            .update(cx, |view, _, cx| {
-                view.account_commands = commands;
-                view.route = Route::Browse(BrowseLink::new("VLPLdrag", "Long playlist"));
-                view.page =
-                    crate::app::sync::tests::response(&[("", (0..100).collect())], None, true);
-                view.page.header = crate::catalog::parse_page(
-                    &json!({"header":{"musicResponsiveHeaderRenderer":{
+        ui.update(|view, _, cx| {
+            view.account_commands = commands;
+            view.route = Route::Browse(BrowseLink::new("VLPLdrag", "Long playlist"));
+            view.page = crate::app::sync::tests::response(&[("", (0..100).collect())], None, true);
+            view.page.header = crate::catalog::parse_page(
+                &json!({"header":{"musicResponsiveHeaderRenderer":{
                     "title":{"simpleText":"Long playlist"}
                 }},"contents":[]}),
-                    "Long playlist",
-                )
-                .unwrap()
-                .header;
-                view.page.editable = true;
-                view.rebuild_rows();
-                cx.notify();
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
+                "Long playlist",
+            )
+            .unwrap()
+            .header;
+            view.page.editable = true;
+            view.rebuild_rows();
+            cx.notify();
+        });
+        ui.frame().await;
 
-        let (start, edge, initial_offset) = window
-            .update(cx, |view, window, _| {
-                let list = &view.detail_list.state;
-                let source = list
-                    .bounds_for_item(1 + usize::from(view.detail_list.inline_header))
-                    .unwrap();
-                let inset = super::row_left(view, window);
-                let viewport = list.viewport_bounds();
-                let edge = point(
-                    viewport.left() + inset + px(180.),
-                    viewport.bottom() - px(6.),
-                );
-                (
-                    point(source.left() + inset + px(28.), source.top() + px(34.)),
-                    edge,
-                    list.scroll_px_offset_for_scrollbar().y,
-                )
-            })
-            .unwrap();
+        let (start, edge, initial_offset) = ui.update(|view, window, _| {
+            let list = &view.detail_list.state;
+            let source = list
+                .bounds_for_item(1 + usize::from(view.detail_list.inline_header))
+                .unwrap();
+            let inset = super::row_left(view, window);
+            let viewport = list.viewport_bounds();
+            let edge = point(
+                viewport.left() + inset + px(180.),
+                viewport.bottom() - px(6.),
+            );
+            (
+                point(source.left() + inset + px(28.), source.top() + px(34.)),
+                edge,
+                list.scroll_px_offset_for_scrollbar().y,
+            )
+        });
 
-        let mut ui = NativeWindow { window, cx };
         ui.hover(start).await;
         ui.press(start).await;
         ui.drag_to(edge).await;
@@ -3762,45 +3580,41 @@ fn playlist_drag_scrolls_to_songs_outside_the_original_viewport() -> Result<()> 
 
         let deadline = Instant::now() + Duration::from_secs(4);
         let (drop_at, successor) = loop {
-            let target = window
-                .update(cx, |view, _, _| {
-                    let list = &view.detail_list.state;
-                    let removed = initial_offset - list.scroll_px_offset_for_scrollbar().y;
-                    if removed < px(800.) {
-                        return None;
-                    }
-                    let ix = list.logical_scroll_top().item_ix + 2;
-                    let rect = list.bounds_for_item(ix).unwrap();
-                    let row = &view.list_rows[ix - usize::from(view.detail_list.inline_header)];
-                    let crate::app::ListRow::Item(index) = row else {
-                        panic!("Expected a song row")
-                    };
-                    let crate::catalog::Item::Track(song) = &view.rows[*index] else {
-                        panic!("Expected a song")
-                    };
-                    Some((
-                        point(edge.x, rect.top() + px(14.)),
-                        song.details.set_video_id.clone().unwrap(),
-                    ))
-                })
-                .unwrap();
+            let target = ui.update(|view, _, _| {
+                let list = &view.detail_list.state;
+                let removed = initial_offset - list.scroll_px_offset_for_scrollbar().y;
+                if removed < px(800.) {
+                    return None;
+                }
+                let ix = list.logical_scroll_top().item_ix + 2;
+                let rect = list.bounds_for_item(ix).unwrap();
+                let row = &view.list_rows[ix - usize::from(view.detail_list.inline_header)];
+                let crate::app::ListRow::Item(index) = row else {
+                    panic!("Expected a song row")
+                };
+                let crate::catalog::Item::Track(song) = &view.rows[*index] else {
+                    panic!("Expected a song")
+                };
+                Some((
+                    point(edge.x, rect.top() + px(14.)),
+                    song.details.set_video_id.clone().unwrap(),
+                ))
+            });
             if let Some(target) = target {
                 break target;
             }
             if Instant::now() >= deadline {
-                let distance = window
-                    .update(cx, |view, _, _| {
-                        initial_offset - view.detail_list.state.scroll_px_offset_for_scrollbar().y
-                    })
-                    .unwrap();
+                let distance = ui.update(|view, _, _| {
+                    initial_offset - view.detail_list.state.scroll_px_offset_for_scrollbar().y
+                });
                 panic!("Holding the dragged song near the bottom scrolled only {distance:?}");
             }
-            cx.background_executor()
+            ui.cx
+                .background_executor()
                 .timer(Duration::from_millis(20))
                 .await;
         };
 
-        let mut ui = NativeWindow { window, cx };
         ui.drag_to(drop_at).await;
         ui.release(drop_at);
         ui.frame().await;
@@ -3817,30 +3631,26 @@ fn playlist_drag_scrolls_to_songs_outside_the_original_viewport() -> Result<()> 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn a_new_query_searches_every_category_again() -> Result<()> {
-    check_cache_window(async |window, cx| {
-        window
-            .update(cx, |view, _, cx| {
-                view.navigate(
-                    Route::Search(Search {
-                        filter: SearchFilter::Songs,
-                        params: Some("songs-chip-params".into()),
-                        ..Search::new("daft punk", SearchScope::Catalog)
-                    }),
-                    cx,
-                );
-                view.search.update(cx, |_, cx| {
-                    cx.emit(crate::search_box::SearchBoxEvent::Submit("lofi".into()))
-                });
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |view, _, _| {
-                assert!(
-                    view.route == Route::Search(Search::new("lofi", SearchScope::Catalog)),
-                    "A new query must leave the previous category, as on the web"
-                );
-            })
-            .unwrap();
+    check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            view.navigate(
+                Route::Search(Search {
+                    filter: SearchFilter::Songs,
+                    params: Some("songs-chip-params".into()),
+                    ..Search::new("daft punk", SearchScope::Catalog)
+                }),
+                cx,
+            );
+            view.search.update(cx, |_, cx| {
+                cx.emit(crate::search_box::SearchBoxEvent::Submit("lofi".into()))
+            });
+        });
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(
+                view.route == Route::Search(Search::new("lofi", SearchScope::Catalog)),
+                "A new query must leave the previous category, as on the web"
+            );
+        });
     })
 }

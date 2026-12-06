@@ -140,83 +140,73 @@ fn renew(
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn renewed_session_preserves_loaded_rows_and_can_continue_them() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
+    super::navigation::check_cache_window(async |mut ui| {
         let next = session("renewed-navigation");
         let (sender, commands) = async_channel::unbounded();
-        let stale_metadata = window
-            .update(cx, |view, window, cx| {
-                view.account_commands = sender;
-                *view.session.write().unwrap() =
-                    Some(view.account.as_ref().unwrap().session.clone());
-                view.player = Some(muted_player());
-                view.navigate(
-                    Route::Browse(BrowseLink::new("VLprevious", "Previous playlist")),
-                    cx,
-                );
-                let mut previous = crate::app::sync::tests::page(100, true);
-                previous.continuation = Some(super::session_cursor(view, "previous-visit-tail"));
-                super::navigation::reply(view, previous, cx);
-                view.navigate(
-                    Route::Browse(BrowseLink::new("VLrenewed", "Renewed playlist")),
-                    cx,
-                );
-                let mut first = crate::app::sync::tests::page(100, true);
-                first.continuation = Some(super::session_cursor(view, "old-first-tail"));
-                super::navigation::reply(view, first.clone(), cx);
-                view.prefetch_page(100, 100, 0, cx);
-                let mut tail = crate::app::sync::tests::response(
-                    &[("Songs", (100..150).collect())],
-                    None,
-                    true,
-                );
-                tail.continuation = Some(super::session_cursor(view, "old-loaded-tail"));
-                super::navigation::reply(view, tail, cx);
-                view.navigate(
-                    Route::Browse(BrowseLink::new("VLfuture", "Forward playlist")),
-                    cx,
-                );
-                let mut future = crate::app::sync::tests::page(100, true);
-                future.continuation = Some(super::session_cursor(view, "forward-visit-tail"));
-                super::navigation::reply(view, future, cx);
-                view.go_back(cx);
-                super::navigation::reply(view, first, cx);
-                assert_eq!(view.rows.len(), 150);
+        let stale_metadata = ui.update(|view, window, cx| {
+            view.account_commands = sender;
+            *view.session.write().unwrap() = Some(view.account.as_ref().unwrap().session.clone());
+            view.player = Some(muted_player());
+            view.navigate(
+                Route::Browse(BrowseLink::new("VLprevious", "Previous playlist")),
+                cx,
+            );
+            let mut previous = crate::app::sync::tests::page(100, true);
+            previous.continuation = Some(super::session_cursor(view, "previous-visit-tail"));
+            super::navigation::reply(view, previous, cx);
+            view.navigate(
+                Route::Browse(BrowseLink::new("VLrenewed", "Renewed playlist")),
+                cx,
+            );
+            let mut first = crate::app::sync::tests::page(100, true);
+            first.continuation = Some(super::session_cursor(view, "old-first-tail"));
+            super::navigation::reply(view, first.clone(), cx);
+            view.prefetch_page(100, 100, 0, cx);
+            let mut tail =
+                crate::app::sync::tests::response(&[("Songs", (100..150).collect())], None, true);
+            tail.continuation = Some(super::session_cursor(view, "old-loaded-tail"));
+            super::navigation::reply(view, tail, cx);
+            view.navigate(
+                Route::Browse(BrowseLink::new("VLfuture", "Forward playlist")),
+                cx,
+            );
+            let mut future = crate::app::sync::tests::page(100, true);
+            future.continuation = Some(super::session_cursor(view, "forward-visit-tail"));
+            super::navigation::reply(view, future, cx);
+            view.go_back(cx);
+            super::navigation::reply(view, first, cx);
+            assert_eq!(view.rows.len(), 150);
 
-                view.sync.sidebar_continuation =
-                    Some(super::session_cursor(view, "old-sidebar-tail"));
-                view.refresh_playlist_metadata(
-                    "renewed",
-                    Vec::new(),
-                    Some("old-occurrence".into()),
-                    Some("occurrence-0"),
-                    cx,
-                );
-                let failed = view.catalog_requests.pending.try_recv().unwrap();
-                view.catalog_result(
-                    CatalogResult::fixture(failed, Err("Old-session readback failed".into())),
-                    cx,
-                );
-                assert!(
-                    view.sync
-                        .playlist_refreshes
-                        .iter()
-                        .any(|refresh| refresh.id == "renewed"
-                            && refresh.readback == crate::app::sync::PlaylistReadback::Failed)
-                );
-                view.refresh_playlist_metadata("old-other", Vec::new(), None, None, cx);
-                let metadata = view.catalog_requests.pending.try_recv().unwrap();
-                assert!(matches!(metadata.query, Query::PlaylistMetadata(_)));
-                renew(view, next.clone(), &commands, window, cx);
-                metadata
-            })
-            .unwrap();
+            view.sync.sidebar_continuation = Some(super::session_cursor(view, "old-sidebar-tail"));
+            view.refresh_playlist_metadata(
+                "renewed",
+                Vec::new(),
+                Some("old-occurrence".into()),
+                Some("occurrence-0"),
+                cx,
+            );
+            let failed = view.catalog_requests.pending.try_recv().unwrap();
+            view.catalog_result(
+                CatalogResult::fixture(failed, Err("Old-session readback failed".into())),
+                cx,
+            );
+            assert!(
+                view.sync
+                    .playlist_refreshes
+                    .iter()
+                    .any(|refresh| refresh.id == "renewed"
+                        && refresh.readback == crate::app::sync::PlaylistReadback::Failed)
+            );
+            view.refresh_playlist_metadata("old-other", Vec::new(), None, None, cx);
+            let metadata = view.catalog_requests.pending.try_recv().unwrap();
+            assert!(matches!(metadata.query, Query::PlaylistMetadata(_)));
+            renew(view, next.clone(), &commands, window, cx);
+            metadata
+        });
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            super::render::wait_for_presented_frame(window, cx).await;
-            if window
-                .update(cx, |view, _, _| view.account_operation.is_none())
-                .unwrap()
-            {
+            ui.frame().await;
+            if ui.update(|view, _, _| view.account_operation.is_none()) {
                 break;
             }
             assert!(
@@ -224,132 +214,129 @@ fn renewed_session_preserves_loaded_rows_and_can_continue_them() -> Result<()> {
                 "Synthetic renewal was not acknowledged"
             );
         }
-        window
-            .update(cx, |view, _, cx| {
-                assert!(Arc::ptr_eq(&view.account.as_ref().unwrap().session, &next));
-                assert!(
-                    view.sync.playlist_refreshes.is_empty(),
-                    "Renewal releases failed readback facts and old-session row snapshots"
-                );
-                assert!(
-                    !view
-                        .catalog_requests
-                        .is_loading(CatalogTarget::PlaylistMetadata)
-                );
-                assert_ne!(
-                    stale_metadata.id,
-                    view.catalog_requests.generations[CatalogTarget::PlaylistMetadata as usize]
-                        .load(Ordering::Relaxed),
-                    "Cookie renewal cancels further reads with the old session"
-                );
-                view.catalog_result(
-                    CatalogResult::fixture(
-                        stale_metadata,
-                        Err("Old-session metadata must not publish".into()),
-                    ),
-                    cx,
-                );
-                assert!(view.error.is_none());
-                let mut fresh = crate::app::sync::tests::page(100, true);
-                fresh.continuation = Some(
-                    crate::catalog::Continuation::from_response(
-                        "renewed-first-tail",
-                        &json!({}),
-                        Some(next.clone()),
-                    )
-                    .unwrap(),
-                );
-                assert!(matches!(
-                    super::navigation::reply(view, fresh.clone(), cx),
-                    crate::app::Query::Revalidate(_)
-                ));
-                assert_eq!(
-                    view.rows.len(),
-                    150,
-                    "Renewal must preserve the active loaded rows as on main"
-                );
-                assert_eq!(
-                    view.page.continuation.as_ref().unwrap().token(),
-                    "old-loaded-tail",
-                    "Renewal must keep the cursor at the end of the loaded rows"
-                );
-                view.prefetch_page(150, 150, 0, cx);
-                let mut token =
-                    std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok())
-                        .find_map(|job| match job.query {
-                            Query::More { token, .. } => Some(token),
-                            _ => None,
-                        })
-                        .expect("The renewed active page can request its next page");
-                token
-                    .renew_session(&next, &next)
-                    .expect("Active Load more must use the renewed session");
-                let mut sidebar = view.sync.sidebar_continuation.clone().unwrap();
-                sidebar
-                    .renew_session(&next, &next)
-                    .expect("Sidebar Load more must use the renewed session");
-                view.navigate_history(gpui::NavigationDirection::Forward, cx);
-                assert!(matches!(&view.route, Route::Browse(link) if link.id == "VLfuture"));
-                assert_eq!(view.rows.len(), 100);
-                let mut future = view.page.continuation.clone().unwrap();
-                assert_eq!(future.token(), "forward-visit-tail");
-                future
-                    .renew_session(&next, &next)
-                    .expect("Forward must restore the cursor under the renewed session");
-                view.go_back(cx);
-                assert_eq!(view.rows.len(), 150);
+        ui.update(|view, _, cx| {
+            assert!(Arc::ptr_eq(&view.account.as_ref().unwrap().session, &next));
+            assert!(
+                view.sync.playlist_refreshes.is_empty(),
+                "Renewal releases failed readback facts and old-session row snapshots"
+            );
+            assert!(
+                !view
+                    .catalog_requests
+                    .is_loading(CatalogTarget::PlaylistMetadata)
+            );
+            assert_ne!(
+                stale_metadata.id,
+                view.catalog_requests.generations[CatalogTarget::PlaylistMetadata as usize]
+                    .load(Ordering::Relaxed),
+                "Cookie renewal cancels further reads with the old session"
+            );
+            view.catalog_result(
+                CatalogResult::fixture(
+                    stale_metadata,
+                    Err("Old-session metadata must not publish".into()),
+                ),
+                cx,
+            );
+            assert!(view.error.is_none());
+            let mut fresh = crate::app::sync::tests::page(100, true);
+            fresh.continuation = Some(
+                crate::catalog::Continuation::from_response(
+                    "renewed-first-tail",
+                    &json!({}),
+                    Some(next.clone()),
+                )
+                .unwrap(),
+            );
+            assert!(matches!(
+                super::navigation::reply(view, fresh.clone(), cx),
+                crate::app::Query::Revalidate(_)
+            ));
+            assert_eq!(
+                view.rows.len(),
+                150,
+                "Renewal must preserve the active loaded rows as on main"
+            );
+            assert_eq!(
+                view.page.continuation.as_ref().unwrap().token(),
+                "old-loaded-tail",
+                "Renewal must keep the cursor at the end of the loaded rows"
+            );
+            view.prefetch_page(150, 150, 0, cx);
+            let mut token = std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok())
+                .find_map(|job| match job.query {
+                    Query::More { token, .. } => Some(token),
+                    _ => None,
+                })
+                .expect("The renewed active page can request its next page");
+            token
+                .renew_session(&next, &next)
+                .expect("Active Load more must use the renewed session");
+            let mut sidebar = view.sync.sidebar_continuation.clone().unwrap();
+            sidebar
+                .renew_session(&next, &next)
+                .expect("Sidebar Load more must use the renewed session");
+            view.navigate_history(gpui::NavigationDirection::Forward, cx);
+            assert!(matches!(&view.route, Route::Browse(link) if link.id == "VLfuture"));
+            assert_eq!(view.rows.len(), 100);
+            let mut future = view.page.continuation.clone().unwrap();
+            assert_eq!(future.token(), "forward-visit-tail");
+            future
+                .renew_session(&next, &next)
+                .expect("Forward must restore the cursor under the renewed session");
+            view.go_back(cx);
+            assert_eq!(view.rows.len(), 150);
 
-                view.navigate(Route::Explore, cx);
-                super::navigation::reply(view, crate::app::sync::tests::page(1, false), cx);
-                view.go_back(cx);
-                assert_eq!(
-                    view.rows.len(),
-                    150,
-                    "Back must immediately restore the page invalidated by renewal"
-                );
-                assert!(matches!(
-                    super::navigation::reply(view, fresh.clone(), cx),
-                    crate::app::Query::Revalidate(_)
-                ));
-                assert_eq!(
-                    view.page.continuation.as_ref().unwrap().token(),
-                    "old-loaded-tail"
-                );
-                view.navigate(Route::Explore, cx);
-                view.navigate(
-                    Route::Browse(BrowseLink::new("VLrenewed", "Renewed playlist")),
-                    cx,
-                );
-                assert!(
-                    view.rows.is_empty(),
-                    "A new visit must fetch its own first page after renewal"
-                );
-                assert!(matches!(
-                    super::navigation::reply(view, fresh, cx),
-                    crate::app::Query::Browse(_)
-                ));
-                view.prefetch_page(100, 100, 0, cx);
-                let job = view.catalog_requests.pending.try_recv().unwrap();
-                let crate::app::Query::More { mut token, .. } = job.query else {
-                    panic!("Expected load more after renewal")
-                };
-                assert_eq!(token.token(), "renewed-first-tail");
-                token
-                    .renew_session(&next, &next)
-                    .expect("Load more must be bound to the renewed session");
+            view.navigate(Route::Explore, cx);
+            super::navigation::reply(view, crate::app::sync::tests::page(1, false), cx);
+            view.go_back(cx);
+            assert_eq!(
+                view.rows.len(),
+                150,
+                "Back must immediately restore the page invalidated by renewal"
+            );
+            assert!(matches!(
+                super::navigation::reply(view, fresh.clone(), cx),
+                crate::app::Query::Revalidate(_)
+            ));
+            assert_eq!(
+                view.page.continuation.as_ref().unwrap().token(),
+                "old-loaded-tail"
+            );
+            view.navigate(Route::Explore, cx);
+            view.navigate(
+                Route::Browse(BrowseLink::new("VLrenewed", "Renewed playlist")),
+                cx,
+            );
+            assert!(
+                view.rows.is_empty(),
+                "A new visit must fetch its own first page after renewal"
+            );
+            assert!(matches!(
+                super::navigation::reply(view, fresh, cx),
+                crate::app::Query::Browse(_)
+            ));
+            view.prefetch_page(100, 100, 0, cx);
+            let job = view.catalog_requests.pending.try_recv().unwrap();
+            let crate::app::Query::More { mut token, .. } = job.query else {
+                panic!("Expected load more after renewal")
+            };
+            assert_eq!(token.token(), "renewed-first-tail");
+            token
+                .renew_session(&next, &next)
+                .expect("Load more must be bound to the renewed session");
 
-                view.go_back(cx);
-                view.go_back(cx);
-                view.go_back(cx);
-                assert!(matches!(&view.route, Route::Browse(link) if link.id == "VLprevious"));
-                assert_eq!(view.rows.len(), 100);
-                let mut previous = view.page.continuation.clone().unwrap();
-                assert_eq!(previous.token(), "previous-visit-tail");
-                previous
-                    .renew_session(&next, &next)
-                    .expect("Back must restore the cursor under the renewed session");
-            })
-            .unwrap();
+            view.go_back(cx);
+            view.go_back(cx);
+            view.go_back(cx);
+            assert!(matches!(&view.route, Route::Browse(link) if link.id == "VLprevious"));
+            assert_eq!(view.rows.len(), 100);
+            let mut previous = view.page.continuation.clone().unwrap();
+            assert_eq!(previous.token(), "previous-visit-tail");
+            previous
+                .renew_session(&next, &next)
+                .expect("Back must restore the cursor under the renewed session");
+        });
     })
 }
 
@@ -1762,132 +1749,116 @@ fn browser_sign_in_can_be_checked_without_refocusing_the_app() -> Result<()> {
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn signing_out_discards_a_pending_save_to_playlist_collection() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
-        let load = window
-            .update(cx, |view, window, cx| {
-                let (sender, _commands) = async_channel::unbounded();
-                view.account_commands = sender;
-                let song = track("00000000000");
-                let load = view.apply_collection_tracks(
-                    gpui::Task::ready(Ok(vec![song])),
-                    window,
-                    cx,
-                    |view, tracks, window, cx| view.playlist_picker(tracks, window, cx),
-                );
-                view.disconnect_account(cx);
-                load
-            })
-            .unwrap();
+    super::navigation::check_cache_window(async |mut ui| {
+        let load = ui.update(|view, window, cx| {
+            let (sender, _commands) = async_channel::unbounded();
+            view.account_commands = sender;
+            let song = track("00000000000");
+            let load = view.apply_collection_tracks(
+                gpui::Task::ready(Ok(vec![song])),
+                window,
+                cx,
+                |view, tracks, window, cx| view.playlist_picker(tracks, window, cx),
+            );
+            view.disconnect_account(cx);
+            load
+        });
         load.await;
-        window
-            .update(cx, |view, _, _| {
-                assert!(view.account.is_none());
-                assert!(
-                    view.overlay.is_none(),
-                    "A signed-out user must not see the old playlist picker"
-                );
-            })
-            .unwrap();
+        ui.update(|view, _, _| {
+            assert!(view.account.is_none());
+            assert!(
+                view.overlay.is_none(),
+                "A signed-out user must not see the old playlist picker"
+            );
+        });
     })
 }
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_picker_keeps_its_selection_when_the_account_reconnects() -> Result<()> {
-    use super::render::{key, wait_for_presented_frame};
     use crate::playlist_choices::{Choice, Choices, Destination};
 
-    super::navigation::check_cache_window(async |window, cx| {
+    super::navigation::check_cache_window(async |mut ui| {
+        let window = ui.window;
         let renewed = session("renewed-playlist-picker");
         let (sender, commands) = async_channel::unbounded();
-        let rejected = window
-            .update(cx, |view, window, cx| {
-                view.account_commands = sender;
-                *view.session.write().unwrap() =
-                    Some(view.account.as_ref().unwrap().session.clone());
-                view.player = Some(muted_player());
-                let mut song = track("00000000000");
-                song.details.set_video_id = Some("old-occurrence".into());
-                while view.catalog_requests.pending.try_recv().is_ok() {}
-                view.playlist_picker(vec![song], window, cx);
-                let job = view.catalog_requests.pending.try_recv().unwrap();
-                assert!(matches!(job.query, Query::PlaylistChoices(_)));
-                job
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |view, window, cx| {
-                let response = CatalogResult {
-                    job: rejected.clone(),
-                    result: Err("Synthetic expired session".into()),
-                    session_rejected: true,
-                };
-                view.playlist_choices_result(response, window, cx);
-                let account::Command::Refresh {
-                    operation,
-                    expected,
-                } = commands.try_recv().unwrap()
-                else {
-                    panic!("Expected the picker read to trigger a refresh");
-                };
-                assert!(Arc::ptr_eq(&expected, rejected.session.as_ref().unwrap()));
-                view.account_event(verified_session(operation, renewed.clone()), window, cx);
-            })
-            .unwrap();
-        wait_for_startup_activation(window, cx).await;
-        window
-            .update(cx, |view, window, cx| {
-                assert!(Arc::ptr_eq(
-                    &view.account.as_ref().unwrap().session,
-                    &renewed
-                ));
-                let Some(Overlay::PlaylistPicker { tracks, .. }) = &view.overlay else {
-                    panic!("Reconnecting the same account closed the destination picker");
-                };
-                assert_eq!(tracks[0].title, "00000000000");
-                assert_eq!(tracks[0].details.set_video_id, None);
-                let fresh = std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok())
-                    .find(|job| matches!(job.query, Query::PlaylistChoices(_)))
-                    .expect("Reconnect must retry the open picker's destination read");
-                assert!(Arc::ptr_eq(fresh.session.as_ref().unwrap(), &renewed));
-                assert!(
-                    matches!(&fresh.query, Query::PlaylistChoices(ids) if ids == &["00000000000"])
-                );
-                view.playlist_choices_result(
-                    CatalogResult::fixture(
-                        rejected,
-                        Err("Late result from the old session".into()),
-                    ),
-                    window,
-                    cx,
-                );
-                assert!(view.catalog_requests.playlist_choices_error.is_none());
-                view.playlist_choices_result(
-                    CatalogResult::fixture(
-                        fresh,
-                        Ok(Choices {
-                            destinations: vec![Choice {
-                                target: Destination::Playlist("PLrenewed".into()),
-                                title: "Fresh destination".into(),
-                                byline: String::new(),
-                                thumbnail: None,
-                                privacy: None,
-                                pinned: false,
-                            }],
-                            empty: None,
-                        }),
-                    ),
-                    window,
-                    cx,
-                );
-                assert!(commands.is_empty(), "Reconnect must not submit an edit");
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        key(window, cx, "tab").await;
-        key(window, cx, "tab").await;
-        key(window, cx, "enter").await;
+        let rejected = ui.update(|view, window, cx| {
+            view.account_commands = sender;
+            *view.session.write().unwrap() = Some(view.account.as_ref().unwrap().session.clone());
+            view.player = Some(muted_player());
+            let mut song = track("00000000000");
+            song.details.set_video_id = Some("old-occurrence".into());
+            while view.catalog_requests.pending.try_recv().is_ok() {}
+            view.playlist_picker(vec![song], window, cx);
+            let job = view.catalog_requests.pending.try_recv().unwrap();
+            assert!(matches!(job.query, Query::PlaylistChoices(_)));
+            job
+        });
+        ui.frame().await;
+        ui.update(|view, window, cx| {
+            let response = CatalogResult {
+                job: rejected.clone(),
+                result: Err("Synthetic expired session".into()),
+                session_rejected: true,
+            };
+            view.playlist_choices_result(response, window, cx);
+            let account::Command::Refresh {
+                operation,
+                expected,
+            } = commands.try_recv().unwrap()
+            else {
+                panic!("Expected the picker read to trigger a refresh");
+            };
+            assert!(Arc::ptr_eq(&expected, rejected.session.as_ref().unwrap()));
+            view.account_event(verified_session(operation, renewed.clone()), window, cx);
+        });
+        wait_for_startup_activation(window, ui.cx).await;
+        ui.update(|view, window, cx| {
+            assert!(Arc::ptr_eq(
+                &view.account.as_ref().unwrap().session,
+                &renewed
+            ));
+            let Some(Overlay::PlaylistPicker { tracks, .. }) = &view.overlay else {
+                panic!("Reconnecting the same account closed the destination picker");
+            };
+            assert_eq!(tracks[0].title, "00000000000");
+            assert_eq!(tracks[0].details.set_video_id, None);
+            let fresh = std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok())
+                .find(|job| matches!(job.query, Query::PlaylistChoices(_)))
+                .expect("Reconnect must retry the open picker's destination read");
+            assert!(Arc::ptr_eq(fresh.session.as_ref().unwrap(), &renewed));
+            assert!(matches!(&fresh.query, Query::PlaylistChoices(ids) if ids == &["00000000000"]));
+            view.playlist_choices_result(
+                CatalogResult::fixture(rejected, Err("Late result from the old session".into())),
+                window,
+                cx,
+            );
+            assert!(view.catalog_requests.playlist_choices_error.is_none());
+            view.playlist_choices_result(
+                CatalogResult::fixture(
+                    fresh,
+                    Ok(Choices {
+                        destinations: vec![Choice {
+                            target: Destination::Playlist("PLrenewed".into()),
+                            title: "Fresh destination".into(),
+                            byline: String::new(),
+                            thumbnail: None,
+                            privacy: None,
+                            pinned: false,
+                        }],
+                        empty: None,
+                    }),
+                ),
+                window,
+                cx,
+            );
+            assert!(commands.is_empty(), "Reconnect must not submit an edit");
+        });
+        ui.frame().await;
+        ui.key("tab").await;
+        ui.key("tab").await;
+        ui.key("enter").await;
         let account::Command::Apply { session, mutation } = commands.try_recv().unwrap() else {
             panic!("Expected Enter on the refreshed destination to save the original song");
         };

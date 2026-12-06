@@ -54,41 +54,38 @@ pub(in crate::app) fn observe_card_subtitle(handles: &[FocusHandle], cx: &mut Ap
 fn tab_and_enter_follow_each_linked_card_subtitle_run() -> anyhow::Result<()> {
     use crate::catalog::{Collection, CreditRun, Item};
 
-    check_cache_window(async |window, cx| {
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
         let artist = BrowseLink::new("UCfixture-artist", "First Artist");
         let mut creator = BrowseLink::new("UCfixture-creator", "Second Artist");
         creator.params = Some("issued-creator-params".into());
-        window
-            .update(cx, |view, win, cx| {
-                cx.set_global(CardSubtitleFocus::default());
-                view.route = Route::Home;
-                view.page = page(1, false);
-                let shelf = &mut view.page.shelves[0];
-                shelf.layout = ShelfLayout::Cards;
-                shelf.items = vec![Item::Collection(Collection {
-                    id: "MPREfixture".into(),
-                    title: "An album".into(),
-                    subtitle: "Album • First Artist and Second Artist".into(),
-                    thumbnail: None,
-                    details: crate::catalog::CollectionDetails {
-                        subtitle_runs: vec![
-                            CreditRun::Plain("Album • ".into()),
-                            CreditRun::Link(artist),
-                            CreditRun::Plain(" and ".into()),
-                            CreditRun::Link(creator.clone()),
-                        ],
-                        ..Default::default()
-                    },
-                })];
-                view.rebuild_rows();
-                win.focus(&view.focus, cx);
-                cx.notify();
-            })
-            .unwrap();
-        super::render::wait_for_presented_frame(window, cx).await;
-        let handles = window
-            .update(cx, |_, _, cx| cx.global::<CardSubtitleFocus>().0.clone())
-            .unwrap();
+        ui.update(|view, win, cx| {
+            cx.set_global(CardSubtitleFocus::default());
+            view.route = Route::Home;
+            view.page = page(1, false);
+            let shelf = &mut view.page.shelves[0];
+            shelf.layout = ShelfLayout::Cards;
+            shelf.items = vec![Item::Collection(Collection {
+                id: "MPREfixture".into(),
+                title: "An album".into(),
+                subtitle: "Album • First Artist and Second Artist".into(),
+                thumbnail: None,
+                details: crate::catalog::CollectionDetails {
+                    subtitle_runs: vec![
+                        CreditRun::Plain("Album • ".into()),
+                        CreditRun::Link(artist),
+                        CreditRun::Plain(" and ".into()),
+                        CreditRun::Link(creator.clone()),
+                    ],
+                    ..Default::default()
+                },
+            })];
+            view.rebuild_rows();
+            win.focus(&view.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        let handles = ui.update(|_, _, cx| cx.global::<CardSubtitleFocus>().0.clone());
         assert_eq!(handles.len(), 2);
         let focused = |cx: &mut AsyncApp, index: usize| {
             window
@@ -96,20 +93,18 @@ fn tab_and_enter_follow_each_linked_card_subtitle_run() -> anyhow::Result<()> {
                 .unwrap()
         };
         for _ in 0..32 {
-            key(window, cx, "tab").await;
-            if focused(cx, 0) {
+            ui.key("tab").await;
+            if focused(ui.cx, 0) {
                 break;
             }
         }
-        assert!(focused(cx, 0), "Tab must reach the first subtitle link");
-        key(window, cx, "tab").await;
-        assert!(focused(cx, 1), "Tab must reach the second subtitle link");
-        key(window, cx, "enter").await;
-        window
-            .update(cx, |view, _, _| {
-                assert!(matches!(&view.route, Route::Browse(link) if link == &creator));
-            })
-            .unwrap();
+        assert!(focused(ui.cx, 0), "Tab must reach the first subtitle link");
+        ui.key("tab").await;
+        assert!(focused(ui.cx, 1), "Tab must reach the second subtitle link");
+        ui.key("enter").await;
+        ui.update(|view, _, _| {
+            assert!(matches!(&view.route, Route::Browse(link) if link == &creator));
+        });
     })
 }
 
@@ -237,8 +232,7 @@ pub(in crate::app) fn observe_home_chips(
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn home_carousel_shows_the_expected_whole_covers_at_each_width() -> anyhow::Result<()> {
-    check_cache_window(async |window, cx| {
-        let mut ui = NativeWindow { window, cx };
+    check_cache_window(async |mut ui| {
         for (width, expected) in [
             (700., 3),
             (800., 3),
@@ -282,8 +276,7 @@ fn home_carousel_shows_the_expected_whole_covers_at_each_width() -> anyhow::Resu
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn mouse_reaches_the_last_home_mood() -> anyhow::Result<()> {
-    check_cache_window(async |window, cx| {
-        let mut ui = NativeWindow { window, cx };
+    check_cache_window(async |mut ui| {
         let labels = [
             "Podcasts",
             "Sleep",
@@ -344,8 +337,7 @@ fn mouse_reaches_the_last_home_mood() -> anyhow::Result<()> {
 #[ignore = "requires a native window and isolated guest data"]
 fn tab_reveals_the_entire_chip_and_its_ring_without_spending_layout_space_on_it()
 -> anyhow::Result<()> {
-    check_cache_window(async |window, cx| {
-        let mut ui = NativeWindow { window, cx };
+    check_cache_window(async |mut ui| {
         for width in [480., 700., 960.] {
             ui.update(|view, win, cx| {
                 win.resize(size(px(width), px(560.)));
@@ -429,8 +421,7 @@ fn tab_reveals_the_entire_chip_and_its_ring_without_spending_layout_space_on_it(
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn opening_playlist_find_reveals_and_focuses_the_field() -> anyhow::Result<()> {
-    check_cache_window(async |window, cx| {
-        let mut ui = NativeWindow { window, cx };
+    check_cache_window(async |mut ui| {
         let header = crate::catalog::parse_page(
             &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
                 "title":{"simpleText":"Playlist"}
@@ -483,8 +474,7 @@ fn opening_playlist_find_reveals_and_focuses_the_field() -> anyhow::Result<()> {
 #[test]
 #[ignore = "requires X11 pixel capture and isolated guest data"]
 fn collection_columns_share_extra_width_and_scroll_from_either_side() -> anyhow::Result<()> {
-    check_cache_window(async |window, cx| {
-        let mut ui = NativeWindow { window, cx };
+    check_cache_window(async |mut ui| {
         let header = crate::catalog::parse_page(
             &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{"title":{"simpleText":"Collection"}}},"contents":[]}),
             "Collection",
@@ -627,8 +617,7 @@ pub(in crate::app) fn observe_bar_art(details: gpui::Div) -> gpui::Div {
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn an_hour_long_track_time_stays_clear_of_the_artwork() -> anyhow::Result<()> {
-    check_cache_window(async |window, cx| {
-        let mut ui = NativeWindow { window, cx };
+    check_cache_window(async |mut ui| {
         let track: crate::catalog::Track = serde_json::from_value(serde_json::json!({
             "id": "dQw4w9WgXcQ",
             "title": "A mix title long enough to fill the middle of the player bar ".repeat(3),
@@ -661,8 +650,7 @@ fn an_hour_long_track_time_stays_clear_of_the_artwork() -> anyhow::Result<()> {
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn hovering_a_cut_short_song_title_shows_all_of_it() -> anyhow::Result<()> {
-    check_cache_window(async |window, cx| {
-        let mut ui = NativeWindow { window, cx };
+    check_cache_window(async |mut ui| {
         let title = "A song title long enough that the row has to cut it short, ".repeat(4);
         ui.update(|view, win, cx| {
             cx.set_global(ShownHint::default());
@@ -717,8 +705,7 @@ fn hovering_a_cut_short_song_title_shows_all_of_it() -> anyhow::Result<()> {
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn the_narrow_player_bars_controls_button_names_itself() -> anyhow::Result<()> {
-    check_cache_window(async |window, cx| {
-        let mut ui = NativeWindow { window, cx };
+    check_cache_window(async |mut ui| {
         ui.update(|view, win, cx| {
             cx.set_global(ShownHint::default());
             win.resize(size(px(1000.), px(700.)));
@@ -747,8 +734,7 @@ fn the_narrow_player_bars_controls_button_names_itself() -> anyhow::Result<()> {
 fn account_edits_confirm_with_a_toast_without_moving_a_stacked_header() -> anyhow::Result<()> {
     use crate::account::{Command, Effect, Event};
 
-    check_cache_window(async |window, cx| {
-        let mut ui = NativeWindow { window, cx };
+    check_cache_window(async |mut ui| {
         let (commands, pending) = async_channel::unbounded();
         ui.update(|view, win, cx| {
             win.resize(size(px(1470.), px(760.)));
@@ -831,8 +817,7 @@ fn account_edits_confirm_with_a_toast_without_moving_a_stacked_header() -> anyho
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn shuffling_the_queue_confirms_with_a_toast_without_moving_the_page() -> anyhow::Result<()> {
-    check_cache_window(async |window, cx| {
-        let mut ui = NativeWindow { window, cx };
+    check_cache_window(async |mut ui| {
         ui.update(|view, win, cx| {
             win.resize(size(px(1280.), px(760.)));
             view.route = Route::Home;
@@ -877,8 +862,7 @@ fn region(
 #[test]
 #[ignore = "requires X11 pixel capture and isolated guest data"]
 fn player_error_does_not_paint_over_the_side_panel() -> anyhow::Result<()> {
-    check_cache_window(async |window, cx| {
-        let mut ui = NativeWindow { window, cx };
+    check_cache_window(async |mut ui| {
         ui.update(|view, win, cx| {
             win.resize(size(px(1320.), px(860.)));
             view.library.queue.replace(page(1, false).tracks(), 0);
@@ -941,8 +925,7 @@ async fn glyph_after_move(
 #[test]
 #[ignore = "requires X11 pixel capture and isolated guest data"]
 fn card_and_transport_play_controls_remain_visible_on_hover() -> anyhow::Result<()> {
-    check_cache_window(async |window, cx| {
-        let mut ui = NativeWindow { window, cx };
+    check_cache_window(async |mut ui| {
         for (i, width) in [956., 1280., 1440.].into_iter().enumerate() {
             ui.update(|view, win, cx| {
                 win.resize(size(px(width), px(700.)));
@@ -1009,8 +992,7 @@ fn card_and_transport_play_controls_remain_visible_on_hover() -> anyhow::Result<
 #[ignore = "requires X11 pixel capture and isolated guest data"]
 fn popular_episodes_open_the_matching_row_across_columns() -> anyhow::Result<()> {
     use serde_json::json;
-    check_cache_window(async |window, cx| {
-        let mut ui = NativeWindow { window, cx };
+    check_cache_window(async |mut ui| {
         let rows: Vec<_> = (0..6)
             .map(|i| {
                 crate::catalog::tests::episode(&format!("episode{i:04}"), &format!("Episode {i}"))

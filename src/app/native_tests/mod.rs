@@ -76,6 +76,10 @@ impl NativeWindow<'_> {
         self.dispatch([up]);
     }
 
+    async fn key(&mut self, key: &str) {
+        render::key(self.window, self.cx, key).await;
+    }
+
     async fn frame(&mut self) {
         render::wait_for_presented_frame(self.window, self.cx).await;
     }
