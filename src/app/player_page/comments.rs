@@ -31,13 +31,6 @@ fn comment_indent(depth: usize) -> f32 {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Guide {
-    Comment,
-    Continue,
-    End,
-}
-
 struct Pending {
     id: u64,
     load: Load,
@@ -50,7 +43,6 @@ struct Entry {
     replies_open: bool,
     replies: Vec<usize>,
     depth: usize,
-    parent: Option<usize>,
     error: Option<String>,
 }
 
@@ -309,7 +301,6 @@ impl State {
             replies_open: false,
             replies: Vec::new(),
             depth,
-            parent,
             error: None,
         });
         for child in children {
@@ -830,27 +821,31 @@ impl Music {
                     .pl(px(indent + if indent == 0. { 52. } else { 40. }))
                     .pt(px(12.))
                     .pb(px(24.))
-                    .child(self.comment_guides(index, Guide::End))
+                    .children(self.comment_guides(row))
                     .child(self.comment_reply_toggle(index, cx))
                     .into_any_element()
             }
             Row::More | Row::Replies(_) => {
                 let state = &self.player_page.comments;
                 let generation = state.generation.clone();
-                let (load, token, error) = match row {
-                    Row::Replies(parent) => (
+                let parent = match row {
+                    Row::Replies(parent) => Some(parent),
+                    _ => None,
+                };
+                let (load, token, error) = if let Some(parent) = parent {
+                    let entry = &state.entries[parent];
+                    (
                         Load::Replies(parent),
-                        state.entries[parent].thread.replies.clone(),
-                        state.entries[parent].error.clone(),
-                    ),
-                    _ => {
-                        let (load, token) = state
-                            .retry
-                            .clone()
-                            .map(|(load, token)| (load, Some(token)))
-                            .unwrap_or((Load::More, state.continuation.clone()));
-                        (load, token, state.error.clone())
-                    }
+                        entry.thread.replies.clone(),
+                        entry.error.clone(),
+                    )
+                } else {
+                    let (load, token) = state
+                        .retry
+                        .clone()
+                        .map(|(load, token)| (load, Some(token)))
+                        .unwrap_or((Load::More, state.continuation.clone()));
+                    (load, token, state.error.clone())
                 };
                 if error.is_none()
                     && state.pending.is_none()
@@ -871,23 +866,16 @@ impl Music {
                         });
                     });
                 }
-                let control = match row {
-                    Row::Replies(parent) => Control::Replies(parent),
-                    _ => Control::More,
-                };
+                let control = parent.map_or(Control::More, Control::Replies);
                 let focus = self.player_page.comments.handle(control, cx);
-                let replies = match row {
-                    Row::Replies(parent) => Some(parent),
-                    _ => None,
-                };
                 div()
                     .relative()
-                    .when_some(replies, |body, parent| {
+                    .when_some(parent, |body, parent| {
                         body.pl(px(comment_indent(
                             self.player_page.comments.entries[parent].depth,
                         ) + 52.))
-                            .child(self.comment_guides(parent, Guide::Continue))
                     })
+                    .children(self.comment_guides(row))
                     .id(("comments-more", index))
                     .track_focus(&focus)
                     .keyboard_control(self.theme)
@@ -1021,98 +1009,56 @@ impl Music {
     }
 
     /// Each virtual row paints the part of its ancestors' thread lines that crosses it.
-    fn comment_guides(&self, index: usize, guide: Guide) -> AnyElement {
-        let entries = &self.player_page.comments.entries;
-        let entry = &entries[index];
+    fn comment_guides(&self, row: Row) -> Option<Div> {
+        let index = match row {
+            Row::Comment(index) | Row::Replies(index) | Row::Toggle(index) => index,
+            Row::More => return None,
+        };
+        let entry = &self.player_page.comments.entries[index];
+        let depth = entry.depth;
         let stroke = rgb(0x3f3f3f);
-        let mut lines = Vec::new();
-        let mut parent = entry.parent;
-        while let Some(index) = parent {
-            let ancestor = &entries[index];
-            let center =
-                comment_indent(ancestor.depth) + if ancestor.depth == 0 { 18. } else { 12. };
-            lines.push(
-                div()
-                    .absolute()
-                    .left(px(center))
-                    .top_0()
-                    .bottom_0()
-                    .w(px(1.))
-                    .bg(stroke)
-                    .into_any_element(),
-            );
-            parent = ancestor.parent;
-        }
-        if matches!(guide, Guide::Comment)
-            && let Some(parent) = entry.parent
-        {
-            let parent = &entries[parent];
-            let half_avatar = if parent.depth == 0 { 18. } else { 12. };
-            lines.push(
-                div()
-                    .absolute()
-                    .left(px(comment_indent(parent.depth) + half_avatar))
-                    .top_0()
-                    .h(px(12.))
-                    .w(px(half_avatar))
-                    .border_l_1()
-                    .border_b_1()
-                    .border_color(stroke)
-                    .rounded_bl(px(16.))
-                    .into_any_element(),
-            );
-        }
-        let has_replies = entry.thread.replies.is_some() || !entry.replies.is_empty();
-        let center = comment_indent(entry.depth) + if entry.depth == 0 { 18. } else { 12. };
-        let radius = if entry.depth == 0 { 18. } else { 12. };
-        match guide {
-            Guide::Comment if has_replies => {
-                let line = div()
-                    .absolute()
-                    .left(px(center))
-                    .top(px(if entry.depth == 0 { 40. } else { 28. }));
-                lines.push(if entry.replies_open {
-                    line.bottom_0().w(px(1.)).bg(stroke).into_any_element()
+        let radius = |depth| if depth == 0 { 18. } else { 12. };
+        let line = |depth| {
+            div()
+                .absolute()
+                .left(px(comment_indent(depth) + radius(depth)))
+        };
+        let straight = |depth| line(depth).bottom_0().w(px(1.)).bg(stroke);
+        let elbow = |depth| {
+            line(depth)
+                .w(px(radius(depth)))
+                .border_l_1()
+                .border_b_1()
+                .border_color(stroke)
+                .rounded_bl(px(16.))
+        };
+        let ancestors = (0..depth).rev().map(|depth| straight(depth).top_0());
+        let parent = match row {
+            Row::Comment(_) if depth > 0 => Some(elbow(depth - 1).top_0().h(px(12.))),
+            _ => None,
+        };
+        let branch = match row {
+            Row::Comment(_) if entry.thread.replies.is_some() || !entry.replies.is_empty() => {
+                let (top, bottom) = if depth == 0 { (40., 42.) } else { (28., 30.) };
+                let segment = if entry.replies_open {
+                    straight(depth)
                 } else {
-                    line.bottom(px(if entry.depth == 0 { 42. } else { 30. }))
-                        .w(px(radius))
-                        .border_l_1()
-                        .border_b_1()
-                        .border_color(stroke)
-                        .rounded_bl(px(16.))
-                        .into_any_element()
-                });
+                    elbow(depth).bottom(px(bottom))
+                };
+                Some(segment.top(px(top)))
             }
-            Guide::Continue => lines.push(
-                div()
-                    .absolute()
-                    .left(px(center))
-                    .top_0()
-                    .bottom_0()
-                    .w(px(1.))
-                    .bg(stroke)
-                    .into_any_element(),
-            ),
-            Guide::End => lines.push(
-                div()
-                    .absolute()
-                    .left(px(center))
-                    .top_0()
-                    .h(px(30.))
-                    .w(px(radius))
-                    .border_l_1()
-                    .border_b_1()
-                    .border_color(stroke)
-                    .rounded_bl(px(16.))
-                    .into_any_element(),
-            ),
-            _ => {}
-        }
-        div()
-            .absolute()
-            .inset_0()
-            .children(lines)
-            .into_any_element()
+            Row::Replies(_) => Some(straight(depth).top_0()),
+            Row::Toggle(_) => Some(elbow(depth).top_0().h(px(30.))),
+            _ => None,
+        };
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .children(ancestors)
+                .children(parent)
+                .children(branch),
+        )
     }
 
     fn comment_row(
@@ -1137,7 +1083,7 @@ impl Music {
             .sign_in
             .is_some()
             .then(|| self.player_page.comments.handle(Control::Reply(index), cx));
-        let guides = self.comment_guides(index, Guide::Comment);
+        let guides = self.comment_guides(Row::Comment(index));
         let text = self.comment_text(index, comment.text, comment.links, window, cx);
         let art = self.art(
             comment.avatar.as_deref(),
@@ -1153,7 +1099,7 @@ impl Music {
             .flex()
             .items_start()
             .gap(px(16.))
-            .child(guides)
+            .children(guides)
             .child(art)
             .child(
                 div()
@@ -1732,7 +1678,7 @@ mod tests {
                         state.entries = (0..500).map(|index| {
                             let mut comment = template.clone(); comment.id = format!("virtual-{index}");
 
-                            super::Entry { long: false, thread: crate::comments::Thread { comment, replies_label: String::new(), replies: None, children: Vec::new() }, expanded: false, replies_open: false, replies: Vec::new(), depth: 0, parent: None, error: None }
+                            super::Entry { long: false, thread: crate::comments::Thread { comment, replies_label: String::new(), replies: None, children: Vec::new() }, expanded: false, replies_open: false, replies: Vec::new(), depth: 0, error: None }
                         }).collect();
                         state.measured_width = None;
                         state.roots = (0..500).collect();
