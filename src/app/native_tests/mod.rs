@@ -20,7 +20,44 @@ use gpui::{
     AppContext, AsyncApp, Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, PlatformInput, Point, Window, WindowHandle, px,
 };
-use std::{fs, os::unix::fs::MetadataExt, path::PathBuf};
+use std::{fs, io::Write, os::unix::fs::MetadataExt, path::PathBuf, process::Command};
+
+fn restart_phase(test: &str, variable: &str, phases: &[&str]) -> Result<Option<String>> {
+    isolate()?;
+    if let Ok(phase) = std::env::var(variable) {
+        ensure!(
+            phases.contains(&phase.as_str()),
+            "Unknown restart phase {phase}"
+        );
+        return Ok(Some(phase));
+    }
+    let executable = std::env::current_exe()?;
+    for phase in phases {
+        let output = Command::new(&executable)
+            .args(["--ignored", "--exact", test, "--nocapture"])
+            .env(variable, phase)
+            .output()?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        println!("{stdout}");
+        let completed = format!("RESTART_PHASE_PASSED {phase}");
+        ensure!(
+            output.status.success() && stdout.lines().any(|line| line == completed),
+            "{test} phase {phase} ({}) failed: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    Ok(None)
+}
+
+fn report_restart_phase(phase: &str) -> Result<()> {
+    // AppKit can terminate the process before the Rust result reaches the caller.
+    let mut stdout = std::io::stdout().lock();
+    writeln!(stdout, "RESTART_PHASE_PASSED {phase}")?;
+    stdout
+        .flush()
+        .context("Could not flush restart phase completion")
+}
 
 /// Input dispatch must run outside an update of Music so its listeners can borrow the view.
 struct NativeWindow<'a> {
