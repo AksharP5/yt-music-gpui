@@ -1,6 +1,6 @@
 use super::stream::ResolvedStream;
 use super::{PlayOptions, PlaybackSpeed, PlayerEvent, PlayerOptions};
-use crate::os::{AsWaitable, IpcStream, Waitable};
+use crate::os::{AsWaitable, IpcStream, Waitable, Waker};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -9,7 +9,10 @@ use std::{
     io::{ErrorKind, Read, Write},
     path::Path,
     ptr::NonNull,
-    sync::atomic::{AtomicI64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -22,6 +25,8 @@ struct MpvEvent {
     data: *mut c_void,
 }
 
+type WakeupCallback = Option<unsafe extern "C" fn(*mut c_void)>;
+
 #[cfg(not(windows))]
 #[link(name = "mpv")]
 unsafe extern "C" {
@@ -33,6 +38,7 @@ unsafe extern "C" {
     ) -> c_int;
     fn mpv_initialize(handle: *mut c_void) -> c_int;
     fn mpv_wait_event(handle: *mut c_void, timeout: f64) -> *const MpvEvent;
+    fn mpv_set_wakeup_callback(handle: *mut c_void, callback: WakeupCallback, data: *mut c_void);
     fn mpv_terminate_destroy(handle: *mut c_void);
 }
 
@@ -41,6 +47,7 @@ struct MpvApi {
     set_option_string: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int,
     initialize: unsafe extern "C" fn(*mut c_void) -> c_int,
     wait_event: unsafe extern "C" fn(*mut c_void, f64) -> *const MpvEvent,
+    set_wakeup_callback: unsafe extern "C" fn(*mut c_void, WakeupCallback, *mut c_void),
     terminate_destroy: unsafe extern "C" fn(*mut c_void),
     #[cfg(windows)]
     _library: libloading::os::windows::Library,
@@ -53,6 +60,7 @@ fn api() -> Result<&'static MpvApi> {
         set_option_string: mpv_set_option_string,
         initialize: mpv_initialize,
         wait_event: mpv_wait_event,
+        set_wakeup_callback: mpv_set_wakeup_callback,
         terminate_destroy: mpv_terminate_destroy,
     };
     Ok(&API)
@@ -104,6 +112,7 @@ impl MpvApi {
                 set_option_string: *library.get(b"mpv_set_option_string\0")?,
                 initialize: *library.get(b"mpv_initialize\0")?,
                 wait_event: *library.get(b"mpv_wait_event\0")?,
+                set_wakeup_callback: *library.get(b"mpv_set_wakeup_callback\0")?,
                 terminate_destroy: *library.get(b"mpv_terminate_destroy\0")?,
                 _library: library,
             }
@@ -117,17 +126,27 @@ pub(crate) fn check_libmpv() -> Result<()> {
     api().map(|_| ())
 }
 
-pub(super) struct MpvCore(pub(super) NonNull<c_void>, &'static MpvApi);
+pub(super) struct MpvCore {
+    pub(super) handle: NonNull<c_void>,
+    api: &'static MpvApi,
+    _wake: Option<Arc<Waker>>,
+}
+
+unsafe extern "C" fn wake_player(data: *mut c_void) {
+    // The core holds an Arc until libmpv stops calling this function.
+    unsafe { &*data.cast::<Waker>() }.wake();
+}
 
 const MPV_ERROR_OPTION_NOT_FOUND: c_int = -5;
 
 impl MpvCore {
     pub(super) fn new(options: &PlayerOptions, socket: &Path) -> Result<Self> {
         let api = api()?;
-        let core = Self(
-            NonNull::new(unsafe { (api.create)() }).context("Could not create mpv")?,
+        let core = Self {
+            handle: NonNull::new(unsafe { (api.create)() }).context("Could not create mpv")?,
             api,
-        );
+            _wake: None,
+        };
         for (name, value) in [
             (c"terminal", "no"),
             (c"config", "no"),
@@ -196,7 +215,7 @@ impl MpvCore {
             core.set_option(c"ao", ao)?;
         }
         ensure!(
-            unsafe { (api.initialize)(core.0.as_ptr()) } >= 0,
+            unsafe { (api.initialize)(core.handle.as_ptr()) } >= 0,
             "Could not initialize mpv"
         );
         Ok(core)
@@ -204,8 +223,9 @@ impl MpvCore {
 
     /// Set an option that older mpv releases may not have.
     fn set_optional(&self, name: &CStr, value: &CStr) -> Result<()> {
-        let result =
-            unsafe { (self.1.set_option_string)(self.0.as_ptr(), name.as_ptr(), value.as_ptr()) };
+        let result = unsafe {
+            (self.api.set_option_string)(self.handle.as_ptr(), name.as_ptr(), value.as_ptr())
+        };
         ensure!(
             result >= 0 || result == MPV_ERROR_OPTION_NOT_FOUND,
             "Could not set mpv startup option {} ({result})",
@@ -216,8 +236,9 @@ impl MpvCore {
 
     fn set_option(&self, name: &CStr, value: &str) -> Result<()> {
         let value = CString::new(value).context("Invalid mpv startup option")?;
-        let result =
-            unsafe { (self.1.set_option_string)(self.0.as_ptr(), name.as_ptr(), value.as_ptr()) };
+        let result = unsafe {
+            (self.api.set_option_string)(self.handle.as_ptr(), name.as_ptr(), value.as_ptr())
+        };
         ensure!(
             result >= 0,
             "Could not set mpv startup option {} ({result})",
@@ -263,9 +284,16 @@ impl MpvCore {
         Ok(connection)
     }
 
+    /// The core can announce shutdown while its control socket is still open.
+    pub(super) fn wake_on_events(&mut self, wake: &Arc<Waker>) {
+        let data = Arc::as_ptr(wake).cast_mut().cast();
+        unsafe { (self.api.set_wakeup_callback)(self.handle.as_ptr(), Some(wake_player), data) };
+        self._wake = Some(wake.clone());
+    }
+
     pub(super) fn is_shutdown(&self) -> bool {
         loop {
-            let event = unsafe { (self.1.wait_event)(self.0.as_ptr(), 0.) };
+            let event = unsafe { (self.api.wait_event)(self.handle.as_ptr(), 0.) };
             match unsafe { (*event).event_id } {
                 0 => return false,
                 1 => return true,
@@ -277,7 +305,11 @@ impl MpvCore {
 
 impl Drop for MpvCore {
     fn drop(&mut self) {
-        unsafe { (self.1.terminate_destroy)(self.0.as_ptr()) };
+        // Clear the callback before releasing its Arc.
+        unsafe {
+            (self.api.set_wakeup_callback)(self.handle.as_ptr(), None, std::ptr::null_mut());
+            (self.api.terminate_destroy)(self.handle.as_ptr());
+        }
     }
 }
 
