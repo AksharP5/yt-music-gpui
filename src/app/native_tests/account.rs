@@ -22,7 +22,7 @@ pub(super) fn session(value: &str) -> Arc<Session> {
     session_for(value, "synthetic-user||")
 }
 
-fn session_for(value: &str, identity: &str) -> Arc<Session> {
+pub(super) fn session_for(value: &str, identity: &str) -> Arc<Session> {
     let fields = json!({
         "cookie":format!("SAPISID={value}"),
         "playback_cookie":"# Netscape HTTP Cookie File\n",
@@ -573,7 +573,7 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                 let operation = refreshing(view, &commands, cx);
                 view.start_queue(PlaybackQuery::Watch { track: Box::new(track("invalid-radio")), mode: WatchMode::Radio }, cx);
                 view.library.queue.select(1);
-                view.play_current_at(13., false, WatchMode::Details, cx);
+                view.play_current_at(Some(13.), false, WatchMode::Details, cx);
                 view.seek_current(23., cx);
                 view.toggle_play(cx);
                 assert!(view.playback_jobs.captured().is_empty());
@@ -650,10 +650,10 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                     renew(view, replacement.clone(), &commands, window, cx);
                     match case {
                         "stopped" => view.stop_playback(cx),
-                        "restart" => view.play_current_at(0., false, WatchMode::Details, cx),
+                        "restart" => view.play_current_at(Some(0.), false, WatchMode::Details, cx),
                         "selection" => {
                             view.library.queue.select(1);
-                            view.play_current_at(7., true, WatchMode::Issued, cx);
+                            view.play_current_at(Some(7.), true, WatchMode::Issued, cx);
                         }
                         "radio" => {
                             view.library.queue.select(1);

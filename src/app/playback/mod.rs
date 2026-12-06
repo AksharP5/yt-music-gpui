@@ -221,7 +221,7 @@ impl PlaybackIntent {
 
 pub(in crate::app) struct PlaybackResume {
     pub(in crate::app) video_id: String,
-    pub(in crate::app) position: f64,
+    pub(in crate::app) position: Option<f64>,
     pub(in crate::app) paused: bool,
     pub(in crate::app) mode: WatchMode,
     pub(in crate::app) watch: Option<Arc<WatchTarget>>,
@@ -255,9 +255,10 @@ impl Music {
             .as_mut()
             .and_then(AccountOperation::pending_playback)
         {
-            resume.position = seconds.max(0.);
+            let position = seconds.max(0.);
+            resume.position = Some(position);
             resume.advance = None;
-            self.position = resume.position;
+            self.position = position;
             self.notify_playback(cx);
             return;
         }
@@ -305,9 +306,10 @@ impl Music {
         self.play_current_resuming(false, WatchMode::Details, cx);
     }
 
+    /// A missing start resumes the selected track under the account that plays it.
     pub(in crate::app) fn play_current_at(
         &mut self,
-        start: f64,
+        start: Option<f64>,
         paused: bool,
         watch_mode: WatchMode,
         cx: &mut Context<Self>,
@@ -330,7 +332,7 @@ impl Music {
                     advance: None,
                 })
             });
-            self.position = start;
+            self.position = start.unwrap_or(0.);
             self.playback = Playback::Loading {
                 paused,
                 retried: false,
@@ -357,6 +359,8 @@ impl Music {
         let Some(track) = self.library.queue.current().cloned() else {
             return;
         };
+        let start =
+            start.unwrap_or_else(|| self.library.positions.get(&self.listening_scope(), &track));
         self.track_state.cancel();
         self.track_state_pending = None;
         if !self
@@ -464,7 +468,7 @@ impl Music {
             self.seek_current(seconds, cx);
             return false;
         }
-        self.play_current_at(seconds, false, WatchMode::Details, cx);
+        self.play_current_at(Some(seconds), false, WatchMode::Details, cx);
         true
     }
 
@@ -588,7 +592,7 @@ impl Music {
             self.reset_radio();
             self.now_playing = None;
             if self.active_id.is_some() || pending_track {
-                self.play_current_at(position, paused, WatchMode::Details, cx);
+                self.play_current_at(Some(position), paused, WatchMode::Details, cx);
             } else {
                 self.load_current_details(cx);
             }
@@ -706,22 +710,9 @@ impl Music {
         {
             if let Some(intent) = resume {
                 intent.toggle_pause();
-            } else {
-                let position = self
-                    .listening
-                    .take_restored(self.library.queue.current())
-                    .unwrap_or(0.);
-                *resume = self.library.queue.current().map(|track| {
-                    PlaybackIntent::Track(PlaybackResume {
-                        video_id: track.id.clone(),
-                        position,
-                        paused: false,
-                        mode: WatchMode::Details,
-                        watch: track.details.watch.clone(),
-                        record_history: true,
-                        advance: None,
-                    })
-                });
+            } else if self.library.queue.current().is_some() {
+                self.play_current(cx);
+                return;
             }
             self.playback = resume
                 .as_ref()
