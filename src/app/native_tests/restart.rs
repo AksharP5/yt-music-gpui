@@ -92,6 +92,7 @@ fn partial_playlist_continues_after_process_restart() -> Result<()> {
             let outcome: Result<()> = async {
                 super::render::wait_for_presented_frame(window, cx).await;
                 let path = std::path::PathBuf::from(std::env::var_os("XDG_DATA_HOME").context("private data directory")?).join("yt-music-gpui/library.json");
+                let expected_queue = path.with_file_name("restart-expected-queue.json");
                 let autoplay = phase.ends_with("-search") || phase.ends_with("-autoplay");
                 // A chip phase starts a radio and filters it to Popular before saving.
                 let chip = phase.ends_with("-chip");
@@ -113,7 +114,7 @@ fn partial_playlist_continues_after_process_restart() -> Result<()> {
                             ensure!(!watch.queue.is_empty() && watch.continuation.is_some(), "Issued restart fixture must have a continued first page");
                             Some(watch)
                         } else { None };
-                        ensure!(page.tracks().len() == 100 && page.continuation.is_some(), "Public restart fixture must have 100 cached rows and a continuation");
+                        ensure!(!page.tracks().is_empty() && page.continuation.is_some(), "Public restart fixture must have a nonempty first page and a continuation");
                         Ok((Some(page), watch, None))
                     }).await?;
                     window.update(cx, |music, _, cx| {
@@ -165,6 +166,10 @@ fn partial_playlist_continues_after_process_restart() -> Result<()> {
                         if playing && ready && saved && filtered_saved && (phase != "save-autoplay" || index == Some(1)) {
                             ensure!(phase != "save-radio" || cached_count == 50, "Radio fixture must reach its real 50-track cached boundary");
                             ensure!(!autoplay || cached_count == if advanced { 2 } else { 1 }, "Single-song/autoplay fixture must retain only played tracks");
+                            let ids = window.update(cx, |music, _, _| {
+                                music.library.queue.tracks.iter().map(|track| track.id.clone()).collect::<Vec<_>>()
+                            })?;
+                            std::fs::write(&expected_queue, serde_json::to_vec(&ids)?)?;
                             println!("RESTART_SAVED phase={phase} cached={cached_count} playing=true source_persisted={} pid={}", !autoplay, std::process::id());
                             break;
                         }
@@ -172,11 +177,12 @@ fn partial_playlist_continues_after_process_restart() -> Result<()> {
                         cx.background_executor().timer(Duration::from_millis(50)).await;
                     }
                 } else {
+                    let expected_ids: Vec<String> = serde_json::from_slice(&std::fs::read(&expected_queue)?)?;
                     let (cached_count, cached_ids) = window.update(cx, |music, _, cx| -> Result<_> {
                         let cached_count = music.library.queue.tracks.len();
                         let cached_ids = music.library.queue.tracks.iter().map(|track| track.id.clone()).collect::<Vec<_>>();
                         ensure!(cached_count > 0 && music.library.queue.incomplete != autoplay, "Restart did not restore the expected queue completeness");
-                        ensure!(!phase.ends_with("-browse") || cached_count == 100, "Browse restart must restore exactly 100 cached tracks");
+                        ensure!(cached_ids == expected_ids, "Restart must restore the saved queue in order: expected {} rows, found {cached_count}", expected_ids.len());
                         ensure!(!radio || music.library.repeat == Repeat::All, "Radio must continue with Repeat All enabled");
                         let selected = music.library.queue.chips.iter().find(|chip| chip.selected).map(|chip| chip.label.as_str());
                         ensure!(!radio || selected == Some(if chip { "Popular" } else { "All" }), "Restart must restore the mix's filters with the chosen one selected: {selected:?}");
