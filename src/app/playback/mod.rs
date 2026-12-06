@@ -20,6 +20,18 @@ pub(in crate::app) enum PlaybackQuery {
 const RETRY_PROGRESS_SECONDS: f64 = 30.;
 
 impl PlaybackQuery {
+    pub(in crate::app) fn replaces_queue(&self) -> bool {
+        matches!(
+            self,
+            Self::Playlist(_)
+                | Self::Collection(_)
+                | Self::Watch {
+                    mode: WatchMode::Radio,
+                    ..
+                }
+        )
+    }
+
     pub(in crate::app) fn mix(collection: &Collection) -> Option<Self> {
         let target = collection.details.mix.clone()?;
         Some(

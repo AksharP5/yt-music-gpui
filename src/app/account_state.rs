@@ -311,14 +311,7 @@ impl Music {
                 record_history: false,
                 advance,
             })),
-            Some(
-                query @ (PlaybackQuery::Watch {
-                    mode: WatchMode::Radio,
-                    ..
-                }
-                | PlaybackQuery::Playlist(_)
-                | PlaybackQuery::Collection(_)),
-            ) => Some(PlaybackIntent::Queue {
+            Some(query) if query.replaces_queue() => Some(PlaybackIntent::Queue {
                 query,
                 paused: self.playback.is_paused(),
                 advance,

@@ -142,6 +142,103 @@ fn removing_the_playing_last_row_moves_on_like_next() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires an isolated desktop; synthetic mix and queue responses"]
+fn removing_an_old_queue_row_keeps_the_start_of_a_loading_mix() -> Result<()> {
+    use crate::{
+        app::{PlaybackQuery, PlaybackResult, QueueUpdate},
+        queue_source::{Worker, tests::watch},
+        watch::WatchMode,
+    };
+    use gpui::MouseButton;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let mut selected = Vec::new();
+        for (old_rows, incomplete, next) in [
+            (2, false, false),
+            (1, false, false),
+            (1, true, false),
+            (2, false, true),
+        ] {
+            let mix = watch(&["rrrrrrrrrrr", "sssssssssss"], None, None);
+            let (job, events) = ui.update(|view, _, cx| {
+                let (jobs, pending) = async_channel::bounded(1);
+                view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
+                view.account = None;
+                view.account_operation = None;
+                view.player = None;
+                view.library.repeat = crate::library::Repeat::Off;
+                view.library.autoplay = false;
+                let (source, events) =
+                    Worker::with_page_loader(|| Ok(continuation_page(0..0, None)));
+                view.queue_source = source;
+                view.queue_source.replace_queue(
+                    &mut view.library.queue,
+                    &continuation_page(0..old_rows, incomplete.then_some("tail")),
+                    0,
+                    PageRequest::Collection("VLold".into()),
+                    None,
+                );
+                view.start_queue(
+                    PlaybackQuery::Watch {
+                        track: Box::new(mix.queue[0].clone()),
+                        mode: WatchMode::Radio,
+                    },
+                    cx,
+                );
+                let job = view.playback_jobs.captured().try_recv().unwrap();
+                if next {
+                    view.next(false, cx);
+                }
+                (job, events)
+            });
+            ui.frame().await;
+            let position = ui.update(|view, _, _| {
+                let queue = view.player_page.queue_bounds.get();
+                point(queue.left() + px(80.), queue.top() + px(28.))
+            });
+            ui.click(position, MouseButton::Right);
+            ui.frame().await;
+            ui.key("home").await;
+            for _ in 0..5 {
+                ui.key("down").await;
+            }
+            ui.key("enter").await;
+            let reopened = ui.update(|view, _, _| {
+                assert_eq!(view.library.queue.tracks.len(), old_rows - 1);
+                view.queue_source.can_continue()
+            });
+            if reopened {
+                let event = events.recv().await.unwrap();
+                ui.update(|view, _, cx| view.queue_source_result(event, cx));
+            }
+            ui.update(|view, _, cx| {
+                view.playback_result(
+                    PlaybackResult::Watch {
+                        id: job.id,
+                        account_revision: job.account_revision,
+                        update: QueueUpdate::Replace,
+                        collection: None,
+                        result: Ok(Box::new(mix)),
+                        session_rejected: false,
+                    },
+                    cx,
+                );
+                selected.push((
+                    view.library.queue.current().map(|track| track.id.clone()),
+                    reopened,
+                ));
+            });
+        }
+        assert_eq!(
+            selected,
+            ["rrrrrrrrrrr", "rrrrrrrrrrr", "rrrrrrrrrrr", "sssssssssss"]
+                .map(|id| (Some(id.to_owned()), false)),
+            "Remove only affects the old queue. An explicit Next advances the new mix."
+        );
+    })
+}
+
+#[test]
 #[ignore = "requires an isolated desktop; no player, synthetic watch details"]
 fn a_song_waiting_for_play_loads_its_player_page() -> Result<()> {
     use crate::{

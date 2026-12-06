@@ -484,6 +484,9 @@ impl Music {
     }
 
     pub(in crate::app) fn prefetch_queue(&mut self, cx: &mut Context<Self>) {
+        if self.replacing_queue() {
+            return;
+        }
         let session = self.account.as_ref().map(|account| &account.session);
         if let Err(error) = prefetch_queue_source(
             &mut self.library.queue,
@@ -777,6 +780,28 @@ impl Music {
             && matches!(self.playback, Playback::Loading { .. })
     }
 
+    pub(in crate::app) fn pending_playback_query(&self) -> Option<&PlaybackQuery> {
+        self.watch_pending
+            .as_ref()
+            .map(|pending| &pending.request)
+            .or(match &self.account_operation {
+                Some(
+                    AccountOperation::Refreshing { resume, .. }
+                    | AccountOperation::Activating { resume, .. }
+                    | AccountOperation::RefreshFailed { resume },
+                ) => match resume {
+                    Some(PlaybackIntent::Queue { query, .. }) => Some(query),
+                    _ => None,
+                },
+                _ => None,
+            })
+    }
+
+    fn replacing_queue(&self) -> bool {
+        self.pending_playback_query()
+            .is_some_and(PlaybackQuery::replaces_queue)
+    }
+
     pub(in crate::app) fn skip_next(&mut self, cx: &mut Context<Self>) {
         if self.transport().can_go_next {
             self.next(false, cx);
@@ -821,29 +846,21 @@ impl Music {
 
     pub(in crate::app) fn advance_queue(&mut self, intent: QueueAdvance, cx: &mut Context<Self>) {
         let autoplay = self.library.music_autoplay();
-        let wait_for_queue = matches!(
-            self.watch_pending.as_ref().map(|pending| &pending.request),
-            Some(
-                PlaybackQuery::Playlist(_)
-                    | PlaybackQuery::Collection(_)
-                    | PlaybackQuery::Watch {
-                        mode: WatchMode::Radio,
-                        ..
-                    }
-            )
-        ) || (matches!(
-            self.watch_pending.as_ref().map(|pending| &pending.request),
-            Some(PlaybackQuery::Watch {
-                mode: WatchMode::Issued,
-                ..
-            })
-        ) && self
-            .library
-            .queue
-            .next_index(Repeat::Off, false, |track| {
-                is_disliked(&self.ratings, track)
-            })
-            .is_none());
+        let pending = self.watch_pending.as_ref().map(|pending| &pending.request);
+        let wait_for_queue = pending.is_some_and(PlaybackQuery::replaces_queue)
+            || (matches!(
+                pending,
+                Some(PlaybackQuery::Watch {
+                    mode: WatchMode::Issued,
+                    ..
+                })
+            ) && self
+                .library
+                .queue
+                .next_index(Repeat::Off, false, |track| {
+                    is_disliked(&self.ratings, track)
+                })
+                .is_none());
         if !wait_for_queue
             && self.library.queue.advance_with_autoplay(
                 self.library.repeat,
@@ -1067,6 +1084,13 @@ impl Music {
         self.cancel_queue_drag();
         let removed_current = self.library.queue.remove(index);
         self.show_toast("Removed from queue", cx);
+        // The visible rows still belong to the old queue. Only Next should
+        // advance past the first song of the pending replacement.
+        if self.replacing_queue() {
+            self.save();
+            self.notify_playback(cx);
+            return;
+        }
         if self.library.queue.tracks.is_empty() && !self.library.queue.incomplete {
             self.clear_queue(cx);
             return;
@@ -1324,14 +1348,10 @@ impl PlaybackJobs {
     fn submit(&self, job: PlaybackJob) -> bool {
         // Queue starts need a catalog result before playback can begin. Song
         // details and radio continuations run alongside the current song.
-        let lane = match &job.query {
-            PlaybackQuery::Playlist(_)
-            | PlaybackQuery::Collection(_)
-            | PlaybackQuery::Watch {
-                mode: WatchMode::Radio,
-                ..
-            } => &self.queue_start,
-            _ => &self.background,
+        let lane = if job.query.replaces_queue() {
+            &self.queue_start
+        } else {
+            &self.background
         };
         lane.sender.try_send(job).is_ok()
     }
