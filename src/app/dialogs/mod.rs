@@ -416,15 +416,9 @@ impl Music {
         window.focus(&controls[next], cx);
         // The scroll children start with the hidden title and optional episode subtitle.
         let menu_preamble = match &self.overlay {
-            Some(Overlay::Track { track, .. }) => Some(
-                1 + usize::from(
-                    track
-                        .details
-                        .episode
-                        .as_ref()
-                        .is_some_and(|episode| !episode.subtitle.is_empty()),
-                ),
-            ),
+            Some(Overlay::Track { track, .. }) => {
+                Some(1 + usize::from(track_menu_subtitle(track).is_some()))
+            }
             Some(Overlay::Collection(_) | Overlay::Selection) => Some(1),
             _ => None,
         };
@@ -651,6 +645,15 @@ impl Music {
         )
     }
 
+    fn dismiss_action(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        self.menu_action(id, label, cx, Self::close_overlay)
+    }
+
     fn overlay_close_button(&self, id: &'static str, cx: &Context<Self>) -> Stateful<Div> {
         button(id, "close", "Close or remove", self.theme)
             .on_click(cx.listener(|view, _, window, cx| view.close_overlay(window, cx)))
@@ -668,702 +671,291 @@ impl Music {
             .into_any_element()
     }
 
-    pub(in crate::app) fn overlay(
-        &self,
-        kind: &Overlay,
+    pub(in crate::app) fn render_overlay(
+        &mut self,
         window: &Window,
         cx: &Context<Self>,
-    ) -> AnyElement {
-        match kind {
-            // The window renders the account popup itself, with its artwork.
-            Overlay::Account => return div().into_any_element(),
-            Overlay::SignIn { error } => return self.sign_in_dialog(error.as_deref(), cx),
-            Overlay::Settings | Overlay::SettingChoices(..) => {
-                return self.settings_dialog(window, cx);
+    ) -> Option<AnyElement> {
+        let kind = self.overlay.as_ref()?;
+        Some(match kind {
+            Overlay::Account => self.account_popup(window, cx),
+            Overlay::SongText { content, .. } => {
+                let content = content.clone();
+                self.credits_dialog(content.as_ref(), cx)
             }
-            Overlay::PlaylistPicker { .. } => {
-                return self.playlist_picker_dialog(window, cx);
-            }
-            Overlay::Share(share) => return self.share_dialog(share, cx),
-            Overlay::Help => return self.shortcuts_dialog(cx),
-            _ => {}
-        }
-        if let Overlay::CountryPicker(picker) = kind {
-            // Like the web, the dropdown opens 8px below its button.
-            let position = self.overlay_button.map_or_else(
-                || {
-                    let viewport = window.viewport_size();
-                    point(
-                        (viewport.width - px(PICKER_WIDTH)) / 2.,
-                        viewport.height / 6.,
-                    )
-                },
-                |button| point(button.left(), button.bottom() + px(8.)),
-            );
-            return self
-                .anchored_menu(position, px(8.), picker.clone(), Self::close_overlay, cx)
-                .id("menu-focus")
-                .into_any_element();
-        }
-        if let Overlay::PlaylistForm { form, .. } = kind {
-            let mut body = div().flex().flex_col().gap(px(12.)).child(form.clone());
-            if let Some(error) = &self.error {
-                body = body.child(
-                    div()
-                        .max_w(px(480.))
-                        .p(px(12.))
-                        .bg(self.theme.panel)
-                        .text_color(rgb(0xf1a6ae))
-                        .child(error.clone()),
+            Overlay::SignIn { error } => self.sign_in_dialog(error.as_deref(), cx),
+            Overlay::Settings | Overlay::SettingChoices(..) => self.settings_dialog(window, cx),
+            Overlay::PlaylistPicker { .. } => self.playlist_picker_dialog(window, cx),
+            Overlay::Share(share) => self.share_dialog(share, cx),
+            Overlay::Help => self.shortcuts_dialog(cx),
+            Overlay::PageSort(_) | Overlay::CommentSort => return None,
+            Overlay::CountryPicker(picker) => {
+                // Like the web, the dropdown opens 8px below its button.
+                let position = self.overlay_button.map_or_else(
+                    || {
+                        let viewport = window.viewport_size();
+                        point(
+                            (viewport.width - px(PICKER_WIDTH)) / 2.,
+                            viewport.height / 6.,
+                        )
+                    },
+                    |button| point(button.left(), button.bottom() + px(8.)),
                 );
+                self.anchored_menu(position, px(8.), picker.clone(), Self::close_overlay, cx)
+                    .id("menu-focus")
+                    .into_any_element()
             }
-            return self.backdrop(body.into_any_element(), cx);
-        }
-        let action_menu = matches!(
-            kind,
-            Overlay::Track { .. } | Overlay::Collection(_) | Overlay::Selection
-        );
-        let mut body = overlay_surface()
+            Overlay::PlaylistForm { form, .. } => {
+                let mut body = div().flex().flex_col().gap(px(12.)).child(form.clone());
+                if let Some(error) = &self.error {
+                    body = body.child(
+                        div()
+                            .max_w(px(480.))
+                            .p(px(12.))
+                            .bg(self.theme.panel)
+                            .text_color(rgb(0xf1a6ae))
+                            .child(error.clone()),
+                    );
+                }
+                self.backdrop(body.into_any_element(), cx)
+            }
+            Overlay::Description { title, text } => self.backdrop(
+                self.dialog_body("Description", cx)
+                    .child(
+                        div()
+                            .text_size(px(18.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title.clone()),
+                    )
+                    .child(div().mt(px(18.)).text_size(px(14.)).child(text.clone()))
+                    .into_any_element(),
+                cx,
+            ),
+            Overlay::Chapters(track) => self.chapters_dialog(track, cx),
+            Overlay::AlreadyAdded { tracks, error, .. } => {
+                self.already_added_dialog(tracks.len(), error.as_deref(), cx)
+            }
+            Overlay::NoKeyring(session) => self.no_keyring_dialog(session, cx),
+            Overlay::DeletePlaylist { id, title } => self.delete_playlist_dialog(id, title, cx),
+            Overlay::Track {
+                track,
+                index,
+                queue_entry,
+            } => self.action_menu(
+                &track.title,
+                track_menu_subtitle(track),
+                self.song_menu_actions(track, *index, queue_entry.as_ref(), cx),
+                window,
+                cx,
+            ),
+            Overlay::Collection(collection) => self.action_menu(
+                &collection.title,
+                None,
+                self.collection_menu_actions(collection, cx),
+                window,
+                cx,
+            ),
+            Overlay::Selection => {
+                self.action_menu("", None, self.selection_actions(cx), window, cx)
+            }
+        })
+    }
+
+    fn overlay_frame(&self) -> Stateful<Div> {
+        overlay_surface()
             .id("overlay-body")
-            .max_h(relative(0.9))
             .overflow_y_scroll()
+            .bg(self.theme.panel)
+            .border_1()
+            .border_color(self.theme.border)
+    }
+
+    fn overlay_header(&self, title: &str, menu: bool, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .mb(px(24.))
+            .gap(px(12.))
+            // This first child also counts toward the menu's scroll index.
+            .when(menu, |d| d.h(px(0.)).mb(px(0.)).overflow_hidden())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(23.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title.to_owned()),
+            )
+            .child(
+                self.overlay_close_button("close-overlay", cx)
+                    .when(menu, |button| button.tab_stop(false)),
+            )
+    }
+
+    fn dialog_body(&self, title: &str, cx: &Context<Self>) -> Stateful<Div> {
+        self.overlay_frame()
+            .max_h(relative(0.9))
             .track_scroll(&self.overlay_scroll)
             .w(px(480.))
             .p(px(28.))
             .rounded(px(12.))
-            .bg(self.theme.panel)
-            .border_1()
-            .border_color(self.theme.border)
-            .child(
+            .child(self.overlay_header(title, false, cx))
+    }
+
+    fn action_menu(
+        &self,
+        title: &str,
+        subtitle: Option<&str>,
+        actions: impl IntoIterator<Item = AnyElement, IntoIter: ExactSizeIterator>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let actions = actions.into_iter();
+        let viewport = window.viewport_size();
+        let menu = size(
+            px(MENU_WIDTH),
+            px(34. + 48. * actions.len() as f32 + if subtitle.is_some() { 36. } else { 0. }),
+        );
+        let position = match (self.overlay_button, self.overlay_anchor) {
+            (Some(button), _) => menu_origin(button, menu, viewport),
+            (None, Some(pointer)) => pointer,
+            (None, None) => point(viewport.width / 2., viewport.height / 3.),
+        };
+        let body = self
+            .overlay_frame()
+            .w(px(MENU_WIDTH))
+            .py(px(16.))
+            .rounded(px(2.))
+            .max_h(viewport.height - px(16.))
+            .track_scroll(&self.menu_scroll)
+            .child(self.overlay_header(title, true, cx))
+            .children(subtitle.map(|subtitle| {
                 div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .mb(px(24.))
-                    .gap(px(12.))
-                    .when(action_menu, |d| d.h(px(0.)).mb(px(0.)).overflow_hidden())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(23.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(match kind {
-                                Overlay::Help
-                                | Overlay::Settings
-                                | Overlay::SettingChoices(..)
-                                | Overlay::Account
-                                | Overlay::SignIn { .. }
-                                | Overlay::PlaylistPicker { .. }
-                                | Overlay::Share(_)
-                                | Overlay::SongText { .. } => {
-                                    // Rendered by their own dialogs above.
-                                    String::new()
-                                }
-                                Overlay::Description { .. } => "Description".into(),
-                                Overlay::Chapters(_) => "Chapters".into(),
-                                Overlay::Track { track, .. } => track.title.clone(),
-                                Overlay::Collection(collection) => collection.title.clone(),
-                                Overlay::AlreadyAdded { .. } => "Already added".into(),
-                                Overlay::DeletePlaylist { .. } => "Delete playlist?".into(),
-                                Overlay::NoKeyring(_) => "No keyring found".into(),
-                                Overlay::PlaylistForm { .. }
-                                | Overlay::Selection
-                                | Overlay::CountryPicker(_)
-                                | Overlay::PageSort(_)
-                                | Overlay::CommentSort => String::new(),
-                            }),
-                    )
-                    .child(
-                        self.overlay_close_button("close-overlay", cx)
-                            .when(action_menu, |button| button.tab_stop(false)),
-                    ),
-            );
-        let mut actions = Vec::new();
-        let mut menu_extra = 0.;
-        if let Overlay::Description { title, text } = kind {
-            body = body
+                    .mx(px(16.))
+                    .mb(px(16.))
+                    .text_color(self.theme.muted)
+                    .child(subtitle.to_owned())
+            }))
+            .children(actions);
+        self.anchored_menu(position, px(8.), body, Self::close_overlay, cx)
+            .id("menu-focus")
+            .into_any_element()
+    }
+
+    fn chapters_dialog(&self, track: &Track, cx: &Context<Self>) -> AnyElement {
+        let body = self.dialog_body("Chapters", cx).child(
+            div()
+                .mb(px(18.))
+                .text_size(px(18.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(track.title.clone()),
+        );
+        let Some(episode) = &track.details.episode else {
+            return self.backdrop(body.into_any_element(), cx);
+        };
+        let selected = Rc::new(track.clone());
+        let chapters = episode.chapters.iter().enumerate().map(|(index, chapter)| {
+            let selected = selected.clone();
+            let seconds = chapter.start_seconds;
+            div()
+                .id(("chapter", index))
+                .keyboard_control(self.theme)
+                .py(px(12.))
+                .px(px(8.))
+                .flex()
+                .items_start()
+                .gap(px(14.))
+                .text_size(px(14.))
+                .cursor_pointer()
+                .hover(|style| style.bg(self.theme.raised))
                 .child(
                     div()
-                        .text_size(px(18.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title.clone()),
-                )
-                .child(div().mt(px(18.)).text_size(px(14.)).child(text.clone()));
-        } else if let Overlay::Chapters(track) = kind {
-            body = body.child(
-                div()
-                    .mb(px(18.))
-                    .text_size(px(18.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(track.title.clone()),
-            );
-            if let Some(episode) = &track.details.episode {
-                let selected = Rc::new((**track).clone());
-                for (index, chapter) in episode.chapters.iter().enumerate() {
-                    let selected = selected.clone();
-                    let seconds = chapter.start_seconds;
-                    body = body.child(
-                        div()
-                            .id(("chapter", index))
-                            .keyboard_control(self.theme)
-                            .py(px(12.))
-                            .px(px(8.))
-                            .flex()
-                            .items_start()
-                            .gap(px(14.))
-                            .text_size(px(14.))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(self.theme.raised))
-                            .child(
-                                div()
-                                    .w(px(64.))
-                                    .flex_shrink_0()
-                                    .text_color(self.theme.muted)
-                                    .child(clock(seconds as f64)),
-                            )
-                            .child(div().flex_1().min_w_0().child(chapter.title.clone()))
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.close_overlay(window, cx);
-                                view.play_from_timestamp(
-                                    Some((*selected).clone()),
-                                    seconds as f64,
-                                    cx,
-                                );
-                            })),
-                    );
-                }
-            }
-        } else if let Overlay::Track {
-            track,
-            index,
-            queue_entry,
-        } = kind
-        {
-            let mut track = track.clone();
-            if self.account.is_some()
-                && let Some(current) = self
-                    .library
-                    .queue
-                    .current()
-                    .filter(|current| current.id == track.id)
-            {
-                track.details.rating = current.details.rating;
-                track.details.in_library = current.details.in_library;
-                track.details.add_library = current.details.add_library.clone();
-                track.details.remove_library = current.details.remove_library.clone();
-            }
-            let track = &track;
-            if let Some(episode) = &track.details.episode
-                && !episode.subtitle.is_empty()
-            {
-                body = body.child(
-                    div()
-                        .mx(px(16.))
-                        .mb(px(16.))
+                        .w(px(64.))
+                        .flex_shrink_0()
                         .text_color(self.theme.muted)
-                        .child(episode.subtitle.clone()),
-                );
-                menu_extra += 36.;
-            }
-            let queued = queue_entry
-                .as_ref()
-                .filter(|entry| entry.belongs_to(&self.library.queue.tracks));
-            let playlist = match (&self.route, index) {
-                (Route::Browse(link), Some(index)) if self.page.editable => Some((
-                    link.id.clone(),
-                    playlist_move_targets(&self.rows, *index, self.page.continuation.is_some()),
-                )),
-                _ => None,
-            };
-            let place = song_menu::MenuPlace {
-                signed_in: self.account.is_some(),
-                page_row: index.is_some(),
-                queued: queued.is_some(),
-                editable: playlist.is_some(),
-                move_up: playlist.as_ref().is_some_and(|(_, [up, _])| up.is_some()),
-                move_down: playlist
-                    .as_ref()
-                    .is_some_and(|(_, [_, down])| down.is_some()),
-            };
-            for action in song_menu::song_actions(track, place) {
-                use song_menu::SongAction;
-                let song = track.clone();
-                actions.push(match action {
-                    SongAction::Episode => {
-                        let target =
-                            BrowseLink::new(format!("MPED{}", track.id), track.title.clone());
-                        self.menu_action(
-                            "menu-episode",
-                            "Episode details",
-                            cx,
-                            move |view, _, cx| {
-                                view.navigate(Route::Browse(target.clone()), cx);
-                            },
-                        )
-                    }
-                    SongAction::Chapters => self.menu_action(
-                        "menu-chapters",
-                        "Chapters",
-                        cx,
-                        move |view, window, cx| {
-                            view.open_overlay(
-                                Overlay::Chapters(Box::new(song.clone())),
-                                window,
-                                cx,
-                            );
-                        },
-                    ),
-                    SongAction::Show => {
-                        let target = BrowseLink::new(
-                            track
-                                .details
-                                .episode
-                                .as_ref()
-                                .and_then(|episode| episode.show_id.clone())
-                                .unwrap_or_default(),
-                            track.artist.clone(),
-                        );
-                        self.menu_action("menu-show", "Go to podcast", cx, move |view, _, cx| {
-                            view.navigate(Route::Browse(target.clone()), cx);
-                        })
-                    }
-                    SongAction::Mix => {
-                        self.menu_action("menu-radio", "Start mix", cx, move |view, _, cx| {
-                            view.start_queue(
-                                PlaybackQuery::Watch {
-                                    track: Box::new(song.clone()),
-                                    mode: WatchMode::Radio,
-                                },
-                                cx,
-                            );
-                        })
-                    }
-                    SongAction::PlayNext => {
-                        self.menu_action("menu-next", "Play next", cx, move |view, _, cx| {
-                            view.play_next(vec![song.clone()], cx);
-                            view.show_toast("Will play next", cx);
-                        })
-                    }
-                    SongAction::AddToQueue => {
-                        self.menu_action("menu-enqueue", "Add to queue", cx, move |view, _, cx| {
-                            view.enqueue(song.clone(), cx);
-                        })
-                    }
-                    SongAction::Library => {
-                        let save = track.details.in_library != Some(true);
-                        self.menu_action(
-                            "menu-library",
-                            if save {
-                                "Save to library"
-                            } else {
-                                "Remove from library"
-                            },
-                            cx,
-                            move |view, window, cx| {
-                                if view.account.is_none() {
-                                    view.connect_account(window, cx);
-                                    return;
-                                }
-                                view.mutate(
-                                    Mutation::SongLibrary {
-                                        track: song.clone(),
-                                        save,
-                                    },
-                                    cx,
-                                );
-                            },
-                        )
-                    }
-                    SongAction::Like => self.menu_action(
-                        "menu-like",
-                        if self.is_liked(track) {
-                            "Remove from liked songs"
-                        } else {
-                            "Add to liked songs"
-                        },
-                        cx,
-                        move |view, _, cx| {
-                            view.toggle_like(&song, cx);
-                        },
-                    ),
-                    SongAction::SaveToPlaylist => self.menu_action(
-                        "menu-playlist",
-                        "Save to playlist",
-                        cx,
-                        move |view, window, cx| {
-                            if view.account.is_none() {
-                                view.connect_account(window, cx);
-                                return;
-                            }
-                            view.playlist_picker(vec![song.clone()], window, cx);
-                        },
-                    ),
-                    SongAction::RemoveFromPlaylist => {
-                        let Some((playlist, _)) = &playlist else {
-                            continue;
-                        };
-                        let playlist = playlist.clone();
-                        let set = track.details.set_video_id.clone().unwrap_or_default();
-                        self.menu_action(
-                            "menu-remove-occurrence",
-                            "Remove from playlist",
-                            cx,
-                            move |view, _, cx| {
-                                view.mutate(
-                                    Mutation::RemoveFromPlaylist {
-                                        id: playlist.clone(),
-                                        video_id: song.id.clone(),
-                                        set_video_id: set.clone(),
-                                    },
-                                    cx,
-                                );
-                            },
-                        )
-                    }
-                    SongAction::MoveUp | SongAction::MoveDown => {
-                        let Some((playlist, [up, down])) = &playlist else {
-                            continue;
-                        };
-                        let (key, label, before) = if action == SongAction::MoveUp {
-                            ("menu-move-up", "Move up", up)
-                        } else {
-                            ("menu-move-down", "Move down", down)
-                        };
-                        let Some(before) = before else {
-                            continue;
-                        };
-                        let before = before.map(str::to_owned);
-                        let playlist = playlist.clone();
-                        let set = track.details.set_video_id.clone().unwrap_or_default();
-                        self.menu_action(key, label, cx, move |view, _, cx| {
-                            view.mutate(
-                                Mutation::MoveInPlaylist {
-                                    id: playlist.clone(),
-                                    set_video_id: set.clone(),
-                                    before: before.clone(),
-                                },
-                                cx,
-                            );
-                        })
-                    }
-                    SongAction::RemoveFromQueue => {
-                        let Some(queued) = queued.cloned() else {
-                            continue;
-                        };
-                        self.menu_action(
-                            "menu-remove-queue",
-                            "Remove from queue",
-                            cx,
-                            move |view, _, cx| {
-                                if queued.belongs_to(&view.library.queue.tracks) {
-                                    view.remove_queue_track(queued.index, cx);
-                                }
-                            },
-                        )
-                    }
-                    SongAction::RemoveFromHistory => {
-                        let token = track.details.remove_history.clone().unwrap_or_default();
-                        self.menu_action(
-                            "menu-history",
-                            "Remove from history",
-                            cx,
-                            move |view, _, cx| {
-                                view.mutate(
-                                    Mutation::RemoveHistory {
-                                        token: token.clone(),
-                                    },
-                                    cx,
-                                );
-                            },
-                        )
-                    }
-                    SongAction::Album | SongAction::Artist => {
-                        let (id, label, title, target) = if action == SongAction::Album {
-                            (
-                                "menu-album",
-                                "Go to album",
-                                "Album",
-                                &track.details.album_id,
-                            )
-                        } else if track.details.episode.is_some() {
-                            (
-                                "menu-artist",
-                                "Go to creator",
-                                "Artist",
-                                &track.details.artist_id,
-                            )
-                        } else {
-                            (
-                                "menu-artist",
-                                "Go to artist",
-                                "Artist",
-                                &track.details.artist_id,
-                            )
-                        };
-                        let target = target.clone().unwrap_or_default();
-                        self.menu_action(id, label, cx, move |view, _, cx| {
-                            view.navigate(
-                                Route::Browse(BrowseLink::new(target.clone(), title)),
-                                cx,
-                            );
-                        })
-                    }
-                    SongAction::Credits => {
-                        let id = track.credits_id().unwrap_or_default();
-                        self.menu_action(
-                            "menu-credits",
-                            "View song credits",
-                            cx,
-                            move |view, window, cx| {
-                                view.show_song_text(TextQuery::Credits(id.clone()), window, cx)
-                            },
-                        )
-                    }
-                    SongAction::Share => {
-                        self.menu_action("menu-share", "Share", cx, move |view, window, cx| {
-                            view.share_track(&song, window, cx)
-                        })
-                    }
-                });
-            }
-        } else if let Overlay::Collection(collection) = kind {
-            // An album or public playlist's own header menu lists what the
-            // web's does; its play and save buttons sit beside it.
-            let header = matches!(&self.route, Route::Browse(link) if link.id == collection.id)
-                && (collection.id.starts_with("VL") || collection.id.starts_with("MPRE"))
-                && !self.page.editable;
-            let album = collection.id.starts_with("MPRE");
-            let kind = if album { "Album" } else { "Playlist" };
-            if collection.details.playlist_shuffle.is_none()
-                && let Some(query) = PlaybackQuery::collection(collection, PlaybackOrder::Shuffled)
-            {
-                actions.push(self.menu_action(
-                    "menu-shuffle",
-                    "Shuffle play",
-                    cx,
-                    move |view, _, cx| view.start_queue(query.clone(), cx),
-                ));
-            }
-            if header && !album {
-                actions.push(self.menu_action(
-                    "menu-find",
-                    "Find in playlist",
-                    cx,
-                    |view, window, cx| view.open_playlist_find(window, cx),
-                ));
-            }
-            if let Some(query) = PlaybackQuery::mix(collection) {
-                actions.push(self.menu_action(
-                    "menu-radio",
-                    "Start mix",
-                    cx,
-                    move |view, _, cx| view.start_queue(query.clone(), cx),
-                ));
-            }
-            if !header
-                && let Some(query) = PlaybackQuery::collection(collection, PlaybackOrder::Original)
-            {
-                actions.push(self.menu_action(
-                    "collection-play",
-                    "Play",
-                    cx,
-                    move |view, _, cx| {
-                        view.start_queue(query.clone(), cx);
-                    },
-                ));
-            }
-            if album || collection.id.starts_with("VL") {
-                let next = collection.clone();
-                actions.push(self.menu_action(
-                    "menu-next",
-                    "Play next",
-                    cx,
-                    move |view, window, cx| {
-                        view.with_collection_tracks(
-                            &next,
-                            CollectionTrackSource::ReusePage,
-                            window,
-                            cx,
-                            move |view, tracks, _, cx| {
-                                view.play_next(tracks, cx);
-                                view.show_toast(format!("{} will play next", kind), cx);
-                            },
-                        )
-                    },
-                ));
-                let queued = collection.clone();
-                actions.push(self.menu_action(
-                    "menu-enqueue",
-                    "Add to queue",
-                    cx,
-                    move |view, window, cx| {
-                        view.with_collection_tracks(
-                            &queued,
-                            CollectionTrackSource::ReusePage,
-                            window,
-                            cx,
-                            move |view, tracks, _, cx| {
-                                view.library.queue.tracks_mut().extend(tracks);
-                                view.queue_changed(cx);
-                                view.show_toast(format!("{} added to queue", kind), cx);
-                            },
-                        )
-                    },
-                ));
-            }
-            if header {
-                let saved = collection.clone();
-                actions.push(self.menu_action(
-                    "menu-playlist",
-                    "Save to playlist",
-                    cx,
-                    move |view, window, cx| {
-                        if view.account.is_none() {
-                            view.connect_account(window, cx);
-                            return;
-                        }
-                        view.with_collection_tracks(
-                            &saved,
-                            CollectionTrackSource::Browse,
-                            window,
-                            cx,
-                            |view, tracks, window, cx| view.playlist_picker(tracks, window, cx),
-                        )
-                    },
-                ));
-            } else {
-                let saved = self.is_saved(collection);
-                let selected = collection.clone();
-                actions.push(self.menu_action(
-                    "menu-library",
-                    if collection.id.starts_with("UC") {
-                        if saved { "Unsubscribe" } else { "Subscribe" }
-                    } else if saved {
-                        "Remove from library"
-                    } else {
-                        "Save to library"
-                    },
-                    cx,
-                    move |view, window, cx| {
-                        if selected.id.starts_with("UC") && view.account.is_none() {
-                            view.connect_account(window, cx);
-                            return;
-                        }
-                        view.save_collection(selected.clone(), cx);
-                    },
-                ));
-            }
-            // A card names its artist in its subtitle; the album's own page
-            // in its header.
-            let artist = if header {
-                self.page
-                    .header
-                    .as_ref()
-                    .and_then(|header| match &header.artist {
-                        Some(HeaderArtist::Link(artist)) => Some(artist.clone()),
-                        _ => None,
-                    })
-            } else {
-                collection
-                    .details
-                    .subtitle_runs
-                    .iter()
-                    .filter_map(CreditRun::link)
-                    .find(|link| link.id.starts_with("UC"))
-                    .cloned()
-            };
-            if album && let Some(artist) = artist {
-                actions.push(self.menu_action(
-                    "menu-artist",
-                    "Go to artist",
-                    cx,
-                    move |view, _, cx| view.navigate(Route::Browse(artist.clone()), cx),
-                ));
-            }
-            let shared = collection.clone();
-            actions.push(
-                self.menu_action("menu-share", "Share", cx, move |view, window, cx| {
-                    view.share_collection(&shared, window, cx)
-                }),
-            );
-        } else if matches!(kind, Overlay::Selection) {
-            actions.extend(self.selection_actions(cx));
-        } else if let Overlay::AlreadyAdded { tracks, error, .. } = kind {
-            body = body.child(div().p(px(12.)).child(already_added_text(tracks.len())));
-            body =
-                body.child(
-                    self.menu_action("add-anyway", "Add anyway", cx, |view, window, cx| {
-                        let Some(Overlay::AlreadyAdded { id, tracks, error }) = &mut view.overlay
-                        else {
-                            return;
-                        };
-                        *error = None;
-                        let mutation = Mutation::AddToPlaylist {
-                            id: id.clone(),
-                            tracks: tracks.clone(),
-                            duplicates: true,
-                        };
-                        view.error = None;
-                        if view.mutate(mutation, cx) {
-                            view.close_overlay(window, cx);
-                        } else if let Some(Overlay::AlreadyAdded { error, .. }) = &mut view.overlay
-                        {
-                            *error = view.error.take();
-                        }
-                    }),
-                );
-            body = body.child(self.menu_action(
-                "cancel-duplicate",
-                "Cancel",
-                cx,
-                |view, window, cx| view.close_overlay(window, cx),
-            ));
-            if let Some(error) = error {
-                body = body.child(
-                    div()
-                        .mt(px(12.))
-                        .text_color(rgb(0xf1a6ae))
-                        .child(error.clone()),
-                );
-            }
-        } else if let Overlay::NoKeyring(session) = kind {
-            body = body
-                .child(div().mb(px(12.)).child(
-                    "You're signed in until you quit. To stay signed in, install and start a keyring such as GNOME Keyring, then sign in again.",
-                ))
-                .child(div().mb(px(18.)).text_color(self.theme.muted).child(
-                    "Or save your session unencrypted in a file only your user can read.",
-                ));
-            let session = session.clone();
-            body = body.child(self.menu_action(
-                "save-without-keyring",
-                "Save without a keyring",
-                cx,
-                move |view, window, cx| {
-                    if view
-                        .account_commands
-                        .try_send(crate::account::Command::SaveWithoutKeyring(session.clone()))
-                        .is_err()
-                    {
-                        view.error = Some("Could not save the account. Try again.".into());
-                    }
+                        .child(clock(seconds as f64)),
+                )
+                .child(div().flex_1().min_w_0().child(chapter.title.clone()))
+                .on_click(cx.listener(move |view, _, window, cx| {
                     view.close_overlay(window, cx);
-                },
+                    view.play_from_timestamp(Some((*selected).clone()), seconds as f64, cx);
+                }))
+        });
+        self.backdrop(body.children(chapters).into_any_element(), cx)
+    }
+
+    fn already_added_dialog(
+        &self,
+        count: usize,
+        error: Option<&str>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let mut body = self
+            .dialog_body("Already added", cx)
+            .child(div().p(px(12.)).child(already_added_text(count)));
+        body = body.child(
+            self.menu_action("add-anyway", "Add anyway", cx, |view, window, cx| {
+                let Some(Overlay::AlreadyAdded { id, tracks, error }) = &mut view.overlay else {
+                    return;
+                };
+                *error = None;
+                let mutation = Mutation::AddToPlaylist {
+                    id: id.clone(),
+                    tracks: tracks.clone(),
+                    duplicates: true,
+                };
+                view.error = None;
+                if view.mutate(mutation, cx) {
+                    view.close_overlay(window, cx);
+                } else if let Some(Overlay::AlreadyAdded { error, .. }) = &mut view.overlay {
+                    *error = view.error.take();
+                }
+            }),
+        );
+        body = body.child(self.dismiss_action("cancel-duplicate", "Cancel", cx));
+        let body = body.children(error.map(dialog_error));
+        self.backdrop(body.into_any_element(), cx)
+    }
+
+    fn no_keyring_dialog(&self, session: &Arc<Session>, cx: &Context<Self>) -> AnyElement {
+        let body = self.dialog_body("No keyring found", cx)
+            .child(div().mb(px(12.)).child(
+                "You're signed in until you quit. To stay signed in, install and start a keyring such as GNOME Keyring, then sign in again.",
+            ))
+            .child(div().mb(px(18.)).text_color(self.theme.muted).child(
+                "Or save your session unencrypted in a file only your user can read.",
             ));
-            body = body.child(self.menu_action(
-                "not-now-keyring",
-                "Not now",
-                cx,
-                |view, window, cx| view.close_overlay(window, cx),
-            ));
-        } else if let Overlay::DeletePlaylist { id, title } = kind {
-            body = body.child(div().mb(px(18.)).child(format!(
+        let session = session.clone();
+        let body = body.child(self.menu_action(
+            "save-without-keyring",
+            "Save without a keyring",
+            cx,
+            move |view, window, cx| {
+                if view
+                    .account_commands
+                    .try_send(crate::account::Command::SaveWithoutKeyring(session.clone()))
+                    .is_err()
+                {
+                    view.error = Some("Could not save the account. Try again.".into());
+                }
+                view.close_overlay(window, cx);
+            },
+        ));
+        let body = body.child(self.dismiss_action("not-now-keyring", "Not now", cx));
+        self.backdrop(body.into_any_element(), cx)
+    }
+
+    fn delete_playlist_dialog(&self, id: &str, title: &str, cx: &Context<Self>) -> AnyElement {
+        let body = self
+            .dialog_body("Delete playlist?", cx)
+            .child(div().mb(px(18.)).child(format!(
                 "Delete {title}? This removes the playlist from your YouTube Music account."
             )));
-            let id = id.clone();
-            body = body.child(self.menu_action(
+        let id = id.to_owned();
+        let body = body
+            .child(self.menu_action(
                 "confirm-delete",
                 "Delete playlist",
                 cx,
@@ -1372,47 +964,153 @@ impl Music {
                         view.close_overlay(window, cx);
                     }
                 },
-            ));
-            body = body.child(self.menu_action(
-                "cancel-delete",
-                "Cancel",
+            ))
+            .child(self.dismiss_action("cancel-delete", "Cancel", cx))
+            .children(self.error.as_deref().map(dialog_error));
+        self.backdrop(body.into_any_element(), cx)
+    }
+
+    fn collection_menu_actions(
+        &self,
+        collection: &Collection,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        // An album or public playlist's own header menu lists what the
+        // web's does; its play and save buttons sit beside it.
+        let header = matches!(&self.route, Route::Browse(link) if link.id == collection.id)
+            && (collection.id.starts_with("VL") || collection.id.starts_with("MPRE"))
+            && !self.page.editable;
+        let album = collection.id.starts_with("MPRE");
+        let kind = if album { "Album" } else { "Playlist" };
+        let mut actions = Vec::new();
+        let play = |id, label, query: PlaybackQuery| {
+            self.menu_action(id, label, cx, move |view, _, cx| {
+                view.start_queue(query.clone(), cx)
+            })
+        };
+        if collection.details.playlist_shuffle.is_none()
+            && let Some(query) = PlaybackQuery::collection(collection, PlaybackOrder::Shuffled)
+        {
+            actions.push(play("menu-shuffle", "Shuffle play", query));
+        }
+        if header && !album {
+            actions.push(self.menu_action(
+                "menu-find",
+                "Find in playlist",
                 cx,
-                |view, window, cx| view.close_overlay(window, cx),
+                |view, window, cx| view.open_playlist_find(window, cx),
             ));
-            if let Some(error) = &self.error {
-                body = body.child(
-                    div()
-                        .mt(px(12.))
-                        .text_color(rgb(0xf1a6ae))
-                        .child(error.clone()),
-                );
+        }
+        if let Some(query) = PlaybackQuery::mix(collection) {
+            actions.push(play("menu-radio", "Start mix", query));
+        }
+        if !header
+            && let Some(query) = PlaybackQuery::collection(collection, PlaybackOrder::Original)
+        {
+            actions.push(play("collection-play", "Play", query));
+        }
+        if album || collection.id.starts_with("VL") {
+            for (id, label, next) in [
+                ("menu-next", "Play next", true),
+                ("menu-enqueue", "Add to queue", false),
+            ] {
+                let collection = collection.clone();
+                actions.push(self.menu_action(id, label, cx, move |view, window, cx| {
+                    view.with_collection_tracks(
+                        &collection,
+                        CollectionTrackSource::ReusePage,
+                        window,
+                        cx,
+                        move |view, tracks, _, cx| {
+                            if next {
+                                view.play_next(tracks, cx);
+                                view.show_toast(format!("{kind} will play next"), cx);
+                            } else {
+                                view.library.queue.tracks_mut().extend(tracks);
+                                view.queue_changed(cx);
+                                view.show_toast(format!("{kind} added to queue"), cx);
+                            }
+                        },
+                    )
+                }));
             }
         }
-        if action_menu {
-            let viewport = window.viewport_size();
-            let menu = size(
-                px(MENU_WIDTH),
-                px(34. + 48. * actions.len() as f32 + menu_extra),
-            );
-            let position = match (self.overlay_button, self.overlay_anchor) {
-                (Some(button), _) => menu_origin(button, menu, viewport),
-                (None, Some(pointer)) => pointer,
-                (None, None) => point(viewport.width / 2., viewport.height / 3.),
-            };
-            let body = body
-                .children(actions)
-                .w(px(MENU_WIDTH))
-                .px(px(0.))
-                .py(px(16.))
-                .rounded(px(2.))
-                .max_h(viewport.height - px(16.))
-                .track_scroll(&self.menu_scroll);
-            return self
-                .anchored_menu(position, px(8.), body, Self::close_overlay, cx)
-                .id("menu-focus")
-                .into_any_element();
+        if header {
+            let saved = collection.clone();
+            actions.push(self.menu_action(
+                "menu-playlist",
+                "Save to playlist",
+                cx,
+                move |view, window, cx| {
+                    if view.account.is_none() {
+                        view.connect_account(window, cx);
+                        return;
+                    }
+                    view.with_collection_tracks(
+                        &saved,
+                        CollectionTrackSource::Browse,
+                        window,
+                        cx,
+                        |view, tracks, window, cx| view.playlist_picker(tracks, window, cx),
+                    )
+                },
+            ));
+        } else {
+            let saved = self.is_saved(collection);
+            let selected = collection.clone();
+            actions.push(self.menu_action(
+                "menu-library",
+                if collection.id.starts_with("UC") {
+                    if saved { "Unsubscribe" } else { "Subscribe" }
+                } else if saved {
+                    "Remove from library"
+                } else {
+                    "Save to library"
+                },
+                cx,
+                move |view, window, cx| {
+                    if selected.id.starts_with("UC") && view.account.is_none() {
+                        view.connect_account(window, cx);
+                        return;
+                    }
+                    view.save_collection(selected.clone(), cx);
+                },
+            ));
         }
-        self.backdrop(body.into_any_element(), cx)
+        // A card names its artist in its subtitle; the album's own page
+        // in its header.
+        let artist = if header {
+            self.page
+                .header
+                .as_ref()
+                .and_then(|header| match &header.artist {
+                    Some(HeaderArtist::Link(artist)) => Some(artist.clone()),
+                    _ => None,
+                })
+        } else {
+            collection
+                .details
+                .subtitle_runs
+                .iter()
+                .filter_map(CreditRun::link)
+                .find(|link| link.id.starts_with("UC"))
+                .cloned()
+        };
+        if album && let Some(artist) = artist {
+            actions.push(self.menu_action(
+                "menu-artist",
+                "Go to artist",
+                cx,
+                move |view, _, cx| view.navigate(Route::Browse(artist.clone()), cx),
+            ));
+        }
+        let shared = collection.clone();
+        actions.push(
+            self.menu_action("menu-share", "Share", cx, move |view, window, cx| {
+                view.share_collection(&shared, window, cx)
+            }),
+        );
+        actions
     }
 }
 
@@ -1829,6 +1527,22 @@ pub(in crate::app) fn playlist_move_targets(
         _ => None,
     };
     [up, down]
+}
+
+fn dialog_error(error: &str) -> Div {
+    div()
+        .mt(px(12.))
+        .text_color(rgb(0xf1a6ae))
+        .child(error.to_owned())
+}
+
+fn track_menu_subtitle(track: &Track) -> Option<&str> {
+    track
+        .details
+        .episode
+        .as_ref()
+        .map(|episode| episode.subtitle.as_str())
+        .filter(|subtitle| !subtitle.is_empty())
 }
 
 fn already_added_text(songs: usize) -> &'static str {
