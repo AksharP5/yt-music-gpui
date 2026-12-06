@@ -331,15 +331,8 @@ impl Music {
         }
         .or(pending);
         if let Some(intent) = &resume {
-            self.playback = Playback::Loading {
-                paused: intent.is_paused(),
-                retried: false,
-                full_lookup: false,
-            };
-            self.player_command(Player::stop);
-            self.active_id = None;
-            self.pending_seek = None;
-            self.seekable = false;
+            self.playback = Playback::loading(intent.is_paused());
+            self.stop_stream();
         }
         self.next_session_refresh = Some(Instant::now() + Duration::from_secs(60));
         match self.account_commands.try_send(command) {
@@ -973,27 +966,18 @@ impl Music {
                                 None
                             }
                         });
-                        self.playback =
-                            resume
-                                .as_ref()
-                                .map_or(Playback::Stopped, |resume| Playback::Loading {
-                                    paused: resume.is_paused(),
-                                    retried: false,
-                                    full_lookup: false,
-                                });
+                        self.playback = resume.as_ref().map_or(Playback::Stopped, |resume| {
+                            Playback::loading(resume.is_paused())
+                        });
                         self.account_operation = Some(AccountOperation::Activating {
                             operation: operation.clone(),
                             resume,
                         });
                         self.notice = Some("Preparing account playback…".into());
-                        self.playback_generation.fetch_add(1, Ordering::Relaxed);
-                        self.watch_pending = None;
-                        self.discard_pending_playback();
+                        self.cancel_playback_lookup();
                         self.reset_radio();
                         self.queue_waiting = None;
-                        self.active_id = None;
-                        self.pending_seek = None;
-                        self.seekable = false;
+                        self.retire_stream();
                         cx.spawn_in(window, async move |view, cx| {
                             let result = response.recv().await.unwrap_or_else(|_| Err("The player stopped before confirming the account. Restart the app.".into()));
                             let _ = view.update_in(cx, |view, window, cx| {

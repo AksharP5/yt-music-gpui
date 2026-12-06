@@ -38,11 +38,7 @@ impl Music {
         paused: bool,
         cx: &mut Context<Self>,
     ) {
-        let loading = Playback::Loading {
-            paused,
-            retried: false,
-            full_lookup: false,
-        };
+        let loading = Playback::loading(paused);
         if let Some(resume) = self
             .account_operation
             .as_mut()
@@ -55,30 +51,15 @@ impl Music {
             });
             self.playback = loading;
             self.notice = Some("Loading music…".into());
-            self.player_command(Player::stop);
-            self.active_id = None;
-            self.seekable = false;
-            self.pending_seek = None;
-            self.playback_generation.fetch_add(1, Ordering::Relaxed);
-            self.watch_pending = None;
-            self.discard_pending_playback();
-            if matches!(
-                self.account_operation,
-                Some(AccountOperation::RefreshFailed { .. })
-            ) {
-                self.next_session_refresh = None;
-                self.refresh_session(false, cx);
-            }
-            self.notify_playback(cx);
+            self.stop_stream();
+            self.cancel_playback_lookup();
+            self.finish_deferred_playback_input(cx);
             return;
         }
 
         self.finish_listening(false);
         self.reset_radio();
-        self.player_command(Player::stop);
-        self.active_id = None;
-        self.seekable = false;
-        self.pending_seek = None;
+        self.stop_stream();
         self.position = 0.;
         self.playback = loading;
         self.now_playing = None;
@@ -127,6 +108,12 @@ impl Music {
             );
         }
         self.notify_playback(cx);
+    }
+
+    pub(in crate::app) fn cancel_playback_lookup(&mut self) {
+        self.playback_generation.fetch_add(1, Ordering::Relaxed);
+        self.watch_pending = None;
+        self.discard_pending_playback();
     }
 
     pub(in crate::app) fn discard_pending_playback(&mut self) {
@@ -818,23 +805,9 @@ impl Music {
                 Some(PlaybackIntent::Advance(pending)) => *pending = intent,
                 None => *resume = Some(PlaybackIntent::Advance(intent)),
             }
-            self.playback = Playback::Loading {
-                paused: playback.is_paused(),
-                retried: false,
-                full_lookup: false,
-            };
-            self.player_command(Player::stop);
-            self.active_id = None;
-            self.pending_seek = None;
-            self.seekable = false;
-            if matches!(
-                self.account_operation,
-                Some(AccountOperation::RefreshFailed { .. })
-            ) {
-                self.next_session_refresh = None;
-                self.refresh_session(false, cx);
-            }
-            self.notify_playback(cx);
+            self.playback = Playback::loading(playback.is_paused());
+            self.stop_stream();
+            self.finish_deferred_playback_input(cx);
             return;
         }
         let playback = self
@@ -882,10 +855,7 @@ impl Music {
         {
             self.follow_queue_selection(intent.playback, cx);
         } else {
-            self.player_command(Player::stop);
-            self.active_id = None;
-            self.seekable = false;
-            self.pending_seek = None;
+            self.stop_stream();
             self.playback = Playback::Stopped;
             self.position = self.transport().duration;
             self.notice = None;

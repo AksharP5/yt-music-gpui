@@ -119,16 +119,20 @@ impl QueueAdvance {
     pub(in crate::app) fn waiting_playback(self) -> Playback {
         match self.playback {
             Playback::Stopped => Playback::Stopped,
-            playback => Playback::Loading {
-                paused: playback.is_paused(),
-                retried: false,
-                full_lookup: false,
-            },
+            playback => Playback::loading(playback.is_paused()),
         }
     }
 }
 
 impl Playback {
+    pub(in crate::app) fn loading(paused: bool) -> Self {
+        Self::Loading {
+            paused,
+            retried: false,
+            full_lookup: false,
+        }
+    }
+
     pub(in crate::app) fn is_paused(self) -> bool {
         matches!(
             self,
@@ -241,6 +245,28 @@ impl Music {
         }
     }
 
+    pub(in crate::app) fn retire_stream(&mut self) {
+        self.active_id = None;
+        self.seekable = false;
+        self.pending_seek = None;
+    }
+
+    pub(in crate::app) fn stop_stream(&mut self) {
+        self.player_command(Player::stop);
+        self.retire_stream();
+    }
+
+    fn finish_deferred_playback_input(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.account_operation,
+            Some(AccountOperation::RefreshFailed { .. })
+        ) {
+            self.next_session_refresh = None;
+            self.refresh_session(false, cx);
+        }
+        self.notify_playback(cx);
+    }
+
     pub(in crate::app) fn playback_position(&self) -> f64 {
         self.pending_seek
             .filter(|seek| Some(seek.track_id) == self.active_id)
@@ -333,26 +359,10 @@ impl Music {
                 })
             });
             self.position = start.unwrap_or(0.);
-            self.playback = Playback::Loading {
-                paused,
-                retried: false,
-                full_lookup: false,
-            };
-            self.player_command(Player::stop);
-            self.active_id = None;
-            self.seekable = false;
-            self.pending_seek = None;
-            self.playback_generation.fetch_add(1, Ordering::Relaxed);
-            self.watch_pending = None;
-            self.discard_pending_playback();
-            if matches!(
-                self.account_operation,
-                Some(AccountOperation::RefreshFailed { .. })
-            ) {
-                self.next_session_refresh = None;
-                self.refresh_session(false, cx);
-            }
-            self.notify_playback(cx);
+            self.playback = Playback::loading(paused);
+            self.stop_stream();
+            self.cancel_playback_lookup();
+            self.finish_deferred_playback_input(cx);
             return;
         }
         self.queue_waiting = None;
@@ -375,14 +385,10 @@ impl Music {
         }
         self.autoplay_waiting = None;
         self.notice = None;
-        self.playback_generation.fetch_add(1, Ordering::Relaxed);
-        self.watch_pending = None;
-        self.discard_pending_playback();
+        self.cancel_playback_lookup();
         // The queue may already name a different recording. Retire the old load
         // before enqueueing, including when the player has stopped accepting work.
-        self.active_id = None;
-        self.seekable = false;
-        self.pending_seek = None;
+        self.retire_stream();
         self.playback = Playback::Stopped;
         self.position = start;
         let Some(player) = &self.player else {
@@ -405,11 +411,7 @@ impl Music {
         ) {
             Ok(id) => {
                 self.active_id = Some(id);
-                self.playback = Playback::Loading {
-                    paused,
-                    retried: false,
-                    full_lookup: false,
-                };
+                self.playback = Playback::loading(paused);
                 self.position = start;
                 self.error = None;
                 if watch_mode != WatchMode::Details
@@ -708,21 +710,10 @@ impl Music {
                 self.play_current(cx);
                 return;
             }
-            self.playback = resume
-                .as_ref()
-                .map_or(Playback::Stopped, |intent| Playback::Loading {
-                    paused: intent.is_paused(),
-                    retried: false,
-                    full_lookup: false,
-                });
-            if matches!(
-                self.account_operation,
-                Some(AccountOperation::RefreshFailed { .. })
-            ) {
-                self.next_session_refresh = None;
-                self.refresh_session(false, cx);
-            }
-            self.notify_playback(cx);
+            self.playback = resume.as_ref().map_or(Playback::Stopped, |intent| {
+                Playback::loading(intent.is_paused())
+            });
+            self.finish_deferred_playback_input(cx);
             return;
         }
 
@@ -779,18 +770,13 @@ impl Music {
             *resume = None;
         }
 
-        self.player_command(Player::stop);
-        self.active_id = None;
-        self.seekable = false;
-        self.pending_seek = None;
+        self.stop_stream();
         self.playback = Playback::Stopped;
         self.position = 0.;
         self.notice = None;
         self.queue_waiting = None;
         self.reset_radio();
-        self.playback_generation.fetch_add(1, Ordering::Relaxed);
-        self.watch_pending = None;
-        self.discard_pending_playback();
+        self.cancel_playback_lookup();
         self.now_playing = None;
         self.video_click = None;
         self.notify_playback(cx);
