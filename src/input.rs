@@ -263,35 +263,20 @@ impl SearchInput {
         self.select_to(next_word(&self.content, self.cursor_offset()), cx);
     }
 
-    fn delete_word_left(
-        &mut self,
-        _: &DeleteWordLeft,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.selected_range.is_empty() {
-            self.select_to(previous_word(&self.content, self.cursor_offset()), cx);
-        }
-        self.replace_text_in_range(None, "", window, cx);
+    fn delete_word_left(&mut self, _: &DeleteWordLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.delete_to(
+            |input, caret| previous_word(&input.content, caret),
+            None,
+            cx,
+        );
     }
 
-    fn delete_word_right(
-        &mut self,
-        _: &DeleteWordRight,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.selected_range.is_empty() {
-            self.select_to(next_word(&self.content, self.cursor_offset()), cx);
-        }
-        self.replace_text_in_range(None, "", window, cx);
+    fn delete_word_right(&mut self, _: &DeleteWordRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.delete_to(|input, caret| next_word(&input.content, caret), None, cx);
     }
 
-    fn delete_to_start(&mut self, _: &DeleteToStart, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
-            self.select_to(self.row_start(), cx);
-        }
-        self.replace_text_in_range(None, "", window, cx);
+    fn delete_to_start(&mut self, _: &DeleteToStart, _: &mut Window, cx: &mut Context<Self>) {
+        self.delete_to(|input, _| input.row_start(), None, cx);
     }
 
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
@@ -387,27 +372,33 @@ impl SearchInput {
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
-            let prev = self.previous_boundary(self.cursor_offset());
-            if self.cursor_offset() == prev {
-                window.play_system_bell();
-                return;
-            }
-            self.select_to(prev, cx)
-        }
-        self.replace_text_in_range(None, "", window, cx)
+        self.delete_to(Self::previous_boundary, Some(window), cx);
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
-            let next = self.next_boundary(self.cursor_offset());
-            if self.cursor_offset() == next {
+        self.delete_to(Self::next_boundary, Some(window), cx);
+    }
+
+    fn delete_to(
+        &mut self,
+        boundary: impl FnOnce(&Self, usize) -> usize,
+        bell: Option<&Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut range = self.selected_range.clone();
+        if range.is_empty() {
+            let caret = range.start;
+            let target = boundary(self, caret);
+            if target == caret
+                && let Some(window) = bell
+            {
                 window.play_system_bell();
                 return;
             }
-            self.select_to(next, cx)
+            range = caret.min(target)..caret.max(target);
         }
-        self.replace_text_in_range(None, "", window, cx)
+        // Undo records the actual selection before we erase this range.
+        self.edit(self.marked_range.clone().unwrap_or(range), "", false, cx);
     }
 
     fn on_mouse_down(
@@ -627,17 +618,34 @@ impl SearchInput {
         cx.notify()
     }
 
-    /// Replace an explicit document range, the current composition, or the selection.
-    /// Return the byte range occupied by the inserted text.
-    fn replace(&mut self, range_utf16: Option<Range<usize>>, text: &str) -> Option<Range<usize>> {
-        let range = range_utf16
+    fn edit_range(&self, range_utf16: Option<Range<usize>>) -> Range<usize> {
+        range_utf16
             .map(|range| byte_range(&self.content, range))
             .or_else(|| self.marked_range.clone())
-            .unwrap_or_else(|| self.selected_range.clone());
+            .unwrap_or_else(|| self.selected_range.clone())
+    }
+
+    /// Replace a byte range and return the byte range occupied by the inserted text.
+    fn replace(&mut self, range: Range<usize>, text: &str) -> Option<Range<usize>> {
         let before = self.content.get(..range.start)?;
         let after = self.content.get(range.end..)?;
         self.content = format!("{before}{text}{after}").into();
         Some(range.start..range.start + text.len())
+    }
+
+    fn edit(&mut self, range: Range<usize>, text: &str, insertion: bool, cx: &mut Context<Self>) {
+        self.remember(insertion && self.selected_range.is_empty());
+        let Some(inserted) = self.replace(range, text) else {
+            return;
+        };
+        self.typing = insertion;
+        self.goal_x = None;
+        self.follow_caret = true;
+        self.selected_range = inserted.end..inserted.end;
+        self.marked_range = None;
+        self.selection_reversed = false;
+        cx.emit(InputEvent::Changed);
+        cx.notify();
     }
 
     fn offset_to_utf16(&self, offset: usize) -> usize {
@@ -714,18 +722,7 @@ impl EntityInputHandler for SearchInput {
         cx: &mut Context<Self>,
     ) {
         let insertion = range_utf16.is_none() && !new_text.is_empty();
-        self.remember(insertion && self.selected_range.is_empty());
-        let Some(inserted) = self.replace(range_utf16, new_text) else {
-            return;
-        };
-        self.typing = insertion;
-        self.goal_x = None;
-        self.follow_caret = true;
-        self.selected_range = inserted.end..inserted.end;
-        self.marked_range = None;
-        self.selection_reversed = false;
-        cx.emit(InputEvent::Changed);
-        cx.notify();
+        self.edit(self.edit_range(range_utf16), new_text, insertion, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -737,7 +734,7 @@ impl EntityInputHandler for SearchInput {
         cx: &mut Context<Self>,
     ) {
         self.remember(false);
-        let Some(inserted) = self.replace(range_utf16, new_text) else {
+        let Some(inserted) = self.replace(self.edit_range(range_utf16), new_text) else {
             return;
         };
         self.selected_range = match new_selected_range_utf16 {

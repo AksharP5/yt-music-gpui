@@ -387,12 +387,8 @@ fn undo_and_redo_step_through_typed_runs_in_the_search_box() -> anyhow::Result<(
                 window.focus(&music.search.focus_handle(cx), cx)
             })
             .unwrap();
-        for letter in ["l", "o", "f", "i"] {
-            key(window, cx, letter).await;
-        }
-        key(window, cx, "secondary-a").await;
-        for letter in ["j", "a", "z", "z"] {
-            key(window, cx, letter).await;
+        for keystroke in ["l", "o", "f", "i", "secondary-a", "j", "a", "z", "z"] {
+            key(window, cx, keystroke).await;
         }
         assert_eq!(field(window, cx), "jazz");
         // Replacing the selection and the typing after it undo together.
@@ -413,6 +409,11 @@ fn undo_and_redo_step_through_typed_runs_in_the_search_box() -> anyhow::Result<(
         key(window, cx, "secondary-shift-z").await;
         assert_eq!(field(window, cx), "s");
         assert!(search_focused(window, cx));
+        key(window, cx, "backspace").await;
+        assert_eq!(field(window, cx), "");
+        key(window, cx, "secondary-z").await;
+        key(window, cx, "o").await;
+        assert_eq!(field(window, cx), "so");
     })
 }
 
