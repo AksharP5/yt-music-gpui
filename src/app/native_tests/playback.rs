@@ -2093,11 +2093,22 @@ fn fallback_notice_survives_playback_and_shuffle_loads_the_whole_playlist() -> R
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic account and watch replies only"]
 fn an_older_watch_reply_cannot_undo_a_confirmed_library_change() -> Result<()> {
+    check_older_watch_reply_after_song_menu_edit(true)
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic account and watch replies only"]
+fn an_older_watch_reply_cannot_undo_a_confirmed_like() -> Result<()> {
+    check_older_watch_reply_after_song_menu_edit(false)
+}
+
+fn check_older_watch_reply_after_song_menu_edit(library: bool) -> Result<()> {
     use crate::account::{self, Effect, Mutation};
     use crate::app::{PlaybackQuery, PlaybackResult, QueueUpdate};
+    use crate::catalog::Rating;
     use crate::watch::{Watch, WatchMode};
 
-    super::navigation::check_cache_window(async |window, cx| {
+    super::navigation::check_cache_window(async move |window, cx| {
         let (sender, commands) = async_channel::unbounded();
         let (song, job) = window
             .update(cx, |view, _, cx| {
@@ -2105,9 +2116,10 @@ fn an_older_watch_reply_cannot_undo_a_confirmed_library_change() -> Result<()> {
                 view.account_commands = sender;
                 view.library.autoplay = false;
                 let mut song = view.page.tracks()[0].clone();
-                song.details.in_library = Some(false);
-                song.details.add_library = Some("fixture-save".into());
-                song.details.remove_library = Some("fixture-remove".into());
+                song.details.in_library = library.then_some(false);
+                song.details.add_library = library.then(|| "fixture-save".into());
+                song.details.remove_library = library.then(|| "fixture-remove".into());
+                song.details.rating = (!library).then_some(Rating::Indifferent);
                 view.library.queue.replace(vec![song.clone()], 0);
                 view.load_current_details(cx);
                 let job = view.playback_jobs.captured().try_recv().unwrap();
@@ -2118,7 +2130,7 @@ fn an_older_watch_reply_cannot_undo_a_confirmed_library_change() -> Result<()> {
             })
             .unwrap();
 
-        async fn choose_library(window: gpui::WindowHandle<Music>, cx: &mut gpui::AsyncApp) {
+        async fn choose_song_edit(window: gpui::WindowHandle<Music>, cx: &mut gpui::AsyncApp) {
             window
                 .update(cx, |view, window, cx| {
                     let song = view.library.queue.current().unwrap().clone();
@@ -2133,13 +2145,27 @@ fn an_older_watch_reply_cannot_undo_a_confirmed_library_change() -> Result<()> {
             super::render::key(window, cx, "enter").await;
         }
 
-        choose_library(window, cx).await;
-        let account::Command::Apply { session, mutation } = commands.try_recv().unwrap() else {
-            panic!("The song menu must submit a library edit");
+        let matches_command = |mutation: &Mutation, enable| match mutation {
+            Mutation::SongLibrary { track, save } => {
+                library && track.id == song.id && *save == enable
+            }
+            Mutation::RateSong { track, rating } => {
+                !library
+                    && track.id == song.id
+                    && *rating
+                        == if enable {
+                            Rating::Like
+                        } else {
+                            Rating::Indifferent
+                        }
+            }
+            _ => false,
         };
-        assert!(
-            matches!(&*mutation, Mutation::SongLibrary { track, save: true } if track.id == song.id)
-        );
+        choose_song_edit(window, cx).await;
+        let account::Command::Apply { session, mutation } = commands.try_recv().unwrap() else {
+            panic!("The song menu must submit an account edit");
+        };
+        assert!(matches_command(&mutation, true));
         window
             .update(cx, |view, window, cx| {
                 view.account_event(
@@ -2152,13 +2178,17 @@ fn an_older_watch_reply_cannot_undo_a_confirmed_library_change() -> Result<()> {
                     window,
                     cx,
                 );
-                assert_eq!(
-                    view.library.queue.current().unwrap().details.in_library,
-                    Some(true)
-                );
+                let current = view.library.queue.current().unwrap();
+                if library {
+                    assert_eq!(current.details.in_library, Some(true));
+                } else {
+                    assert!(view.is_liked(current));
+                }
+                let mut issued = song.clone();
+                issued.details.in_library = Some(!library);
                 let watch = Watch {
-                    current: Some(song.clone()),
-                    queue: vec![song.clone()],
+                    current: Some(issued.clone()),
+                    queue: vec![issued],
                     current_index: Some(0),
                     ..Watch::default()
                 };
@@ -2177,20 +2207,21 @@ fn an_older_watch_reply_cannot_undo_a_confirmed_library_change() -> Result<()> {
                     view.current_watch().is_some(),
                     "The song still needs its playback details"
                 );
+                assert_eq!(
+                    view.library.queue.current().unwrap().details.in_library,
+                    Some(true),
+                    "Keep the confirmed save and accept library details independently of ratings"
+                );
             })
             .unwrap();
 
-        choose_library(window, cx).await;
+        choose_song_edit(window, cx).await;
         let account::Command::Apply { mutation, .. } = commands.try_recv().unwrap() else {
-            panic!("The reopened song menu must submit a library edit");
+            panic!("The reopened song menu must submit an account edit");
         };
-        let Mutation::SongLibrary { track, save } = *mutation else {
-            panic!("Expected a song library edit");
-        };
-        assert_eq!(track.id, song.id);
         assert!(
-            !save,
-            "After the save is confirmed, the menu must offer Remove from library"
+            matches_command(&mutation, false),
+            "The old reply must leave the confirmed edit available to undo"
         );
     })
 }
