@@ -3,16 +3,13 @@ use crate::{
     auth::{self, Session},
     catalog::{Catalog, Item, Rating, Track},
     input::{InputEvent, SearchInput},
+    latest_worker::LatestWorker,
     search::Suggestion,
     theme::Theme,
 };
 use gpui::{prelude::*, *};
 use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
-    thread,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -42,6 +39,8 @@ const HEIGHT: f32 = 42.;
 /// Like the web, a changed query is requested at once, then at most once per 100ms while typing
 /// continues.
 const THROTTLE: Duration = Duration::from_millis(100);
+
+type SuggestionInput = (String, Option<Arc<Session>>);
 
 struct SuggestionRequest {
     id: u64,
@@ -90,8 +89,7 @@ pub struct SearchBox {
     /// the row, where it stood and the query it answered, to put back if YouTube refuses.
     removed: Vec<(String, usize, Suggestion, String)>,
     theme: Theme,
-    generation: Arc<AtomicU64>,
-    jobs: async_channel::Sender<SuggestionRequest>,
+    jobs: LatestWorker<SuggestionInput>,
     /// When the latest request left.
     requested: Option<Instant>,
     /// The request waiting out the rest of THROTTLE; replacing or dropping it cancels it.
@@ -105,8 +103,7 @@ impl SearchBox {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(SearchInput::new);
         let focus = input.focus_handle(cx);
-        let generation = Arc::new(AtomicU64::new(0));
-        let (jobs, completed, error) = suggestion_workers(&generation, |request| {
+        let (jobs, completed, error) = suggestion_workers(|request| {
             Catalog::with_session(request.session.clone())
                 .and_then(|catalog| catalog.suggestions(&request.query))
         });
@@ -161,7 +158,6 @@ impl SearchBox {
             error,
             removed: Vec::new(),
             theme: Theme::load(),
-            generation,
             jobs,
             requested: None,
             trailing: None,
@@ -318,15 +314,8 @@ impl SearchBox {
     pub(crate) fn intercept_requests(
         &mut self,
     ) -> impl Fn() -> Option<(String, Option<Arc<Session>>)> + 'static + use<> {
-        let (jobs, requests) = async_channel::unbounded::<SuggestionRequest>();
-        self.jobs.close();
-        self.jobs = jobs;
-        move || {
-            requests
-                .try_recv()
-                .ok()
-                .map(|request| (request.query, request.session))
-        }
+        let requests = self.jobs.intercept();
+        move || requests.try_recv().ok().map(|(_, input)| input)
     }
 
     #[cfg(all(test, unix))]
@@ -339,7 +328,7 @@ impl SearchBox {
         self.received(
             SuggestionResult {
                 request: SuggestionRequest {
-                    id: self.generation.load(Ordering::Acquire),
+                    id: self.jobs.generation(),
                     query: self.input.read(cx).value().trim().to_owned(),
                     session: Some(session),
                 },
@@ -352,7 +341,7 @@ impl SearchBox {
 
     /// Drop pending requests so no reply for an older query can arrive.
     fn cancel_requests(&mut self) {
-        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.jobs.invalidate();
         self.trailing = None;
     }
 
@@ -440,24 +429,22 @@ impl SearchBox {
         let query = self.typed.trim();
         // A new request supersedes the older ones: workers skip them if still queued, and
         // their replies are dropped.
-        let id = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.requested = Some(Instant::now());
-        let request = SuggestionRequest {
-            id,
-            query: query.to_owned(),
-            session: self.session.clone(),
-        };
-        if self.jobs.force_send(request).is_err() {
+        if self
+            .jobs
+            .submit((query.to_owned(), self.session.clone()))
+            .is_none()
+        {
             self.error = Some("The search suggestions connection stopped".into());
             cx.notify();
         }
     }
 
     fn received(&mut self, result: SuggestionResult, window: &Window, cx: &mut Context<Self>) {
-        if !result.request.matches(
-            self.generation.load(Ordering::Acquire),
-            self.session.as_ref(),
-        ) || !self.focus_handle(cx).is_focused(window)
+        if !result
+            .request
+            .matches(self.jobs.generation(), self.session.as_ref())
+            || !self.focus_handle(cx).is_focused(window)
         {
             return;
         }
@@ -809,13 +796,6 @@ impl Focusable for SearchBox {
     }
 }
 
-impl Drop for SearchBox {
-    fn drop(&mut self) {
-        self.generation.fetch_add(1, Ordering::AcqRel);
-        self.jobs.close();
-    }
-}
-
 impl Render for SearchBox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
@@ -959,36 +939,24 @@ fn row_action(id: &'static str, icon: &'static str, index: usize) -> Stateful<Di
 }
 
 fn suggestion_workers(
-    generation: &Arc<AtomicU64>,
     lookup: impl Fn(&SuggestionRequest) -> anyhow::Result<Vec<Suggestion>> + Clone + Send + 'static,
 ) -> (
-    async_channel::Sender<SuggestionRequest>,
+    LatestWorker<SuggestionInput>,
     async_channel::Receiver<SuggestionResult>,
     Option<String>,
 ) {
     // Keep one pending query and allow a new query to bypass a slow obsolete read.
-    let (jobs, requests) = async_channel::bounded::<SuggestionRequest>(1);
+    let jobs = LatestWorker::new();
     let (results, completed) = async_channel::unbounded();
     let mut running = false;
     let mut error = None;
     for name in ["search-suggestions", "search-suggestions-spare"] {
-        let requests = requests.clone();
-        let results = results.clone();
-        let generation = generation.clone();
         let lookup = lookup.clone();
-        match thread::Builder::new().name(name.into()).spawn(move || {
-            while let Ok(request) = requests.recv_blocking() {
-                if request.id != generation.load(Ordering::Acquire) {
-                    continue;
-                }
+        match jobs.try_spawn_to(name, results.clone(), move || {
+            move |id, (query, session)| {
+                let request = SuggestionRequest { id, query, session };
                 let result = lookup(&request);
-                if request.id == generation.load(Ordering::Acquire)
-                    && results
-                        .send_blocking(SuggestionResult { request, result })
-                        .is_err()
-                {
-                    break;
-                }
+                SuggestionResult { request, result }
             }
         }) {
             Ok(_) => running = true,
@@ -1011,21 +979,16 @@ mod tests {
     use super::{Session, SuggestionRequest, suggestion_workers};
     use serde_json::json;
     use std::{
-        sync::{
-            Arc,
-            atomic::{AtomicU64, Ordering},
-            mpsc,
-        },
+        sync::{Arc, mpsc},
         time::Duration,
     };
 
     #[test]
     fn suggestions_for_the_latest_query_bypass_a_slow_old_request() {
-        let generation = Arc::new(AtomicU64::new(1));
         let (started, old_started) = mpsc::channel();
         let (release, old_release) = async_channel::bounded::<()>(1);
-        let (jobs, completed, error) = suggestion_workers(&generation, move |request| {
-            if request.id == 1 {
+        let (jobs, completed, error) = suggestion_workers(move |request| {
+            if request.query == "older query" {
                 started.send(()).unwrap();
                 let _ = old_release.recv_blocking();
             }
@@ -1041,20 +1004,9 @@ mod tests {
             }
         });
         let timeout = Duration::from_secs(3);
-        jobs.send_blocking(SuggestionRequest {
-            id: 1,
-            query: "older query".into(),
-            session: None,
-        })
-        .unwrap();
+        jobs.submit(("older query".into(), None)).unwrap();
         old_started.recv_timeout(timeout).unwrap();
-        generation.store(2, Ordering::Release);
-        jobs.send_blocking(SuggestionRequest {
-            id: 2,
-            query: "new query".into(),
-            session: None,
-        })
-        .unwrap();
+        jobs.submit(("new query".into(), None)).unwrap();
         let latest = results.recv_timeout(timeout);
         drop(release);
         drop(jobs);
