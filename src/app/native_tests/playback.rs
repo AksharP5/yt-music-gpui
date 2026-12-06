@@ -146,6 +146,7 @@ fn removing_the_playing_last_row_moves_on_like_next() -> Result<()> {
 fn a_song_waiting_for_play_loads_its_player_page() -> Result<()> {
     use crate::{
         app::{PlaybackQuery, PlaybackResult, QueueUpdate},
+        library::{LibraryWriter, Store},
         queue_source::tests::watch,
         watch::{Watch, WatchMode},
     };
@@ -183,10 +184,16 @@ fn a_song_waiting_for_play_loads_its_player_page() -> Result<()> {
                 };
 
                 // A restored song, then Next before Play, each wait stopped for Play.
+                let data = tempfile::tempdir().unwrap();
+                let library_path = data.path().join("library.json");
                 for (queue, select, current) in [(1, false, 0), (2, true, 1)] {
                     view.stop_playback(cx);
                     view.library.queue.replace(songs[..queue].to_vec(), 0);
-                    view.library.queue.playing_from = None;
+                    if queue == 1 {
+                        let (store, _) = Store::open(library_path.clone()).unwrap();
+                        store.save(&view.library).unwrap();
+                        view.store = Some(LibraryWriter::new(store).0);
+                    }
                     if select {
                         view.next(false, cx);
                     } else {
@@ -216,6 +223,9 @@ fn a_song_waiting_for_play_loads_its_player_page() -> Result<()> {
                     assert!(watch.lyrics.is_some() && watch.related.is_some() && watch.comments.is_some());
                     if queue == 1 {
                         assert_eq!(view.library.queue.playing_from.as_deref(), Some("aaaaaaaaaaa Mix"));
+                        drop(view.store.take());
+                        let (_, saved) = Store::open(library_path.clone()).unwrap();
+                        assert_eq!(saved.queue.playing_from.as_deref(), Some("aaaaaaaaaaa Mix"));
                     }
                     assert_eq!(view.autoplay_tracks.front(), songs.get(current + 1));
                     assert!(view.playback_jobs.captured().is_empty());

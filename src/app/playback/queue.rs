@@ -311,16 +311,6 @@ impl Music {
                             self.autoplay_seeded = true;
                             self.notice = None;
                         }
-                        // A single song plays from its mix, which the watch names as on the web.
-                        if let [only] = self.library.queue.tracks.as_slice()
-                            && self.library.queue.playing_from.is_none()
-                            && watch
-                                .current
-                                .as_ref()
-                                .is_some_and(|issued| issued.id == only.id)
-                        {
-                            self.library.queue.playing_from = watch.source.clone();
-                        }
                         if let Some(track) = &watch.current {
                             apply_track_details(
                                 self.library.queue.tracks_mut(),
@@ -341,6 +331,18 @@ impl Music {
                             self.reset_radio();
                         }
                         self.overlay_ratings();
+                        // Save the mix name when watch details arrive after the queue was saved.
+                        if let [only] = self.library.queue.tracks.as_slice()
+                            && self.library.queue.playing_from.is_none()
+                            && watch
+                                .current
+                                .as_ref()
+                                .is_some_and(|issued| issued.id == only.id)
+                            && let Some(source) = &watch.source
+                        {
+                            self.library.queue.playing_from = Some(source.clone());
+                            self.save();
+                        }
                         self.resume_account_position(cx);
                         let current = self.library.queue.current();
                         if watch
