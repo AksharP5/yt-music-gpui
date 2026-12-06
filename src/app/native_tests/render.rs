@@ -161,7 +161,7 @@ fn assert_queue_slot(ui: &mut NativeWindow<'_>, slot: usize) {
 }
 
 async fn keyboard_survives_replacement_and_scrolls_lists(ui: &mut NativeWindow<'_>) {
-    use crate::app::{CatalogResult, Route, sync::tests::page};
+    use crate::app::{CatalogResult, Query, Route, sync::tests::page};
     use crate::catalog::ShelfLayout;
     ui.update(|music, window, cx| {
         music.player_open = false;
@@ -199,11 +199,12 @@ async fn keyboard_survives_replacement_and_scrolls_lists(ui: &mut NativeWindow<'
         assert!(!music.focus.is_focused(window));
         capture(window, "focused-home-card");
     });
-    ui.key("ctrl-r").await;
+    ui.key("secondary-r").await;
     ui.update(|music, _, cx| {
-        let job = std::iter::from_fn(|| music.catalog_requests.pending.try_recv().ok())
-            .find(|job| job.query.target() == CatalogTarget::Page)
-            .unwrap();
+        let job = super::navigation::take_page_request(music);
+        assert!(
+            matches!(&job.query, Query::Revalidate(query) if matches!(query.as_ref(), Query::Home))
+        );
         music.catalog_result(CatalogResult::fixture(job, Ok(page(0, false))), cx);
     });
     ui.frame().await;
