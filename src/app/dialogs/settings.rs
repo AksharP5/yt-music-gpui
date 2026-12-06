@@ -1,6 +1,6 @@
 //! Settings sections, controls, and selection menus.
 
-use super::super::*;
+use super::{super::*, overlay_surface};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum SettingsSection {
@@ -263,7 +263,7 @@ impl Music {
                     );
             }
         }
-        let body = div()
+        let body = overlay_surface()
             .w(px(if window.viewport_size().width >= px(936.) {
                 900.
             } else {
@@ -278,7 +278,6 @@ impl Music {
             .bg(self.theme.panel)
             .border_1()
             .border_color(gpui::white().opacity(0.2))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .px(px(24.))
@@ -290,11 +289,8 @@ impl Music {
                     .justify_between()
                     .child(div().text_size(px(20.)).child("Settings"))
                     .child(
-                        button("close-settings", "close", "Close or remove", self.theme)
-                            .size(px(24.))
-                            .on_click(
-                                cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
-                            ),
+                        self.overlay_close_button("close-settings", cx)
+                            .size(px(24.)),
                     ),
             )
             .child(
@@ -368,31 +364,16 @@ impl Music {
                             }
                         }))
                 }));
-            overlay = overlay.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|view, _, window, cx| {
-                            cx.stop_propagation();
-                            view.close_settings_menu(window, cx);
-                        }),
-                    )
-                    .child(
-                        anchored()
-                            .position(self.overlay_anchor.unwrap_or_else(|| {
-                                point(window.viewport_size().width / 2., px(200.))
-                            }))
-                            .snap_to_window_with_margin(px(24.))
-                            .child(
-                                div()
-                                    .on_children_prepainted(self.covers_video())
-                                    .child(menu),
-                            ),
-                    ),
-            );
+            let position = self
+                .overlay_anchor
+                .unwrap_or_else(|| point(window.viewport_size().width / 2., px(200.)));
+            overlay = overlay.child(self.anchored_menu(
+                position,
+                px(24.),
+                menu,
+                Self::close_settings_menu,
+                cx,
+            ));
         }
         overlay.into_any_element()
     }

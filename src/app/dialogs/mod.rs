@@ -113,6 +113,10 @@ impl Overlay {
     }
 }
 
+fn overlay_surface() -> Div {
+    div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
 impl Music {
     pub(in crate::app) fn playlist_form(
         &mut self,
@@ -614,23 +618,52 @@ impl Music {
             .into_any_element()
     }
 
+    fn dismiss_layer(
+        dismiss: fn(&mut Self, &mut Window, &mut Context<Self>),
+        cx: &Context<Self>,
+    ) -> Div {
+        div().absolute().inset_0().on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, _, window, cx| {
+                cx.stop_propagation();
+                dismiss(view, window, cx);
+            }),
+        )
+    }
+
+    fn anchored_menu(
+        &self,
+        position: Point<Pixels>,
+        margin: Pixels,
+        body: impl IntoElement,
+        dismiss: fn(&mut Self, &mut Window, &mut Context<Self>),
+        cx: &Context<Self>,
+    ) -> Div {
+        Self::dismiss_layer(dismiss, cx).occlude().child(
+            anchored()
+                .position(position)
+                .snap_to_window_with_margin(margin)
+                .child(
+                    div()
+                        .on_children_prepainted(self.covers_video())
+                        .child(body),
+                ),
+        )
+    }
+
+    fn overlay_close_button(&self, id: &'static str, cx: &Context<Self>) -> Stateful<Div> {
+        button(id, "close", "Close or remove", self.theme)
+            .on_click(cx.listener(|view, _, window, cx| view.close_overlay(window, cx)))
+    }
+
     pub(in crate::app) fn backdrop(&self, body: AnyElement, cx: &Context<Self>) -> AnyElement {
-        div()
+        Self::dismiss_layer(Self::close_overlay, cx)
             .on_children_prepainted(self.covers_video())
             .id("dialog-focus")
-            .absolute()
-            .inset_0()
             .bg(gpui::black().opacity(0.65))
             .flex()
             .items_center()
             .justify_center()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|view, _, window, cx| {
-                    cx.stop_propagation();
-                    view.close_overlay(window, cx);
-                }),
-            )
             .child(body)
             .into_any_element()
     }
@@ -667,28 +700,9 @@ impl Music {
                 },
                 |button| point(button.left(), button.bottom() + px(8.)),
             );
-            return div()
+            return self
+                .anchored_menu(position, px(8.), picker.clone(), Self::close_overlay, cx)
                 .id("menu-focus")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|view, _, window, cx| {
-                        cx.stop_propagation();
-                        view.close_overlay(window, cx);
-                    }),
-                )
-                .child(
-                    anchored()
-                        .position(position)
-                        .snap_to_window_with_margin(px(8.))
-                        .child(
-                            div()
-                                .on_children_prepainted(self.covers_video())
-                                .child(picker.clone()),
-                        ),
-                )
                 .into_any_element();
         }
         if let Overlay::PlaylistForm { form, .. } = kind {
@@ -705,7 +719,11 @@ impl Music {
             }
             return self.backdrop(body.into_any_element(), cx);
         }
-        let mut body = div()
+        let action_menu = matches!(
+            kind,
+            Overlay::Track { .. } | Overlay::Collection(_) | Overlay::Selection
+        );
+        let mut body = overlay_surface()
             .id("overlay-body")
             .max_h(relative(0.9))
             .overflow_y_scroll()
@@ -716,7 +734,6 @@ impl Music {
             .bg(self.theme.panel)
             .border_1()
             .border_color(self.theme.border)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .flex()
@@ -724,13 +741,7 @@ impl Music {
                     .justify_between()
                     .mb(px(24.))
                     .gap(px(12.))
-                    .when(
-                        matches!(
-                            kind,
-                            Overlay::Track { .. } | Overlay::Collection(_) | Overlay::Selection
-                        ),
-                        |d| d.h(px(0.)).mb(px(0.)).overflow_hidden(),
-                    )
+                    .when(action_menu, |d| d.h(px(0.)).mb(px(0.)).overflow_hidden())
                     .child(
                         div()
                             .flex_1()
@@ -765,19 +776,8 @@ impl Music {
                             }),
                     )
                     .child(
-                        button("close-overlay", "close", "Close or remove", self.theme)
-                            .when(
-                                matches!(
-                                    kind,
-                                    Overlay::Track { .. }
-                                        | Overlay::Collection(_)
-                                        | Overlay::Selection
-                                ),
-                                |button| button.tab_stop(false),
-                            )
-                            .on_click(
-                                cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
-                            ),
+                        self.overlay_close_button("close-overlay", cx)
+                            .when(action_menu, |button| button.tab_stop(false)),
                     ),
             );
         let mut actions = Vec::new();
@@ -1388,10 +1388,7 @@ impl Music {
                 );
             }
         }
-        if matches!(
-            kind,
-            Overlay::Track { .. } | Overlay::Collection(_) | Overlay::Selection
-        ) {
+        if action_menu {
             let viewport = window.viewport_size();
             let menu = size(
                 px(MENU_WIDTH),
@@ -1402,34 +1399,17 @@ impl Music {
                 (None, Some(pointer)) => pointer,
                 (None, None) => point(viewport.width / 2., viewport.height / 3.),
             };
-            return div()
+            let body = body
+                .children(actions)
+                .w(px(MENU_WIDTH))
+                .px(px(0.))
+                .py(px(16.))
+                .rounded(px(2.))
+                .max_h(viewport.height - px(16.))
+                .track_scroll(&self.menu_scroll);
+            return self
+                .anchored_menu(position, px(8.), body, Self::close_overlay, cx)
                 .id("menu-focus")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|view, _, window, cx| {
-                        cx.stop_propagation();
-                        view.close_overlay(window, cx);
-                    }),
-                )
-                .child(
-                    anchored()
-                        .position(position)
-                        .snap_to_window_with_margin(px(8.))
-                        .child(
-                            div().on_children_prepainted(self.covers_video()).child(
-                                body.children(actions)
-                                    .w(px(MENU_WIDTH))
-                                    .px(px(0.))
-                                    .py(px(16.))
-                                    .rounded(px(2.))
-                                    .max_h(viewport.height - px(16.))
-                                    .track_scroll(&self.menu_scroll),
-                            ),
-                        ),
-                )
                 .into_any_element();
         }
         self.backdrop(body.into_any_element(), cx)
@@ -1450,7 +1430,7 @@ impl Music {
         let viewport: f32 = window.viewport_size().height.into();
         let list_height = (count as f32 * PICKER_ROW + PICKER_LIST_TOP)
             .min((viewport * 0.75 - PICKER_HEADING - PICKER_FOOTER).max(0.));
-        let mut body = div()
+        let mut body = overlay_surface()
             .id("overlay-body")
             .relative()
             .w(px(386.))
@@ -1462,7 +1442,6 @@ impl Music {
             .border_1()
             .border_color(divider)
             .rounded(px(2.))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .min_h(px(64.))
