@@ -43,7 +43,9 @@ impl PageChange {
     ) -> bool {
         match self {
             Self::Confirmed(mutation) => patch_page(page, route, &mutation),
-            Self::PlaylistAdded { id, tracks } => return append_added(page, route, &id, &tracks),
+            Self::PlaylistAdded { id, tracks } => {
+                return append_added(page, route, &id, &tracks, first_page);
+            }
             Self::PlaylistMetadata(metadata) => return metadata.apply(page, route),
             Self::PlaylistEdits(refresh) => {
                 return refresh.apply(page, route, first_page, retained);
@@ -92,7 +94,10 @@ impl PlaylistRefresh {
         self.additions.dedup();
         if let Some(removal) = removal {
             if let Some(order) = &mut self.rows {
-                for shelf in &mut Arc::make_mut(order).page.shelves {
+                let page = &mut Arc::make_mut(order).page;
+                page.pending_playlist_additions
+                    .retain(|track| track.details.set_video_id.as_ref() != Some(&removal));
+                for shelf in &mut page.shelves {
                     shelf.items.retain(|item| !matches!(item, Item::Track(track) if track.details.set_video_id.as_ref() == Some(&removal)));
                 }
             }
@@ -128,17 +133,18 @@ impl PlaylistRefresh {
                 .iter()
                 .flat_map(|shelf| &shelf.items)
                 .filter_map(|item| match item {
-                    Item::Track(track)
-                        if track
-                            .details
-                            .set_video_id
-                            .as_ref()
-                            .is_some_and(|id| self.additions.contains(id)) =>
-                    {
-                        Some(track.clone())
-                    }
+                    Item::Track(track) => Some(track),
                     _ => None,
                 })
+                .chain(&rows.page.pending_playlist_additions)
+                .filter(|track| {
+                    track
+                        .details
+                        .set_video_id
+                        .as_ref()
+                        .is_some_and(|id| self.additions.contains(id))
+                })
+                .cloned()
                 .collect();
             let missing_addition = additions.iter().any(|source| {
                 !page.shelves.iter().flat_map(|shelf| &shelf.items).any(|item| matches!(item, Item::Track(track) if track.details.set_video_id == source.details.set_video_id))
@@ -150,11 +156,19 @@ impl PlaylistRefresh {
             if first_page && (retain_order || retain_addition) {
                 page.shelves = rows.page.shelves.clone();
                 page.continuation = rows.page.continuation.clone();
+                keep_playlist_additions(page, rows.page.pending_playlist_additions.clone());
                 *retained = Some(rows.coverage);
                 patched = true;
             }
-            patched |= append_added(page, route, &self.id, &additions);
+            patched |= append_added(page, route, &self.id, &additions, first_page);
         }
+        page.pending_playlist_additions.retain(|track| {
+            !track
+                .details
+                .set_video_id
+                .as_ref()
+                .is_some_and(|id| self.removals.contains(id))
+        });
         for shelf in &mut page.shelves {
             let count = shelf.items.len();
             shelf.items.retain(|item| !matches!(item, Item::Track(track) if track.details.set_video_id.as_ref().is_some_and(|id| self.removals.contains(id))));
@@ -304,7 +318,7 @@ fn podcast_view(page: &Page) -> Option<(Option<&str>, HashSet<&str>)> {
     Some((sort, filters))
 }
 
-pub(super) fn merge_page(loaded: &mut Page, mut fresh: Page, coverage: &mut PageCoverage) {
+pub(super) fn merge_page(loaded: &mut Page, mut fresh: Page, coverage: &mut PageCoverage) -> bool {
     let same_view = loaded.selected_sort().map(|sort| &sort.label)
         == fresh.selected_sort().map(|sort| &sort.label)
         && podcast_view(loaded) == podcast_view(&fresh);
@@ -329,9 +343,15 @@ pub(super) fn merge_page(loaded: &mut Page, mut fresh: Page, coverage: &mut Page
     ) {
         fresh.continuation = loaded.continuation.take();
         fresh.retained_previous_tail = true;
+        keep_playlist_additions(
+            &mut fresh,
+            std::mem::take(&mut loaded.pending_playlist_additions),
+        );
     }
     fresh.shelves = std::mem::take(&mut loaded.shelves);
+    let replayed_addition = finish_playlist_additions(&mut fresh);
     *loaded = fresh;
+    replayed_addition
 }
 
 impl SyncState {
@@ -403,6 +423,16 @@ pub(super) fn patch_page(page: &mut Page, route: &Route, mutation: &Mutation) {
     let playlist = |id: &str| matches!(route, Route::Browse(link) if link.id.trim_start_matches("VL") == id.trim_start_matches("VL"));
     let liked = matches!(route, Route::Liked | Route::Library(Section::Liked));
     let songs = matches!(route, Route::Library(Section::Songs));
+    match mutation {
+        Mutation::RemoveFromPlaylist {
+            id, set_video_id, ..
+        } if playlist(id) => {
+            page.pending_playlist_additions
+                .retain(|track| track.details.set_video_id.as_ref() != Some(set_video_id));
+        }
+        Mutation::DeletePlaylist { id } if playlist(id) => page.pending_playlist_additions.clear(),
+        _ => {}
+    }
     for shelf in &mut page.shelves {
         shelf.items.retain(|item| match (item, mutation) {
             (Item::Track(current), Mutation::RateSong { track, rating }) => {
@@ -566,13 +596,55 @@ pub(super) fn patch_page(page: &mut Page, route: &Route, mutation: &Mutation) {
     }
 }
 
-fn append_added(page: &mut Page, route: &Route, id: &str, sources: &[Track]) -> bool {
+fn append_added(
+    page: &mut Page,
+    route: &Route,
+    id: &str,
+    sources: &[Track],
+    first_page: bool,
+) -> bool {
     if !matches!(route, Route::Browse(link) if link.id.strip_prefix("VL").unwrap_or(&link.id) == id.strip_prefix("VL").unwrap_or(id))
-        || page.continuation.is_some()
-        || sources.is_empty()
     {
         return false;
     }
+    remember_playlist_additions(page, sources);
+    // A continuation must check for existing occurrences after it joins the loaded rows.
+    first_page && finish_playlist_additions(page)
+}
+
+fn keep_playlist_additions(page: &mut Page, retained: Vec<Track>) {
+    let incoming = std::mem::replace(&mut page.pending_playlist_additions, retained);
+    remember_playlist_additions(page, &incoming);
+}
+
+pub(super) fn remember_playlist_additions(page: &mut Page, sources: &[Track]) {
+    if sources.is_empty() {
+        return;
+    }
+    let mut known: HashSet<_> = page
+        .pending_playlist_additions
+        .iter()
+        .filter_map(|track| track.details.set_video_id.as_deref())
+        .collect();
+    let new: Vec<_> = sources
+        .iter()
+        .filter(|track| {
+            track
+                .details
+                .set_video_id
+                .as_deref()
+                .is_some_and(|id| known.insert(id))
+        })
+        .cloned()
+        .collect();
+    page.pending_playlist_additions.extend(new);
+}
+
+pub(super) fn finish_playlist_additions(page: &mut Page) -> bool {
+    if page.continuation.is_some() || page.pending_playlist_additions.is_empty() {
+        return false;
+    }
+    let sources = std::mem::take(&mut page.pending_playlist_additions);
     let mut existing = page
         .shelves
         .iter()
@@ -581,7 +653,7 @@ fn append_added(page: &mut Page, route: &Route, id: &str, sources: &[Track]) -> 
             Item::Track(track) => Some(&track.details.set_video_id),
             _ => None,
         });
-    let mut pending = if let [track] = sources {
+    let mut pending = if let [track] = sources.as_slice() {
         if existing.any(|id| id == &track.details.set_video_id) {
             return false;
         }
@@ -989,10 +1061,10 @@ impl Music {
             });
         }
         let anchor = self.page_anchor();
-        let changed = append_added(&mut self.page, &self.route, id, sources);
+        let changed = append_added(&mut self.page, &self.route, id, sources, true);
         for state in self.back.iter_mut().chain(&mut self.forward) {
             if let Some(page) = &mut state.page {
-                append_added(page, &state.route, id, sources);
+                append_added(page, &state.route, id, sources, true);
             }
         }
         for refresh in self
@@ -1005,7 +1077,7 @@ impl Music {
                 && let Some(rows) = &mut refresh.rows
             {
                 let route = Route::Browse(BrowseLink::new(format!("VL{}", refresh.id), "Playlist"));
-                append_added(&mut Arc::make_mut(rows).page, &route, id, sources);
+                append_added(&mut Arc::make_mut(rows).page, &route, id, sources, true);
             }
         }
         if changed {
@@ -1157,6 +1229,7 @@ impl Music {
                         &route,
                         &refresh.id,
                         &sources,
+                        true,
                     );
                 }
                 self.clear_playlist_failure(&refresh.id);
@@ -1452,13 +1525,15 @@ pub(super) mod tests {
             &mut destination,
             &route,
             "PLtest",
-            &batch
+            &batch,
+            true,
         ));
         assert!(!super::append_added(
             &mut destination,
             &route,
             "PLtest",
-            &batch
+            &batch,
+            true,
         ));
         let occurrences: Vec<_> = destination
             .tracks()
