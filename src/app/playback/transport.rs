@@ -182,11 +182,7 @@ mod tests {
                 paused: true,
                 buffering: false,
             },
-            Playback::Loading {
-                paused: true,
-                retried: false,
-                full_lookup: false,
-            },
+            Playback::loading(true),
         ] {
             let playback = skip_playback(paused);
             assert!(!playback.is_paused() && playback != Playback::Stopped);
@@ -220,11 +216,7 @@ mod tests {
             paused: true,
             buffering: false,
         };
-        let waiting = Playback::Loading {
-            paused: false,
-            retried: false,
-            full_lookup: false,
-        };
+        let waiting = Playback::loading(false);
         // Expected: status, Previous, Next, duration.
         #[rustfmt::skip]
         let cases = [
