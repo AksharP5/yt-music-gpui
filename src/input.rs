@@ -289,7 +289,7 @@ impl SearchInput {
 
     fn delete_to_start(&mut self, _: &DeleteToStart, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
-            self.select_to(0, cx);
+            self.select_to(self.row_start(), cx);
         }
         self.replace_text_in_range(None, "", window, cx);
     }
@@ -317,10 +317,20 @@ impl SearchInput {
 
     /// Where Home goes: the start of the caret's row, which is the whole text when it is one line.
     fn row_start(&self) -> usize {
-        match &self.rows {
-            Some(rows) if self.multiline => rows.rows[rows.row_of(self.cursor_offset())].start,
-            _ => 0,
+        if !self.multiline {
+            return 0;
         }
+        let caret = self.content.floor_char_boundary(self.cursor_offset());
+        // The last paint may predate a line break the user just inserted.
+        let line_start = self
+            .content
+            .get(..caret)
+            .and_then(|before_caret| before_caret.rfind('\n'))
+            .map_or(0, |newline| newline + 1);
+        self.rows.as_ref().map_or(line_start, |rows| {
+            let wrapped_start = rows.rows[rows.row_of(caret)].start;
+            line_start.max(self.content.floor_char_boundary(wrapped_start))
+        })
     }
 
     fn row_end(&self) -> usize {
@@ -1467,6 +1477,14 @@ pub(crate) fn check_multiline(window: &mut Window, cx: &mut App) {
             input.selected_range.end > FIRST.len(),
             "Shift+Down selects across the line break"
         );
+        input.move_to(TEXT.len(), cx);
+        input.delete_to_start(&DeleteToStart, window, cx);
+        assert_eq!(input.value(), format!("{FIRST}\n"));
+
+        input.set_value(TEXT.into(), cx);
+        input.newline(&Newline, window, cx);
+        input.delete_to_start(&DeleteToStart, window, cx);
+        assert_eq!(input.value(), format!("{TEXT}\n"));
     });
 }
 
