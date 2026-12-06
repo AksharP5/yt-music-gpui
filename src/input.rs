@@ -322,8 +322,10 @@ impl SearchInput {
         }
         let caret = self.content.floor_char_boundary(self.cursor_offset());
         // The last paint may predate a line break the user just inserted.
-        let line_start = self.content[..caret]
-            .rfind('\n')
+        let line_start = self
+            .content
+            .get(..caret)
+            .and_then(|before_caret| before_caret.rfind('\n'))
             .map_or(0, |newline| newline + 1);
         self.rows.as_ref().map_or(line_start, |rows| {
             let wrapped_start = rows.rows[rows.row_of(caret)].start;
