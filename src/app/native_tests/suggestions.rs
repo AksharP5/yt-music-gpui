@@ -564,7 +564,7 @@ fn suggestions_add_keeps_clicked_metadata_after_refresh_and_navigation() -> Resu
             .unwrap();
         window.update(cx, |view, window, cx| {
             let account::Command::Apply { session, mutation } = pending.try_recv().unwrap() else { panic!("Expected Add") };
-            assert!(matches!(&*mutation, Mutation::AddToPlaylist { id, video_ids, .. } if id == "suggestions" && video_ids == std::slice::from_ref(&selected.id)));
+            assert!(matches!(&*mutation, Mutation::AddToPlaylist { id, tracks, .. } if id == "suggestions" && tracks == std::slice::from_ref(&selected)));
             view.refresh_suggestions(cx);
             let read = view.catalog_requests.pending.try_recv().unwrap();
             deliver(view, read, Ok(batch(view, "New batch")), window, cx);
@@ -572,7 +572,7 @@ fn suggestions_add_keeps_clicked_metadata_after_refresh_and_navigation() -> Resu
             view.account_event(account::Event::Applied {
                 session,
                 mutation,
-                result: Ok(Effect::PlaylistAdded { additions: vec![(selected.id.clone(), "added-occurrence".into())], toast: None }),
+                result: Ok(Effect::PlaylistAdded { additions: vec![super::sync::with_occurrence(selected.clone(), "added-occurrence")], toast: None }),
                 session_rejected: false,
             }, window, cx);
             let saved = view.back.iter().find_map(|state| {
@@ -613,19 +613,38 @@ fn confirming_suggestion_add_does_not_focus_a_different_song() -> Result<()> {
             })
             .unwrap();
         super::render::key(window, cx, "enter").await;
-        window.update(cx, |view, window, cx| {
-            let account::Command::Apply { session, mutation } = pending.try_recv().expect("Enter should add the focused suggestion") else {
-                panic!("Expected Add to playlist");
-            };
-            assert!(matches!(&*mutation, Mutation::AddToPlaylist { video_ids, .. } if video_ids == std::slice::from_ref(&selected)));
-            view.account_event(account::Event::Applied {
-                session,
-                mutation,
-                result: Ok(Effect::PlaylistAdded { additions: vec![(selected.clone(), "added-occurrence".into())], toast: None }),
-                session_rejected: false,
-            }, window, cx);
-            assert_ne!(view.suggestions.as_ref().unwrap().tracks[0].track.id, selected);
-        }).unwrap();
+        window
+            .update(cx, |view, window, cx| {
+                let account::Command::Apply { session, mutation } = pending
+                    .try_recv()
+                    .expect("Enter should add the focused suggestion")
+                else {
+                    panic!("Expected Add to playlist");
+                };
+                let Mutation::AddToPlaylist { tracks, .. } = &*mutation else {
+                    panic!("Expected Add to playlist");
+                };
+                assert!(matches!(tracks.as_slice(), [track] if track.id == selected));
+                let added = super::sync::with_occurrence(tracks[0].clone(), "added-occurrence");
+                view.account_event(
+                    account::Event::Applied {
+                        session,
+                        mutation,
+                        result: Ok(Effect::PlaylistAdded {
+                            additions: vec![added],
+                            toast: None,
+                        }),
+                        session_rejected: false,
+                    },
+                    window,
+                    cx,
+                );
+                assert_ne!(
+                    view.suggestions.as_ref().unwrap().tracks[0].track.id,
+                    selected
+                );
+            })
+            .unwrap();
         cx.update_window(window.into(), |_, window, cx| {
             let keystroke = gpui::Keystroke::parse("enter").unwrap();
             window.dispatch_keystroke(keystroke.clone(), cx);

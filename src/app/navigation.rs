@@ -530,7 +530,12 @@ impl Music {
         } else if target == CatalogTarget::PlaylistMetadata
             && let Err(error) = result
         {
-            self.sync.playlist_refreshes.clear();
+            self.sync.playlist_failures.extend(
+                self.sync
+                    .playlist_refreshes
+                    .drain(..)
+                    .map(|refresh| (refresh.id.clone(), refresh)),
+            );
             self.error.get_or_insert(error);
         } else if target == CatalogTarget::Suggestions
             && let Err(error) = result
@@ -1429,7 +1434,7 @@ impl CatalogRequests {
                             }
                             Query::PlaylistMetadata(refresh) => catalog.playlist_metadata(
                                 &refresh.id,
-                                &refresh.additions,
+                                &refresh.addition_ids(),
                                 &refresh.removals,
                                 refresh.order_page(),
                                 || generations[target as usize].load(Ordering::Relaxed) == job.id,

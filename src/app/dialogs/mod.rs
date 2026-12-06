@@ -67,8 +67,7 @@ pub(in crate::app) enum Overlay {
     },
     AlreadyAdded {
         id: String,
-        video_ids: Vec<String>,
-        sources: Vec<Track>,
+        tracks: Vec<Track>,
         error: Option<String>,
     },
     PlaylistForm {
@@ -1291,43 +1290,30 @@ impl Music {
             );
         } else if matches!(kind, Overlay::Selection) {
             actions.extend(self.selection_actions(cx));
-        } else if let Overlay::AlreadyAdded {
-            id,
-            video_ids,
-            sources,
-            error,
-        } = kind
-        {
-            body = body.child(div().p(px(12.)).child(already_added_text(video_ids.len())));
-            let id = id.clone();
-            let video_ids = video_ids.clone();
-            let sources = sources.clone();
-            body = body.child(self.menu_action(
-                "add-anyway",
-                "Add anyway",
-                cx,
-                move |view, window, cx| {
-                    if let Some(Overlay::AlreadyAdded { error, .. }) = &mut view.overlay {
+        } else if let Overlay::AlreadyAdded { tracks, error, .. } = kind {
+            body = body.child(div().p(px(12.)).child(already_added_text(tracks.len())));
+            body =
+                body.child(
+                    self.menu_action("add-anyway", "Add anyway", cx, |view, window, cx| {
+                        let Some(Overlay::AlreadyAdded { id, tracks, error }) = &mut view.overlay
+                        else {
+                            return;
+                        };
                         *error = None;
-                    }
-                    view.error = None;
-                    if view.mutate(
-                        Mutation::AddToPlaylist {
+                        let mutation = Mutation::AddToPlaylist {
                             id: id.clone(),
-                            video_ids: video_ids.clone(),
+                            tracks: tracks.clone(),
                             duplicates: true,
-                        },
-                        cx,
-                    ) {
-                        if let Some(pending) = view.mutation_sources(&id) {
-                            *pending = sources.clone();
+                        };
+                        view.error = None;
+                        if view.mutate(mutation, cx) {
+                            view.close_overlay(window, cx);
+                        } else if let Some(Overlay::AlreadyAdded { error, .. }) = &mut view.overlay
+                        {
+                            *error = view.error.take();
                         }
-                        view.close_overlay(window, cx);
-                    } else if let Some(Overlay::AlreadyAdded { error, .. }) = &mut view.overlay {
-                        *error = view.error.take();
-                    }
-                },
-            ));
+                    }),
+                );
             body = body.child(self.menu_action(
                 "cancel-duplicate",
                 "Cancel",
@@ -1629,10 +1615,7 @@ impl Music {
                                                 Destination::Playlist(id) => {
                                                     Mutation::AddToPlaylist {
                                                         id: id.clone(),
-                                                        video_ids: tracks
-                                                            .iter()
-                                                            .map(|track| track.id.clone())
-                                                            .collect(),
+                                                        tracks: tracks.clone(),
                                                         duplicates: false,
                                                     }
                                                 }
@@ -1653,18 +1636,6 @@ impl Music {
                                             }
                                             view.error = None;
                                             if view.mutate(mutation, cx) {
-                                                if let Destination::Playlist(id) = &destination
-                                                    && let Some(Overlay::PlaylistPicker {
-                                                        tracks,
-                                                        ..
-                                                    }) = &mut view.overlay
-                                                {
-                                                    let tracks = std::mem::take(tracks);
-                                                    if let Some(sources) = view.mutation_sources(id)
-                                                    {
-                                                        *sources = tracks;
-                                                    }
-                                                }
                                                 view.close_overlay(window, cx);
                                             } else if let Some(Overlay::PlaylistPicker {
                                                 error,

@@ -28,7 +28,6 @@ pub(in crate::app) struct PageCoverage {
 
 pub(super) enum PageChange {
     Confirmed(Box<Mutation>),
-    PlaylistAdded { id: String, tracks: Vec<Track> },
     PlaylistMetadata(PlaylistMetadata),
     PlaylistEdits(PlaylistRefresh),
 }
@@ -43,9 +42,6 @@ impl PageChange {
     ) -> bool {
         match self {
             Self::Confirmed(mutation) => patch_page(page, route, &mutation),
-            Self::PlaylistAdded { id, tracks } => {
-                return append_added(page, route, &id, &tracks, first_page);
-            }
             Self::PlaylistMetadata(metadata) => return metadata.apply(page, route),
             Self::PlaylistEdits(refresh) => {
                 return refresh.apply(page, route, first_page, retained);
@@ -58,7 +54,7 @@ impl PageChange {
 #[derive(Clone)]
 pub(in crate::app) struct PlaylistRefresh {
     pub id: String,
-    pub additions: Vec<String>,
+    pub additions: Vec<Arc<Track>>,
     pub removals: Vec<String>,
     // Replay owns its rows even after a metadata result retires the active record.
     pub rows: Option<Arc<PlaylistRows>>,
@@ -75,7 +71,7 @@ pub(in crate::app) struct PlaylistRows {
 impl PlaylistRefresh {
     fn merge(
         &mut self,
-        additions: Vec<String>,
+        additions: Vec<Track>,
         removal: Option<String>,
         rows: Option<PlaylistRows>,
         moved: bool,
@@ -88,24 +84,34 @@ impl PlaylistRefresh {
             self.rows = Some(Arc::new(rows));
         }
         self.moved |= moved;
-        self.removals.retain(|id| !additions.contains(id));
-        self.additions.extend(additions);
-        self.additions.sort_unstable();
-        self.additions.dedup();
+        self.removals.retain(|id| {
+            !additions
+                .iter()
+                .any(|track| track.details.set_video_id.as_ref() == Some(id))
+        });
+        self.additions.extend(additions.into_iter().map(Arc::new));
+        let mut seen = HashSet::new();
+        self.additions.retain(|track| {
+            track
+                .details
+                .set_video_id
+                .as_ref()
+                .is_some_and(|id| seen.insert(id.clone()))
+        });
         if let Some(removal) = removal {
-            if let Some(order) = &mut self.rows {
-                let page = &mut Arc::make_mut(order).page;
-                page.pending_playlist_additions
-                    .retain(|track| track.details.set_video_id.as_ref() != Some(&removal));
-                for shelf in &mut page.shelves {
-                    shelf.items.retain(|item| !matches!(item, Item::Track(track) if track.details.set_video_id.as_ref() == Some(&removal)));
-                }
-            }
-            self.additions.retain(|id| id != &removal);
+            self.additions
+                .retain(|track| track.details.set_video_id.as_ref() != Some(&removal));
             if !self.removals.contains(&removal) {
                 self.removals.push(removal);
             }
         }
+    }
+
+    pub(super) fn addition_ids(&self) -> Vec<String> {
+        self.additions
+            .iter()
+            .filter_map(|track| track.details.set_video_id.clone())
+            .collect()
     }
 
     pub(super) fn order_page(&self) -> Option<&Page> {
@@ -126,26 +132,12 @@ impl PlaylistRefresh {
             return false;
         }
         let mut patched = false;
+        let additions: Vec<_> = self
+            .additions
+            .iter()
+            .map(|track| track.as_ref().clone())
+            .collect();
         if let Some(rows) = &self.rows {
-            let additions: Vec<_> = rows
-                .page
-                .shelves
-                .iter()
-                .flat_map(|shelf| &shelf.items)
-                .filter_map(|item| match item {
-                    Item::Track(track) => Some(track),
-                    _ => None,
-                })
-                .chain(&rows.page.pending_playlist_additions)
-                .filter(|track| {
-                    track
-                        .details
-                        .set_video_id
-                        .as_ref()
-                        .is_some_and(|id| self.additions.contains(id))
-                })
-                .cloned()
-                .collect();
             let missing_addition = additions.iter().any(|source| {
                 !page.shelves.iter().flat_map(|shelf| &shelf.items).any(|item| matches!(item, Item::Track(track) if track.details.set_video_id == source.details.set_video_id))
             });
@@ -160,8 +152,8 @@ impl PlaylistRefresh {
                 *retained = Some(rows.coverage);
                 patched = true;
             }
-            patched |= append_added(page, route, &self.id, &additions, first_page);
         }
+        patched |= append_added(page, route, &self.id, &additions, first_page);
         page.pending_playlist_additions.retain(|track| {
             !track
                 .details
@@ -993,78 +985,15 @@ impl Music {
         }
     }
 
-    pub(super) fn patch_added(
-        &mut self,
-        id: &str,
-        additions: &[(String, String)],
-        preferred: &[Track],
-        cx: &mut Context<Self>,
-    ) {
-        let sources = self.playlist_added_sources(additions, preferred);
-        self.append_playlist_tracks(id, &sources);
-        if sources.len() < additions.len()
-            && matches!(&self.route, Route::Browse(link) if link.id.trim_start_matches("VL") == id.trim_start_matches("VL"))
-        {
-            self.revalidate_page(cx);
-        }
-        cx.notify();
-    }
-
-    fn playlist_added_sources(
-        &self,
-        additions: &[(String, String)],
-        preferred: &[Track],
-    ) -> Vec<Track> {
-        additions
-            .iter()
-            .filter_map(|(video, occurrence)| {
-                let source = preferred
-                    .iter()
-                    .chain(
-                        self.library
-                            .queue
-                            .tracks
-                            .iter()
-                            .chain(self.rows.iter().filter_map(|item| match item {
-                                Item::Track(track) => Some(track),
-                                _ => None,
-                            }))
-                            .chain(
-                                self.back
-                                    .iter()
-                                    .chain(&self.forward)
-                                    .filter_map(|state| state.page.as_ref())
-                                    .flat_map(|page| &page.shelves)
-                                    .flat_map(|shelf| &shelf.items)
-                                    .filter_map(|item| match item {
-                                        Item::Track(track) => Some(track),
-                                        _ => None,
-                                    }),
-                            ),
-                    )
-                    .find(|track| &track.id == video)?;
-                let mut track = source.clone();
-                track.details.set_video_id = Some(occurrence.clone());
-                Some(track)
-            })
-            .collect()
-    }
-
-    fn append_playlist_tracks(&mut self, id: &str, sources: &[Track]) {
+    pub(super) fn patch_added(&mut self, id: &str, sources: Vec<Track>, cx: &mut Context<Self>) {
         if sources.is_empty() {
             return;
         }
-        if self.catalog_requests.is_loading(CatalogTarget::Page) {
-            self.sync.page_changes.push(PageChange::PlaylistAdded {
-                id: id.into(),
-                tracks: sources.to_vec(),
-            });
-        }
         let anchor = self.page_anchor();
-        let changed = append_added(&mut self.page, &self.route, id, sources, true);
+        let changed = append_added(&mut self.page, &self.route, id, &sources, true);
         for state in self.back.iter_mut().chain(&mut self.forward) {
             if let Some(page) = &mut state.page {
-                append_added(page, &state.route, id, sources, true);
+                append_added(page, &state.route, id, &sources, true);
             }
         }
         for refresh in self
@@ -1077,7 +1006,7 @@ impl Music {
                 && let Some(rows) = &mut refresh.rows
             {
                 let route = Route::Browse(BrowseLink::new(format!("VL{}", refresh.id), "Playlist"));
-                append_added(&mut Arc::make_mut(rows).page, &route, id, sources, true);
+                append_added(&mut Arc::make_mut(rows).page, &route, id, &sources, true);
             }
         }
         if changed {
@@ -1085,6 +1014,7 @@ impl Music {
             self.restore_page_anchor(&anchor);
             self.overlay_ratings();
         }
+        self.refresh_playlist_metadata(id, sources, None, None, cx);
     }
 
     fn playlist_rows_snapshot(&self, id: &str, moved: Option<&str>) -> Option<PlaylistRows> {
@@ -1102,7 +1032,7 @@ impl Music {
     pub(super) fn refresh_playlist_metadata(
         &mut self,
         id: &str,
-        additions: Vec<String>,
+        additions: Vec<Track>,
         removal: Option<String>,
         moved: Option<&str>,
         cx: &mut Context<Self>,
@@ -1180,58 +1110,11 @@ impl Music {
             self.request_playlist_metadata(cx);
             return;
         }
-        let Some(mut refresh) = self.sync.playlist_refreshes.pop_front() else {
+        let Some(refresh) = self.sync.playlist_refreshes.pop_front() else {
             return;
         };
-        match result.and_then(|page| {
-            let metadata = PlaylistMetadata::from_page(refresh.id.clone(), &page)?;
-            let additions: Vec<_> = page
-                .shelves
-                .iter()
-                .flat_map(|shelf| &shelf.items)
-                .filter_map(|item| match item {
-                    Item::Track(track)
-                        if track
-                            .details
-                            .set_video_id
-                            .as_ref()
-                            .is_some_and(|id| refresh.additions.contains(id)) =>
-                    {
-                        Some(track.clone())
-                    }
-                    _ => None,
-                })
-                .collect();
-            Ok((metadata, additions))
-        }) {
-            Ok((metadata, returned)) => {
-                let additions: Vec<_> = returned
-                    .iter()
-                    .filter_map(|track| {
-                        Some((track.id.clone(), track.details.set_video_id.clone()?))
-                    })
-                    .collect();
-                let mut sources = self.playlist_added_sources(&additions, &[]);
-                for track in returned {
-                    if !sources
-                        .iter()
-                        .any(|source| source.details.set_video_id == track.details.set_video_id)
-                    {
-                        sources.push(track);
-                    }
-                }
-                self.append_playlist_tracks(&refresh.id, &sources);
-                if let Some(order) = &mut refresh.rows {
-                    let route =
-                        Route::Browse(BrowseLink::new(format!("VL{}", refresh.id), "Playlist"));
-                    append_added(
-                        &mut Arc::make_mut(order).page,
-                        &route,
-                        &refresh.id,
-                        &sources,
-                        true,
-                    );
-                }
+        match result.and_then(|page| PlaylistMetadata::from_page(refresh.id.clone(), &page)) {
+            Ok(metadata) => {
                 self.clear_playlist_failure(&refresh.id);
                 self.publish_playlist_metadata(metadata, &refresh);
             }
@@ -1325,17 +1208,14 @@ impl Music {
         let order = refresh.order_page().map_or(Some(true), |order| {
             crate::catalog::playlist_order_visible(page, order)
         });
+        let additions = refresh.addition_ids();
         let strict = !(page.continuation.is_some() && !refresh.removals.is_empty())
             && order == Some(true)
-            && crate::catalog::playlist_occurrences_visible(
-                page,
-                &refresh.additions,
-                &refresh.removals,
-            );
+            && crate::catalog::playlist_occurrences_visible(page, &additions, &refresh.removals);
         let reflected = if pending {
             strict
         } else {
-            crate::catalog::playlist_metadata_visible(page, &refresh.additions, &refresh.removals)
+            crate::catalog::playlist_metadata_visible(page, &additions, &refresh.removals)
         };
         if account_generation < refresh.account_generation || !reflected {
             return false;

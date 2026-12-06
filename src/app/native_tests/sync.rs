@@ -5,7 +5,7 @@ use crate::{
     account::{self, Connection, Effect, Mutation},
     app::{CatalogResult, CatalogTarget, Job, Music, Overlay, Query, Route, Startup},
     auth::{self, Session},
-    catalog::{Account, BrowseLink, Page, Rating},
+    catalog::{Account, BrowseLink, Page, Rating, Track},
 };
 use anyhow::Result;
 use gpui::{
@@ -98,19 +98,25 @@ fn added_row(
     occurrence: &str,
     duplicates: bool,
 ) -> account::Event {
+    let track = super::account::track(video);
     account::Event::Applied {
         session: view.account.as_ref().unwrap().session.clone(),
         mutation: Box::new(Mutation::AddToPlaylist {
             id: id.into(),
-            video_ids: vec![video.into()],
+            tracks: vec![track.clone()],
             duplicates,
         }),
         result: Ok(Effect::PlaylistAdded {
-            additions: vec![(video.into(), occurrence.into())],
+            additions: vec![with_occurrence(track, occurrence)],
             toast: None,
         }),
         session_rejected: false,
     }
+}
+
+pub(super) fn with_occurrence(mut track: Track, occurrence: impl Into<String>) -> Track {
+    track.details.set_video_id = Some(occurrence.into());
+    track
 }
 
 fn reload_jobs(view: &mut Music, cx: &mut Context<Music>) -> (Job, Job) {
@@ -224,17 +230,20 @@ fn submit_playlist_edit(
     cx: &mut Context<Music>,
 ) -> account::Event {
     let (mutation, effect) = match edit {
-        PlaylistEdit::Add(row) => (
-            Mutation::AddToPlaylist {
-                id: id.into(),
-                video_ids: vec![recording(row)],
-                duplicates: true,
-            },
-            Effect::PlaylistAdded {
-                additions: vec![(recording(row), format!("occurrence-{row}"))],
-                toast: None,
-            },
-        ),
+        PlaylistEdit::Add(row) => {
+            let track = super::account::track(&recording(row));
+            (
+                Mutation::AddToPlaylist {
+                    id: id.into(),
+                    tracks: vec![track.clone()],
+                    duplicates: true,
+                },
+                Effect::PlaylistAdded {
+                    additions: vec![with_occurrence(track, format!("occurrence-{row}"))],
+                    toast: None,
+                },
+            )
+        }
         PlaylistEdit::Remove(row) => (
             Mutation::RemoveFromPlaylist {
                 video_id: recording(row),
@@ -1256,9 +1265,7 @@ fn confirmed_playlist_addition_survives_an_older_terminal_continuation() -> Resu
                 job
             };
             let more = inflight.then(|| prefetch(view, cx));
-            let source = view.page.tracks()[0].clone();
             let ack = submit_playlist_edit(view, id, PlaylistEdit::Add(100), &commands, cx);
-            view.mutation_sources(id).unwrap().push(source);
             view.account_event(ack, window, cx);
             assert_eq!(
                 view.rows.len(),
@@ -1274,7 +1281,7 @@ fn confirmed_playlist_addition_survives_an_older_terminal_continuation() -> Resu
             new_head.continuation = response(&[], Some("new-head-tail"), true).continuation;
             assert!(crate::catalog::playlist_metadata_visible(
                 &new_head,
-                &refresh.additions,
+                &refresh.addition_ids(),
                 &refresh.removals
             ));
             let mut metadata = Some((details, new_head.clone()));
@@ -1318,9 +1325,6 @@ fn confirmed_playlist_addition_survives_an_older_terminal_continuation() -> Resu
                 assert!(matches!(&page.query, Query::Revalidate(_)));
                 let edit = PlaylistEdit::Add(101);
                 let ack = submit_playlist_edit(view, id, edit, &commands, cx);
-                let mut source = view.page.tracks()[1].clone();
-                source.id = recording(101);
-                view.mutation_sources(id).unwrap().push(source);
                 view.account_event(ack, window, cx);
                 expected.acknowledge(edit);
                 let details = view.catalog_requests.pending.try_recv().unwrap();
@@ -1423,24 +1427,27 @@ fn playlist_refreshes_expire_cached_pages_and_cancel_deleted_playlists() -> Resu
         window.update(cx, |view, window, cx| {
             view.navigate(Route::Explore, cx);
             reply(view, page(1, false), cx);
-            let track = view.page.tracks()[0].clone();
-            view.account_event(added_row(view, "alpha", &track.id, "added-occurrence", false), window, cx);
+            let video_id = "unloaded001";
+            view.account_event(added_row(view, "alpha", video_id, "added-occurrence", false), window, cx);
             let metadata = view.catalog_requests.pending.try_recv().unwrap();
             assert!(matches!(&metadata.query, Query::PlaylistMetadata(refresh) if refresh.id=="alpha"), "The held response must belong to Alpha's metadata read");
             view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
             assert!(view.catalog_requests.is_loading(CatalogTarget::Page), "Opening the destination requests its first page");
-            reply(view, playlist(0, false, "0 tracks"), cx);
+            let mut fresh = playlist(1, false, "1 track");
+            let crate::catalog::Item::Track(added) = &mut fresh.shelves[0].items[0] else { panic!() };
+            added.id = video_id.into();
+            added.details.set_video_id = Some("added-occurrence".into());
+            let mut stale = fresh.clone();
+            stale.header = playlist_header("0 tracks", Some("Fixture owner"));
+            reply(view, stale, cx);
             view.navigate(Route::Explore, cx);
             if view.catalog_requests.is_loading(CatalogTarget::Page) {
                 reply(view, page(1, false), cx);
             }
             assert!(view.page_cache.iter().any(|entry| matches!(&entry.route, Route::Browse(link) if link.id=="VLalpha")), "The lagging destination must have entered the forward cache");
-            let mut fresh = playlist(1, false, "1 track");
-            let crate::catalog::Item::Track(added) = &mut fresh.shelves[0].items[0] else { panic!() };
-            added.details.set_video_id = Some("added-occurrence".into());
             deliver(view, metadata, Ok(fresh.clone()), cx);
             view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
-            assert!(view.rows.is_empty(), "Forward must not reuse the stale empty playlist");
+            assert!(view.rows.is_empty(), "Forward must not reuse the playlist with stale details");
             assert!(view.catalog_requests.is_loading(CatalogTarget::Page), "Verified metadata expires the stale forward visit");
             assert!(matches!(reply(view, fresh.clone(), cx), Query::Browse(_)));
             assert_eq!(view.rows.len(), 1);
@@ -1452,7 +1459,7 @@ fn playlist_refreshes_expire_cached_pages_and_cancel_deleted_playlists() -> Resu
             assert!(view.forward_page.as_ref().unwrap().fetched_at.is_none(), "Metadata alone cannot certify the active page's full rows for caching");
 
             confirm(view, window, Mutation::RemoveFromPlaylist {
-                id:"alpha".into(), video_id:"00000000000".into(), set_video_id:"added-occurrence".into(),
+                id:"alpha".into(), video_id:video_id.into(), set_video_id:"added-occurrence".into(),
             }, cx);
             let deleted_read = view.catalog_requests.pending.try_recv().unwrap();
             view.refresh_playlist_metadata("beta", Vec::new(), None, None, cx);
@@ -1737,7 +1744,7 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 assert_eq!(view.library.queue.index,Some(2),"Disliking the current song skips it and other disliked songs");
                 while commands.try_recv().is_ok() {}
                 view.error = None;
-                let add = Mutation::AddToPlaylist { id:"VLsynthetic".into(),video_ids:vec![track.id.clone()],duplicates:false };
+                let add = Mutation::AddToPlaylist { id:"VLsynthetic".into(),tracks:vec![track.clone()],duplicates:false };
                 assert!(view.mutate(add.clone(),cx));
                 let session = view.account.as_ref().unwrap().session.clone();
                 view.account_event(account::Event::Applied { session,mutation:Box::new(add),result:Ok(Effect::AlreadyAdded),session_rejected:false },window,cx);
@@ -1768,8 +1775,9 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 view.navigate(Route::Browse(BrowseLink::new("VLtarget","Target playlist")),cx);
                 view.page = page(0,false);
                 view.library.queue = Default::default();
-                view.patch_added("target",&[(track.id.clone(),"new-occurrence".into())],&[],cx);
-                assert_eq!(view.rows.len(),1,"An addition can resolve metadata from the page left behind");
+                let ack = added_row(view, "target", &track.id, "new-occurrence", false);
+                view.account_event(ack, window, cx);
+                assert_eq!(view.rows.len(),1,"An addition carries the submitted track into the destination");
                 assert_eq!(view.page.tracks()[0].details.set_video_id.as_deref(),Some("new-occurrence"));
                 let id = view.catalog_requests.generations[CatalogTarget::Page as usize].load(Ordering::Relaxed);
                 view.catalog_result(CatalogResult { id,account_revision:view.account_revision,account_generation:view.account_generation,history_generation:view.history_generation,append:false,revalidate:false,result:Ok(page(0,false)),session_rejected:false,target:CatalogTarget::Page },cx);
