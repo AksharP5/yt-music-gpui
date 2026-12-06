@@ -83,42 +83,41 @@ pub(in crate::app) async fn key(window: WindowHandle<Music>, cx: &mut AsyncApp, 
     wait_for_presented_frame(window, cx).await;
 }
 
-fn send_position(window: WindowHandle<Music>, cx: &mut AsyncApp, seconds: i32) {
-    window
-        .update(cx, |music, _, cx| {
-            music.player_event(
-                PlayerEvent::Position {
-                    track_id: 42,
-                    seconds: f64::from(seconds),
-                },
-                cx,
-            );
-        })
-        .unwrap();
+fn send_position(ui: &mut NativeWindow<'_>, seconds: i32) {
+    ui.update(|music, _, cx| {
+        music.player_event(
+            PlayerEvent::Position {
+                track_id: 42,
+                seconds: f64::from(seconds),
+            },
+            cx,
+        );
+    });
 }
 
 async fn scroll_wheel(
-    window: WindowHandle<Music>,
-    cx: &mut AsyncApp,
+    ui: &mut NativeWindow<'_>,
     ticks: usize,
     x_fraction: f32,
     y: gpui::Pixels,
     delta: gpui::Point<gpui::Pixels>,
 ) {
     for _ in 0..ticks {
-        cx.update_window(window.into(), |_, window, cx| {
-            window.dispatch_event(
-                gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
-                    position: point(window.viewport_size().width * x_fraction, y),
-                    delta: gpui::ScrollDelta::Pixels(delta),
-                    modifiers: Default::default(),
-                    touch_phase: gpui::TouchPhase::Moved,
-                }),
-                cx,
-            );
-        })
-        .unwrap();
-        cx.background_executor()
+        ui.cx
+            .update_window(ui.window.into(), |_, window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+                        position: point(window.viewport_size().width * x_fraction, y),
+                        delta: gpui::ScrollDelta::Pixels(delta),
+                        modifiers: Default::default(),
+                        touch_phase: gpui::TouchPhase::Moved,
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+        ui.cx
+            .background_executor()
             .timer(Duration::from_millis(40))
             .await;
     }
@@ -141,224 +140,186 @@ fn assert_row_visible(scroll: &gpui::UniformListScrollHandle, row: usize, count:
 
 /// Each of the 30 queue and 3 autoplay tracks has two tab stops. The
 /// autoplay heading adds a visible row but no additional tab stop.
-fn assert_queue_slot(window: WindowHandle<Music>, cx: &mut AsyncApp, slot: usize) {
-    window
-        .update(cx, |music, window, cx| {
-            let scroll = &music.player_page.queue_scroll;
-            assert_eq!(
-                music.queue_focus.focused(window),
-                Some(slot),
-                "width={:?} queued={} autoplay={} root={} restores={} raw={:?} scroll={:?}",
-                window.viewport_size().width,
-                music.library.queue.tracks.len(),
-                music.autoplay_tracks.len(),
-                music.focus.is_focused(window),
-                music.focus_restores,
-                window.focused(cx),
-                scroll.0.borrow().base_handle.offset()
-            );
-            let row = slot / 2;
-            assert_row_visible(scroll, row + usize::from(row >= 30), 34);
-        })
-        .unwrap();
+fn assert_queue_slot(ui: &mut NativeWindow<'_>, slot: usize) {
+    ui.update(|music, window, cx| {
+        let scroll = &music.player_page.queue_scroll;
+        assert_eq!(
+            music.queue_focus.focused(window),
+            Some(slot),
+            "width={:?} queued={} autoplay={} root={} restores={} raw={:?} scroll={:?}",
+            window.viewport_size().width,
+            music.library.queue.tracks.len(),
+            music.autoplay_tracks.len(),
+            music.focus.is_focused(window),
+            music.focus_restores,
+            window.focused(cx),
+            scroll.0.borrow().base_handle.offset()
+        );
+        let row = slot / 2;
+        assert_row_visible(scroll, row + usize::from(row >= 30), 34);
+    });
 }
 
-async fn keyboard_survives_replacement_and_scrolls_lists(
-    window: WindowHandle<Music>,
-    cx: &mut AsyncApp,
-) {
+async fn keyboard_survives_replacement_and_scrolls_lists(ui: &mut NativeWindow<'_>) {
     use crate::app::{CatalogResult, Route, sync::tests::page};
     use crate::catalog::ShelfLayout;
-    window
-        .update(cx, |music, window, cx| {
-            music.player_open = false;
-            music.route = Route::Home;
-            music.page = page(1, false);
-            music.page.shelves[0].layout = ShelfLayout::Cards;
-            music.page.shelves[0].title = "Removed Home shelf".into();
-            music.rebuild_rows();
-            music
-                .detail_list
-                .state
-                .scroll_to(gpui::ListOffset::default());
-            music.shelf_scroll.clear();
-            music.error = None;
-            music.notice = None;
-            music.player = Some(
-                crate::player::Player::new(crate::player::PlayerOptions {
-                    volume: 0.,
-                    audio_output: Some("null".into()),
-                    ..Default::default()
-                })
-                .unwrap(),
-            );
-            window.focus(&music.focus, cx);
-            cx.notify();
-        })
-        .unwrap();
-    wait_for_presented_frame(window, cx).await;
+    ui.update(|music, window, cx| {
+        music.player_open = false;
+        music.route = Route::Home;
+        music.page = page(1, false);
+        music.page.shelves[0].layout = ShelfLayout::Cards;
+        music.page.shelves[0].title = "Removed Home shelf".into();
+        music.rebuild_rows();
+        music
+            .detail_list
+            .state
+            .scroll_to(gpui::ListOffset::default());
+        music.shelf_scroll.clear();
+        music.error = None;
+        music.notice = None;
+        music.player = Some(
+            crate::player::Player::new(crate::player::PlayerOptions {
+                volume: 0.,
+                audio_output: Some("null".into()),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        window.focus(&music.focus, cx);
+        cx.notify();
+    });
+    ui.frame().await;
     // At this narrow width: five header tab stops, three primary navigation
     // controls, the guest's Sign in, then the card. Both carousel arrows are
     // disabled for one card.
     for _ in 0..10 {
-        key(window, cx, "tab").await;
+        ui.key("tab").await;
     }
-    window
-        .update(cx, |music, window, _| {
-            assert!(!music.focus.is_focused(window));
-            capture(window, "focused-home-card");
-        })
-        .unwrap();
-    key(window, cx, "ctrl-r").await;
-    window
-        .update(cx, |music, _, cx| {
-            let job = std::iter::from_fn(|| music.catalog_requests.pending.try_recv().ok())
-                .find(|job| job.query.target() == CatalogTarget::Page)
-                .unwrap();
-            music.catalog_result(CatalogResult::fixture(job, Ok(page(0, false))), cx);
-        })
-        .unwrap();
-    wait_for_presented_frame(window, cx).await;
-    window
-        .update(cx, |music, window, _| {
-            assert!(
-                music.focus.is_focused(window),
-                "Removing a focused card must restore root shortcuts"
-            );
-        })
-        .unwrap();
-    key(window, cx, "space").await;
-    window
-        .update(cx, |music, _, _| {
-            assert!(
-                music.playback.is_paused(),
-                "Space must pause after the focused card disappears"
-            )
-        })
-        .unwrap();
-    key(window, cx, "tab").await;
-    window
-        .update(cx, |music, window, _| {
-            assert!(
-                !music.focus.is_focused(window),
-                "Tab must still traverse after replacement"
-            )
-        })
-        .unwrap();
-    key(window, cx, "/").await;
-    window
-        .update(cx, |music, window, cx| {
-            assert!(
-                music.search.focus_handle(cx).is_focused(window),
-                "Search must survive replacement"
-            );
-            window.focus(&music.focus, cx);
-            window.resize(size(px(1280.), px(700.)));
-            music.library.queue.replace(page(30, false).tracks(), 0);
-            music.autoplay_tracks = page(3, false).tracks().into();
-            music.player_open = true;
-            music.select_player_tab(PlayerTab::UpNext, cx);
-            music
-                .player_page
-                .queue_scroll
-                .scroll_to_item(0, gpui::ScrollStrategy::Top);
-            cx.notify();
-        })
-        .unwrap();
-    wait_for_presented_frame(window, cx).await;
+    ui.update(|music, window, _| {
+        assert!(!music.focus.is_focused(window));
+        capture(window, "focused-home-card");
+    });
+    ui.key("ctrl-r").await;
+    ui.update(|music, _, cx| {
+        let job = std::iter::from_fn(|| music.catalog_requests.pending.try_recv().ok())
+            .find(|job| job.query.target() == CatalogTarget::Page)
+            .unwrap();
+        music.catalog_result(CatalogResult::fixture(job, Ok(page(0, false))), cx);
+    });
+    ui.frame().await;
+    ui.update(|music, window, _| {
+        assert!(
+            music.focus.is_focused(window),
+            "Removing a focused card must restore root shortcuts"
+        );
+    });
+    ui.key("space").await;
+    ui.update(|music, _, _| {
+        assert!(
+            music.playback.is_paused(),
+            "Space must pause after the focused card disappears"
+        )
+    });
+    ui.key("tab").await;
+    ui.update(|music, window, _| {
+        assert!(
+            !music.focus.is_focused(window),
+            "Tab must still traverse after replacement"
+        )
+    });
+    ui.key("/").await;
+    ui.update(|music, window, cx| {
+        assert!(
+            music.search.focus_handle(cx).is_focused(window),
+            "Search must survive replacement"
+        );
+        window.focus(&music.focus, cx);
+        window.resize(size(px(1280.), px(700.)));
+        music.library.queue.replace(page(30, false).tracks(), 0);
+        music.autoplay_tracks = page(3, false).tracks().into();
+        music.player_open = true;
+        music.select_player_tab(PlayerTab::UpNext, cx);
+        music
+            .player_page
+            .queue_scroll
+            .scroll_to_item(0, gpui::ScrollStrategy::Top);
+        cx.notify();
+    });
+    ui.frame().await;
     // Enter by Tab, then pass through every row and menu, including the unrendered
     // queue tail and the autoplay separator. Shift Tab takes the same path back.
     for _ in 0..30 {
-        if window
-            .update(cx, |music, window, _| {
-                music.queue_focus.focused(window) == Some(0)
-            })
-            .unwrap()
-        {
+        if ui.update(|music, window, _| music.queue_focus.focused(window) == Some(0)) {
             break;
         }
-        key(window, cx, "tab").await;
+        ui.key("tab").await;
     }
-    let restores_before_queue = window
-        .update(cx, |music, _, _| music.focus_restores)
-        .unwrap();
+    let restores_before_queue = ui.update(|music, _, _| music.focus_restores);
     for slot in 0..66 {
-        assert_queue_slot(window, cx, slot);
+        assert_queue_slot(ui, slot);
         if slot == 49 {
             // Force a frame between focusing an undrawn row and revealing it. This
             // reproduced the app's focus-lost fallback stealing the queue target.
-            window
-                .update(cx, |music, window, cx| {
-                    music.queue_focus.focus(50, window, cx);
-                    cx.notify();
-                })
-                .unwrap();
-            wait_for_presented_frame(window, cx).await;
-            window
-                .update(cx, |music, window, cx| {
-                    assert_eq!(music.queue_focus.focused(window), Some(50));
-                    assert_eq!(music.focus_restores, restores_before_queue);
-                    music
-                        .player_page
-                        .queue_scroll
-                        .scroll_to_item(25, gpui::ScrollStrategy::Nearest);
-                    cx.notify();
-                })
-                .unwrap();
-            wait_for_presented_frame(window, cx).await;
+            ui.update(|music, window, cx| {
+                music.queue_focus.focus(50, window, cx);
+                cx.notify();
+            });
+            ui.frame().await;
+            ui.update(|music, window, cx| {
+                assert_eq!(music.queue_focus.focused(window), Some(50));
+                assert_eq!(music.focus_restores, restores_before_queue);
+                music
+                    .player_page
+                    .queue_scroll
+                    .scroll_to_item(25, gpui::ScrollStrategy::Nearest);
+                cx.notify();
+            });
+            ui.frame().await;
         } else if slot < 65 {
-            key(window, cx, "tab").await;
+            ui.key("tab").await;
         }
     }
-    capture_frame(window, cx, "queue-keyboard-tail");
-    key(window, cx, "tab").await;
-    window
-        .update(cx, |music, window, _| {
-            assert_eq!(
-                music.queue_focus.focused(window),
-                None,
-                "The final queue menu exits to the player bar"
-            )
-        })
-        .unwrap();
-    window
-        .update(cx, |music, _, cx| {
-            music
-                .player_page
-                .queue_scroll
-                .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
-            cx.notify();
-        })
-        .unwrap();
-    wait_for_presented_frame(window, cx).await;
-    key(window, cx, "shift-tab").await;
+    capture_frame(ui.window, ui.cx, "queue-keyboard-tail");
+    ui.key("tab").await;
+    ui.update(|music, window, _| {
+        assert_eq!(
+            music.queue_focus.focused(window),
+            None,
+            "The final queue menu exits to the player bar"
+        )
+    });
+    ui.update(|music, _, cx| {
+        music
+            .player_page
+            .queue_scroll
+            .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
+        cx.notify();
+    });
+    ui.frame().await;
+    ui.key("shift-tab").await;
     for slot in (0..66).rev() {
-        assert_queue_slot(window, cx, slot);
+        assert_queue_slot(ui, slot);
         if slot > 0 {
-            key(window, cx, "shift-tab").await;
+            ui.key("shift-tab").await;
         }
     }
-    window
-        .update(cx, |music, _, _| {
-            assert_eq!(
-                music.focus_restores, restores_before_queue,
-                "Queue traversal must never restore root focus"
-            );
-            println!("QUEUE_FOCUS_RESTORES forward_reverse=0 forced_undrawn_target=passed");
-        })
-        .unwrap();
+    ui.update(|music, _, _| {
+        assert_eq!(
+            music.focus_restores, restores_before_queue,
+            "Queue traversal must never restore root focus"
+        );
+        println!("QUEUE_FOCUS_RESTORES forward_reverse=0 forced_undrawn_target=passed");
+    });
     // Scrolling a focused virtual row away must recover the same root shortcuts.
-    window
-        .update(cx, |music, _, cx| {
-            music
-                .player_page
-                .queue_scroll
-                .scroll_to_item_strict(29, gpui::ScrollStrategy::Top);
-            cx.notify();
-        })
-        .unwrap();
-    wait_for_presented_frame(window, cx).await;
-    window.update(cx, |music, window, cx| {
+    ui.update(|music, _, cx| {
+        music
+            .player_page
+            .queue_scroll
+            .scroll_to_item_strict(29, gpui::ScrollStrategy::Top);
+        cx.notify();
+    });
+    ui.frame().await;
+    ui.update(|music, window, cx| {
         assert!(music.focus.is_focused(window), "Virtualizing the focused row must restore root focus");
         music.player_open = false;
         music.library.saved = (0..30).map(|index| serde_json::from_value(serde_json::json!({
@@ -367,66 +328,53 @@ async fn keyboard_survives_replacement_and_scrolls_lists(
         window.resize(size(px(1280.), px(700.)));
         window.focus(&music.focus, cx);
         cx.notify();
-    }).unwrap();
-    wait_for_presented_frame(window, cx).await;
+    });
+    ui.frame().await;
     for _ in 0..30 {
-        if window
-            .update(cx, |music, window, _| {
-                music.sidebar_focus.focused(window) == Some(0)
-            })
-            .unwrap()
-        {
+        if ui.update(|music, window, _| music.sidebar_focus.focused(window) == Some(0)) {
             break;
         }
-        key(window, cx, "tab").await;
+        ui.key("tab").await;
     }
     for index in 0..30 {
-        window
-            .update(cx, |music, window, _| {
-                assert_eq!(music.sidebar_focus.focused(window), Some(index));
-                assert_row_visible(&music.sidebar_scroll, index, 30);
-            })
-            .unwrap();
+        ui.update(|music, window, _| {
+            assert_eq!(music.sidebar_focus.focused(window), Some(index));
+            assert_row_visible(&music.sidebar_scroll, index, 30);
+        });
         if index < 29 {
-            key(window, cx, "tab").await;
+            ui.key("tab").await;
         }
     }
-    capture_frame(window, cx, "sidebar-keyboard-tail");
-    key(window, cx, "tab").await;
-    window
-        .update(cx, |music, window, cx| {
-            assert_eq!(music.sidebar_focus.focused(window), None);
-            music
-                .sidebar_scroll
-                .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
-            cx.notify();
-        })
-        .unwrap();
-    wait_for_presented_frame(window, cx).await;
-    key(window, cx, "shift-tab").await;
-    window
-        .update(cx, |music, window, _| {
-            assert_eq!(
-                music.sidebar_focus.focused(window),
-                Some(29),
-                "Shift Tab enters the final item even when it is not rendered"
-            );
-            assert_row_visible(&music.sidebar_scroll, 29, 30);
-        })
-        .unwrap();
+    capture_frame(ui.window, ui.cx, "sidebar-keyboard-tail");
+    ui.key("tab").await;
+    ui.update(|music, window, cx| {
+        assert_eq!(music.sidebar_focus.focused(window), None);
+        music
+            .sidebar_scroll
+            .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
+        cx.notify();
+    });
+    ui.frame().await;
+    ui.key("shift-tab").await;
+    ui.update(|music, window, _| {
+        assert_eq!(
+            music.sidebar_focus.focused(window),
+            Some(29),
+            "Shift Tab enters the final item even when it is not rendered"
+        );
+        assert_row_visible(&music.sidebar_scroll, 29, 30);
+    });
     for index in (0..29).rev() {
-        key(window, cx, "shift-tab").await;
-        window
-            .update(cx, |music, window, _| {
-                assert_eq!(music.sidebar_focus.focused(window), Some(index));
-                assert_row_visible(&music.sidebar_scroll, index, 30);
-            })
-            .unwrap();
+        ui.key("shift-tab").await;
+        ui.update(|music, window, _| {
+            assert_eq!(music.sidebar_focus.focused(window), Some(index));
+            assert_row_visible(&music.sidebar_scroll, index, 30);
+        });
     }
     println!("KEYBOARD_RECOVERY card=passed virtual_row=passed queue_slots=66 sidebar_rows=30");
 }
 
-async fn library_sort_and_compact_layouts(window: WindowHandle<Music>, cx: &mut AsyncApp) {
+async fn library_sort_and_compact_layouts(ui: &mut NativeWindow<'_>) {
     use crate::app::{CatalogRequests, Query, Route};
     use serde_json::json;
     let option = |label: &str, token: &str| {
@@ -448,208 +396,165 @@ async fn library_sort_and_compact_layouts(window: WindowHandle<Music>, cx: &mut 
             "navigationEndpoint":{"browseEndpoint":{"browseId":format!("VLsynthetic-{index}")}}
         }})).collect::<Vec<_>>(),"itemSize":"COLLECTION_STYLE_ITEM_SIZE_SMALL"}}]
     }}}}]}}});
-    window
-        .update(cx, |music, window, cx| {
-            music.player_open = false;
-            music.account = Some(super::account::connection(super::account::session(
-                "keyboard-test",
-            )));
-            music.library.saved.clear();
-            music.catalog_requests = CatalogRequests::new();
-            music.route = Route::Saved;
-            music.page = crate::catalog::parse_page(&response, "Library").unwrap();
-            assert_eq!(music.page.library.as_ref().unwrap().sort.len(), 2);
-            music.rebuild_rows();
-            music
-                .list_scroll
-                .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
-            music.library.volume = 0.;
-            music.error = None;
-            window.resize(size(px(850.), px(560.)));
-            window.focus(&music.focus, cx);
-            cx.notify();
-        })
-        .unwrap();
-    wait_for_presented_frame(window, cx).await;
-    window
-        .update(cx, |music, window, cx| window.focus(&music.sort_focus, cx))
-        .unwrap();
-    wait_for_presented_frame(window, cx).await;
-    key(window, cx, "enter").await;
-    let first = window
-        .update(cx, |music, window, cx| {
-            assert!(matches!(
-                music.overlay,
-                Some(Overlay::PageSort(PageSort::Library))
-            ));
-            assert!(music.overlay_focus.contains_focused(window, cx));
-            window.focused(cx).unwrap()
-        })
-        .unwrap();
-    key(window, cx, "down").await;
-    let second = window
-        .update(cx, |music, window, cx| {
-            assert_eq!(music.library.volume, 0.);
-            let focused = window.focused(cx).unwrap();
-            assert_ne!(focused, first);
-            assert!(music.overlay_focus.contains_focused(window, cx));
-            focused
-        })
-        .unwrap();
-    key(window, cx, "up").await;
-    window
-        .update(cx, |music, window, cx| {
-            assert_eq!(
-                music.library.volume, 0.,
-                "Sort arrows must never change volume"
-            );
-            assert_eq!(window.focused(cx), Some(first.clone()));
-            capture(window, "library-sort-focused");
-        })
-        .unwrap();
+    ui.update(|music, window, cx| {
+        music.player_open = false;
+        music.account = Some(super::account::connection(super::account::session(
+            "keyboard-test",
+        )));
+        music.library.saved.clear();
+        music.catalog_requests = CatalogRequests::new();
+        music.route = Route::Saved;
+        music.page = crate::catalog::parse_page(&response, "Library").unwrap();
+        assert_eq!(music.page.library.as_ref().unwrap().sort.len(), 2);
+        music.rebuild_rows();
+        music
+            .list_scroll
+            .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
+        music.library.volume = 0.;
+        music.error = None;
+        window.resize(size(px(850.), px(560.)));
+        window.focus(&music.focus, cx);
+        cx.notify();
+    });
+    ui.frame().await;
+    ui.update(|music, window, cx| window.focus(&music.sort_focus, cx));
+    ui.frame().await;
+    ui.key("enter").await;
+    let first = ui.update(|music, window, cx| {
+        assert!(matches!(
+            music.overlay,
+            Some(Overlay::PageSort(PageSort::Library))
+        ));
+        assert!(music.overlay_focus.contains_focused(window, cx));
+        window.focused(cx).unwrap()
+    });
+    ui.key("down").await;
+    let second = ui.update(|music, window, cx| {
+        assert_eq!(music.library.volume, 0.);
+        let focused = window.focused(cx).unwrap();
+        assert_ne!(focused, first);
+        assert!(music.overlay_focus.contains_focused(window, cx));
+        focused
+    });
+    ui.key("up").await;
+    ui.update(|music, window, cx| {
+        assert_eq!(
+            music.library.volume, 0.,
+            "Sort arrows must never change volume"
+        );
+        assert_eq!(window.focused(cx), Some(first.clone()));
+        capture(window, "library-sort-focused");
+    });
     for (key_name, expected) in [
         ("end", second.clone()),
         ("home", first.clone()),
         ("shift-tab", second.clone()),
         ("tab", first),
     ] {
-        key(window, cx, key_name).await;
-        window
-            .update(cx, |_, window, cx| {
-                assert_eq!(window.focused(cx), Some(expected))
-            })
-            .unwrap();
+        ui.key(key_name).await;
+        ui.update(|_, window, cx| assert_eq!(window.focused(cx), Some(expected)));
     }
-    key(window, cx, "escape").await;
-    window
-        .update(cx, |music, window, _| {
-            assert!(music.overlay.is_none());
-            assert!(music.sort_focus.is_focused(window));
-        })
-        .unwrap();
-    key(window, cx, "enter").await;
-    key(window, cx, "down").await;
-    key(window, cx, "enter").await;
-    window.update(cx,|music,window,_| {
+    ui.key("escape").await;
+    ui.update(|music, window, _| {
+        assert!(music.overlay.is_none());
+        assert!(music.sort_focus.is_focused(window));
+    });
+    ui.key("enter").await;
+    ui.key("down").await;
+    ui.key("enter").await;
+    ui.update(|music,window,_| {
         assert!(music.overlay.is_none());
         assert!(music.sort_focus.is_focused(window));
         assert!(matches!(music.catalog_requests.pending.try_recv().unwrap().query,Query::Reload(ref reload) if reload.token()=="saved"));
-    }).unwrap();
+    });
     for width in [850., 1000.] {
-        window
-            .update(cx, |music, window, cx| {
-                window.resize(size(px(width), px(560.)));
-                music.catalog_requests = CatalogRequests::new();
-                music
-                    .list_scroll
-                    .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
-                window.focus(&music.sort_focus, cx);
-                cx.notify();
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        key(window, cx, "tab").await;
-        capture_frame(window, cx, &format!("library-card-{width}"));
-        window
-            .update(cx, |music, window, cx| {
-                music.account = None;
-                music.autoplay_tracks = crate::app::sync::tests::page(3, false).tracks().into();
-                music.player_open = true;
-                music.library.queue.playing_from = Some("Synthetic playlist".into());
-                music.select_player_tab(PlayerTab::UpNext, cx);
-                music
-                    .player_page
-                    .queue_scroll
-                    .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
-                music.playback = Playback::Loaded {
-                    paused: true,
-                    buffering: false,
-                };
-                music.player_page.hovered_row = None;
-                window.focus(&music.focus, cx);
-                cx.notify();
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |music, window, cx| {
-                capture(window, &format!("queue-paused-{width}"));
-                music.player_page.hovered_row = Some(0);
-                cx.notify();
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        capture_frame(window, cx, &format!("queue-hover-{width}"));
+        ui.update(|music, window, cx| {
+            window.resize(size(px(width), px(560.)));
+            music.catalog_requests = CatalogRequests::new();
+            music
+                .list_scroll
+                .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
+            window.focus(&music.sort_focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.key("tab").await;
+        capture_frame(ui.window, ui.cx, &format!("library-card-{width}"));
+        ui.update(|music, window, cx| {
+            music.account = None;
+            music.autoplay_tracks = crate::app::sync::tests::page(3, false).tracks().into();
+            music.player_open = true;
+            music.library.queue.playing_from = Some("Synthetic playlist".into());
+            music.select_player_tab(PlayerTab::UpNext, cx);
+            music
+                .player_page
+                .queue_scroll
+                .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
+            music.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            music.player_page.hovered_row = None;
+            window.focus(&music.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|music, window, cx| {
+            capture(window, &format!("queue-paused-{width}"));
+            music.player_page.hovered_row = Some(0);
+            cx.notify();
+        });
+        ui.frame().await;
+        capture_frame(ui.window, ui.cx, &format!("queue-hover-{width}"));
         // Reach the filled Save pill with actual Tab input and capture its ring.
         for _ in 0..30 {
-            key(window, cx, "tab").await;
-            if window
-                .update(cx, |music, window, _| {
-                    music.queue_focus.focused(window) == Some(0)
-                })
-                .unwrap()
-            {
+            ui.key("tab").await;
+            if ui.update(|music, window, _| music.queue_focus.focused(window) == Some(0)) {
                 break;
             }
         }
-        window
-            .update(cx, |music, window, _| {
-                assert_eq!(music.queue_focus.focused(window), Some(0))
-            })
-            .unwrap();
-        key(window, cx, "shift-tab").await;
-        key(window, cx, "shift-tab").await;
-        capture_frame(window, cx, &format!("queue-save-focused-{width}"));
-        key(window, cx, "tab").await;
-        key(window, cx, "tab").await;
+        ui.update(|music, window, _| assert_eq!(music.queue_focus.focused(window), Some(0)));
+        ui.key("shift-tab").await;
+        ui.key("shift-tab").await;
+        capture_frame(ui.window, ui.cx, &format!("queue-save-focused-{width}"));
+        ui.key("tab").await;
+        ui.key("tab").await;
         for slot in 0..66 {
-            assert_queue_slot(window, cx, slot);
+            assert_queue_slot(ui, slot);
             if slot < 65 {
-                key(window, cx, "tab").await;
+                ui.key("tab").await;
             }
         }
-        capture_frame(window, cx, &format!("queue-tail-{width}"));
-        key(window, cx, "tab").await;
-        window
-            .update(cx, |music, window, _| {
-                assert_eq!(music.queue_focus.focused(window), None)
-            })
-            .unwrap();
-        window
-            .update(cx, |music, _, cx| {
-                music
-                    .player_page
-                    .queue_scroll
-                    .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
-                cx.notify();
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |music, window, cx| {
-                music.queue_focus.focus(0, window, cx)
-            })
-            .unwrap();
-        key(window, cx, "shift-tab").await;
-        key(window, cx, "space").await;
-        window
-            .update(cx, |music, _, cx| {
-                assert!(
-                    !music.library.autoplay,
-                    "The autoplay control must remain reachable at compact widths"
-                );
-                music.library.autoplay = true;
-                music.player_open = false;
-                cx.notify();
-            })
-            .unwrap();
+        capture_frame(ui.window, ui.cx, &format!("queue-tail-{width}"));
+        ui.key("tab").await;
+        ui.update(|music, window, _| assert_eq!(music.queue_focus.focused(window), None));
+        ui.update(|music, _, cx| {
+            music
+                .player_page
+                .queue_scroll
+                .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|music, window, cx| music.queue_focus.focus(0, window, cx));
+        ui.key("shift-tab").await;
+        ui.key("space").await;
+        ui.update(|music, _, cx| {
+            assert!(
+                !music.library.autoplay,
+                "The autoplay control must remain reachable at compact widths"
+            );
+            music.library.autoplay = true;
+            music.player_open = false;
+            cx.notify();
+        });
     }
     println!(
         "LIBRARY_SORT arrows=passed volume_unchanged=passed enter_reload=passed escape_restore=passed tab_trap=passed compact_widths=850,1000"
     );
 }
 
-async fn inline_links_follow_row_order(window: WindowHandle<Music>, cx: &mut AsyncApp) {
+async fn inline_links_follow_row_order(ui: &mut NativeWindow<'_>) {
     use crate::app::{CatalogRequests, Route};
     use crate::catalog::{BrowseLink, Item};
     let links = [
@@ -659,7 +564,7 @@ async fn inline_links_follow_row_order(window: WindowHandle<Music>, cx: &mut Asy
     ];
     for reverse in [false, true] {
         for (index, expected) in links.iter().enumerate() {
-            let queue = window.update(cx, |music, window, cx| {
+            let queue = ui.update(|music, window, cx| {
                 music.account = None;
                 music.library.saved.clear();
                 music.player_open = false;
@@ -688,27 +593,17 @@ async fn inline_links_follow_row_order(window: WindowHandle<Music>, cx: &mut Asy
                 window.focus(&music.focus, cx);
                 cx.notify();
                 (music.library.queue.current().unwrap().id.clone(), music.active_id)
-            }).unwrap();
-            wait_for_presented_frame(window, cx).await;
-            let idle =
-                (!reverse && index == 0).then(|| capture_frame(window, cx, "track-controls-idle"));
+            });
+            ui.frame().await;
+            let idle = (!reverse && index == 0)
+                .then(|| capture_frame(ui.window, ui.cx, "track-controls-idle"));
             if idle.is_some() {
                 for (name, position) in [
                     ("track-controls-hover", point(px(500.), px(330.))),
                     ("track-controls-away", point(px(1.), px(70.))),
                 ] {
-                    cx.update_window(window.into(), |_, window, cx| {
-                        window.dispatch_event(
-                            gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                                position,
-                                ..Default::default()
-                            }),
-                            cx,
-                        );
-                    })
-                    .unwrap();
-                    wait_for_presented_frame(window, cx).await;
-                    capture_frame(window, cx, name);
+                    ui.hover(position).await;
+                    capture_frame(ui.window, ui.cx, name);
                 }
             }
             // Five header controls, three sidebar controls, the guest's Sign in,
@@ -716,14 +611,14 @@ async fn inline_links_follow_row_order(window: WindowHandle<Music>, cx: &mut Asy
             // and row actions.
             let mut row_focused = None;
             for step in 0..if reverse { 16 } else { 14 + index } {
-                key(window, cx, "tab").await;
+                ui.key("tab").await;
                 if idle.is_some() && step == 4 {
-                    capture_frame(window, cx, "focus-white-button");
+                    capture_frame(ui.window, ui.cx, "focus-white-button");
                 }
                 if let Some(idle) = &idle
                     && step == 12
                 {
-                    let focused = capture_frame(window, cx, "track-controls-focused");
+                    let focused = capture_frame(ui.window, ui.cx, "track-controls-focused");
                     let title = |image: &image::RgbaImage| {
                         image::imageops::crop_imm(image, 210, 308, 300, 20).to_image()
                     };
@@ -743,11 +638,11 @@ async fn inline_links_follow_row_order(window: WindowHandle<Music>, cx: &mut Asy
             }
             if reverse {
                 for _ in index..2 {
-                    key(window, cx, "shift-tab").await;
+                    ui.key("shift-tab").await;
                 }
             }
             if !reverse {
-                let link = capture_frame(window, cx, &format!("inline-link-{index}"));
+                let link = capture_frame(ui.window, ui.cx, &format!("inline-link-{index}"));
                 if let Some(row) = &row_focused {
                     // The byline's text is the same in both frames, so a line
                     // that gains many lit pixels is the focused link's underline.
@@ -764,29 +659,40 @@ async fn inline_links_follow_row_order(window: WindowHandle<Music>, cx: &mut Asy
             }
             if !reverse && index == 0 {
                 for _ in 0..5 {
-                    key(window, cx, "tab").await;
+                    ui.key("tab").await;
                 }
-                key(window, cx, "enter").await;
-                window
-                    .update(cx, |music, window, _| {
-                        assert!(
-                            matches!(music.overlay, Some(crate::app::Overlay::Track { .. })),
-                            "The overlay menu must remain keyboard reachable"
-                        );
-                        capture(window, "track-controls-menu");
-                    })
-                    .unwrap();
-                key(window, cx, "escape").await;
+                ui.key("enter").await;
+                ui.update(|music, window, _| {
+                    assert!(
+                        matches!(music.overlay, Some(crate::app::Overlay::Track { .. })),
+                        "The overlay menu must remain keyboard reachable"
+                    );
+                    capture(window, "track-controls-menu");
+                });
+                ui.key("escape").await;
                 for _ in 0..5 {
-                    key(window, cx, "shift-tab").await;
+                    ui.key("shift-tab").await;
                 }
             }
-            key(window, cx, "enter").await;
-            window.update(cx, |music, _, _| {
-                assert!(music.route == Route::Browse(expected.clone()), "Enter must open the inline link in text order, reverse={reverse} index={index}");
-                assert_eq!((music.library.queue.current().unwrap().id.clone(), music.active_id), queue, "Activating an inline link must not play its row");
-                assert!(music.overlay.is_none(), "Inline activation must not open the row menu");
-            }).unwrap();
+            ui.key("enter").await;
+            ui.update(|music, _, _| {
+                assert!(
+                    music.route == Route::Browse(expected.clone()),
+                    "Enter must open the inline link in text order, reverse={reverse} index={index}"
+                );
+                assert_eq!(
+                    (
+                        music.library.queue.current().unwrap().id.clone(),
+                        music.active_id
+                    ),
+                    queue,
+                    "Activating an inline link must not play its row"
+                );
+                assert!(
+                    music.overlay.is_none(),
+                    "Inline activation must not open the row menu"
+                );
+            });
         }
     }
     println!("INLINE_LINKS forward=passed reverse=passed enter=passed row_playback=unchanged");
@@ -975,11 +881,7 @@ fn assert_page_retained(baseline: &image::RgbaImage, image: &image::RgbaImage) {
     );
 }
 
-async fn scrolled_artist_survives_tab(
-    window: WindowHandle<Music>,
-    cx: &mut AsyncApp,
-    bounds_changes: &Cell<u64>,
-) {
+async fn scrolled_artist_survives_tab(ui: &mut NativeWindow<'_>, bounds_changes: &Cell<u64>) {
     use crate::app::{ListRow, Route};
     use crate::catalog::{BrowseLink, Collection, Item, PageHeader, Shelf, ShelfLayout};
     use sha1::{Digest, Sha1};
@@ -1005,89 +907,83 @@ async fn scrolled_artist_survives_tab(
         })
         .collect::<Vec<_>>();
     let covers = urls.clone();
-    let albums_row = window
-        .update(cx, |music, window, cx| {
-            music.player_open = false;
-            music.route = Route::Browse(BrowseLink::new("UCnative-artist", "Synthetic artist"));
-            music.page = crate::app::sync::tests::page(5, false);
-            music.page.title = "Synthetic artist".into();
-            music.page.header = Some(PageHeader {
-                collection: Default::default(),
-                thumbnail: Some(covers[0].clone()),
-                artist: None,
-                artist_thumbnail: None,
-                owner: String::new(),
-                owner_thumbnail: None,
-                subtitle: "Artist".into(),
-                stats: String::new(),
-                shuffle: None,
-                mix: None,
-                suggestions: None,
-                related_playlists: None,
-                subscribed: None,
-                subscription_label: String::new(),
-                subscriber_count: String::new(),
-                biography_links: Vec::new(),
-            });
-            for title in ["Albums", "Singles & EPs", "Videos"] {
-                music.page.shelves.push(Shelf {
-                    rows_per_column: None,
-                    strapline: String::new(),
-                    title: title.into(),
-                    layout: ShelfLayout::Cards,
-                    more: None,
-                    items: covers
-                        .iter()
-                        .enumerate()
-                        .map(|(index, url)| {
-                            Item::Collection(Collection {
-                                id: format!("MPREnative-{index}"),
-                                title: format!("Album {}", index + 1),
-                                subtitle: "2026".into(),
-                                thumbnail: Some(url.clone()),
-                                details: Default::default(),
-                            })
+    let albums_row = ui.update(|music, window, cx| {
+        music.player_open = false;
+        music.route = Route::Browse(BrowseLink::new("UCnative-artist", "Synthetic artist"));
+        music.page = crate::app::sync::tests::page(5, false);
+        music.page.title = "Synthetic artist".into();
+        music.page.header = Some(PageHeader {
+            collection: Default::default(),
+            thumbnail: Some(covers[0].clone()),
+            artist: None,
+            artist_thumbnail: None,
+            owner: String::new(),
+            owner_thumbnail: None,
+            subtitle: "Artist".into(),
+            stats: String::new(),
+            shuffle: None,
+            mix: None,
+            suggestions: None,
+            related_playlists: None,
+            subscribed: None,
+            subscription_label: String::new(),
+            subscriber_count: String::new(),
+            biography_links: Vec::new(),
+        });
+        for title in ["Albums", "Singles & EPs", "Videos"] {
+            music.page.shelves.push(Shelf {
+                rows_per_column: None,
+                strapline: String::new(),
+                title: title.into(),
+                layout: ShelfLayout::Cards,
+                more: None,
+                items: covers
+                    .iter()
+                    .enumerate()
+                    .map(|(index, url)| {
+                        Item::Collection(Collection {
+                            id: format!("MPREnative-{index}"),
+                            title: format!("Album {}", index + 1),
+                            subtitle: "2026".into(),
+                            thumbnail: Some(url.clone()),
+                            details: Default::default(),
                         })
-                        .collect(),
-                });
-            }
-            music.error = None;
-            music.notice = None;
-            music.rebuild_rows();
-            music.detail_list = crate::app::DetailList::new();
-            music.detail_list.reset_rows(music.list_rows.len());
-            music.shelf_scroll.clear();
-            window.resize(size(px(1916.), px(1050.)));
-            window.focus(&music.focus, cx);
-            cx.notify();
-            music
-                .list_rows
-                .iter()
-                .position(|row| matches!(row, ListRow::Shelf(1)))
-                .unwrap()
-                + 1
-        })
-        .unwrap();
-    wait_for_presented_frame(window, cx).await;
-    window
-        .update(cx, |music, _, cx| {
-            music.detail_list.state.scroll_to(gpui::ListOffset {
-                item_ix: albums_row,
-                offset_in_item: px(0.),
+                    })
+                    .collect(),
             });
-            cx.notify();
-        })
-        .unwrap();
-    wait_for_presented_frame(window, cx).await;
+        }
+        music.error = None;
+        music.notice = None;
+        music.rebuild_rows();
+        music.detail_list = crate::app::DetailList::new();
+        music.detail_list.reset_rows(music.list_rows.len());
+        music.shelf_scroll.clear();
+        window.resize(size(px(1916.), px(1050.)));
+        window.focus(&music.focus, cx);
+        cx.notify();
+        music
+            .list_rows
+            .iter()
+            .position(|row| matches!(row, ListRow::Shelf(1)))
+            .unwrap()
+            + 1
+    });
+    ui.frame().await;
+    ui.update(|music, _, cx| {
+        music.detail_list.state.scroll_to(gpui::ListOffset {
+            item_ix: albums_row,
+            offset_in_item: px(0.),
+        });
+        cx.notify();
+    });
+    ui.frame().await;
     for attempt in 0..100 {
-        let loaded = window
-            .update(cx, |music, _, _| {
-                music.artwork.is_idle()
-                    && urls
-                        .iter()
-                        .all(|url| music.artwork.get(url, size(px(96.), px(96.))).is_some())
-            })
-            .unwrap();
+        let loaded = ui.update(|music, _, _| {
+            music.artwork.is_idle()
+                && urls
+                    .iter()
+                    .all(|url| music.artwork.get(url, size(px(96.), px(96.))).is_some())
+        });
         if loaded {
             break;
         }
@@ -1095,44 +991,39 @@ async fn scrolled_artist_survives_tab(
             attempt < 99,
             "Synthetic covers must finish loading before pixel comparisons"
         );
-        cx.background_executor()
+        ui.cx
+            .background_executor()
             .timer(Duration::from_millis(20))
             .await;
     }
-    wait_for_presented_frame(window, cx).await;
+    ui.frame().await;
     for paused in [false, true] {
-        window
-            .update(cx, |music, window, cx| {
-                music.playback = Playback::Loaded {
-                    paused,
-                    buffering: false,
-                };
-                window.focus(&music.focus, cx);
-                cx.notify();
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        let baseline = window
-            .update(cx, |music, window, _| {
-                assert_eq!(
-                    music.detail_list.state.logical_scroll_top().item_ix,
-                    albums_row
-                );
-                capture(window, &format!("artist-{paused}-before"))
-            })
-            .unwrap();
+        ui.update(|music, window, cx| {
+            music.playback = Playback::Loaded {
+                paused,
+                buffering: false,
+            };
+            window.focus(&music.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        let baseline = ui.update(|music, window, _| {
+            assert_eq!(
+                music.detail_list.state.logical_scroll_top().item_ix,
+                albums_row
+            );
+            capture(window, &format!("artist-{paused}-before"))
+        });
         if !paused {
             let deadline = Instant::now() + Duration::from_secs(10);
             let (before, after) = loop {
-                let before = wait_for_quiescence(window, cx).await;
+                let before = wait_for_quiescence(ui.window, ui.cx).await;
                 let bounds_before = bounds_changes.get();
                 for seconds in 20..25 {
-                    send_position(window, cx, seconds);
-                    wait_for_presented_frame(window, cx).await;
+                    send_position(ui, seconds);
+                    ui.frame().await;
                 }
-                let after = window
-                    .update(cx, |music, _, cx| render_counts(music, cx))
-                    .unwrap();
+                let after = ui.update(|music, _, cx| render_counts(music, cx));
                 if bounds_changes.get() == bounds_before {
                     break (before, after);
                 }
@@ -1154,20 +1045,19 @@ async fn scrolled_artist_survives_tab(
             );
         }
         for step in 0..24 {
-            let before = cx
-                .update_window(window.into(), |_, window, cx| window.focused(cx))
+            let before = ui
+                .cx
+                .update_window(ui.window.into(), |_, window, cx| window.focused(cx))
                 .unwrap();
-            key(window, cx, "tab").await;
-            let focused = window
-                .update(cx, |_, window, cx| {
-                    assert_ne!(
-                        window.focused(cx),
-                        before,
-                        "Tab must advance on a scrolled artist page"
-                    );
-                    capture(window, &format!("artist-{paused}-focus-{step}"))
-                })
-                .unwrap();
+            ui.key("tab").await;
+            let focused = ui.update(|_, window, cx| {
+                assert_ne!(
+                    window.focused(cx),
+                    before,
+                    "Tab must advance on a scrolled artist page"
+                );
+                capture(window, &format!("artist-{paused}-focus-{step}"))
+            });
             assert_page_retained(&baseline, &focused);
             for (region, x0, y0, x1, y1) in [
                 ("header", 0, 0, baseline.width(), 64),
@@ -1193,44 +1083,39 @@ async fn scrolled_artist_survives_tab(
                 );
             }
             if !paused {
-                send_position(window, cx, 30 + step);
-                wait_for_presented_frame(window, cx).await;
-                window
-                    .update(cx, |_, window, _| {
-                        assert_page_retained(
-                            &baseline,
-                            &capture(window, &format!("artist-{paused}-tick-{step}")),
-                        );
-                    })
-                    .unwrap();
+                send_position(ui, 30 + step);
+                ui.frame().await;
+                ui.update(|_, window, _| {
+                    assert_page_retained(
+                        &baseline,
+                        &capture(window, &format!("artist-{paused}-tick-{step}")),
+                    );
+                });
             }
         }
     }
-    let sidebar = window
-        .update(cx, |music, window, cx| {
-            window.resize(size(px(1280.), px(900.)));
-            let sidebar = music.sidebar_collapsed;
-            music.sidebar_collapsed = false;
-            for shelf in &mut music.page.shelves[1..] {
-                let Item::Collection(album) = &mut shelf.items[0] else {
-                    panic!()
-                };
-                album.title = "Random Access Memories (Drumless Edition)".into();
-            }
-            music.rebuild_rows();
-            music.detail_list.state.remeasure();
-            music.detail_list.state.scroll_to(gpui::ListOffset {
-                item_ix: albums_row,
-                offset_in_item: px(0.),
-            });
-            window.focus(&music.focus, cx);
-            cx.notify();
-            sidebar
-        })
-        .unwrap();
-    wait_for_presented_frame(window, cx).await;
-    let shelf_height = window
-        .update(cx, |music, window, _| {
+    let sidebar = ui.update(|music, window, cx| {
+        window.resize(size(px(1280.), px(900.)));
+        let sidebar = music.sidebar_collapsed;
+        music.sidebar_collapsed = false;
+        for shelf in &mut music.page.shelves[1..] {
+            let Item::Collection(album) = &mut shelf.items[0] else {
+                panic!()
+            };
+            album.title = "Random Access Memories (Drumless Edition)".into();
+        }
+        music.rebuild_rows();
+        music.detail_list.state.remeasure();
+        music.detail_list.state.scroll_to(gpui::ListOffset {
+            item_ix: albums_row,
+            offset_in_item: px(0.),
+        });
+        window.focus(&music.focus, cx);
+        cx.notify();
+        sidebar
+    });
+    ui.frame().await;
+    let shelf_height = ui.update(|music, window, _| {
             let height = f32::from(music.detail_list.state.bounds_for_item(albums_row).unwrap().size.height);
             assert!((height - 347.8).abs() < 1., "A two-line title and one-line subtitle shelf must match the web's 347.8px pitch, got {height}");
             println!("SHELF_GEOMETRY width=1280 pitch={height:.2} web=347.8");
@@ -1239,70 +1124,63 @@ async fn scrolled_artist_survives_tab(
             scroll.set_offset(point(-scroll.max_offset().x, px(0.)));
             window.refresh();
             height
-        })
-        .unwrap();
-    wait_for_presented_frame(window, cx).await;
-    window
-        .update(cx, |music, _, _| {
-            assert_eq!(
-                f32::from(
-                    music
-                        .detail_list
-                        .state
-                        .bounds_for_item(albums_row)
-                        .unwrap()
-                        .size
-                        .height
-                ),
-                shelf_height,
-                "Scrolling past a wrapped title must not change shelf height"
-            );
-        })
-        .unwrap();
-    artist_revisit_shows_hero(window, cx).await;
-    window
-        .update(cx, |music, window, cx| {
-            music.playback = Playback::Loaded {
-                paused: false,
-                buffering: false,
-            };
-            music.sidebar_collapsed = sidebar;
-            window.resize(size(px(850.), px(560.)));
-            window.focus(&music.focus, cx);
-            cx.notify();
-        })
-        .unwrap();
-    wait_for_presented_frame(window, cx).await;
+        });
+    ui.frame().await;
+    ui.update(|music, _, _| {
+        assert_eq!(
+            f32::from(
+                music
+                    .detail_list
+                    .state
+                    .bounds_for_item(albums_row)
+                    .unwrap()
+                    .size
+                    .height
+            ),
+            shelf_height,
+            "Scrolling past a wrapped title must not change shelf height"
+        );
+    });
+    artist_revisit_shows_hero(ui).await;
+    ui.update(|music, window, cx| {
+        music.playback = Playback::Loaded {
+            paused: false,
+            buffering: false,
+        };
+        music.sidebar_collapsed = sidebar;
+        window.resize(size(px(850.), px(560.)));
+        window.focus(&music.focus, cx);
+        cx.notify();
+    });
+    ui.frame().await;
 }
 
-async fn artist_revisit_shows_hero(window: WindowHandle<Music>, cx: &mut AsyncApp) {
+async fn artist_revisit_shows_hero(ui: &mut NativeWindow<'_>) {
     use crate::app::{CatalogRequests, CatalogResult, Query, Route};
     use crate::catalog::{Item, ShelfLayout};
 
-    let artist = window
-        .update(cx, |music, window, cx| {
-            music.catalog_requests = CatalogRequests::new();
-            music.page_cache.clear();
-            music.forward_page = None;
-            music.account = None;
-            music.library.saved.clear();
-            music
-                .detail_list
-                .state
-                .scroll_to(gpui::ListOffset::default());
-            window.focus(&music.focus, cx);
-            cx.notify();
-            let Route::Browse(artist) = music.route.clone() else {
-                panic!()
-            };
-            let page = music.page.clone();
-            music.navigate(Route::Browse(artist.clone()), cx);
-            super::navigation::reply(music, page, cx);
-            artist
-        })
-        .unwrap();
-    wait_for_quiescence(window, cx).await;
-    let baseline = capture_frame(window, cx, "artist-first-visit-hero");
+    let artist = ui.update(|music, window, cx| {
+        music.catalog_requests = CatalogRequests::new();
+        music.page_cache.clear();
+        music.forward_page = None;
+        music.account = None;
+        music.library.saved.clear();
+        music
+            .detail_list
+            .state
+            .scroll_to(gpui::ListOffset::default());
+        window.focus(&music.focus, cx);
+        cx.notify();
+        let Route::Browse(artist) = music.route.clone() else {
+            panic!()
+        };
+        let page = music.page.clone();
+        music.navigate(Route::Browse(artist.clone()), cx);
+        super::navigation::reply(music, page, cx);
+        artist
+    });
+    wait_for_quiescence(ui.window, ui.cx).await;
+    let baseline = capture_frame(ui.window, ui.cx, "artist-first-visit-hero");
     // This patch of the decoded photo is clear of the header controls and artist text.
     let hero = image::imageops::crop_imm(&baseline, 1000, 90, 500, 120).to_image();
     let colorful = hero
@@ -1316,64 +1194,60 @@ async fn artist_revisit_shows_hero(window: WindowHandle<Music>, cx: &mut AsyncAp
         colorful > 30_000,
         "First visit must contain the seeded hero photo: {colorful}"
     );
-    window
-        .update(cx, |music, _, cx| {
-            music.navigate(Route::Home, cx);
-            let job = music.catalog_requests.pending.try_recv().unwrap();
-            assert!(matches!(job.query, Query::Home));
-            let mut home = crate::app::sync::tests::page(0, false);
-            home.shelves[0].layout = ShelfLayout::Cards;
-            home.shelves[0].items.push(Item::Navigation(artist.clone()));
-            music.catalog_result(CatalogResult::fixture(job, Ok(home)), cx);
-        })
-        .unwrap();
-    wait_for_presented_frame(window, cx).await;
+    ui.update(|music, _, cx| {
+        music.navigate(Route::Home, cx);
+        let job = music.catalog_requests.pending.try_recv().unwrap();
+        assert!(matches!(job.query, Query::Home));
+        let mut home = crate::app::sync::tests::page(0, false);
+        home.shelves[0].layout = ShelfLayout::Cards;
+        home.shelves[0].items.push(Item::Navigation(artist.clone()));
+        music.catalog_result(CatalogResult::fixture(job, Ok(home)), cx);
+    });
+    ui.frame().await;
     // Five header controls and six expanded sidebar controls precede the artist link.
     for _ in 0..12 {
-        key(window, cx, "tab").await;
+        ui.key("tab").await;
     }
-    capture_frame(window, cx, "artist-revisit-link-focused");
-    key(window, cx, "enter").await;
-    window
-        .update(cx, |music, _, _| {
-            assert!(
-                music.route == Route::Browse(artist.clone()),
-                "Enter must reopen the artist through the Home link"
-            );
-            assert!(
-                music.catalog_requests.pending.is_empty(),
-                "A fresh artist revisit must not fetch again"
-            );
-            assert!(
-                !music.rows.is_empty(),
-                "The cached artist must be present before another response"
-            );
-            assert!(
-                music.artwork.is_idle(),
-                "Revisit must use decoded artwork without a late image completion"
-            );
-            assert!(
-                music
-                    .artwork
-                    .get(
-                        music
-                            .page
-                            .header
-                            .as_ref()
-                            .unwrap()
-                            .thumbnail
-                            .as_ref()
-                            .unwrap(),
-                        size(px(96.), px(96.))
-                    )
-                    .is_some()
-            );
-        })
-        .unwrap();
+    capture_frame(ui.window, ui.cx, "artist-revisit-link-focused");
+    ui.key("enter").await;
+    ui.update(|music, _, _| {
+        assert!(
+            music.route == Route::Browse(artist.clone()),
+            "Enter must reopen the artist through the Home link"
+        );
+        assert!(
+            music.catalog_requests.pending.is_empty(),
+            "A fresh artist revisit must not fetch again"
+        );
+        assert!(
+            !music.rows.is_empty(),
+            "The cached artist must be present before another response"
+        );
+        assert!(
+            music.artwork.is_idle(),
+            "Revisit must use decoded artwork without a late image completion"
+        );
+        assert!(
+            music
+                .artwork
+                .get(
+                    music
+                        .page
+                        .header
+                        .as_ref()
+                        .unwrap()
+                        .thumbnail
+                        .as_ref()
+                        .unwrap(),
+                    size(px(96.), px(96.))
+                )
+                .is_some()
+        );
+    });
     // No response, scroll, resize or manual notify after reopening. The cached
     // page and decoded hero must appear in the first redraw.
-    wait_for_presented_frame(window, cx).await;
-    let revisit = capture_frame(window, cx, "artist-revisit-first-frames");
+    ui.frame().await;
+    let revisit = capture_frame(ui.window, ui.cx, "artist-revisit-first-frames");
     let revisit = image::imageops::crop_imm(&revisit, 1000, 90, 500, 120).to_image();
     let missing = hero
         .pixels()
@@ -1865,130 +1739,106 @@ fn watch_without_panels(track: crate::catalog::Track) -> Watch {
     }
 }
 
-async fn player_chrome(window: WindowHandle<Music>, cx: &mut AsyncApp) {
+async fn player_chrome(ui: &mut NativeWindow<'_>) {
     use crate::app::{Route, Search};
     use crate::search::{SearchFilter, SearchScope};
-    window
-        .update(cx, |music, window, cx| {
-            music.account = None;
-            music.catalog_requests = crate::app::CatalogRequests::new();
-            music.player = None;
-            music.now_playing = None;
-            music.autoplay_tracks.clear();
-            music.measured_duration = Some(("khnokW3Mw24".into(), 337.8));
-            music.position = 3.;
-            music.playback = Playback::Loaded {
-                paused: true,
-                buffering: false,
-            };
-            music.error = None;
-            music.notice = None;
-            music.route = Route::Home;
-            let mut track: crate::catalog::Track = serde_json::from_value(serde_json::json!({
-                "id": "khnokW3Mw24",
-                "title": "Instant Crush (feat. Julian Casablancas)",
-                "artist": "Daft Punk & Julian Casablancas",
-                "album": "Random Access Memories",
-                "duration": 338
-            }))
-            .unwrap();
-            track.details.year = Some("2013".into());
-            music.library.queue.replace(vec![track.clone(); 12], 0);
-            music.library.queue.playing_from = Some("Daft Punk".into());
-            music.now_playing = Some(watch_without_panels(track));
-            music.select_player_tab(PlayerTab::UpNext, cx);
-            music
-                .player_page
-                .queue_scroll
-                .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
-            window.focus(&music.focus, cx);
-            cx.notify();
-        })
+    ui.update(|music, window, cx| {
+        music.account = None;
+        music.catalog_requests = crate::app::CatalogRequests::new();
+        music.player = None;
+        music.now_playing = None;
+        music.autoplay_tracks.clear();
+        music.measured_duration = Some(("khnokW3Mw24".into(), 337.8));
+        music.position = 3.;
+        music.playback = Playback::Loaded {
+            paused: true,
+            buffering: false,
+        };
+        music.error = None;
+        music.notice = None;
+        music.route = Route::Home;
+        let mut track: crate::catalog::Track = serde_json::from_value(serde_json::json!({
+            "id": "khnokW3Mw24",
+            "title": "Instant Crush (feat. Julian Casablancas)",
+            "artist": "Daft Punk & Julian Casablancas",
+            "album": "Random Access Memories",
+            "duration": 338
+        }))
         .unwrap();
+        track.details.year = Some("2013".into());
+        music.library.queue.replace(vec![track.clone(); 12], 0);
+        music.library.queue.playing_from = Some("Daft Punk".into());
+        music.now_playing = Some(watch_without_panels(track));
+        music.select_player_tab(PlayerTab::UpNext, cx);
+        music
+            .player_page
+            .queue_scroll
+            .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
+        window.focus(&music.focus, cx);
+        cx.notify();
+    });
     for (width, compact, left, top) in [
         (1280., false, 890., 277.),
         (956., true, 593., 269.),
         (956., false, 660., 287.),
         (1920., false, 1288., 309.),
     ] {
-        window
-            .update(cx, |music, window, cx| {
-                window.resize(size(px(width), px(800.)));
-                music.sidebar_collapsed = compact;
-                music.player_open = true;
-                music.player_page.hovered_row = None;
-                cx.notify();
-            })
-            .unwrap();
+        ui.update(|music, window, cx| {
+            window.resize(size(px(width), px(800.)));
+            music.sidebar_collapsed = compact;
+            music.player_open = true;
+            music.player_page.hovered_row = None;
+            cx.notify();
+        });
         // Up next lays its rows below the header measured on the previous frame, so
         // wait for the queue to settle after the resize.
         let mut settled = None;
         for _ in 0..10 {
-            wait_for_presented_frame(window, cx).await;
-            let bounds = window
-                .update(cx, |music, _, _| music.player_page.queue_bounds.get())
-                .unwrap();
+            ui.frame().await;
+            let bounds = ui.update(|music, _, _| music.player_page.queue_bounds.get());
             if settled.replace(bounds) == Some(bounds) {
                 break;
             }
         }
-        window
-            .update(cx, |music, window, cx| {
-                capture(window, &format!("chrome-queue-{width}-{compact}"));
-                let bounds = music.player_page.queue_bounds.get();
-                assert_eq!(
-                    bounds.origin,
-                    point(px(left), px(top)),
-                    "Queue must align with the web's tabs and Autoplay header"
-                );
-                println!("PLAYER_CHROME width={width} queue={bounds:?}");
-                music.player_page.hovered_row = Some(0);
-                cx.notify();
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        capture_frame(window, cx, &format!("chrome-queue-hover-{width}-{compact}"));
+        ui.update(|music, window, cx| {
+            capture(window, &format!("chrome-queue-{width}-{compact}"));
+            let bounds = music.player_page.queue_bounds.get();
+            assert_eq!(
+                bounds.origin,
+                point(px(left), px(top)),
+                "Queue must align with the web's tabs and Autoplay header"
+            );
+            println!("PLAYER_CHROME width={width} queue={bounds:?}");
+            music.player_page.hovered_row = Some(0);
+            cx.notify();
+        });
+        ui.frame().await;
+        capture_frame(
+            ui.window,
+            ui.cx,
+            &format!("chrome-queue-hover-{width}-{compact}"),
+        );
         if width == 956. && !compact {
-            cx.update_window(window.into(), |_, window, cx| {
-                let position = point(px(892.), px(112.));
-                for event in super::left_click(position) {
-                    window.dispatch_event(event, cx);
-                }
-            })
-            .unwrap();
-            wait_for_presented_frame(window, cx).await;
-            window
-                .update(cx, |music, window, _| {
-                    assert!(
-                        music.player_page.tabs_scroll.offset().x < px(0.),
-                        "The tab arrow must reveal the clipped tabs"
-                    );
-                    capture(window, "chrome-tabs-scrolled-956");
-                })
-                .unwrap();
+            ui.click(point(px(892.), px(112.)), gpui::MouseButton::Left);
+            ui.frame().await;
+            ui.update(|music, window, _| {
+                assert!(
+                    music.player_page.tabs_scroll.offset().x < px(0.),
+                    "The tab arrow must reveal the clipped tabs"
+                );
+                capture(window, "chrome-tabs-scrolled-956");
+            });
         }
         if width == 956. && compact {
             // Open the compact controls with a real pointer event, then dismiss with Escape.
-            cx.update_window(window.into(), |_, window, cx| {
-                let position = point(px(878.), px(764.));
-                for event in super::left_click(position) {
-                    window.dispatch_event(event, cx);
-                }
-            })
-            .unwrap();
-            wait_for_presented_frame(window, cx).await;
-            window
-                .update(cx, |music, window, cx| {
-                    assert!(music.player_bar.read(cx).controls_expanded);
-                    capture(window, "chrome-controls-expanded-956");
-                })
-                .unwrap();
-            key(window, cx, "escape").await;
-            window
-                .update(cx, |music, _, cx| {
-                    assert!(!music.player_bar.read(cx).controls_expanded)
-                })
-                .unwrap();
+            ui.click(point(px(878.), px(764.)), gpui::MouseButton::Left);
+            ui.frame().await;
+            ui.update(|music, window, cx| {
+                assert!(music.player_bar.read(cx).controls_expanded);
+                capture(window, "chrome-controls-expanded-956");
+            });
+            ui.key("escape").await;
+            ui.update(|music, _, cx| assert!(!music.player_bar.read(cx).controls_expanded));
         }
     }
     for (width, compact, search) in [
@@ -1996,59 +1846,55 @@ async fn player_chrome(window: WindowHandle<Music>, cx: &mut AsyncApp) {
         (956., true, false),
         (1280., false, true),
     ] {
-        window
-            .update(cx, |music, window, cx| {
-                window.resize(size(px(width), px(800.)));
-                music.player_open = false;
-                music.sidebar_collapsed = compact;
-                music
-                    .detail_list
-                    .state
-                    .scroll_to(gpui::ListOffset::default());
-                music
-                    .list_scroll
-                    .0
-                    .borrow()
-                    .base_handle
-                    .set_offset(point(px(0.), px(0.)));
-                music.route = if search {
-                    Route::Search(Search {
-                        query: "daft punk".into(),
-                        filter: SearchFilter::All,
-                        params: None,
-                        scope: SearchScope::Catalog,
-                    })
-                } else {
-                    Route::Home
-                };
-                window.focus(&music.focus, cx);
-                cx.notify();
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        window
-            .update(cx, |_, window, _| {
-                let image = capture(window, &format!("chrome-header-{width}-{search}"));
-                let left = if search {
-                    325
-                } else if width == 1280. {
-                    172
-                } else {
-                    215
-                };
-                assert_ne!(
-                    image.get_pixel(left, 32),
-                    image.get_pixel(left - 1, 32),
-                    "Search must start at the web's horizontal position"
-                );
-                assert_ne!(image.get_pixel(left, 32), image.get_pixel(left + 1, 32));
-                assert_ne!(
-                    image.get_pixel(left + 479, 32),
-                    image.get_pixel(left + 480, 32),
-                    "Search must retain its 480px width"
-                );
-            })
-            .unwrap();
+        ui.update(|music, window, cx| {
+            window.resize(size(px(width), px(800.)));
+            music.player_open = false;
+            music.sidebar_collapsed = compact;
+            music
+                .detail_list
+                .state
+                .scroll_to(gpui::ListOffset::default());
+            music
+                .list_scroll
+                .0
+                .borrow()
+                .base_handle
+                .set_offset(point(px(0.), px(0.)));
+            music.route = if search {
+                Route::Search(Search {
+                    query: "daft punk".into(),
+                    filter: SearchFilter::All,
+                    params: None,
+                    scope: SearchScope::Catalog,
+                })
+            } else {
+                Route::Home
+            };
+            window.focus(&music.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|_, window, _| {
+            let image = capture(window, &format!("chrome-header-{width}-{search}"));
+            let left = if search {
+                325
+            } else if width == 1280. {
+                172
+            } else {
+                215
+            };
+            assert_ne!(
+                image.get_pixel(left, 32),
+                image.get_pixel(left - 1, 32),
+                "Search must start at the web's horizontal position"
+            );
+            assert_ne!(image.get_pixel(left, 32), image.get_pixel(left + 1, 32));
+            assert_ne!(
+                image.get_pixel(left + 479, 32),
+                image.get_pixel(left + 480, 32),
+                "Search must retain its 480px width"
+            );
+        });
     }
 }
 
@@ -2165,23 +2011,23 @@ fn position_samples_only_render_the_player_bar() -> Result<()> {
                 })
                 .unwrap();
             cx.spawn(async move |cx| {
+                let mut ui = NativeWindow { window, cx };
                 let _bounds_subscription = bounds_subscription;
                 // X11 ConfigureNotify can arrive after the first frame. It refreshes
                 // every view, independently of playback samples or wheel events.
                 let deadline = Instant::now() + Duration::from_secs(10);
                 let (before, after) = loop {
-                    let before = wait_for_quiescence(window, cx).await;
+                    let before = wait_for_quiescence(ui.window, ui.cx).await;
                     let bounds_before = bounds_changes.get();
                     for seconds in 1..=5 {
-                        send_position(window, cx, seconds);
-                        cx.background_executor()
+                        send_position(&mut ui, seconds);
+                        ui.cx
+                            .background_executor()
                             .timer(Duration::from_millis(100))
                             .await;
                     }
-                    wait_for_presented_frame(window, cx).await;
-                    let after = window
-                        .update(cx, |music, _, cx| render_counts(music, cx))
-                        .unwrap();
+                    ui.frame().await;
+                    let after = ui.update(|music, _, cx| render_counts(music, cx));
                     if bounds_changes.get() == bounds_before {
                         break (before, after);
                     }
@@ -2199,35 +2045,31 @@ fn position_samples_only_render_the_player_bar() -> Result<()> {
                     after.1 >= before.1 + 5,
                     "Each position update must reach the player bar"
                 );
-                window
-                    .update(cx, |music, _, cx| {
-                        music.player_event(
-                            PlayerEvent::Position {
-                                track_id: 41,
-                                seconds: 99.,
-                            },
-                            cx,
-                        );
-                        assert_eq!(music.position, 5., "An old track must not update the clock");
-                        music.player_event(
-                            PlayerEvent::Duration {
-                                track_id: 42,
-                                seconds: 180.,
-                            },
-                            cx,
-                        );
-                    })
-                    .unwrap();
-                wait_for_quiescence(window, cx).await;
-                window
-                    .update(cx, |music, _, cx| {
-                        assert!(
-                            music.content_view.read(cx).renders > after.0,
-                            "Other playback changes must still update the page"
-                        );
-                        assert_eq!(music.transport().duration, 180.);
-                    })
-                    .unwrap();
+                ui.update(|music, _, cx| {
+                    music.player_event(
+                        PlayerEvent::Position {
+                            track_id: 41,
+                            seconds: 99.,
+                        },
+                        cx,
+                    );
+                    assert_eq!(music.position, 5., "An old track must not update the clock");
+                    music.player_event(
+                        PlayerEvent::Duration {
+                            track_id: 42,
+                            seconds: 180.,
+                        },
+                        cx,
+                    );
+                });
+                wait_for_quiescence(ui.window, ui.cx).await;
+                ui.update(|music, _, cx| {
+                    assert!(
+                        music.content_view.read(cx).renders > after.0,
+                        "Other playback changes must still update the page"
+                    );
+                    assert_eq!(music.transport().duration, 180.);
+                });
                 println!(
                     "POSITION_RENDERS body={} bar={} root={}",
                     after.0 - before.0,
@@ -2237,26 +2079,25 @@ fn position_samples_only_render_the_player_bar() -> Result<()> {
                 // Settle pointer hover before measuring stationary wheel input.
                 let deadline = Instant::now() + Duration::from_secs(10);
                 let (before_wheel, after_wheel) = loop {
-                    cx.update_window(window.into(), |_, window, cx| {
-                        window.dispatch_event(
-                            gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                                position: point(window.viewport_size().width * 0.54, px(190.)),
-                                pressed_button: None,
-                                modifiers: Default::default(),
-                            }),
-                            cx,
-                        );
-                    })
-                    .unwrap();
-                    let before = wait_for_quiescence(window, cx).await;
+                    ui.cx
+                        .update_window(ui.window.into(), |_, window, cx| {
+                            window.dispatch_event(
+                                gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                                    position: point(window.viewport_size().width * 0.54, px(190.)),
+                                    pressed_button: None,
+                                    modifiers: Default::default(),
+                                }),
+                                cx,
+                            );
+                        })
+                        .unwrap();
+                    let before = wait_for_quiescence(ui.window, ui.cx).await;
                     let bounds_before = bounds_changes.get();
                     // A wheel tick over the artwork has no scrolling work to do; Up next
                     // below it scrolls with its header.
-                    scroll_wheel(window, cx, 10, 0.54, px(190.), point(px(0.), px(-50.))).await;
-                    wait_for_presented_frame(window, cx).await;
-                    let after = window
-                        .update(cx, |music, _, cx| render_counts(music, cx))
-                        .unwrap();
+                    scroll_wheel(&mut ui, 10, 0.54, px(190.), point(px(0.), px(-50.))).await;
+                    ui.frame().await;
+                    let after = ui.update(|music, _, cx| render_counts(music, cx));
                     if bounds_changes.get() == bounds_before {
                         break (before, after);
                     }
@@ -2277,114 +2118,104 @@ fn position_samples_only_render_the_player_bar() -> Result<()> {
                     "A wheel tick outside a scroller must not redraw playback"
                 );
                 for tab in [PlayerTab::Lyrics, PlayerTab::Comments, PlayerTab::Related] {
-                    window
-                        .update(cx, |music, window, cx| {
-                            if tab == PlayerTab::Comments {
-                                // Without the guest's comment field, Tab reaches the first
-                                // comment's controls without scrolling this short window.
-                                music.seed_comments_for_render(false);
-                            }
-                            music.select_player_tab(tab, cx);
-                            // Earlier Tab presses can leave a focus ring in the page body.
-                            // Moving it off would then read as missing content.
-                            window.focus(&music.focus, cx);
+                    ui.update(|music, window, cx| {
+                        if tab == PlayerTab::Comments {
+                            // Without the guest's comment field, Tab reaches the first
+                            // comment's controls without scrolling this short window.
+                            music.seed_comments_for_render(false);
+                        }
+                        music.select_player_tab(tab, cx);
+                        // Earlier Tab presses can leave a focus ring in the page body.
+                        // Moving it off would then read as missing content.
+                        window.focus(&music.focus, cx);
+                    });
+                    ui.frame().await;
+                    let frame = |ui: &mut NativeWindow<'_>, label: &str| {
+                        ui.update(|music, window, _| {
+                            assert_eq!(music.player_page.selected_tab(), tab, "{label}");
+                            capture(window, &format!("{tab:?}-{label}"))
                         })
-                        .unwrap();
-                    wait_for_presented_frame(window, cx).await;
-                    let frame = |cx: &mut AsyncApp, label: &str| {
-                        window
-                            .update(cx, |music, window, _| {
-                                assert_eq!(music.player_page.selected_tab(), tab, "{label}");
-                                capture(window, &format!("{tab:?}-{label}"))
-                            })
-                            .unwrap()
                     };
-                    let baseline = frame(cx, "before");
+                    let baseline = frame(&mut ui, "before");
                     for step in 0..16 {
-                        cx.update_window(window.into(), |root, window, cx| {
-                            let music = root.downcast::<Music>().unwrap();
-                            let before = window.focused(cx);
-                            assert!(
-                                window
-                                    .dispatch_keystroke(gpui::Keystroke::parse("tab").unwrap(), cx)
-                            );
-                            assert_ne!(window.focused(cx), before, "Tab must move focus");
-                            assert_eq!(
-                                music.read(cx).player_page.selected_tab(),
-                                tab,
-                                "Tab must preserve the selected player tab"
-                            );
-                        })
-                        .unwrap();
-                        wait_for_presented_frame(window, cx).await;
-                        assert_page_retained(&baseline, &frame(cx, &format!("focus-{step}")));
-                        send_position(window, cx, 10 + step);
-                        wait_for_presented_frame(window, cx).await;
-                        assert_page_retained(&baseline, &frame(cx, &format!("tab-{step}")));
+                        ui.cx
+                            .update_window(ui.window.into(), |root, window, cx| {
+                                let music = root.downcast::<Music>().unwrap();
+                                let before = window.focused(cx);
+                                assert!(window.dispatch_keystroke(
+                                    gpui::Keystroke::parse("tab").unwrap(),
+                                    cx
+                                ));
+                                assert_ne!(window.focused(cx), before, "Tab must move focus");
+                                assert_eq!(
+                                    music.read(cx).player_page.selected_tab(),
+                                    tab,
+                                    "Tab must preserve the selected player tab"
+                                );
+                            })
+                            .unwrap();
+                        ui.frame().await;
+                        assert_page_retained(&baseline, &frame(&mut ui, &format!("focus-{step}")));
+                        send_position(&mut ui, 10 + step);
+                        ui.frame().await;
+                        assert_page_retained(&baseline, &frame(&mut ui, &format!("tab-{step}")));
                     }
                 }
-                scrolled_artist_survives_tab(window, cx, &bounds_changes).await;
-                window
-                    .update(cx, |music, _, cx| {
-                        music.player_open = false;
-                        music.route = crate::app::Route::Browse(crate::catalog::BrowseLink::new(
-                            "VLsynthetic",
-                            "Scroll test",
-                        ));
-                        music.page = crate::app::sync::tests::page(500, true);
-                        music.rebuild_rows();
-                        cx.notify();
-                    })
-                    .unwrap();
-                cx.background_executor()
+                scrolled_artist_survives_tab(&mut ui, &bounds_changes).await;
+                ui.update(|music, _, cx| {
+                    music.player_open = false;
+                    music.route = crate::app::Route::Browse(crate::catalog::BrowseLink::new(
+                        "VLsynthetic",
+                        "Scroll test",
+                    ));
+                    music.page = crate::app::sync::tests::page(500, true);
+                    music.rebuild_rows();
+                    cx.notify();
+                });
+                ui.cx
+                    .background_executor()
                     .timer(Duration::from_millis(200))
                     .await;
-                scroll_wheel(window, cx, 10, 0.75, px(400.), point(px(0.), px(-5000.))).await;
-                window
-                    .update(cx, |music, _, _| {
-                        assert!(music.list_scroll.0.borrow().base_handle.offset().y < px(-1000.));
-                        assert!(
-                            !music.catalog_requests.pending.is_empty(),
-                            "Scrolling near the end must request the next page"
-                        );
-                        println!(
-                            "SCROLL_PREFETCH offset={:?} pending=true",
-                            music.list_scroll.0.borrow().base_handle.offset()
-                        );
-                    })
-                    .unwrap();
-                window
-                    .update(cx, |music, _, cx| {
-                        music.route = crate::app::Route::Home;
-                        music.page.continuation = None;
-                        cx.notify();
-                    })
-                    .unwrap();
-                cx.background_executor()
+                scroll_wheel(&mut ui, 10, 0.75, px(400.), point(px(0.), px(-5000.))).await;
+                ui.update(|music, _, _| {
+                    assert!(music.list_scroll.0.borrow().base_handle.offset().y < px(-1000.));
+                    assert!(
+                        !music.catalog_requests.pending.is_empty(),
+                        "Scrolling near the end must request the next page"
+                    );
+                    println!(
+                        "SCROLL_PREFETCH offset={:?} pending=true",
+                        music.list_scroll.0.borrow().base_handle.offset()
+                    );
+                });
+                ui.update(|music, _, cx| {
+                    music.route = crate::app::Route::Home;
+                    music.page.continuation = None;
+                    cx.notify();
+                });
+                ui.cx
+                    .background_executor()
                     .timer(Duration::from_millis(200))
                     .await;
-                scroll_wheel(window, cx, 5, 0.75, px(300.), point(px(-500.), px(0.))).await;
-                window
-                    .update(cx, |music, window, _| {
-                        assert!(music.shelf_scroll[&0].offset().x < px(-100.));
-                        println!(
-                            "CAROUSEL_SCROLL offset={:?}",
-                            music.shelf_scroll[&0].offset()
-                        );
-                        capture(window, "carousel-scrolled");
-                    })
-                    .unwrap();
-                keyboard_survives_replacement_and_scrolls_lists(window, cx).await;
-                library_sort_and_compact_layouts(window, cx).await;
-                inline_links_follow_row_order(window, cx).await;
-                let mut ui = NativeWindow { window, cx };
+                scroll_wheel(&mut ui, 5, 0.75, px(300.), point(px(-500.), px(0.))).await;
+                ui.update(|music, window, _| {
+                    assert!(music.shelf_scroll[&0].offset().x < px(-100.));
+                    println!(
+                        "CAROUSEL_SCROLL offset={:?}",
+                        music.shelf_scroll[&0].offset()
+                    );
+                    capture(window, "carousel-scrolled");
+                });
+                keyboard_survives_replacement_and_scrolls_lists(&mut ui).await;
+                library_sort_and_compact_layouts(&mut ui).await;
+                inline_links_follow_row_order(&mut ui).await;
                 home_chips_and_narrow_error(&mut ui).await;
                 search_song_rows(&mut ui).await;
                 responsive_search(&mut ui).await;
                 responsive_explore(&mut ui).await;
                 home_background(&mut ui).await;
                 guide_chrome(&mut ui).await;
-                player_chrome(window, cx).await;
+                player_chrome(&mut ui).await;
             })
         },
     )
@@ -3255,18 +3086,10 @@ fn scrolling_past_the_playlist_sort_button_restores_keyboard_controls() -> Resul
             ));
             assert!(music.overlay_focus.contains_focused(window, cx));
         });
-        scroll_wheel(ui.window, ui.cx, 1, 0.79, px(530.), point(px(0.), px(-5.))).await;
+        scroll_wheel(&mut ui, 1, 0.79, px(530.), point(px(0.), px(-5.))).await;
         ui.frame().await;
         ui.update(|music, _, _| assert!(music.overlay.is_some()));
-        scroll_wheel(
-            ui.window,
-            ui.cx,
-            2,
-            0.79,
-            px(530.),
-            point(px(0.), px(-6000.)),
-        )
-        .await;
+        scroll_wheel(&mut ui, 2, 0.79, px(530.), point(px(0.), px(-6000.))).await;
         ui.frame().await;
         ui.update(|music, window, _| {
             assert!(
