@@ -1384,8 +1384,8 @@ pub(crate) fn check_multiline(window: &mut Window, cx: &mut App) {
     }
     let style = window.text_style();
     let font_size = style.font_size.to_pixels(window.rem_size());
-    let run = TextRun {
-        len: TEXT.len(),
+    let run = |text: &str| TextRun {
+        len: text.len(),
         font: style.font(),
         color: gpui::black(),
         background_color: None,
@@ -1395,12 +1395,12 @@ pub(crate) fn check_multiline(window: &mut Window, cx: &mut App) {
     // Just wide enough for "one two three ", so "four" starts the second row.
     let width = window
         .text_system()
-        .shape_line(FIRST.into(), font_size, std::slice::from_ref(&run), None)
+        .shape_line(FIRST.into(), font_size, &[run(FIRST)], None)
         .x_for_index(FOUR)
         + px(1.);
     let lines = window
         .text_system()
-        .shape_text(TEXT.into(), font_size, &[run], Some(width), None)
+        .shape_text(TEXT.into(), font_size, &[run(TEXT)], Some(width), None)
         .unwrap_or_default();
     let rows = Rows::new(lines, px(24.));
     assert_eq!(
