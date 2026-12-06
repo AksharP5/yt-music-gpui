@@ -140,18 +140,21 @@ impl Music {
             while let Ok(event) = track_events.recv().await {
                 if view
                     .update_in(cx, |view, _, cx| {
-                        if view.track_state_id != Some(event.id) {
+                        let Some(pending) = view
+                            .track_state_pending
+                            .take_if(|pending| pending.request == event.id)
+                        else {
                             return;
-                        }
-                        view.track_state_id = None;
+                        };
                         match event.result {
-                            Ok(track)
+                            Ok(mut track)
                                 if view
                                     .library
                                     .queue
                                     .current()
                                     .is_some_and(|current| current.id == track.id) =>
                             {
+                                pending.replay_library_edit(&mut track);
                                 apply_track_details(
                                     view.library.queue.tracks_mut(),
                                     &mut view.ratings,
@@ -381,7 +384,7 @@ impl Music {
             history_generation: 0,
             sync: sync::SyncState::default(),
             track_state,
-            track_state_id: None,
+            track_state_pending: None,
             focus: cx.focus_handle(),
             sidebar_focus: VirtualListFocus::default(),
             queue_focus: VirtualListFocus::default(),

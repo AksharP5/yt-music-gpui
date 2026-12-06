@@ -131,6 +131,7 @@ impl Music {
         let pending = self
             .watch_pending
             .as_ref()
+            .map(|pending| &pending.request)
             .or(match self.account_operation.as_ref() {
                 Some(
                     AccountOperation::Refreshing { resume, .. }

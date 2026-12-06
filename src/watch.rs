@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 #[derive(Clone)]
+#[cfg_attr(test, derive(Default))]
 pub struct Watch {
     pub current: Option<Track>,
     pub current_index: Option<usize>,

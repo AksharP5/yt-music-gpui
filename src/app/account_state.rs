@@ -38,6 +38,32 @@ pub(in crate::app) enum BrowserConnection {
     Reading(auth::BrowserProfile),
 }
 
+/// Preserve confirmed edits made after a song read was submitted.
+pub(super) struct PendingSongRead<T> {
+    pub request: T,
+    library_edits: HashMap<String, (Track, bool)>,
+}
+
+impl<T> PendingSongRead<T> {
+    pub fn new(request: T) -> Self {
+        Self {
+            request,
+            library_edits: HashMap::new(),
+        }
+    }
+
+    fn confirm_library_edit(&mut self, track: &Track, save: bool) {
+        self.library_edits
+            .insert(track.id.clone(), (track.clone(), save));
+    }
+
+    pub fn replay_library_edit(&self, track: &mut Track) {
+        if let Some((edited, save)) = self.library_edits.get(&track.id) {
+            track.details.set_library_from(&edited.details, Some(*save));
+        }
+    }
+}
+
 impl Music {
     pub(in crate::app) fn clear_account_state(&mut self, cx: &mut Context<Self>) {
         self.finish_listening(false);
@@ -68,7 +94,7 @@ impl Music {
         self.shelf_scroll.clear();
         self.account_revision = self.account_revision.wrapping_add(1);
         self.track_state.cancel();
-        self.track_state_id = None;
+        self.track_state_pending = None;
         self.history_track = None;
         self.song_text.cancel();
         self.player_page.reset_account();
@@ -254,7 +280,7 @@ impl Music {
             expected: account.session.clone(),
         };
         let advance = self.queue_waiting.take().or(self.autoplay_waiting.take());
-        let pending_query = self.watch_pending.take();
+        let pending_query = self.watch_pending.take().map(|pending| pending.request);
         if pending_query.is_some() {
             self.playback_generation.fetch_add(1, Ordering::Relaxed);
             self.discard_pending_playback();
@@ -688,9 +714,9 @@ impl Music {
             return;
         };
         match self.track_state.load(track, account.session.clone()) {
-            Ok(id) => self.track_state_id = Some(id),
+            Ok(id) => self.track_state_pending = Some(PendingSongRead::new(id)),
             Err(error) => {
-                self.track_state_id = None;
+                self.track_state_pending = None;
                 self.error = Some(error.to_string());
                 cx.notify();
             }
@@ -983,7 +1009,7 @@ impl Music {
                                                 }
                                             }
                                             view.track_state.cancel();
-                                            view.track_state_id = None;
+                                            view.track_state_pending = None;
                                             view.song_text.cancel();
                                             view.player_page.reset_account();
                                             view.now_playing = None;
@@ -1086,6 +1112,14 @@ impl Music {
                 match result {
                     Ok(effect) => {
                         let deleting = matches!(mutation, Mutation::DeletePlaylist { .. });
+                        if let Mutation::SongLibrary { track, save } = &mutation {
+                            if let Some(pending) = &mut self.watch_pending {
+                                pending.confirm_library_edit(track, *save);
+                            }
+                            if let Some(pending) = &mut self.track_state_pending {
+                                pending.confirm_library_edit(track, *save);
+                            }
+                        }
                         acknowledge_song_change(
                             &mut self.library.queue,
                             &mut self.ratings,
@@ -1326,9 +1360,7 @@ pub(in crate::app) fn apply_track_details(
             .or_else(|| track.details.credits_id.clone());
         if !fresh {
             details.rating = track.details.rating;
-            details.in_library = track.details.in_library;
-            details.add_library = track.details.add_library.clone();
-            details.remove_library = track.details.remove_library.clone();
+            details.set_library_from(&track.details, track.details.in_library);
             details.remove_history = track.details.remove_history.clone();
         }
         details.watch = track.details.watch.clone().or(details.watch);
@@ -1378,9 +1410,9 @@ pub(in crate::app) fn acknowledge_song_change(
                             || current.details.remove_library != track.details.remove_library)
                 },
                 |current| {
-                    current.details.in_library = Some(*save);
-                    current.details.add_library = track.details.add_library.clone();
-                    current.details.remove_library = track.details.remove_library.clone();
+                    current
+                        .details
+                        .set_library_from(&track.details, Some(*save))
                 },
             );
         }

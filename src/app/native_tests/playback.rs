@@ -298,16 +298,7 @@ fn now_playing_keeps_artist_links_missing_from_watch_details() -> Result<()> {
                             result: Ok(Box::new(Watch {
                                 current: Some(issued),
                                 current_index: Some(0),
-                                queue: Vec::new(),
-                                source: None,
-                                lyrics: None,
-                                related: None,
-                                comments: None,
-                                alternatives: None,
-                                continuation: None,
-                                source_target: None,
-                                shuffle: None,
-                                chips: Vec::new(),
+                                ..Watch::default()
                             })),
                             session_rejected: false,
                         },
@@ -1429,7 +1420,11 @@ fn account_changes_cancel_pending_shuffle_in_desktop_controls() -> Result<()> {
                             }
                         )
                     };
-                    assert!(view.watch_pending.as_ref().is_none_or(details));
+                    assert!(
+                        view.watch_pending
+                            .as_ref()
+                            .is_none_or(|pending| details(&pending.request))
+                    );
                     assert_eq!(
                         view.library.queue.collection.as_ref().unwrap().order,
                         PlaybackOrder::Original
@@ -1637,14 +1632,7 @@ fn collection_shuffle_toggles_pending_requests_and_ignores_stale_results() -> Re
                 current_index: Some(0),
                 queue,
                 source: Some("Synthetic playlist".into()),
-                lyrics: None,
-                related: None,
-                comments: None,
-                alternatives: None,
-                continuation: None,
-                source_target: None,
-                chips: Vec::new(),
-                shuffle: None,
+                ..crate::watch::Watch::default()
             }
         };
         window
@@ -2100,4 +2088,109 @@ fn fallback_notice_survives_playback_and_shuffle_loads_the_whole_playlist() -> R
     result
         .try_recv()
         .context("Native playback check did not finish")?
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic account and watch replies only"]
+fn an_older_watch_reply_cannot_undo_a_confirmed_library_change() -> Result<()> {
+    use crate::account::{self, Effect, Mutation};
+    use crate::app::{PlaybackQuery, PlaybackResult, QueueUpdate};
+    use crate::watch::{Watch, WatchMode};
+
+    super::navigation::check_cache_window(async |window, cx| {
+        let (sender, commands) = async_channel::unbounded();
+        let (song, job) = window
+            .update(cx, |view, _, cx| {
+                super::isolate_playback(view);
+                view.account_commands = sender;
+                view.library.autoplay = false;
+                let mut song = view.page.tracks()[0].clone();
+                song.details.in_library = Some(false);
+                song.details.add_library = Some("fixture-save".into());
+                song.details.remove_library = Some("fixture-remove".into());
+                view.library.queue.replace(vec![song.clone()], 0);
+                view.load_current_details(cx);
+                let job = view.playback_jobs.captured().try_recv().unwrap();
+                assert!(matches!(&job.query, PlaybackQuery::Watch {
+                    track, mode: WatchMode::Details
+                } if track.id == song.id));
+                (song, job)
+            })
+            .unwrap();
+
+        async fn choose_library(window: gpui::WindowHandle<Music>, cx: &mut gpui::AsyncApp) {
+            window
+                .update(cx, |view, window, cx| {
+                    let song = view.library.queue.current().unwrap().clone();
+                    view.open_track_menu(song, None, window, cx);
+                })
+                .unwrap();
+            super::render::wait_for_presented_frame(window, cx).await;
+            super::render::key(window, cx, "home").await;
+            for _ in 0..3 {
+                super::render::key(window, cx, "down").await;
+            }
+            super::render::key(window, cx, "enter").await;
+        }
+
+        choose_library(window, cx).await;
+        let account::Command::Apply { session, mutation } = commands.try_recv().unwrap() else {
+            panic!("The song menu must submit a library edit");
+        };
+        assert!(
+            matches!(&*mutation, Mutation::SongLibrary { track, save: true } if track.id == song.id)
+        );
+        window
+            .update(cx, |view, window, cx| {
+                view.account_event(
+                    account::Event::Applied {
+                        session,
+                        mutation,
+                        result: Ok(Effect::Changed),
+                        session_rejected: false,
+                    },
+                    window,
+                    cx,
+                );
+                assert_eq!(
+                    view.library.queue.current().unwrap().details.in_library,
+                    Some(true)
+                );
+                let watch = Watch {
+                    current: Some(song.clone()),
+                    queue: vec![song.clone()],
+                    current_index: Some(0),
+                    ..Watch::default()
+                };
+                view.playback_result(
+                    PlaybackResult::Watch {
+                        id: job.id,
+                        account_revision: job.account_revision,
+                        update: QueueUpdate::Preserve,
+                        collection: None,
+                        result: Ok(Box::new(watch)),
+                        session_rejected: false,
+                    },
+                    cx,
+                );
+                assert!(
+                    view.current_watch().is_some(),
+                    "The song still needs its playback details"
+                );
+            })
+            .unwrap();
+
+        choose_library(window, cx).await;
+        let account::Command::Apply { mutation, .. } = commands.try_recv().unwrap() else {
+            panic!("The reopened song menu must submit a library edit");
+        };
+        let Mutation::SongLibrary { track, save } = *mutation else {
+            panic!("Expected a song library edit");
+        };
+        assert_eq!(track.id, song.id);
+        assert!(
+            !save,
+            "After the save is confirmed, the menu must offer Remove from library"
+        );
+    })
 }

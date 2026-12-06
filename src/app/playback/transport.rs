@@ -74,7 +74,7 @@ impl Music {
         let queue = &self.library.queue;
         let skip = |track: &Track| is_disliked(&self.ratings, track);
         let more_songs = matches!(
-            &self.watch_pending,
+            self.watch_pending.as_ref().map(|pending| &pending.request),
             Some(
                 PlaybackQuery::Playlist(_)
                     | PlaybackQuery::Collection(_)

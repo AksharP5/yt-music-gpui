@@ -381,6 +381,12 @@ pub struct TrackDetails {
 }
 
 impl TrackDetails {
+    pub(crate) fn set_library_from(&mut self, source: &Self, saved: Option<bool>) {
+        self.in_library = saved;
+        self.add_library.clone_from(&source.add_library);
+        self.remove_library.clone_from(&source.remove_library);
+    }
+
     pub fn clear_account_state(&mut self) {
         self.watch = None;
         self.rating = None;

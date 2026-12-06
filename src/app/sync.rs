@@ -451,9 +451,9 @@ pub(super) fn patch_page(page: &mut Page, route: &Route, mutation: &Mutation) {
                         current.details.rating = Some(*rating)
                     }
                     Mutation::SongLibrary { track, save } if current.id == track.id => {
-                        current.details.in_library = Some(*save);
-                        current.details.add_library = track.details.add_library.clone();
-                        current.details.remove_library = track.details.remove_library.clone();
+                        current
+                            .details
+                            .set_library_from(&track.details, Some(*save));
                     }
                     _ => {}
                 },
