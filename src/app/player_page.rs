@@ -396,21 +396,22 @@ impl Music {
             .items_center()
             .children(show_toggle.then(|| self.media_toggle(cx)))
             .when_some(
-                self.error.clone().filter(|error| {
+                self.error.as_deref().filter(|error| {
                     !matches!(self.overlay, Some(Overlay::SignIn { .. }))
-                        && self.visible_queue_error() != Some(error.as_str())
+                        && self.visible_queue_error() != Some(*error)
                 }),
                 |main, error| {
                     main.child(
                         div()
                             .w_full()
                             .pb(px(12.))
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
                             .gap(px(16.))
                             .text_size(px(14.))
                             .text_color(rgb(0xf1a6ae))
-                            .child(div().flex_1().child(error))
+                            .child(pages::error_message(error, self.theme).flex_1())
                             .child(
                                 button(
                                     "dismiss-player-error",
@@ -489,7 +490,9 @@ impl Music {
             .current_thumbnail()
             .and_then(|url| self.artwork.get(&url, size(px(edge), px(edge))));
         div()
-            .size(px(edge))
+            .h_full()
+            .max_h(px(edge))
+            .aspect_ratio(1.)
             .flex_shrink_0()
             .rounded(px(4.))
             .overflow_hidden()

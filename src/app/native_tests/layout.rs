@@ -874,6 +874,42 @@ fn region(
     image::imageops::crop_imm(&image, device(x), device(y), device(w), device(h)).to_image()
 }
 
+#[test]
+#[ignore = "requires X11 pixel capture and isolated guest data"]
+fn player_error_does_not_paint_over_the_side_panel() -> anyhow::Result<()> {
+    check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
+        ui.update(|view, win, cx| {
+            win.resize(size(px(1320.), px(860.)));
+            view.library.queue.replace(page(1, false).tracks(), 0);
+            view.player_open = true;
+            view.error = Some(
+                "Could not reach YouTube Music. Check your connection and try again.: \
+                 error sending request: client error (Connect): dns error: failed to look up \
+                 address information: Temporary failure in name resolution"
+                    .into(),
+            );
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|view, win, _| {
+            let queue = view.player_page.queue_bounds.get();
+            assert!(!queue.is_empty());
+            let edge = f32::from(queue.left()) * win.scale_factor();
+            let image = capture(win, "player-error");
+            let mut message = image.enumerate_pixels().filter(|(_, _, pixel)| {
+                let [r, g, b, _] = pixel.0;
+                r > 180 && g > 100 && r.saturating_sub(g) > 60 && g.abs_diff(b) < 20
+            });
+            assert!(
+                message.clone().next().is_some(),
+                "the error must remain visible"
+            );
+            assert!(message.all(|(x, _, _)| (x as f32) < edge));
+        });
+    })
+}
+
 // Both the glyph and its background must be visible inside the button's circular edge.
 async fn glyph_after_move(
     ui: &mut NativeWindow<'_>,

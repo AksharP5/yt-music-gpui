@@ -35,6 +35,20 @@ pub(super) fn error_summary(error: &str) -> String {
     summary
 }
 
+pub(super) fn error_message(error: &str, theme: Theme) -> Stateful<Div> {
+    let detail = SharedString::from(error.to_owned());
+    div()
+        .id("error-message")
+        .min_w_0()
+        .whitespace_normal()
+        .child(error_summary(error))
+        .anchored_tooltip(move |anchor| ErrorDetails {
+            text: detail.clone(),
+            theme,
+            anchor,
+        })
+}
+
 struct ErrorDetails {
     text: SharedString,
     theme: Theme,
@@ -673,18 +687,8 @@ impl Music {
         if !matches!(self.overlay, Some(Overlay::SignIn { .. }))
             && let Some(error) = self.error.as_ref().or(self.sync.page_error.as_ref())
         {
-            let detail = SharedString::from(error.clone());
             let theme = self.theme;
-            let message = div()
-                .id("error-message")
-                .min_w_0()
-                .whitespace_normal()
-                .child(error_summary(error))
-                .anchored_tooltip(move |anchor| ErrorDetails {
-                    text: detail.clone(),
-                    theme,
-                    anchor,
-                });
+            let message = error_message(error, theme);
             // Retry reloads the page, so it only belongs under the page's own error.
             if self.rows.is_empty() && !collection && self.sync.page_error.as_ref() == Some(error) {
                 return content
