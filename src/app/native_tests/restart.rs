@@ -13,6 +13,7 @@ use gpui::{
     AppContext, Bounds, TitlebarOptions, WindowBounds, WindowKind, WindowOptions, point, px, size,
 };
 use std::{
+    io::Write,
     process::Command,
     time::{Duration, Instant},
 };
@@ -43,9 +44,11 @@ fn partial_playlist_continues_after_process_restart() -> Result<()> {
                 .args(["--ignored", "--exact", TEST, "--nocapture"])
                 .env("YT_MUSIC_RESTART_PHASE", phase)
                 .output()?;
-            println!("{}", String::from_utf8_lossy(&output.stdout));
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            println!("{stdout}");
+            let completed = format!("RESTART_PHASE_PASSED {phase}");
             ensure!(
-                output.status.success(),
+                output.status.success() && stdout.lines().any(|line| line == completed),
                 "Restart {phase} process failed: {}",
                 String::from_utf8_lossy(&output.stderr)
             );
@@ -229,6 +232,10 @@ fn partial_playlist_continues_after_process_restart() -> Result<()> {
                     cx.background_executor().timer(Duration::from_millis(300)).await;
                     window.update(cx, |_, window, _| { super::render::capture(window, &format!("{phase}-next")); })?;
                 }
+                // Report success before AppKit can terminate the test process.
+                let mut stdout = std::io::stdout().lock();
+                writeln!(stdout, "RESTART_PHASE_PASSED {phase}")?;
+                stdout.flush()?;
                 Ok(())
             }.await;
             if let Err(error) = &outcome { eprintln!("Native restart check: {error:#}"); }
