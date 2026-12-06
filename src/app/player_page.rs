@@ -935,8 +935,7 @@ impl Music {
                     .child(line.text.clone())
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.player_page.lyrics_follow.resume = None;
-                        view.seek_current(start, cx);
-                        cx.notify();
+                        view.play_from_timestamp(None, start, cx);
                     }))
             }))
             .when_some(source.cloned(), |body, source| {

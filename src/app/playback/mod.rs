@@ -425,32 +425,32 @@ impl Music {
         self.notify_playback(cx);
     }
 
-    /// Returns whether the episode had to start before seeking.
-    pub(in crate::app) fn play_chapter(
+    /// Seek the playing track or start playback at the timestamp.
+    /// Returns whether it started a load.
+    pub(in crate::app) fn play_from_timestamp(
         &mut self,
-        track: Track,
-        seconds: u32,
+        track: Option<Track>,
+        seconds: f64,
         cx: &mut Context<Self>,
     ) -> bool {
         self.overlay = None;
-        let current = self
-            .library
-            .queue
-            .current()
-            .is_some_and(|current| current.id == track.id);
-        if current && self.active_id.is_some() && self.playback != Playback::Stopped {
-            self.seek_current(seconds as f64, cx);
-            return false;
-        }
-        if !current {
+        if let Some(track) = track.filter(|track| {
+            self.library
+                .queue
+                .current()
+                .is_none_or(|current| current.id != track.id)
+        }) {
             self.cancel_queue_drag();
             self.queue_source.cancel();
             self.queue_waiting = None;
             self.reset_radio();
             self.now_playing = None;
             self.library.queue.replace(vec![track], 0);
+        } else if self.active_id.is_some() && self.playback != Playback::Stopped {
+            self.seek_current(seconds, cx);
+            return false;
         }
-        self.play_current_at(seconds as f64, false, WatchMode::Details, cx);
+        self.play_current_at(seconds, false, WatchMode::Details, cx);
         true
     }
 
