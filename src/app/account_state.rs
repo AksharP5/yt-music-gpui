@@ -544,19 +544,19 @@ impl Music {
         };
         let key = mutation.key();
         // YouTube applies edits to one playlist or song in the order they arrive.
-        if self.pending_mutations.contains_key(&key) {
+        if self.pending_mutations.contains(&key) {
             if let Mutation::RateSong { track, rating } = &mutation {
                 // The heart answers every click; only the newest rating still has to be sent.
                 self.set_rating(&track.id, Some(*rating));
                 cx.notify();
-                if let Some((queued, _)) = self.queued_mutations.iter_mut().find(|(queued, _)| {
+                if let Some(queued) = self.queued_mutations.iter_mut().find(|queued| {
                     matches!(queued, Mutation::RateSong { .. }) && queued.key() == key
                 }) {
                     *queued = mutation;
                     return true;
                 }
             }
-            self.queued_mutations.push_back((mutation, Vec::new()));
+            self.queued_mutations.push_back(mutation);
             return true;
         }
         let optimistic = if let Mutation::RateSong { track, rating } = &mutation {
@@ -576,7 +576,7 @@ impl Music {
             mutation: Box::new(mutation),
         }) {
             Ok(()) => {
-                self.pending_mutations.insert(key, Vec::new());
+                self.pending_mutations.insert(key);
                 self.error = self.sync.page_error.clone();
                 self.sync.playlist_metadata_error = None;
                 true
@@ -609,21 +609,6 @@ impl Music {
         }
         cx.notify();
         submitted
-    }
-
-    /// The songs the newest edit with this key was made from, kept until YouTube confirms it.
-    pub(in crate::app) fn mutation_sources(&mut self, key: &str) -> Option<&mut Vec<Track>> {
-        if let Some(index) = self
-            .queued_mutations
-            .iter()
-            .rposition(|(queued, _)| queued.key() == key)
-        {
-            return self
-                .queued_mutations
-                .get_mut(index)
-                .map(|(_, sources)| sources);
-        }
-        self.pending_mutations.get_mut(key)
     }
 
     pub(in crate::app) fn disconnect_account(&mut self, cx: &mut Context<Self>) {
@@ -1096,7 +1081,7 @@ impl Music {
                 self.account_generation = self.account_generation.wrapping_add(1);
                 let mutation = *mutation;
                 let key = mutation.key();
-                let sources = self.pending_mutations.remove(&key).unwrap_or_default();
+                self.pending_mutations.remove(&key);
                 let rollback = if let Mutation::RateSong { track, .. } = &mutation {
                     self.sync
                         .optimistic_ratings
@@ -1131,7 +1116,9 @@ impl Music {
                             }
                             _ => {}
                         }
-                        self.patch_confirmed(&mutation, cx);
+                        if !matches!(mutation, Mutation::AddToPlaylist { .. }) {
+                            self.patch_confirmed(&mutation, cx);
+                        }
                         if let Mutation::RemoveSearchHistory { token } = &mutation {
                             self.search.update(cx, |search, cx| {
                                 search.settle_history_removal(token, true, cx)
@@ -1152,12 +1139,11 @@ impl Music {
                                 }
                             }
                             Effect::AlreadyAdded => {
-                                if let Mutation::AddToPlaylist { id, video_ids, .. } = mutation {
+                                if let Mutation::AddToPlaylist { id, tracks, .. } = mutation {
                                     self.open_overlay(
                                         Overlay::AlreadyAdded {
                                             id,
-                                            video_ids,
-                                            sources,
+                                            tracks,
                                             error: None,
                                         },
                                         window,
@@ -1167,18 +1153,8 @@ impl Music {
                             }
                             Effect::PlaylistAdded { additions, toast } => {
                                 if let Mutation::AddToPlaylist { id, .. } = &mutation {
-                                    self.patch_added(id, &additions, &sources, cx);
                                     self.acknowledge_suggestions(id, &additions, cx);
-                                    self.refresh_playlist_metadata(
-                                        id,
-                                        additions
-                                            .iter()
-                                            .map(|(_, occurrence)| occurrence.clone())
-                                            .collect(),
-                                        None,
-                                        None,
-                                        cx,
-                                    );
+                                    self.patch_added(id, additions, cx);
                                     // YouTube's own confirmation, else the web's wording for it.
                                     let toast = toast.or_else(|| {
                                         self.sidebar_playlists
@@ -1245,12 +1221,10 @@ impl Music {
                 if let Some(index) = self
                     .queued_mutations
                     .iter()
-                    .position(|(queued, _)| queued.key() == key)
-                    && let Some((queued, sources)) = self.queued_mutations.remove(index)
-                    && self.mutate(queued, cx)
-                    && let Some(pending) = self.pending_mutations.get_mut(&key)
+                    .position(|queued| queued.key() == key)
+                    && let Some(queued) = self.queued_mutations.remove(index)
                 {
-                    *pending = sources;
+                    self.mutate(queued, cx);
                 }
             }
             account::Event::Persisted {

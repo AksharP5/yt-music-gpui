@@ -153,7 +153,7 @@ pub enum Mutation {
     },
     AddToPlaylist {
         id: String,
-        video_ids: Vec<String>,
+        tracks: Vec<Track>,
         duplicates: bool,
     },
     RemoveFromPlaylist {
@@ -197,7 +197,7 @@ pub enum Effect {
         page: Box<Page>,
     },
     PlaylistAdded {
-        additions: Vec<(String, String)>,
+        additions: Vec<Track>,
         /// The confirmation YouTube Music shows for this save, such as "Saved to Road trip".
         toast: Option<String>,
     },
@@ -773,13 +773,14 @@ impl Catalog {
             }
             Mutation::AddToPlaylist {
                 id,
-                video_ids,
+                tracks,
                 duplicates,
             } => {
-                let actions: Vec<_> = video_ids
+                let actions: Vec<_> = tracks
                     .iter()
-                    .map(|id| {
-                        let mut action = json!({"action":"ACTION_ADD_VIDEO","addedVideoId":id});
+                    .map(|track| {
+                        let mut action =
+                            json!({"action":"ACTION_ADD_VIDEO","addedVideoId":track.id});
                         if *duplicates {
                             action["dedupeOption"] = json!("DEDUPE_OPTION_SKIP");
                         }
@@ -882,9 +883,7 @@ fn created_playlist_id(response: &Value) -> Result<&str> {
 
 fn mutation_effect(mutation: &Mutation, response: &Value) -> Result<Effect> {
     if let Mutation::AddToPlaylist {
-        video_ids,
-        duplicates,
-        ..
+        tracks, duplicates, ..
     } = mutation
     {
         if !duplicates && duplicate_response(response) {
@@ -911,14 +910,21 @@ fn mutation_effect(mutation: &Mutation, response: &Value) -> Result<Effect> {
                 == additions.len(),
             "YouTube returned repeated playlist occurrences. Refresh the playlist."
         );
-        let mut remaining = additions.clone();
-        for id in video_ids {
-            let index = remaining.iter().position(|(video, occurrence)| video == id && !occurrence.is_empty())
+        let mut confirmed: Vec<_> = additions
+            .into_iter()
+            .map(|(video, occurrence)| (video, occurrence, None))
+            .collect();
+        for track in tracks {
+            let (_, occurrence, resolved) = confirmed.iter_mut().find(|(video, occurrence, resolved)| {
+                video == &track.id && !occurrence.is_empty() && resolved.is_none()
+            })
                 .context("YouTube accepted the request but did not confirm every added song. Refresh the playlist before retrying.")?;
-            remaining.remove(index);
+            let mut track = track.clone();
+            track.details.set_video_id = Some(std::mem::take(occurrence));
+            *resolved = Some(track);
         }
         ensure!(
-            remaining.is_empty() && !additions.is_empty(),
+            !confirmed.is_empty() && confirmed.iter().all(|(_, _, track)| track.is_some()),
             "YouTube returned unexpected playlist additions. Refresh the playlist."
         );
         let toast = find(response, "notificationActionRenderer")
@@ -928,7 +934,13 @@ fn mutation_effect(mutation: &Mutation, response: &Value) -> Result<Effect> {
                     .map(|renderer| crate::catalog::text(&renderer["successResponseText"]))
             })
             .filter(|text| !text.is_empty());
-        return Ok(Effect::PlaylistAdded { additions, toast });
+        return Ok(Effect::PlaylistAdded {
+            additions: confirmed
+                .into_iter()
+                .filter_map(|(_, _, track)| track)
+                .collect(),
+            toast,
+        });
     }
     Ok(Effect::Changed)
 }
@@ -1136,9 +1148,11 @@ mod tests {
 
     #[test]
     fn playlist_additions_require_each_returned_video_and_occurrence() {
+        let mut tracks = playlist_page(&["old-first", "old-second"]).tracks();
+        tracks[1].title = "Second source title".into();
         let mutation = Mutation::AddToPlaylist {
             id: "PLedited".into(),
-            video_ids: vec!["abcdefghijk".into(), "abcdefghijk".into()],
+            tracks,
             duplicates: true,
         };
         for results in [
@@ -1157,7 +1171,12 @@ mod tests {
         )
         .unwrap();
         assert!(
-            matches!(effect, Effect::PlaylistAdded { additions, toast: None } if additions.len() == 2 && additions[0].1 == "first" && additions[1].1 == "second")
+            matches!(effect, Effect::PlaylistAdded { additions, toast: None }
+                if additions.len() == 2
+                    && additions[0].details.set_video_id.as_deref() == Some("first")
+                    && additions[1].details.set_video_id.as_deref() == Some("second")
+                    && additions[0].title == "Repeated song"
+                    && additions[1].title == "Second source title")
         );
         let effect = mutation_effect(
             &mutation,
@@ -1182,7 +1201,7 @@ mod tests {
         let catalog = Catalog::new().unwrap().for_session(Some(expected.clone()));
         let mutation = Mutation::AddToPlaylist {
             id: "PLedited".into(),
-            video_ids: vec!["abcdefghijk".into()],
+            tracks: playlist_page(&["old"]).tracks(),
             duplicates: false,
         };
         let response = json!({"status":"STATUS_FAILED","actions":[{"addToToastAction":{"item":{"notificationActionRenderer":{"responseText":{"runs":[{"text":"This track is already in the playlist"}]}}}}}]});
@@ -1190,7 +1209,9 @@ mod tests {
             &shared,
             &expected,
             || catalog.mutation_request(&mutation),
-            |_, body| {
+            |endpoint, body| {
+                assert_eq!(endpoint, "browse/edit_playlist");
+                assert_eq!(body, json!({"playlistId":"PLedited","actions":[{"action":"ACTION_ADD_VIDEO","addedVideoId":"abcdefghijk"}]}));
                 assert!(body["actions"][0].get("dedupeOption").is_none());
                 Ok(response.clone())
             },
@@ -1211,11 +1232,14 @@ mod tests {
         );
         let anyway = Mutation::AddToPlaylist {
             id: "PLedited".into(),
-            video_ids: vec!["abcdefghijk".into()],
+            tracks: playlist_page(&["old"]).tracks(),
             duplicates: true,
         };
         let (_, body) = catalog.mutation_request(&anyway).unwrap();
-        assert_eq!(body["actions"][0]["dedupeOption"], "DEDUPE_OPTION_SKIP");
+        assert_eq!(
+            body,
+            json!({"playlistId":"PLedited","actions":[{"action":"ACTION_ADD_VIDEO","addedVideoId":"abcdefghijk","dedupeOption":"DEDUPE_OPTION_SKIP"}]})
+        );
     }
 
     #[test]

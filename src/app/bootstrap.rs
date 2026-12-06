@@ -376,7 +376,7 @@ impl Music {
             account_operation,
             next_session_refresh: None,
             restore_retries: 0,
-            pending_mutations: HashMap::new(),
+            pending_mutations: HashSet::new(),
             queued_mutations: VecDeque::new(),
             ratings: HashMap::new(),
             account_revision: 0,

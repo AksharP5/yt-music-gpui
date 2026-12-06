@@ -202,7 +202,7 @@ fn playlist_add_does_not_copy_a_saved_song_from_an_invalidated_page() -> Result<
                     panic!()
                 };
                 track.details.in_library = Some(false);
-                let track = track.clone();
+                let mut track = track.clone();
                 reply(view, unsaved, cx);
                 view.navigate(
                     Route::Browse(BrowseLink::new("VLdestination", "Destination")),
@@ -210,7 +210,11 @@ fn playlist_add_does_not_copy_a_saved_song_from_an_invalidated_page() -> Result<
                 );
                 reply(
                     view,
-                    crate::app::sync::tests::response(&[("Songs", (100..200).collect())], None, true),
+                    crate::app::sync::tests::response(
+                        &[("Songs", (100..200).collect())],
+                        None,
+                        true,
+                    ),
                     cx,
                 );
                 confirm(
@@ -223,16 +227,20 @@ fn playlist_add_does_not_copy_a_saved_song_from_an_invalidated_page() -> Result<
                     cx,
                 );
                 view.back.clear();
+                track.details.in_library = Some(true);
                 view.account_event(
                     account::Event::Applied {
                         session: view.account.as_ref().unwrap().session.clone(),
                         mutation: Box::new(Mutation::AddToPlaylist {
                             id: "destination".into(),
-                            video_ids: vec![track.id.clone()],
+                            tracks: vec![track.clone()],
                             duplicates: false,
                         }),
                         result: Ok(Effect::PlaylistAdded {
-                            additions: vec![(track.id.clone(), "added-occurrence".into())],
+                            additions: vec![super::sync::with_occurrence(
+                                track.clone(),
+                                "added-occurrence",
+                            )],
                             toast: None,
                         }),
                         session_rejected: false,
@@ -247,21 +255,8 @@ fn playlist_add_does_not_copy_a_saved_song_from_an_invalidated_page() -> Result<
                         .all(|item| item.id != track.id || item.details.in_library == Some(true)),
                     "Adding a song must not resurrect the cached pre-save library state"
                 );
-                assert!(
-                    view.catalog_requests.is_loading(CatalogTarget::Page),
-                    "A successful addition without current metadata must revalidate the active destination"
-                );
-                let mut fresh = page("Authoritative playlist", "fresh-tail");
-                let crate::catalog::Item::Track(saved) = &mut fresh.shelves[0].items[0] else {
-                    panic!()
-                };
-                saved.details.in_library = Some(true);
-                assert!(matches!(reply(view, fresh, cx), Query::Revalidate(_)));
-                assert_eq!(view.page.tracks()[0].details.in_library, Some(true));
-                assert!(
-                    view.page.tracks().iter().any(|item| item.id == track.id),
-                    "The server response must make the successfully added song visible"
-                );
+                assert!(!view.catalog_requests.is_loading(CatalogTarget::Page));
+                assert!(view.page.tracks().iter().any(|item| item.id == track.id));
 
                 let metadata = view.catalog_requests.pending.try_recv().unwrap();
                 reply_playlist_metadata(view, metadata, cx);
@@ -272,46 +267,11 @@ fn playlist_add_does_not_copy_a_saved_song_from_an_invalidated_page() -> Result<
         wait_for_presented_frame(window, cx).await;
         window
             .update(cx, |view, window, cx| {
-                super::render::capture(window, "playlist-added-revalidated");
+                super::render::capture(window, "playlist-added-from-submission");
                 assert!(
                     view.page.tracks().iter().any(|item| item.id == track.id),
                     "The added song must remain in the presented destination"
                 );
-
-                // A partial metadata match must also refresh, even with a read already in flight.
-                view.revalidate_page(cx);
-                let older_read = view.catalog_requests.pending.try_recv().unwrap();
-                assert!(older_read.query.target() == CatalogTarget::Page);
-                view.account_event(
-                    account::Event::Applied {
-                        session: view.account.as_ref().unwrap().session.clone(),
-                        mutation: Box::new(Mutation::AddToPlaylist {
-                            id: "destination".into(),
-                            video_ids: vec![track.id.clone(), "missing-song".into()],
-                            duplicates: false,
-                        }),
-                        result: Ok(Effect::PlaylistAdded {
-                            additions: vec![
-                                (track.id.clone(), "another-occurrence".into()),
-                                ("missing-song".into(), "missing-occurrence".into()),
-                            ],
-                            toast: None,
-                        }),
-                        session_rejected: false,
-                    },
-                    window,
-                    cx,
-                );
-                let requests: Vec<_> =
-                    std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok()).collect();
-                let pages:Vec<_> = requests.iter().filter(|job| job.query.target()==CatalogTarget::Page).collect();
-                assert_eq!(pages.len(), 1, "Missing song metadata must supersede the older page read");
-                assert!(pages[0].id > older_read.id);
-                assert!(matches!(pages[0].query, Query::Revalidate(_)));
-                assert!(requests.iter().any(|job| matches!(&job.query, Query::PlaylistMetadata(refresh) if refresh.id=="destination")));
-                view.catalog_requests.cancel(CatalogTarget::Page);
-                let metadata = requests.into_iter().find(|job| job.query.target() == CatalogTarget::PlaylistMetadata).unwrap();
-                reply_playlist_metadata(view, metadata, cx);
 
                 view.navigate(Route::Explore, cx);
                 reply(view, page("Explore", "explore-tail"), cx);
@@ -320,11 +280,11 @@ fn playlist_add_does_not_copy_a_saved_song_from_an_invalidated_page() -> Result<
                         session: view.account.as_ref().unwrap().session.clone(),
                         mutation: Box::new(Mutation::AddToPlaylist {
                             id: "destination".into(),
-                            video_ids: vec!["missing-song".into()],
+                            tracks: vec![track.clone()],
                             duplicates: false,
                         }),
                         result: Ok(Effect::PlaylistAdded {
-                            additions: vec![("missing-song".into(), "inactive-occurrence".into())],
+                            additions: vec![super::sync::with_occurrence(track.clone(), "inactive-occurrence")],
                             toast: None,
                         }),
                         session_rejected: false,
@@ -735,7 +695,7 @@ fn quick_edits_to_one_playlist_are_sent_in_order() -> Result<()> {
         assert!(view.mutate(
             Mutation::AddToPlaylist {
                 id: "PLquick".into(),
-                video_ids: vec!["00000000000".into()],
+                tracks: vec![super::account::track("00000000000")],
                 duplicates: false,
             },
             cx,
@@ -759,8 +719,8 @@ fn quick_edits_to_one_playlist_are_sent_in_order() -> Result<()> {
             panic!("Expected the queued save");
         };
         assert!(
-            matches!(*mutation, Mutation::AddToPlaylist { id, video_ids, duplicates: false }
-            if id == "PLquick" && video_ids == ["00000000000"])
+            matches!(*mutation, Mutation::AddToPlaylist { id, tracks, duplicates: false }
+            if id == "PLquick" && matches!(tracks.as_slice(), [track] if track.id == "00000000000"))
         );
         assert!(view.queued_mutations.is_empty());
     })
@@ -2373,11 +2333,14 @@ fn save_to_playlist_opens_from_loaded_playlists_and_confirms_with_a_toast() -> R
                         session: view.account.as_ref().unwrap().session.clone(),
                         mutation: Box::new(Mutation::AddToPlaylist {
                             id: "synthetic0".into(),
-                            video_ids: vec![track.id.clone()],
+                            tracks: vec![track.clone()],
                             duplicates: false,
                         }),
                         result: Ok(Effect::PlaylistAdded {
-                            additions: vec![(track.id.clone(), "occurrence".into())],
+                            additions: vec![super::sync::with_occurrence(
+                                track.clone(),
+                                "occurrence",
+                            )],
                             toast: toast.map(str::to_owned),
                         }),
                         session_rejected: false,
@@ -2787,7 +2750,7 @@ fn already_added_shows_a_rejected_retry_inside_the_dialog() -> Result<()> {
                         session: view.account.as_ref().unwrap().session.clone(),
                         mutation: Box::new(Mutation::AddToPlaylist {
                             id: "PLduplicate".into(),
-                            video_ids: vec!["00000000000".into()],
+                            tracks: vec![super::account::track("00000000000")],
                             duplicates: false,
                         }),
                         result: Ok(Effect::AlreadyAdded),
@@ -2884,10 +2847,10 @@ fn already_added_shows_a_rejected_retry_inside_the_dialog() -> Result<()> {
                     &view.account.as_ref().unwrap().session
                 ));
                 assert!(
-                    matches!(*mutation, Mutation::AddToPlaylist { id, video_ids, duplicates: true }
-                    if id == "PLduplicate" && video_ids == ["00000000000"])
+                    matches!(*mutation, Mutation::AddToPlaylist { id, tracks, duplicates: true }
+                    if id == "PLduplicate" && matches!(tracks.as_slice(), [track] if track.id == "00000000000"))
                 );
-                assert!(view.pending_mutations.contains_key("PLduplicate"));
+                assert!(view.pending_mutations.contains("PLduplicate"));
             })
             .unwrap();
     })
@@ -3497,10 +3460,6 @@ fn saving_a_queue_keeps_its_songs_after_playback_changes() -> Result<()> {
         let songs = window
             .update(cx, |view, window, cx| {
                 view.account_commands = commands;
-                view.navigate(Route::Browse(BrowseLink::new("VLPLtarget", "Target")), cx);
-                let mut destination = playlist(0, false);
-                destination.editable = true;
-                reply(view, destination, cx);
                 view.sidebar_playlists = vec![crate::catalog::Collection {
                     id: "VLPLtarget".into(),
                     title: "Target".into(),
@@ -3529,10 +3488,9 @@ fn saving_a_queue_keeps_its_songs_after_playback_changes() -> Result<()> {
         let account::Command::Apply { session, mutation } = submitted.try_recv().unwrap() else {
             panic!("Expected the Save to playlist selection");
         };
-        let video_ids: Vec<_> = songs.iter().map(|track| track.id.clone()).collect();
         assert!(
-            matches!(&*mutation, Mutation::AddToPlaylist { id, video_ids: selected, duplicates: false }
-            if id == "PLtarget" && selected == &video_ids)
+            matches!(&*mutation, Mutation::AddToPlaylist { id, tracks, duplicates: false }
+            if id == "PLtarget" && tracks == &songs)
         );
 
         window
@@ -3546,10 +3504,11 @@ fn saving_a_queue_keeps_its_songs_after_playback_changes() -> Result<()> {
                         session,
                         mutation,
                         result: Ok(Effect::PlaylistAdded {
-                            additions: video_ids
-                                .into_iter()
+                            additions: songs
+                                .iter()
+                                .cloned()
                                 .enumerate()
-                                .map(|(i, id)| (id, format!("saved-occurrence-{i}")))
+                                .map(|(i, track)| super::sync::with_occurrence(track, format!("saved-occurrence-{i}")))
                                 .collect(),
                             toast: None,
                         }),
@@ -3559,6 +3518,30 @@ fn saving_a_queue_keeps_its_songs_after_playback_changes() -> Result<()> {
                     cx,
                 );
                 assert!(Arc::ptr_eq(&view.library.queue.tracks, &saved_queue));
+                let details = view.catalog_requests.pending.try_recv().unwrap();
+                assert!(matches!(&details.query, Query::PlaylistMetadata(refresh) if refresh.id == "PLtarget"));
+                view.navigate(Route::Browse(BrowseLink::new("VLPLtarget", "Target")), cx);
+                let mut songs = songs;
+                let mut duplicate = songs[0].clone();
+                duplicate.title = "Another occurrence".into();
+                assert!(view.mutate(Mutation::AddToPlaylist {
+                    id: "PLtarget".into(), tracks: vec![duplicate.clone()], duplicates: true,
+                }, cx));
+                let account::Command::Apply { session, mutation } = submitted.try_recv().unwrap() else {
+                    panic!("Expected the later duplicate save");
+                };
+                view.account_event(account::Event::Applied {
+                    session, mutation,
+                    result: Ok(Effect::PlaylistAdded {
+                        additions: vec![super::sync::with_occurrence(duplicate.clone(), "saved-occurrence-2")],
+                        toast: None,
+                    }),
+                    session_rejected: false,
+                }, window, cx);
+                songs.push(duplicate);
+                let mut stale = playlist(0, false);
+                stale.editable = true;
+                reply(view, stale, cx);
                 let tracks = view.page.tracks();
                 assert_eq!(
                     tracks.len(),

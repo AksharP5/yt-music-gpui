@@ -52,7 +52,7 @@ fn muted_player() -> Player {
     .unwrap()
 }
 
-fn track(id: &str) -> Track {
+pub(super) fn track(id: &str) -> Track {
     serde_json::from_value(json!({"id":id,"title":id,"artist":"Synthetic"})).unwrap()
 }
 
@@ -495,7 +495,7 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
             let original = window.update(cx, |view, window, cx| {
                 let current = view.account.as_ref().unwrap().session.clone();
                 let mutation = Mutation::RateSong { track: track("invalid-first"), rating: Rating::Like };
-                view.pending_mutations.insert(mutation.key(), Vec::new());
+                view.pending_mutations.insert(mutation.key());
                 view.account_event(account::Event::Applied { session: current.clone(), mutation: Box::new(mutation), result: Err("Synthetic rejected edit".into()), session_rejected: true }, window, cx);
                 let account::Command::Refresh { operation, expected } = commands.try_recv().unwrap() else { panic!("Rejected edits must refresh without replay"); };
                 assert!(Arc::ptr_eq(&expected, &current));
@@ -1914,8 +1914,8 @@ fn playlist_picker_keeps_its_selection_when_the_account_reconnects() -> Result<(
         assert!(Arc::ptr_eq(&session, &renewed));
         assert!(matches!(
             &*mutation,
-            Mutation::AddToPlaylist { id, video_ids, duplicates: false }
-                if id == "PLrenewed" && video_ids == &["00000000000"]
+            Mutation::AddToPlaylist { id, tracks, duplicates: false }
+                if id == "PLrenewed" && matches!(tracks.as_slice(), [track] if track.id == "00000000000")
         ));
     })
 }

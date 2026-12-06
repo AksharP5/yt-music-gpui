@@ -259,23 +259,20 @@ impl Music {
         {
             return;
         }
-        let mutation = Mutation::AddToPlaylist {
-            id: suggestions.playlist.id.trim_start_matches("VL").to_owned(),
-            video_ids: vec![track.id.clone()],
-            duplicates: false,
-        };
-        let key = mutation.key();
-        if self.mutate(mutation, cx)
-            && let Some(sources) = self.mutation_sources(&key)
-        {
-            sources.push(track);
-        }
+        self.mutate(
+            Mutation::AddToPlaylist {
+                id: suggestions.playlist.id.trim_start_matches("VL").to_owned(),
+                tracks: vec![track],
+                duplicates: false,
+            },
+            cx,
+        );
     }
 
     pub(super) fn acknowledge_suggestions(
         &mut self,
         id: &str,
-        additions: &[(String, String)],
+        additions: &[Track],
         cx: &mut Context<Self>,
     ) {
         let loading = self.catalog_requests.is_loading(CatalogTarget::Suggestions);
@@ -285,12 +282,12 @@ impl Music {
         if suggestions.playlist.id.trim_start_matches("VL") != id.trim_start_matches("VL") {
             return;
         }
-        for (video, _) in additions {
+        for added in additions {
             suggestions
                 .tracks
-                .retain(|suggestion| suggestion.track.id != *video);
+                .retain(|suggestion| suggestion.track.id != added.id);
             if loading {
-                suggestions.added_during_read.insert(video.clone());
+                suggestions.added_during_read.insert(added.id.clone());
             }
         }
         let reload = suggestions.tracks.is_empty() && suggestions.auto_reload_when_empty;
@@ -530,6 +527,6 @@ impl Music {
                 && self.account_operation.is_none()
                 && !self
                     .pending_mutations
-                    .contains_key(suggestions.playlist.id.trim_start_matches("VL"))
+                    .contains(suggestions.playlist.id.trim_start_matches("VL"))
     }
 }
