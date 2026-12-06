@@ -600,13 +600,14 @@ impl Music {
                 .all(|item| matches!(item, Item::Collection(_)))
     }
 
-    /// The page's virtual list, with each item wrapped in its focus handle.
-    pub(in crate::app) fn page_list(
+    /// Gives the page scroller and each focusable row the same virtual list.
+    fn page_list(
         &mut self,
         cx: &mut Context<Self>,
         render: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) -> AnyElement + 'static,
     ) -> List {
         self.detail_list.attach_focus(cx);
+        self.scroll_areas.page = Some(Scroller::List(self.detail_list.state.clone()));
         list(
             self.detail_list.state.clone(),
             cx.processor(move |view, index: usize, window, cx| {
@@ -617,6 +618,8 @@ impl Music {
                 }
             }),
         )
+        .flex_1()
+        .min_h_0()
     }
 
     pub(in crate::app) fn list_row(
@@ -972,7 +975,6 @@ impl Music {
                     .into_any_element()
             } else if collection {
                 self.detail_list.set_inline_header(!stacked);
-                self.scroll_areas.page = Some(Scroller::List(self.detail_list.state.clone()));
                 let inline = self.detail_list.inline_header;
                 self.page_list(cx, move |view, index: usize, window, cx| {
                     if artist {
@@ -1036,14 +1038,12 @@ impl Music {
                     }
                     view.list_row(index - usize::from(inline), inset, window, cx)
                 })
-                .flex_1()
-                .min_h_0()
                 .into_any_element()
             } else if grouped {
                 // Search results carry their chips as the first row, and other
                 // pages their title.
-                self.detail_list.set_inline_header(search || title_scrolls);
-                self.scroll_areas.page = Some(Scroller::List(self.detail_list.state.clone()));
+                let inline = search || title_scrolls;
+                self.detail_list.set_inline_header(inline);
                 self.page_list(cx, move |view, index: usize, window, cx| {
                     if search && index == 0 {
                         return view
@@ -1053,15 +1053,8 @@ impl Music {
                     if title_scrolls && index == 0 {
                         return view.browse_heading(inset, cx).into_any_element();
                     }
-                    view.list_row(
-                        index - usize::from(search || title_scrolls),
-                        inset,
-                        window,
-                        cx,
-                    )
+                    view.list_row(index - usize::from(inline), inset, window, cx)
                 })
-                .flex_1()
-                .min_h_0()
                 .into_any_element()
             } else if library && self.collection_grid() {
                 self.scroll_areas.page = Some(Scroller::from(&self.list_scroll));
@@ -1093,7 +1086,6 @@ impl Music {
                 let rows = self.rows.len().div_ceil(columns);
                 self.detail_list.set_inline_header(true);
                 self.detail_list.set_rows(rows);
-                self.scroll_areas.page = Some(Scroller::List(self.detail_list.state.clone()));
                 self.page_list(cx, move |view, index: usize, _, cx| {
                     let Some(row) = index.checked_sub(1) else {
                         return view.browse_heading(inset, cx).into_any_element();
@@ -1105,8 +1097,6 @@ impl Music {
                         .pb(px(40.))
                         .into_any_element()
                 })
-                .flex_1()
-                .min_h_0()
                 .into_any_element()
             } else {
                 let row_inset = if stacked { 0. } else { inset };
