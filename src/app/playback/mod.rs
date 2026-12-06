@@ -529,14 +529,7 @@ impl Music {
             return;
         }
         self.library.quality = quality;
-        if self.active_id.is_some() && self.playback != Playback::Stopped {
-            if let Playback::Loading { retried, .. } = &mut self.playback {
-                *retried = false;
-            }
-            if let Err(error) = self.reload_stream() {
-                self.error = Some(error.to_string());
-            }
-        }
+        self.reload_after_stream_change();
         self.save_preferences();
         self.notify_playback(cx);
     }
@@ -596,12 +589,8 @@ impl Music {
             } else {
                 self.load_current_details(cx);
             }
-        } else if changed
-            && self.active_id.is_some()
-            && self.playback != Playback::Stopped
-            && let Err(error) = self.reload_stream()
-        {
-            self.error = Some(error.to_string());
+        } else if changed {
+            self.reload_after_stream_change();
         }
         self.save();
         self.notify_playback(cx);
@@ -616,13 +605,8 @@ impl Music {
             return;
         }
         self.library.video_quality = quality;
-        if self.library.video && self.active_id.is_some() && self.playback != Playback::Stopped {
-            if let Playback::Loading { retried, .. } = &mut self.playback {
-                *retried = false;
-            }
-            if let Err(error) = self.reload_stream() {
-                self.error = Some(error.to_string());
-            }
+        if self.library.video {
+            self.reload_after_stream_change();
         }
         self.save_preferences();
         self.notify_playback(cx);
@@ -639,6 +623,16 @@ impl Music {
         self.video_fullscreen = !window.is_fullscreen();
         window.toggle_fullscreen();
         self.notify_playback(cx);
+    }
+
+    fn reload_after_stream_change(&mut self) {
+        if self.active_id.is_none() || self.playback == Playback::Stopped {
+            return;
+        }
+        if let Playback::Loading { retried, .. } = &mut self.playback {
+            *retried = false;
+        }
+        self.error = self.reload_stream().err().map(|error| error.to_string());
     }
 
     pub(in crate::app) fn reload_stream(&mut self) -> anyhow::Result<()> {

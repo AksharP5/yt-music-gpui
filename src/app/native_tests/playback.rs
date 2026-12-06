@@ -1007,6 +1007,77 @@ fn desktop_metadata_follows_stopped_queue_selection() -> Result<()> {
 
 #[test]
 #[cfg(target_os = "linux")]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn switching_from_video_to_song_gives_the_new_stream_a_retry() -> Result<()> {
+    use crate::{
+        player::{PlayerEvent, record_play_requests},
+        watch::WatchMode,
+    };
+
+    super::navigation::check_cache_window(async |window, cx| {
+        let mut ui = NativeWindow { window, cx };
+        let (player, requests) = record_play_requests();
+        let failure = |track_id| PlayerEvent::Error {
+            track_id: Some(track_id),
+            message: "Synthetic stream open failure".into(),
+        };
+        let video_retry = ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.player = Some(player);
+            let mut track = continuation_page(0..1, None).tracks().remove(0);
+            track.details.wide_thumbnail = true;
+            view.library.queue.replace(vec![track], 0);
+            view.library.autoplay = false;
+            view.library.video = true;
+            view.toggle_player_page(cx);
+            view.play_current_at(Some(19.), true, WatchMode::Details, cx);
+            view.player_event(failure(view.active_id.unwrap()), cx);
+            view.active_id.unwrap()
+        });
+        assert_eq!(requests(), [(19., true), (19., true)]);
+
+        ui.frame().await;
+        let song_button = ui.update(|view, _, _| {
+            point(
+                view.player_page.video_bounds.get().unwrap().center().x - px(30.),
+                view.player_page.tabs_scroll.bounds().top() + px(18.),
+            )
+        });
+        ui.click(song_button, gpui::MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, cx| {
+            assert!(!view.library.video, "The Song control must switch modes");
+            let song = view.active_id.unwrap();
+            assert_ne!(song, video_retry);
+            assert!(matches!(
+                view.playback,
+                Playback::Loading {
+                    full_lookup: true,
+                    ..
+                }
+            ));
+            view.player_event(failure(video_retry), cx);
+            assert_eq!(
+                requests(),
+                [(19., true)],
+                "Only the mode switch should load"
+            );
+            view.player_event(failure(song), cx);
+            assert_eq!(
+                requests(),
+                [(19., true)],
+                "The new Song stream gets its own retry"
+            );
+            view.player_event(failure(view.active_id.unwrap()), cx);
+            assert!(requests().is_empty(), "Retry only once for this mode");
+            assert_eq!(view.playback, Playback::Stopped);
+        });
+    })
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playback only"]
 fn seek_drag_does_not_seek_a_replacement_song() -> Result<()> {
     use crate::{media_controls::Event, player::PlayerEvent};
