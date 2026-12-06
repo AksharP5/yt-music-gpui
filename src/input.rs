@@ -289,7 +289,7 @@ impl SearchInput {
 
     fn delete_to_start(&mut self, _: &DeleteToStart, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
-            self.select_to(0, cx);
+            self.select_to(self.row_start(), cx);
         }
         self.replace_text_in_range(None, "", window, cx);
     }
@@ -1467,6 +1467,9 @@ pub(crate) fn check_multiline(window: &mut Window, cx: &mut App) {
             input.selected_range.end > FIRST.len(),
             "Shift+Down selects across the line break"
         );
+        input.move_to(TEXT.len(), cx);
+        input.delete_to_start(&DeleteToStart, window, cx);
+        assert_eq!(input.value(), format!("{FIRST}\n"));
     });
 }
 
