@@ -530,12 +530,7 @@ impl Music {
         } else if target == CatalogTarget::PlaylistMetadata
             && let Err(error) = result
         {
-            self.sync.playlist_failures.extend(
-                self.sync
-                    .playlist_refreshes
-                    .drain(..)
-                    .map(|refresh| (refresh.id.clone(), refresh)),
-            );
+            self.sync.fail_playlist_reads();
             self.error.get_or_insert(error);
         } else if target == CatalogTarget::Suggestions
             && let Err(error) = result
@@ -1157,6 +1152,7 @@ impl Music {
                 if result.revalidate {
                     let anchor = self.page_anchor();
                     if self.sync.page_reload.is_some() || retained_coverage.is_some() {
+                        sync::keep_partial_view(&mut self.page, &mut page);
                         self.sync.page_coverage = retained_coverage.unwrap_or(sync::PageCoverage {
                             first_page_len: page.shelves.len(),
                             continued: false,
@@ -1626,14 +1622,7 @@ mod tests {
             }
         });
         for query in [
-            Query::PlaylistMetadata(sync::PlaylistRefresh {
-                id: "playlist".into(),
-                additions: Vec::new(),
-                removals: Vec::new(),
-                rows: None,
-                moved: false,
-                account_generation: 0,
-            }),
+            Query::PlaylistMetadata(sync::PlaylistRefresh::new("playlist", 0)),
             Query::PlaylistSuggestions {
                 playlist: playlist.clone(),
                 token: None,
