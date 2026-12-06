@@ -16,7 +16,8 @@ pub(in crate::app) struct SyncState {
     pub playlist_refreshes: VecDeque<PlaylistRefresh>,
     pub playlist_failures: HashMap<String, PlaylistRefresh>,
     pub playlist_metadata_error: Option<(String, String)>,
-    pub sidebar_changes: Vec<PlaylistMetadata>,
+    /// Confirmed changes recorded since the outstanding guide read began.
+    pub sidebar_changes: HashMap<String, SidebarChange>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -198,19 +199,27 @@ impl PlaylistMetadata {
         }
         false
     }
+}
 
-    fn apply_sidebar(&self, playlists: &mut [Collection]) {
-        for playlist in playlists {
-            if playlist.id.trim_start_matches("VL") != self.id {
-                continue;
-            }
-            if let Some(count) = &self.count {
+#[derive(Default)]
+pub(super) struct SidebarChange {
+    title: Option<String>,
+    metadata: Option<PlaylistMetadata>,
+}
+
+impl SidebarChange {
+    fn apply(&self, playlist: &mut Collection) {
+        if let Some(title) = &self.title {
+            playlist.title.clone_from(title);
+        }
+        if let Some(metadata) = &self.metadata {
+            if let Some(count) = &metadata.count {
                 playlist.subtitle = playlist.subtitle.rsplit_once(" • ").map_or_else(
                     || count.clone(),
                     |(prefix, _)| format!("{prefix} • {count}"),
                 );
             }
-            playlist.thumbnail = self.thumbnail.clone();
+            playlist.thumbnail.clone_from(&metadata.thumbnail);
         }
     }
 }
@@ -364,27 +373,29 @@ impl SyncState {
             );
             self.sidebar_coverage.continued = true;
             self.sidebar_continuation = page.continuation;
-            for change in self.sidebar_changes.drain(..) {
-                change.apply_sidebar(playlists);
+        } else {
+            if !revalidate {
+                self.sidebar_coverage = PageCoverage::default();
             }
-            return;
+            if !merge_first_page(
+                playlists,
+                choices,
+                &mut self.sidebar_coverage,
+                page.continuation.is_some(),
+                |tail, _| tail.retain(|collection| !seen.contains(&collection.id)),
+            ) {
+                self.sidebar_continuation = page.continuation;
+            }
         }
-        if !revalidate {
-            self.sidebar_coverage = PageCoverage::default();
+        for playlist in playlists {
+            if let Some(change) = self
+                .sidebar_changes
+                .get(playlist.id.trim_start_matches("VL"))
+            {
+                change.apply(playlist);
+            }
         }
-        let preserve_tail = merge_first_page(
-            playlists,
-            choices,
-            &mut self.sidebar_coverage,
-            page.continuation.is_some(),
-            |tail, _| tail.retain(|collection| !seen.contains(&collection.id)),
-        );
-        if !preserve_tail {
-            self.sidebar_continuation = page.continuation;
-        }
-        for change in self.sidebar_changes.drain(..) {
-            change.apply_sidebar(playlists);
-        }
+        self.sidebar_changes.clear();
     }
 }
 
@@ -1188,12 +1199,26 @@ impl Music {
         {
             active.fetched_at = None;
         }
-        metadata.apply_sidebar(&mut self.sidebar_playlists);
+        self.patch_sidebar(
+            &refresh.id,
+            SidebarChange {
+                metadata: Some(metadata),
+                ..Default::default()
+            },
+        );
+    }
+
+    fn patch_sidebar(&mut self, id: &str, change: SidebarChange) {
+        let id = id.trim_start_matches("VL");
+        for playlist in &mut self.sidebar_playlists {
+            if playlist.id.trim_start_matches("VL") == id {
+                change.apply(playlist);
+            }
+        }
         if self.catalog_requests.is_loading(CatalogTarget::Sidebar) {
-            self.sync
-                .sidebar_changes
-                .retain(|change| change.id != metadata.id);
-            self.sync.sidebar_changes.push(metadata);
+            let pending = self.sync.sidebar_changes.entry(id.into()).or_default();
+            pending.title = change.title.or(pending.title.take());
+            pending.metadata = change.metadata.or(pending.metadata.take());
         }
     }
 
@@ -1269,7 +1294,6 @@ impl Music {
         self.sync
             .playlist_refreshes
             .retain(|refresh| refresh.id != id);
-        self.sync.sidebar_changes.retain(|change| change.id != id);
         self.sync.page_changes.retain(|change| {
             !matches!(change, PageChange::PlaylistMetadata(metadata) if metadata.id == id)
                 && !matches!(change, PageChange::PlaylistEdits(refresh) if refresh.id == id)
@@ -1341,11 +1365,13 @@ impl Music {
             });
         }
         if let Mutation::EditPlaylist { id, title, .. } = mutation {
-            for collection in &mut self.sidebar_playlists {
-                if collection.id.trim_start_matches("VL") == id.trim_start_matches("VL") {
-                    collection.title = title.trim().into();
-                }
-            }
+            self.patch_sidebar(
+                id,
+                SidebarChange {
+                    title: Some(title.trim().into()),
+                    ..Default::default()
+                },
+            );
         }
         self.rebuild_rows();
         self.restore_page_anchor(&anchor);
@@ -1355,7 +1381,10 @@ impl Music {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::{PageCoverage, PlaylistMetadata, SyncState, merge_page, needs_refresh, patch_page};
+    use super::{
+        PageCoverage, PlaylistMetadata, SidebarChange, SyncState, merge_page, needs_refresh,
+        patch_page,
+    };
     use crate::{
         account::Mutation,
         app::Route,
@@ -1380,16 +1409,20 @@ pub(super) mod tests {
             )
             .unwrap();
             let metadata = PlaylistMetadata::from_page("playlist".into(), &page).unwrap();
-            let mut playlists = vec![Collection {
+            let mut playlist = Collection {
                 id: "VLplaylist".into(),
                 title: "Playlist".into(),
                 subtitle: "Original service owner • 3 tracks".into(),
                 thumbnail: None,
                 details: Default::default(),
-            }];
-            metadata.apply_sidebar(&mut playlists);
+            };
+            SidebarChange {
+                metadata: Some(metadata),
+                ..Default::default()
+            }
+            .apply(&mut playlist);
             assert_eq!(
-                playlists[0].subtitle,
+                playlist.subtitle,
                 format!("Original service owner • {expected}")
             );
         }

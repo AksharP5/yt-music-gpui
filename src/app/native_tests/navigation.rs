@@ -32,7 +32,7 @@ pub(super) fn deliver_page(
     result: Result<Page, String>,
     cx: &mut Context<Music>,
 ) -> Query {
-    let append = matches!(job.query, Query::More { .. });
+    let append = matches!(job.query, Query::More { .. } | Query::SidebarMore(_));
     let revalidate = matches!(job.query, Query::Revalidate(_));
     view.catalog_result(
         CatalogResult {
@@ -44,7 +44,7 @@ pub(super) fn deliver_page(
             revalidate,
             result,
             session_rejected: false,
-            target: CatalogTarget::Page,
+            target: job.query.target(),
         },
         cx,
     );
@@ -63,20 +63,7 @@ fn reply_playlist_metadata(view: &mut Music, job: super::super::Job, cx: &mut Co
     )
     .unwrap()
     .header;
-    view.catalog_result(
-        CatalogResult {
-            id: job.id,
-            account_revision: job.account_revision,
-            account_generation: job.account_generation,
-            history_generation: job.history_generation,
-            append: false,
-            revalidate: false,
-            result: Ok(page),
-            session_rejected: false,
-            target: CatalogTarget::PlaylistMetadata,
-        },
-        cx,
-    );
+    deliver_page(view, job, Ok(page), cx);
 }
 
 pub(super) fn confirm(
@@ -917,20 +904,8 @@ fn continuation_errors_are_not_forward_cached() -> Result<()> {
         reply(view, page("Playlist", "retry-tail"), cx);
         view.prefetch_page(100, 100, 0, cx);
         let job = view.catalog_requests.pending.try_recv().unwrap();
-        view.catalog_result(
-            CatalogResult {
-                id: job.id,
-                account_revision: job.account_revision,
-                account_generation: job.account_generation,
-                history_generation: job.history_generation,
-                append: true,
-                revalidate: false,
-                result: Err("Synthetic continuation failure".into()),
-                session_rejected: false,
-                target: CatalogTarget::Page,
-            },
-            cx,
-        );
+        assert!(matches!(job.query, Query::More { .. }));
+        deliver_page(view, job, Err("Synthetic continuation failure".into()), cx);
         assert!(view.sync.page_error.is_some());
         view.navigate(Route::Explore, cx);
         view.navigate(route, cx);
@@ -2644,20 +2619,7 @@ fn playlist_picker_shows_a_rejected_save_inside_the_dialog() -> Result<()> {
                     .filter(|job| matches!(job.query, Query::More { .. }))
                     .last()
                     .unwrap();
-                view.catalog_result(
-                    CatalogResult {
-                        id: job.id,
-                        account_revision: job.account_revision,
-                        account_generation: job.account_generation,
-                        history_generation: job.history_generation,
-                        append: true,
-                        revalidate: false,
-                        result: Err("Could not load more songs".into()),
-                        session_rejected: false,
-                        target: CatalogTarget::Page,
-                    },
-                    cx,
-                );
+                deliver_page(view, job, Err("Could not load more songs".into()), cx);
             })
             .unwrap();
         wait_for_presented_frame(window, cx).await;
