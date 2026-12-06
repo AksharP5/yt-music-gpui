@@ -827,6 +827,40 @@ pub(crate) mod tests {
         time::{Duration, Instant},
     };
 
+    fn silent_options() -> PlayerOptions {
+        PlayerOptions {
+            volume: 0.,
+            audio_output: Some("null".into()),
+            ..Default::default()
+        }
+    }
+
+    fn play_file(player: &Player, path: &Path, title: &str, options: PlayOptions) -> Result<u64> {
+        player.play_url(path.to_string_lossy().into_owned(), title, options)
+    }
+
+    #[cfg(unix)]
+    #[track_caller]
+    fn finish_credentials_command(response: Result<async_channel::Receiver<Result<(), String>>>) {
+        response.unwrap().recv_blocking().unwrap().unwrap();
+    }
+
+    fn events_until(
+        player: &Player,
+        deadline: Instant,
+        poll_interval: Duration,
+    ) -> impl Iterator<Item = PlayerEvent> + '_ {
+        std::iter::from_fn(move || {
+            while Instant::now() < deadline {
+                if let Some(event) = player.try_recv() {
+                    return Some(event);
+                }
+                thread::sleep(poll_interval);
+            }
+            None
+        })
+    }
+
     fn player_command_queue(first_id: u64) -> (Player, Receiver<PlayerCommand>) {
         let (commands, received) = command_channel().unwrap();
         let (_, events) = async_channel::unbounded();
@@ -957,12 +991,7 @@ pub(crate) mod tests {
             }
             panic!("audio did not start")
         }
-        let player = Player::new(PlayerOptions {
-            volume: 0.,
-            audio_output: Some("null".into()),
-            ..Default::default()
-        })
-        .unwrap();
+        let player = Player::new(silent_options()).unwrap();
         let start = Instant::now();
         let initial = player
             .play("csILUDfmtqM", "Initial", PlayOptions::default())
@@ -1316,23 +1345,14 @@ os.kill(os.getpid(), signal.SIGSTOP)
         let directory = tempfile::tempdir().unwrap();
         let player = local_extractor_player(directory.path());
         let first = ExtractorProcess::start(&player, directory.path());
-        player
-            .set_credentials(synthetic_credentials("INVENTED_SECOND"))
-            .unwrap()
-            .recv_blocking()
-            .unwrap()
-            .unwrap();
+        finish_credentials_command(
+            player.set_credentials(synthetic_credentials("INVENTED_SECOND")),
+        );
         first.assert_revoked();
         let second = ExtractorProcess::start(&player, directory.path());
-        let response = player.clear_credentials().unwrap();
-        response.recv_blocking().unwrap().unwrap();
+        finish_credentials_command(player.clear_credentials());
         second.assert_revoked();
-        player
-            .clear_credentials()
-            .unwrap()
-            .recv_blocking()
-            .unwrap()
-            .unwrap();
+        finish_credentials_command(player.clear_credentials());
     }
 
     #[cfg(unix)]
@@ -1346,12 +1366,9 @@ os.kill(os.getpid(), signal.SIGSTOP)
         let extractor = extractor.to_str().unwrap();
         let mut started = 0;
         for _ in 0..100 {
-            player
-                .set_credentials(synthetic_credentials("INVENTED_IMMEDIATE"))
-                .unwrap()
-                .recv_blocking()
-                .unwrap()
-                .unwrap();
+            finish_credentials_command(
+                player.set_credentials(synthetic_credentials("INVENTED_IMMEDIATE")),
+            );
             player
                 .play_url(
                     "https://music.youtube.com/watch?v=abcdefghijk".into(),
@@ -1360,12 +1377,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
                 )
                 .unwrap();
             // Deliberately no readiness wait or event read between Play and clear.
-            player
-                .clear_credentials()
-                .unwrap()
-                .recv_blocking()
-                .unwrap()
-                .unwrap();
+            finish_credentials_command(player.clear_credentials());
             if ready.exists() {
                 let data: Value = serde_json::from_slice(&fs::read(&ready).unwrap()).unwrap();
                 let pid = data["pid"].as_u64().unwrap();
@@ -1469,26 +1481,18 @@ os.kill(os.getpid(), signal.SIGSTOP)
     fn local_actor_wakeups_and_latency() {
         let directory = tempfile::tempdir().unwrap();
         let path = silent_audio(directory.path(), 120);
-        let player = Player::new(PlayerOptions {
-            volume: 0.,
-            audio_output: Some("null".into()),
-            ..Default::default()
-        })
-        .unwrap();
+        let player = Player::new(silent_options()).unwrap();
         let wait_for = |predicate: &dyn Fn(&PlayerEvent) -> bool| {
             let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                assert!(
-                    Instant::now() < deadline,
-                    "player did not produce the expected event"
-                );
-                match player.try_recv() {
-                    Some(PlayerEvent::Error { message, .. }) => panic!("{message}"),
-                    Some(event) if predicate(&event) => break,
-                    Some(_) => {}
-                    None => thread::sleep(Duration::from_millis(1)),
-                }
-            }
+            assert!(
+                events_until(&player, deadline, Duration::from_millis(1)).any(
+                    |event| match event {
+                        PlayerEvent::Error { message, .. } => panic!("{message}"),
+                        event => predicate(&event),
+                    }
+                ),
+                "player did not produce the expected event"
+            );
         };
         wait_for(&|event| matches!(event, PlayerEvent::Speed(_)));
         let status = fs::read_dir("/proc/self/task")
@@ -1526,13 +1530,8 @@ os.kill(os.getpid(), signal.SIGSTOP)
         for trial in 1..=3 {
             while player.try_recv().is_some() {}
             let start = Instant::now();
-            let id = player
-                .play_url(
-                    path.to_string_lossy().into_owned(),
-                    "Synthetic silence",
-                    PlayOptions::default(),
-                )
-                .unwrap();
+            let id =
+                play_file(&player, &path, "Synthetic silence", PlayOptions::default()).unwrap();
             wait_for(
                 &|event| matches!(event, PlayerEvent::Position { track_id, seconds } if *track_id == id && *seconds > 0.),
             );
@@ -1591,48 +1590,28 @@ os.kill(os.getpid(), signal.SIGSTOP)
             let player = Player::with_extractor(
                 PlayerOptions {
                     check_account_at_startup,
-                    volume: 0.,
-                    audio_output: Some("null".into()),
-                    ..Default::default()
+                    ..silent_options()
                 },
                 extractor,
             )
             .unwrap();
-            let id = player
-                .play_url(
-                    path.to_string_lossy().into_owned(),
-                    "Synthetic guest",
-                    PlayOptions::default(),
-                )
-                .unwrap();
+            let id = play_file(&player, &path, "Synthetic guest", PlayOptions::default()).unwrap();
             let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                assert!(Instant::now() < deadline, "Guest playback did not advance");
-                match player.try_recv() {
-                    Some(PlayerEvent::Error { message, .. }) => panic!("{message}"),
-                    Some(PlayerEvent::Position { track_id, seconds })
-                        if track_id == id && seconds > 0. =>
-                    {
-                        break;
+            assert!(
+                events_until(&player, deadline, Duration::from_millis(1)).any(
+                    |event| match event {
+                        PlayerEvent::Error { message, .. } => panic!("{message}"),
+                        PlayerEvent::Position { track_id, seconds } =>
+                            track_id == id && seconds > 0.,
+                        _ => false,
                     }
-                    Some(_) => {}
-                    None => thread::sleep(Duration::from_millis(1)),
-                }
-            }
+                ),
+                "Guest playback did not advance"
+            );
             assert_eq!(probes.exists(), check_account_at_startup);
             for value in ["INVENTED_FIRST", "INVENTED_SECOND"] {
-                player
-                    .set_credentials(synthetic_credentials(value))
-                    .unwrap()
-                    .recv_blocking()
-                    .unwrap()
-                    .unwrap();
-                player
-                    .clear_credentials()
-                    .unwrap()
-                    .recv_blocking()
-                    .unwrap()
-                    .unwrap();
+                finish_credentials_command(player.set_credentials(synthetic_credentials(value)));
+                finish_credentials_command(player.clear_credentials());
             }
             assert_eq!(fs::read_to_string(probes).unwrap(), "probe\n");
         }
@@ -1673,38 +1652,27 @@ os.kill(os.getpid(), signal.SIGSTOP)
         let mut switches = Vec::new();
         let mut playing_pss = Vec::new();
         for _ in 0..5 {
-            let player = Player::new(PlayerOptions {
-                volume: 0.,
-                audio_output: Some("null".into()),
-                ..Default::default()
-            })
-            .unwrap();
+            let player = Player::new(silent_options()).unwrap();
             for trial in 0..=40 {
                 let file = &tracks[trial % tracks.len()];
                 let start = Instant::now();
-                let id = player
-                    .play_url(
-                        file.to_string_lossy().into_owned(),
-                        "Synthetic silence",
-                        PlayOptions::default(),
-                    )
-                    .unwrap();
-                let elapsed = loop {
-                    assert!(
-                        start.elapsed() < Duration::from_secs(5),
-                        "Track never advanced"
-                    );
-                    match player.try_recv() {
-                        Some(PlayerEvent::Position { track_id, seconds })
-                            if track_id == id && seconds > 0. =>
-                        {
-                            break start.elapsed().as_secs_f64() * 1000.;
-                        }
-                        Some(PlayerEvent::Error { message, .. }) => panic!("{message}"),
-                        Some(_) => {}
-                        None => thread::sleep(Duration::from_millis(1)),
+                let id =
+                    play_file(&player, file, "Synthetic silence", PlayOptions::default()).unwrap();
+                let elapsed = events_until(
+                    &player,
+                    start + Duration::from_secs(5),
+                    Duration::from_millis(1),
+                )
+                .find_map(|event| match event {
+                    PlayerEvent::Position { track_id, seconds }
+                        if track_id == id && seconds > 0. =>
+                    {
+                        Some(start.elapsed().as_secs_f64() * 1000.)
                     }
-                };
+                    PlayerEvent::Error { message, .. } => panic!("{message}"),
+                    _ => None,
+                })
+                .expect("Track never advanced");
                 if trial == 0 {
                     first_play.push(elapsed);
                 } else {
@@ -1737,15 +1705,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
     fn quitting_the_player_reaps_the_warm_resolver() {
         let directory = tempfile::tempdir().unwrap();
         let extractor = synthetic_full_extractor(directory.path(), false);
-        let player = Player::with_extractor(
-            PlayerOptions {
-                volume: 0.,
-                audio_output: Some("null".into()),
-                ..Default::default()
-            },
-            extractor,
-        )
-        .unwrap();
+        let player = Player::with_extractor(silent_options(), extractor).unwrap();
         let pid_file = directory.path().join("warm.pid");
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut ipc_ready = false;
@@ -1868,16 +1828,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
         let directory = tempfile::tempdir().unwrap();
         let extractor = synthetic_full_extractor(directory.path(), false);
         let (lookup, requests) = counting_lookup();
-        let player = Player::with_lookup(
-            PlayerOptions {
-                volume: 0.,
-                audio_output: Some("null".into()),
-                ..Default::default()
-            },
-            extractor,
-            Some(lookup),
-        )
-        .unwrap();
+        let player = Player::with_lookup(silent_options(), extractor, Some(lookup)).unwrap();
         // mpv refuses every stream URL at once, so no request leaves the machine.
         player
             .command(json!([
@@ -1888,17 +1839,11 @@ os.kill(os.getpid(), signal.SIGSTOP)
             .unwrap();
         let wait_for = |step: &str, predicate: &dyn Fn(&PlayerEvent) -> bool| {
             let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                assert!(
-                    Instant::now() < deadline,
-                    "{step}: the player never got there"
-                );
-                match player.try_recv() {
-                    Some(event) if predicate(&event) => break,
-                    Some(_) => {}
-                    None => thread::sleep(Duration::from_millis(5)),
-                }
-            }
+            assert!(
+                events_until(&player, deadline, Duration::from_millis(5))
+                    .any(|event| predicate(&event)),
+                "{step}: the player never got there"
+            );
         };
         // Requests from Play until mpv was asked to open the stream and failed.
         let count_play = |video_id: &str| {
@@ -1916,13 +1861,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
         let unprepared_warm = count_play("bbbbbbbbbbb");
         // As for Next: the following song is prepared while one plays.
         let path = silent_audio(directory.path(), 30);
-        let playing = player
-            .play_url(
-                path.to_string_lossy().into_owned(),
-                "Silence",
-                PlayOptions::default(),
-            )
-            .unwrap();
+        let playing = play_file(&player, &path, "Silence", PlayOptions::default()).unwrap();
         wait_for(
             "local file",
             &|event| matches!(event, PlayerEvent::Started { track_id, .. } if *track_id == playing),
@@ -1947,11 +1886,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
 
     fn silent_mpv(directory: &Path) -> Result<(MpvCore, IpcStream)> {
         let path = ipc_path(directory)?;
-        let options = PlayerOptions {
-            volume: 0.,
-            audio_output: Some("null".into()),
-            ..Default::default()
-        };
+        let options = silent_options();
         let core = MpvCore::new(&options, &path)?;
         let socket = core.connect(&path)?;
         Ok((core, socket))
@@ -2275,27 +2210,14 @@ os.kill(os.getpid(), signal.SIGSTOP)
         let extractor = directory.path().join("extractor");
         fs::write(&extractor, "#!/bin/sh\necho 2026.11.23\n").unwrap();
         fs::set_permissions(&extractor, fs::Permissions::from_mode(0o700)).unwrap();
-        let player = Player::with_extractor(
-            PlayerOptions {
-                volume: 0.,
-                audio_output: Some("null".into()),
-                ..Default::default()
-            },
-            extractor,
-        )
-        .unwrap();
+        let player = Player::with_extractor(silent_options(), extractor).unwrap();
         // The 1.9 MB file fits the default buffer but not a 64 KiB one.
         for (buffer, reload) in [("32MiB", false), ("64KiB", true)] {
             player
                 .command(json!(["set_property", "demuxer-max-bytes", buffer]))
                 .unwrap();
-            let track_id = player
-                .play_url(
-                    path.to_string_lossy().into_owned(),
-                    "Synthetic silence",
-                    PlayOptions::default(),
-                )
-                .unwrap();
+            let track_id =
+                play_file(&player, &path, "Synthetic silence", PlayOptions::default()).unwrap();
             let deadline = Instant::now() + Duration::from_secs(5);
             while !matches!(player.try_recv(), Some(PlayerEvent::Started { track_id: id, .. }) if id == track_id)
             {
@@ -2307,14 +2229,13 @@ os.kill(os.getpid(), signal.SIGSTOP)
             player.pause(true).unwrap();
             let deadline = Instant::now() + Duration::from_secs(2);
             let mut requested = false;
-            while Instant::now() < deadline {
-                match player.try_recv() {
-                    Some(PlayerEvent::StreamExpiring { track_id: id }) if id == track_id => {
-                        requested = true;
+            for event in events_until(&player, deadline, Duration::from_millis(5)) {
+                match event {
+                    PlayerEvent::StreamExpiring { track_id: id } if id == track_id => {
+                        requested = true
                     }
-                    Some(PlayerEvent::Error { message, .. }) => panic!("{message}"),
-                    Some(_) => {}
-                    None => thread::sleep(Duration::from_millis(5)),
+                    PlayerEvent::Error { message, .. } => panic!("{message}"),
+                    _ => {}
                 }
             }
             assert_eq!(requested, reload, "buffer {buffer}");
@@ -2352,34 +2273,25 @@ printf 'file://%s\n' '{}'
         .unwrap();
         fs::set_permissions(&extractor, fs::Permissions::from_mode(0o700)).unwrap();
         let resolutions = || fs::read_to_string(&calls).map_or(0, |calls| calls.lines().count());
-        let player = Player::with_extractor(
-            PlayerOptions {
-                volume: 0.,
-                audio_output: Some("null".into()),
-                ..Default::default()
-            },
-            extractor.clone(),
-        )
-        .unwrap();
+        let player = Player::with_extractor(silent_options(), extractor.clone()).unwrap();
         // Seconds from `since` until `id` plays, failing on any other track starting.
         let plays = |id: u64, since: Instant| {
             let deadline = since + Duration::from_secs(15);
-            loop {
-                assert!(Instant::now() < deadline, "track {id} never played");
-                match player.try_recv() {
-                    Some(PlayerEvent::Error { message, .. }) => panic!("{message}"),
-                    Some(PlayerEvent::Started { track_id, .. }) => {
+            for event in events_until(&player, deadline, Duration::from_millis(5)) {
+                match event {
+                    PlayerEvent::Error { message, .. } => panic!("{message}"),
+                    PlayerEvent::Started { track_id, .. } => {
                         assert_eq!(track_id, id, "a superseded stream opened")
                     }
-                    Some(PlayerEvent::Position { track_id, seconds })
+                    PlayerEvent::Position { track_id, seconds }
                         if track_id == id && seconds > 0. =>
                     {
                         return since.elapsed().as_secs_f64();
                     }
-                    Some(_) => {}
-                    None => thread::sleep(Duration::from_millis(5)),
+                    _ => {}
                 }
             }
+            panic!("track {id} never played");
         };
 
         for video_id in ["servedaaaaa", "unreportedx"] {
@@ -2472,25 +2384,15 @@ printf 'file://%s\n' "$file"
         let (mut query, peer) = IpcStream::pair()?;
         let (a, b, c) = ("aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc");
         let extractor = local_song_extractor(directory.path(), &[(a, 1), (b, 4), (c, 4)]);
-        let player = Player::with_extractor(
-            PlayerOptions {
-                volume: 0.,
-                audio_output: Some("null".into()),
-                ..Default::default()
-            },
-            extractor,
-        )?;
+        let player = Player::with_extractor(silent_options(), extractor)?;
         let wait_for = |stage: &str, predicate: &dyn Fn(&PlayerEvent) -> bool| {
             let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                assert!(Instant::now() < deadline, "timed out waiting for {stage}");
-                match player.try_recv() {
-                    Some(PlayerEvent::Error { message, .. }) => panic!("{stage}: {message}"),
-                    Some(event) if predicate(&event) => return event,
-                    Some(_) => {}
-                    None => thread::sleep(Duration::from_millis(5)),
-                }
-            }
+            events_until(&player, deadline, Duration::from_millis(5))
+                .find(|event| match event {
+                    PlayerEvent::Error { message, .. } => panic!("{stage}: {message}"),
+                    event => predicate(event),
+                })
+                .unwrap_or_else(|| panic!("timed out waiting for {stage}"))
         };
         let a_id = player.play(
             a,
@@ -2588,31 +2490,20 @@ printf 'file://%s\n' "$file"
         // A new player each time, idle as at launch: the restored song from the
         // start, then one restored partway in.
         for (start, step) in [(0., "from the start"), (20., "resumed at 0:20")] {
-            let player = Player::with_extractor(
-                PlayerOptions {
-                    volume: 0.,
-                    audio_output: Some("null".into()),
-                    ..Default::default()
-                },
-                extractor.clone(),
-            )
-            .unwrap();
+            let player = Player::with_extractor(silent_options(), extractor.clone()).unwrap();
             let wait_for = |stage: &str, predicate: &dyn Fn(&PlayerEvent) -> bool| {
                 let deadline = Instant::now() + Duration::from_secs(10);
-                loop {
-                    assert!(
-                        Instant::now() < deadline,
-                        "{step}, {stage}: the player never got there"
-                    );
-                    match player.try_recv() {
-                        Some(PlayerEvent::Error { message, .. }) => {
-                            panic!("{step}, {stage}: {message}")
+                assert!(
+                    events_until(&player, deadline, Duration::from_millis(5)).any(|event| {
+                        match event {
+                            PlayerEvent::Error { message, .. } => {
+                                panic!("{step}, {stage}: {message}")
+                            }
+                            event => predicate(&event),
                         }
-                        Some(event) if predicate(&event) => break,
-                        Some(_) => {}
-                        None => thread::sleep(Duration::from_millis(5)),
-                    }
-                }
+                    }),
+                    "{step}, {stage}: the player never got there"
+                );
             };
             player
                 .prepare_next(Some("abcdefghijk"), PlayOptions::default())
@@ -2652,42 +2543,31 @@ printf 'file://%s\n' "$file"
         let extractor = directory.path().join("extractor");
         fs::write(&extractor, "#!/bin/sh\nif [ \"$3\" = --version ]; then echo 2026.11.23; exit; fi\nprintf 'https://rr1.googlevideo.com/audio?expire=%s\\n' \"$(($(date +%s) + 62))\"\n").unwrap();
         fs::set_permissions(&extractor, fs::Permissions::from_mode(0o700)).unwrap();
-        let player = Player::with_extractor(
-            PlayerOptions {
-                volume: 0.,
-                audio_output: Some("null".into()),
-                ..Default::default()
-            },
-            extractor,
-        )
-        .unwrap();
+        let player = Player::with_extractor(silent_options(), extractor).unwrap();
         player
             .command(json!(["set_property", "prefetch-playlist", false]))
             .unwrap();
-        let track_id = player
-            .play_url(
-                path.to_string_lossy().into_owned(),
-                "Synthetic silence",
-                PlayOptions {
-                    paused: true,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
+        let track_id = play_file(
+            &player,
+            &path,
+            "Synthetic silence",
+            PlayOptions {
+                paused: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let wait_for = |predicate: &dyn Fn(&PlayerEvent) -> bool| {
             let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                assert!(
-                    Instant::now() < deadline,
-                    "paused actor did not finish pending work"
-                );
-                match player.try_recv() {
-                    Some(PlayerEvent::Error { message, .. }) => panic!("{message}"),
-                    Some(event) if predicate(&event) => break,
-                    Some(_) => {}
-                    None => thread::sleep(Duration::from_millis(5)),
-                }
-            }
+            assert!(
+                events_until(&player, deadline, Duration::from_millis(5)).any(
+                    |event| match event {
+                        PlayerEvent::Error { message, .. } => panic!("{message}"),
+                        event => predicate(&event),
+                    }
+                ),
+                "paused actor did not finish pending work"
+            );
         };
         wait_for(
             &|event| matches!(event, PlayerEvent::Started { track_id: id, paused: true, .. } if *id == track_id),
@@ -2723,31 +2603,25 @@ printf 'file://%s\n' "$file"
             ..Default::default()
         })
         .unwrap();
-        let track_id = player
-            .play_url(
-                path.to_string_lossy().into_owned(),
-                "Synthetic silence",
-                PlayOptions {
-                    paused: true,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
+        let track_id = play_file(
+            &player,
+            &path,
+            "Synthetic silence",
+            PlayOptions {
+                paused: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let wait_for = |predicate: &dyn Fn(&PlayerEvent) -> bool| {
             let deadline = Instant::now() + Duration::from_secs(8);
-            while Instant::now() < deadline {
-                if let Some(event) = player.try_recv() {
-                    if predicate(&event) {
-                        return event;
-                    }
-                    if let PlayerEvent::Error { message, .. } = event {
-                        panic!("{message}");
-                    }
-                } else {
-                    thread::sleep(Duration::from_millis(10));
-                }
-            }
-            panic!("mpv did not complete the synthetic seek boundary");
+            events_until(&player, deadline, Duration::from_millis(10))
+                .find(|event| match event {
+                    event if predicate(event) => true,
+                    PlayerEvent::Error { message, .. } => panic!("{message}"),
+                    _ => false,
+                })
+                .expect("mpv did not complete the synthetic seek boundary")
         };
         wait_for(
             &|event| matches!(event,PlayerEvent::Started{track_id:id,paused:true,..} if *id == track_id),
@@ -2800,26 +2674,20 @@ printf 'file://%s\n' "$file"
         let deadline = Instant::now() + Duration::from_secs(55);
         let mut started = false;
         let mut progressed = false;
-        while Instant::now() < deadline {
-            if let Some(event) = player.try_recv() {
-                println!("{event:?}");
-                match event {
-                    PlayerEvent::Started {
-                        track_id,
-                        paused: false,
-                        ..
-                    } if track_id == id => started = true,
-                    PlayerEvent::Position { track_id, seconds }
-                        if track_id == id && seconds > 1. =>
-                    {
-                        progressed = true;
-                        break;
-                    }
-                    PlayerEvent::Error { message, .. } => panic!("{message}"),
-                    _ => {}
+        for event in events_until(&player, deadline, Duration::from_millis(50)) {
+            println!("{event:?}");
+            match event {
+                PlayerEvent::Started {
+                    track_id,
+                    paused: false,
+                    ..
+                } if track_id == id => started = true,
+                PlayerEvent::Position { track_id, seconds } if track_id == id && seconds > 1. => {
+                    progressed = true;
+                    break;
                 }
-            } else {
-                thread::sleep(Duration::from_millis(50));
+                PlayerEvent::Error { message, .. } => panic!("{message}"),
+                _ => {}
             }
         }
         assert!(started && progressed, "stream must begin and progress");

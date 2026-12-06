@@ -1019,34 +1019,89 @@ pub(super) mod tests {
     };
     use std::time::SystemTime;
 
+    struct Playback {
+        state: PlaybackState,
+        events: async_channel::Sender<PlayerEvent>,
+        received: async_channel::Receiver<PlayerEvent>,
+    }
+
+    impl Playback {
+        fn new(state: PlaybackState) -> Self {
+            let (events, received) = async_channel::unbounded();
+            Self {
+                state,
+                events,
+                received,
+            }
+        }
+
+        fn with_loaded_track(restarted: bool) -> Self {
+            Self::new(PlaybackState {
+                desired: Some(1),
+                current: Some(1),
+                loaded: true,
+                restarted,
+                ..Default::default()
+            })
+        }
+
+        fn message(&mut self, message: Value) {
+            self.state.message(message, &self.events);
+        }
+
+        fn start_file(&mut self, entry: u64) {
+            self.message(json!({"event":"start-file","playlist_entry_id":entry}));
+        }
+
+        fn end_file(&mut self, entry: u64, reason: &str) {
+            self.message(json!({"event":"end-file","playlist_entry_id":entry,"reason":reason}));
+        }
+
+        fn time_pos(&mut self, observer: u64, seconds: f64) {
+            self.message(
+                json!({"event":"property-change","id":observer,"name":"time-pos","data":seconds}),
+            );
+        }
+
+        fn seek(&mut self, revision: u64, seconds: f64) {
+            self.state
+                .queue_seek(seek_request(revision, seconds), &self.events);
+        }
+
+        fn accepted_seek_command(&mut self, socket: &mut IpcStream, mpv: &mut IpcStream) -> Value {
+            self.state.write_seek(socket).unwrap();
+            let check = socket_message(mpv);
+            assert_eq!(check["command"], json!(["get_property", "seekable"]));
+            self.message(json!({"request_id":check["request_id"],"error":"success","data":true}));
+            self.state.write_seek(socket).unwrap();
+            socket_message(mpv)
+        }
+    }
+
     #[test]
     fn a_premature_stream_end_preserves_the_last_played_position() {
         for (target, interrupted) in [(170., true), (240., false)] {
-            let (events, received) = async_channel::unbounded();
-            let mut state = PlaybackState {
+            let mut playback = Playback::new(PlaybackState {
                 desired: Some(1),
                 entries: HashMap::from([(42, 1)]),
                 ..PlaybackState::default()
-            };
+            });
             for message in [
                 json!({"event":"start-file", "playlist_entry_id":42}),
                 json!({"event":"file-loaded"}),
                 json!({"event":"property-change", "name":"duration", "data":240.}),
                 json!({"event":"property-change", "name":"time-pos", "id":1, "data":60.}),
             ] {
-                state.message(message, &events);
+                playback.message(message);
             }
-            while received.try_recv().is_ok() {}
-            state.queue_seek(seek_request(2, target), &events);
-            state.message(
-                json!({"event":"end-file", "reason":"eof", "playlist_entry_id":42}),
-                &events,
-            );
+            while playback.received.try_recv().is_ok() {}
+            playback.seek(2, target);
+            playback.end_file(42, "eof");
             assert!(matches!(
-                received.try_recv(),
+                playback.received.try_recv(),
                 Ok(PlayerEvent::SeekFinished { result: Err(_), .. })
             ));
-            match received.try_recv().unwrap() {
+            match playback.received.try_recv().unwrap() {
                 PlayerEvent::StreamInterrupted {
                     track_id: 1,
                     seconds,
@@ -1062,13 +1117,12 @@ pub(super) mod tests {
     #[test]
     fn a_rejected_end_seek_preserves_early_eof_recovery() {
         for (seekable, newer_seek) in [(false, false), (true, false), (true, true)] {
-            let (events, received) = async_channel::unbounded();
             let (mut socket, mut mpv) = IpcStream::pair().unwrap();
-            let mut state = PlaybackState {
+            let mut playback = Playback::new(PlaybackState {
                 desired: Some(1),
                 entries: HashMap::from([(42, 1)]),
                 ..Default::default()
-            };
+            });
             for message in [
                 json!({"event":"start-file", "playlist_entry_id":42}),
                 json!({"event":"file-loaded"}),
@@ -1076,25 +1130,25 @@ pub(super) mod tests {
                 json!({"event":"property-change", "name":"duration", "data":30.008}),
                 json!({"event":"property-change", "name":"time-pos", "id":1, "data":7.4}),
             ] {
-                state.message(message, &events);
+                playback.message(message);
             }
-            while received.try_recv().is_ok() {}
+            while playback.received.try_recv().is_ok() {}
 
-            state.queue_seek(seek_request(2, 30.008), &events);
+            playback.seek(2, 30.008);
             let rejection = if seekable {
-                let command = accepted_seek_command(&mut state, &mut socket, &mut mpv, &events);
+                let command = playback.accepted_seek_command(&mut socket, &mut mpv);
                 json!({"request_id":command["request_id"], "error":"error running command"})
             } else {
-                state.write_seek(&mut socket).unwrap();
+                playback.state.write_seek(&mut socket).unwrap();
                 let check = socket_message(&mut mpv);
                 json!({"request_id":check["request_id"], "error":"success", "data":false})
             };
             if newer_seek {
-                state.queue_seek(seek_request(3, 30.), &events);
+                playback.seek(3, 30.);
             }
-            state.message(rejection, &events);
+            playback.message(rejection);
             assert!(matches!(
-                received.try_recv(),
+                playback.received.try_recv(),
                 Ok(PlayerEvent::SeekFinished {
                     revision: 2,
                     result: Err(_),
@@ -1102,13 +1156,10 @@ pub(super) mod tests {
                 })
             ));
 
-            state.message(
-                json!({"event":"end-file", "reason":"eof", "playlist_entry_id":42}),
-                &events,
-            );
+            playback.end_file(42, "eof");
             if newer_seek {
                 assert!(matches!(
-                    received.try_recv(),
+                    playback.received.try_recv(),
                     Ok(PlayerEvent::SeekFinished {
                         revision: 3,
                         result: Err(_),
@@ -1116,7 +1167,7 @@ pub(super) mod tests {
                     })
                 ));
             }
-            let outcome = received.try_recv().unwrap();
+            let outcome = playback.received.try_recv().unwrap();
             match outcome {
                 PlayerEvent::Ended { track_id: 1 } if newer_seek => {}
                 PlayerEvent::StreamInterrupted {
@@ -1130,13 +1181,12 @@ pub(super) mod tests {
 
     #[test]
     fn a_seek_to_the_end_finishes_the_track_even_when_mpv_lands_earlier() {
-        let (events, received) = async_channel::unbounded();
         let (mut socket, mut mpv) = IpcStream::pair().unwrap();
-        let mut state = PlaybackState {
+        let mut playback = Playback::new(PlaybackState {
             desired: Some(1),
             entries: HashMap::from([(42, 1)]),
             ..PlaybackState::default()
-        };
+        });
         for message in [
             json!({"event":"start-file", "playlist_entry_id":42}),
             json!({"event":"file-loaded"}),
@@ -1144,31 +1194,25 @@ pub(super) mod tests {
             json!({"event":"property-change", "name":"duration", "data":247.1}),
             json!({"event":"property-change", "name":"time-pos", "id":1, "data":242.}),
         ] {
-            state.message(message, &events);
+            playback.message(message);
         }
-        state.queue_seek(seek_request(2, 247.1), &events);
+        playback.seek(2, 247.1);
         // Seen with YouTube's WebM audio: mpv confirms the seek at the last
         // keyframe, seconds before the end, then reports end of file.
-        let command = accepted_seek_command(&mut state, &mut socket, &mut mpv, &events);
+        let command = playback.accepted_seek_command(&mut socket, &mut mpv);
         for message in [
             json!({"request_id":command["request_id"], "error":"success"}),
             json!({"event":"seek"}),
             json!({"event":"playback-restart"}),
         ] {
-            state.message(message, &events);
+            playback.message(message);
         }
-        state.write_seek(&mut socket).unwrap();
+        playback.state.write_seek(&mut socket).unwrap();
         socket_message(&mut mpv);
         let observer = socket_message(&mut mpv);
-        state.message(
-            json!({"event":"property-change", "name":"time-pos", "id":observer["command"][1], "data":241.9}),
-            &events,
-        );
-        state.message(
-            json!({"event":"end-file", "reason":"eof", "playlist_entry_id":42}),
-            &events,
-        );
-        let events: Vec<_> = std::iter::from_fn(|| received.try_recv().ok()).collect();
+        playback.message(json!({"event":"property-change", "name":"time-pos", "id":observer["command"][1], "data":241.9}));
+        playback.end_file(42, "eof");
+        let events: Vec<_> = std::iter::from_fn(|| playback.received.try_recv().ok()).collect();
         assert!(
             matches!(
                 events.as_slice(),
@@ -1187,86 +1231,67 @@ pub(super) mod tests {
 
     #[test]
     fn preparing_another_song_during_adoption_keeps_start_and_position_events() {
-        let (events, received) = async_channel::unbounded();
         // Next has adopted entry 11, but mpv has not delivered its start-file yet.
-        let mut state = PlaybackState {
+        let mut playback = Playback::new(PlaybackState {
             desired: Some(2),
             current: Some(1),
             entries: HashMap::from([(10, 1), (11, 2), (12, 3)]),
             ..Default::default()
-        };
+        });
         // The app's next render immediately prepares the following queue entry.
-        state.discard_upcoming();
-        state.message(
-            json!({"event":"end-file","playlist_entry_id":10,"reason":"stop"}),
-            &events,
-        );
-        state.message(
-            json!({"event":"start-file","playlist_entry_id":11}),
-            &events,
-        );
-        state.message(json!({"event":"file-loaded"}), &events);
-        state.message(
-            json!({"event":"property-change","name":"time-pos","id":1,"data":0.25}),
-            &events,
-        );
+        playback.state.discard_upcoming();
+        playback.end_file(10, "stop");
+        playback.start_file(11);
+        playback.message(json!({"event":"file-loaded"}));
+        playback.time_pos(1, 0.25);
         assert!(matches!(
-            received.try_recv(),
+            playback.received.try_recv(),
             Ok(PlayerEvent::Started { track_id: 2, .. })
         ));
         assert!(matches!(
-            received.try_recv(),
+            playback.received.try_recv(),
             Ok(PlayerEvent::Position {
                 track_id: 2,
                 seconds: 0.25
             })
         ));
         assert!(
-            !state.entries.contains_key(&12),
+            !playback.state.entries.contains_key(&12),
             "cancelled preparations must still be discarded"
         );
     }
 
     #[test]
     fn natural_prefetched_transition_reports_the_old_end_and_new_start_in_order() {
-        let (events, received) = async_channel::unbounded();
-        let mut state = PlaybackState {
+        let mut playback = Playback::new(PlaybackState {
             desired: Some(1),
             current: Some(1),
             loaded: true,
             upcoming: Some(2),
             entries: HashMap::from([(10, 1)]),
             ..Default::default()
-        };
-        state.message(
+        });
+        playback.message(
             json!({"request_id":"prepare:2","error":"success","data":{"playlist_entry_id":11}}),
-            &events,
         );
-        state.message(
-            json!({"event":"end-file","playlist_entry_id":10,"reason":"eof"}),
-            &events,
-        );
-        state.message(
-            json!({"event":"start-file","playlist_entry_id":11}),
-            &events,
-        );
-        state.message(json!({"event":"file-loaded"}), &events);
+        playback.end_file(10, "eof");
+        playback.start_file(11);
+        playback.message(json!({"event":"file-loaded"}));
         assert!(matches!(
-            received.try_recv().unwrap(),
+            playback.received.try_recv().unwrap(),
             PlayerEvent::Ended { track_id: 1 }
         ));
         assert!(matches!(
-            received.try_recv().unwrap(),
+            playback.received.try_recv().unwrap(),
             PlayerEvent::Started { track_id: 2, .. }
         ));
-        assert_eq!(state.desired, Some(2));
-        assert!(state.loaded);
+        assert_eq!(playback.state.desired, Some(2));
+        assert!(playback.state.loaded);
         // A replaced preparation cannot reinsert a removed playlist entry.
-        state.message(
+        playback.message(
             json!({"request_id":"prepare:3","error":"success","data":{"playlist_entry_id":12}}),
-            &events,
         );
-        assert!(!state.entries.contains_key(&12));
+        assert!(!playback.state.entries.contains_key(&12));
     }
 
     #[test]
@@ -1367,7 +1392,6 @@ pub(super) mod tests {
 
     #[test]
     fn buffered_seek_completion_is_delivered_while_mpv_is_silent() {
-        let (events, received) = async_channel::unbounded();
         let (mut socket, mut mpv) = IpcStream::pair().unwrap();
         socket
             .set_read_timeout(Some(Duration::from_millis(80)))
@@ -1383,7 +1407,7 @@ pub(super) mod tests {
             mpv.write_all(replies.as_bytes()).unwrap();
             mpv
         });
-        let mut state = PlaybackState {
+        let mut playback = Playback::new(PlaybackState {
             desired: Some(1),
             current: Some(1),
             loaded: true,
@@ -1393,24 +1417,25 @@ pub(super) mod tests {
                 phase: SeekPhase::Position,
             }),
             ..Default::default()
-        };
+        });
         let mut pending = Vec::new();
         request(
             &mut socket,
             &mut pending,
             json!(["set_property", "vid", "auto"]),
-            |value| state.message(value, &events),
+            |value| playback.message(value),
         )
         .unwrap();
         let _mpv = worker.join().unwrap();
         assert!(pending.contains(&b'\n'));
-        assert!(received.try_recv().is_err());
+        assert!(playback.received.try_recv().is_err());
 
-        state
-            .read_messages(&mut socket, &mut pending, &mut [0; 16384], &events)
+        playback
+            .state
+            .read_messages(&mut socket, &mut pending, &mut [0; 16384], &playback.events)
             .unwrap();
         assert!(matches!(
-            received.try_recv(),
+            playback.received.try_recv(),
             Ok(PlayerEvent::SeekFinished {
                 track_id: 1,
                 revision: 2,
@@ -1419,61 +1444,35 @@ pub(super) mod tests {
         ));
     }
 
-    fn accepted_seek_command(
-        state: &mut PlaybackState,
-        socket: &mut IpcStream,
-        mpv: &mut IpcStream,
-        events: &async_channel::Sender<PlayerEvent>,
-    ) -> Value {
-        state.write_seek(socket).unwrap();
-        let check = socket_message(mpv);
-        assert_eq!(check["command"], json!(["get_property", "seekable"]));
-        state.message(
-            json!({"request_id":check["request_id"],"error":"success","data":true}),
-            events,
-        );
-        state.write_seek(socket).unwrap();
-        socket_message(mpv)
-    }
-
     #[test]
     fn seek_waits_for_restart_then_confirms_position_with_a_fresh_observer() {
-        let (events, received) = async_channel::unbounded();
         let (mut socket, mut mpv) = IpcStream::pair().unwrap();
         mpv.set_read_timeout(Some(Duration::from_millis(50)))
             .unwrap();
-        let mut state = PlaybackState {
-            desired: Some(1),
-            current: Some(1),
-            loaded: true,
-            ..Default::default()
-        };
-        state.queue_seek(seek_request(2, 10.), &events);
-        state.queue_seek(seek_request(3, 20.), &events);
-        state.write_seek(&mut socket).unwrap();
+        let mut playback = Playback::with_loaded_track(false);
+        playback.seek(2, 10.);
+        playback.seek(3, 20.);
+        playback.state.write_seek(&mut socket).unwrap();
         assert!(
-            state.seek.is_none(),
+            playback.state.seek.is_none(),
             "initial loading restart is a separate boundary"
         );
-        state.message(json!({"event":"playback-restart"}), &events);
+        playback.message(json!({"event":"playback-restart"}));
         assert_eq!(
-            accepted_seek_command(&mut state, &mut socket, &mut mpv, &events),
+            playback.accepted_seek_command(&mut socket, &mut mpv),
             json!({"command":["seek",20.,"absolute"],"request_id":3})
         );
-        state.message(json!({"request_id":3,"error":"success"}), &events);
-        state.message(json!({"event":"playback-restart"}), &events);
+        playback.message(json!({"request_id":3,"error":"success"}));
+        playback.message(json!({"event":"playback-restart"}));
         assert!(matches!(
-            state.seek.as_ref().map(|seek| &seek.phase),
+            playback.state.seek.as_ref().map(|seek| &seek.phase),
             Some(SeekPhase::Start)
         ));
-        state.message(json!({"event":"seek"}), &events);
-        state.message(
-            json!({"event":"property-change","id":1,"name":"time-pos","data":1.}),
-            &events,
-        );
-        state.message(json!({"event":"playback-restart"}), &events);
-        assert!(received.try_recv().is_err());
-        state.write_seek(&mut socket).unwrap();
+        playback.message(json!({"event":"seek"}));
+        playback.time_pos(1, 1.);
+        playback.message(json!({"event":"playback-restart"}));
+        assert!(playback.received.try_recv().is_err());
+        playback.state.write_seek(&mut socket).unwrap();
         assert_eq!(
             socket_message(&mut mpv)["command"],
             json!(["unobserve_property", 1])
@@ -1482,37 +1481,22 @@ pub(super) mod tests {
             socket_message(&mut mpv),
             json!({"command":["observe_property",7,"time-pos"],"request_id":"seek-position:3"})
         );
-        state.message(
-            json!({"request_id":"seek-position:2","error":"success","data":10.}),
-            &events,
-        );
-        assert!(received.try_recv().is_err());
-        state.message(
-            json!({"event":"property-change","id":7,"name":"time-pos","data":19.999}),
-            &events,
-        );
+        playback.message(json!({"request_id":"seek-position:2","error":"success","data":10.}));
+        assert!(playback.received.try_recv().is_err());
+        playback.time_pos(7, 19.999);
         assert!(
-            matches!(received.try_recv(), Ok(PlayerEvent::SeekFinished { track_id:1, revision:3, result:Ok(seconds) }) if seconds == 19.999)
+            matches!(playback.received.try_recv(), Ok(PlayerEvent::SeekFinished { track_id:1, revision:3, result:Ok(seconds) }) if seconds == 19.999)
         );
-        state.message(
-            json!({"request_id":"seek-position:3","error":"success"}),
-            &events,
-        );
+        playback.message(json!({"request_id":"seek-position:3","error":"success"}));
         assert!(
-            received.try_recv().is_err(),
+            playback.received.try_recv().is_err(),
             "the initial sample can precede registration acknowledgment"
         );
-        state.message(
-            json!({"event":"property-change","id":1,"name":"time-pos","data":1.}),
-            &events,
-        );
-        assert!(received.try_recv().is_err());
-        state.message(
-            json!({"event":"property-change","id":7,"name":"time-pos","data":20.1}),
-            &events,
-        );
+        playback.time_pos(1, 1.);
+        assert!(playback.received.try_recv().is_err());
+        playback.time_pos(7, 20.1);
         assert!(matches!(
-            received.try_recv(),
+            playback.received.try_recv(),
             Ok(PlayerEvent::Position {
                 track_id: 1,
                 seconds: 20.1
@@ -1522,50 +1506,37 @@ pub(super) mod tests {
 
     #[test]
     fn rapid_seeks_coalesce_behind_one_in_flight_seek_and_no_op_is_acknowledged() {
-        let (events, received) = async_channel::unbounded();
         let (mut socket, mut mpv) = IpcStream::pair().unwrap();
-        let mut state = PlaybackState {
-            desired: Some(1),
-            current: Some(1),
-            loaded: true,
-            restarted: true,
-            ..Default::default()
-        };
-        state.queue_seek(seek_request(2, 10.), &events);
+        let mut playback = Playback::with_loaded_track(true);
+        playback.seek(2, 10.);
         assert_eq!(
-            accepted_seek_command(&mut state, &mut socket, &mut mpv, &events)["request_id"],
+            playback.accepted_seek_command(&mut socket, &mut mpv)["request_id"],
             2
         );
-        state.queue_seek(seek_request(3, 20.), &events);
-        state.queue_seek(seek_request(4, 10.), &events);
-        state.write_seek(&mut socket).unwrap();
-        assert_eq!(state.seek.as_ref().unwrap().request.revision, 2);
-        assert_eq!(state.next_seek.unwrap().revision, 4);
+        playback.seek(3, 20.);
+        playback.seek(4, 10.);
+        playback.state.write_seek(&mut socket).unwrap();
+        assert_eq!(playback.state.seek.as_ref().unwrap().request.revision, 2);
+        assert_eq!(playback.state.next_seek.unwrap().revision, 4);
         for value in [
             json!({"request_id":2,"error":"success"}),
             json!({"event":"seek"}),
             json!({"event":"playback-restart"}),
         ] {
-            state.message(value, &events);
+            playback.message(value);
         }
-        state.write_seek(&mut socket).unwrap();
+        playback.state.write_seek(&mut socket).unwrap();
         for _ in 0..2 {
             socket_message(&mut mpv);
         }
-        state.message(
-            json!({"request_id":"seek-position:2","error":"success"}),
-            &events,
-        );
+        playback.message(json!({"request_id":"seek-position:2","error":"success"}));
         assert!(
-            received.try_recv().is_err(),
+            playback.received.try_recv().is_err(),
             "registration alone does not confirm a position"
         );
-        state.message(
-            json!({"event":"property-change","id":7,"name":"time-pos","data":10.}),
-            &events,
-        );
+        playback.time_pos(7, 10.);
         assert!(matches!(
-            received.try_recv(),
+            playback.received.try_recv(),
             Ok(PlayerEvent::SeekFinished {
                 revision: 2,
                 result: Ok(10.),
@@ -1573,7 +1544,7 @@ pub(super) mod tests {
             })
         ));
         assert_eq!(
-            accepted_seek_command(&mut state, &mut socket, &mut mpv, &events),
+            playback.accepted_seek_command(&mut socket, &mut mpv),
             json!({"command":["seek",10.,"absolute"],"request_id":4})
         );
         for value in [
@@ -1581,82 +1552,73 @@ pub(super) mod tests {
             json!({"event":"seek"}),
             json!({"event":"playback-restart"}),
         ] {
-            state.message(value, &events);
+            playback.message(value);
         }
-        state.write_seek(&mut socket).unwrap();
+        playback.state.write_seek(&mut socket).unwrap();
         for _ in 0..2 {
             socket_message(&mut mpv);
         }
-        state.message(
-            json!({"event":"property-change","id":13,"name":"time-pos","data":10.}),
-            &events,
-        );
+        playback.time_pos(13, 10.);
         assert!(matches!(
-            received.try_recv(),
+            playback.received.try_recv(),
             Ok(PlayerEvent::SeekFinished {
                 revision: 4,
                 result: Ok(10.),
                 ..
             })
         ));
-        assert!(state.seek.is_none() && state.next_seek.is_none());
+        assert!(playback.state.seek.is_none() && playback.state.next_seek.is_none());
     }
 
     #[test]
     fn seek_errors_end_of_file_and_invalidation_do_not_leave_pending_work() {
-        let (events, received) = async_channel::unbounded();
         let (mut socket, mut mpv) = IpcStream::pair().unwrap();
-        let mut state = PlaybackState {
+        let mut playback = Playback::new(PlaybackState {
             desired: Some(1),
             current: Some(1),
             loaded: true,
             restarted: true,
             entries: HashMap::from([(10, 1)]),
             ..Default::default()
-        };
-        state.queue_seek(seek_request(2, 10.), &events);
-        accepted_seek_command(&mut state, &mut socket, &mut mpv, &events);
-        state.message(
-            json!({"request_id":2,"error":"INVENTED_PRIVATE_DIAGNOSTIC"}),
-            &events,
-        );
+        });
+        playback.seek(2, 10.);
+        playback.accepted_seek_command(&mut socket, &mut mpv);
+        playback.message(json!({"request_id":2,"error":"INVENTED_PRIVATE_DIAGNOSTIC"}));
         assert!(
-            matches!(received.try_recv(),Ok(PlayerEvent::SeekFinished{revision:2,result:Err(message),..}) if !message.contains("INVENTED_PRIVATE_DIAGNOSTIC"))
+            matches!(playback.received.try_recv(),Ok(PlayerEvent::SeekFinished{revision:2,result:Err(message),..}) if !message.contains("INVENTED_PRIVATE_DIAGNOSTIC"))
         );
-        state.queue_seek(seek_request(3, 10.), &events);
-        accepted_seek_command(&mut state, &mut socket, &mut mpv, &events);
-        state.queue_seek(seek_request(4, 20.), &events);
-        state.message(
-            json!({"event":"end-file","playlist_entry_id":10,"reason":"eof"}),
-            &events,
-        );
+        playback.seek(3, 10.);
+        playback.accepted_seek_command(&mut socket, &mut mpv);
+        playback.seek(4, 20.);
+        playback.end_file(10, "eof");
         for revision in [3, 4] {
             assert!(
-                matches!(received.try_recv(),Ok(PlayerEvent::SeekFinished{revision:id,result:Err(_),..}) if id == revision)
+                matches!(playback.received.try_recv(),Ok(PlayerEvent::SeekFinished{revision:id,result:Err(_),..}) if id == revision)
             );
         }
         assert!(matches!(
-            received.try_recv(),
+            playback.received.try_recv(),
             Ok(PlayerEvent::Ended { track_id: 1 })
         ));
-        assert!(state.seek.is_none() && state.next_seek.is_none() && !state.restarted);
-
-        state.loaded = true;
-        state.restarted = true;
-        state.queue_seek(seek_request(5, 10.), &events);
-        accepted_seek_command(&mut state, &mut socket, &mut mpv, &events);
-        state.invalidate_seeks();
-        state.desired = Some(6);
-        state.message(json!({"request_id":5,"error":"error"}), &events);
-        state.message(
-            json!({"request_id":"seek-position:5","error":"success","data":10.}),
-            &events,
+        assert!(
+            playback.state.seek.is_none()
+                && playback.state.next_seek.is_none()
+                && !playback.state.restarted
         );
-        assert!(received.try_recv().is_err());
-        assert!(state.seek.is_none() && state.next_seek.is_none());
-        state.queue_seek(seek_request(7, 10.), &events);
+
+        playback.state.loaded = true;
+        playback.state.restarted = true;
+        playback.seek(5, 10.);
+        playback.accepted_seek_command(&mut socket, &mut mpv);
+        playback.state.invalidate_seeks();
+        playback.state.desired = Some(6);
+        playback.message(json!({"request_id":5,"error":"error"}));
+        playback.message(json!({"request_id":"seek-position:5","error":"success","data":10.}));
+        assert!(playback.received.try_recv().is_err());
+        assert!(playback.state.seek.is_none() && playback.state.next_seek.is_none());
+        playback.seek(7, 10.);
         assert!(matches!(
-            received.try_recv(),
+            playback.received.try_recv(),
             Ok(PlayerEvent::SeekFinished {
                 revision: 7,
                 result: Err(_),
@@ -1672,8 +1634,7 @@ pub(super) mod tests {
             json!({"event":"property-change","id":7,"name":"time-pos","data":null}),
             json!({"event":"property-change","id":7,"name":"time-pos","data":-1.}),
         ] {
-            let (events, received) = async_channel::unbounded();
-            let mut state = PlaybackState {
+            let mut playback = Playback::new(PlaybackState {
                 desired: Some(1),
                 current: Some(1),
                 loaded: true,
@@ -1684,18 +1645,15 @@ pub(super) mod tests {
                     phase: SeekPhase::Position,
                 }),
                 ..Default::default()
-            };
-            state.message(response, &events);
+            });
+            playback.message(response);
             assert!(
-                matches!(received.try_recv(),Ok(PlayerEvent::SeekFinished{revision:2,result:Err(message),..}) if !message.contains("INVENTED_PRIVATE_DIAGNOSTIC"))
+                matches!(playback.received.try_recv(),Ok(PlayerEvent::SeekFinished{revision:2,result:Err(message),..}) if !message.contains("INVENTED_PRIVATE_DIAGNOSTIC"))
             );
-            assert!(state.seek.is_none());
-            state.message(
-                json!({"event":"property-change","id":7,"name":"time-pos","data":10.}),
-                &events,
-            );
+            assert!(playback.state.seek.is_none());
+            playback.time_pos(7, 10.);
             assert!(!matches!(
-                received.try_recv(),
+                playback.received.try_recv(),
                 Ok(PlayerEvent::SeekFinished { .. })
             ));
         }
@@ -1707,54 +1665,37 @@ pub(super) mod tests {
             json!({"error":"success","data":false}),
             json!({"error":"property unavailable"}),
         ] {
-            let (events, received) = async_channel::unbounded();
             let (mut socket, mut mpv) = IpcStream::pair().unwrap();
-            let mut state = PlaybackState {
-                desired: Some(1),
-                current: Some(1),
-                loaded: true,
-                restarted: true,
-                ..Default::default()
-            };
-            state.queue_seek(seek_request(2, 10.), &events);
-            state.write_seek(&mut socket).unwrap();
+            let mut playback = Playback::with_loaded_track(true);
+            playback.seek(2, 10.);
+            playback.state.write_seek(&mut socket).unwrap();
             assert_eq!(
                 socket_message(&mut mpv)["command"],
                 json!(["get_property", "seekable"])
             );
             let mut response = response;
             response["request_id"] = json!("seekable:2");
-            state.message(response, &events);
+            playback.message(response);
             assert!(matches!(
-                received.try_recv(),
+                playback.received.try_recv(),
                 Ok(PlayerEvent::SeekFinished {
                     revision: 2,
                     result: Err(_),
                     ..
                 })
             ));
-            assert!(state.seek.is_none());
+            assert!(playback.state.seek.is_none());
         }
-        let (events, received) = async_channel::unbounded();
         let (mut socket, mut mpv) = IpcStream::pair().unwrap();
-        let mut state = PlaybackState {
-            desired: Some(1),
-            current: Some(1),
-            loaded: true,
-            restarted: true,
-            ..Default::default()
-        };
-        state.queue_seek(seek_request(2, 10.), &events);
-        state.write_seek(&mut socket).unwrap();
+        let mut playback = Playback::with_loaded_track(true);
+        playback.seek(2, 10.);
+        playback.state.write_seek(&mut socket).unwrap();
         socket_message(&mut mpv);
-        state.invalidate_seeks();
-        state.desired = Some(3);
-        state.message(
-            json!({"request_id":"seekable:2","error":"success","data":true}),
-            &events,
-        );
-        assert!(state.seek.is_none() && state.next_seek.is_none());
-        assert!(received.try_recv().is_err());
+        playback.state.invalidate_seeks();
+        playback.state.desired = Some(3);
+        playback.message(json!({"request_id":"seekable:2","error":"success","data":true}));
+        assert!(playback.state.seek.is_none() && playback.state.next_seek.is_none());
+        assert!(playback.received.try_recv().is_err());
     }
 
     #[test]
@@ -1766,25 +1707,21 @@ pub(super) mod tests {
             (true, None, None, true),
             (true, Some(true), Some(false), false),
         ] {
-            let (events, received) = async_channel::unbounded();
-            let mut state = PlaybackState {
+            let mut playback = Playback::new(PlaybackState {
                 current: Some(1),
                 desired: Some(1),
                 paused: override_pause.unwrap_or(requested),
                 pause_target: Some(override_pause.unwrap_or(requested)),
                 pause_after_load: true,
                 ..Default::default()
-            };
+            });
             if let Some(paused) = observed {
-                state.message(
-                    json!({"event":"property-change","name":"pause","data":paused}),
-                    &events,
-                );
+                playback.message(json!({"event":"property-change","name":"pause","data":paused}));
             }
-            assert!(received.try_recv().is_err());
-            state.message(json!({"event":"file-loaded"}), &events);
+            assert!(playback.received.try_recv().is_err());
+            playback.message(json!({"event":"file-loaded"}));
             assert!(matches!(
-                received.try_recv(),
+                playback.received.try_recv(),
                 Ok(PlayerEvent::Started { track_id: 1, paused, .. }) if paused == expected
             ));
         }
@@ -1792,8 +1729,7 @@ pub(super) mod tests {
 
     #[test]
     fn pending_pause_survives_stale_events_until_the_latest_write_is_confirmed() {
-        let (events, received) = async_channel::unbounded();
-        let mut state = PlaybackState {
+        let mut playback = Playback::new(PlaybackState {
             current: Some(1),
             desired: Some(1),
             paused: true,
@@ -1801,96 +1737,63 @@ pub(super) mod tests {
             pause_after_load: true,
             pause_revision: 1,
             ..Default::default()
-        };
-        state.message(
-            json!({"event":"property-change","name":"pause","data":false}),
-            &events,
-        );
-        assert!(state.paused);
-        assert!(received.try_recv().is_err());
-        state.message(
-            json!({"event":"property-change","name":"pause","data":true}),
-            &events,
-        );
-        state.message(
-            json!({"request_id":"pause:1","error":"success","data":true}),
-            &events,
-        );
-        assert_eq!(state.pause_target, Some(true));
-        state.message(json!({"event":"file-loaded"}), &events);
+        });
+        playback.message(json!({"event":"property-change","name":"pause","data":false}));
+        assert!(playback.state.paused);
+        assert!(playback.received.try_recv().is_err());
+        playback.message(json!({"event":"property-change","name":"pause","data":true}));
+        playback.message(json!({"request_id":"pause:1","error":"success","data":true}));
+        assert_eq!(playback.state.pause_target, Some(true));
+        playback.message(json!({"event":"file-loaded"}));
         assert!(matches!(
-            received.try_recv(),
+            playback.received.try_recv(),
             Ok(PlayerEvent::Started { paused: true, .. })
         ));
 
         // The worker reapplies the target after per-file options, even for a no-op.
-        state.pause_after_load = false;
-        state.pause_revision = 2;
-        state.message(
-            json!({"event":"property-change","name":"pause","data":false}),
-            &events,
-        );
-        state.message(
-            json!({"request_id":"pause:1","error":"success","data":true}),
-            &events,
-        );
-        assert!(received.try_recv().is_err());
-        assert_eq!(state.pause_target, Some(true));
-        state.message(
-            json!({"request_id":"pause:2","error":"success","data":true}),
-            &events,
-        );
-        assert_eq!(state.pause_target, None);
+        playback.state.pause_after_load = false;
+        playback.state.pause_revision = 2;
+        playback.message(json!({"event":"property-change","name":"pause","data":false}));
+        playback.message(json!({"request_id":"pause:1","error":"success","data":true}));
+        assert!(playback.received.try_recv().is_err());
+        assert_eq!(playback.state.pause_target, Some(true));
+        playback.message(json!({"request_id":"pause:2","error":"success","data":true}));
+        assert_eq!(playback.state.pause_target, None);
         assert!(matches!(
-            received.try_recv(),
+            playback.received.try_recv(),
             Ok(PlayerEvent::Paused { paused: true, .. })
         ));
 
         // A newer opposite request supersedes both old replies and observations.
-        state.pause_revision = 3;
-        state.pause_target = Some(false);
-        state.paused = false;
-        state.message(
-            json!({"request_id":"pause:2","error":"success","data":true}),
-            &events,
-        );
-        state.message(
-            json!({"event":"property-change","name":"pause","data":true}),
-            &events,
-        );
-        assert!(received.try_recv().is_err());
-        assert!(!state.paused);
-        state.message(
-            json!({"request_id":"pause:3","error":"success","data":false}),
-            &events,
-        );
-        assert_eq!(state.pause_target, None);
+        playback.state.pause_revision = 3;
+        playback.state.pause_target = Some(false);
+        playback.state.paused = false;
+        playback.message(json!({"request_id":"pause:2","error":"success","data":true}));
+        playback.message(json!({"event":"property-change","name":"pause","data":true}));
+        assert!(playback.received.try_recv().is_err());
+        assert!(!playback.state.paused);
+        playback.message(json!({"request_id":"pause:3","error":"success","data":false}));
+        assert_eq!(playback.state.pause_target, None);
         assert!(matches!(
-            received.try_recv(),
+            playback.received.try_recv(),
             Ok(PlayerEvent::Paused { paused: false, .. })
         ));
 
         // Once acknowledged, ordinary external media controls remain authoritative.
-        state.message(
-            json!({"event":"property-change","name":"pause","data":true}),
-            &events,
-        );
+        playback.message(json!({"event":"property-change","name":"pause","data":true}));
         assert!(matches!(
-            received.try_recv(),
+            playback.received.try_recv(),
             Ok(PlayerEvent::Paused { paused: true, .. })
         ));
 
         // An external pause can win between the set and its confirmation query.
-        state.pause_revision = 4;
-        state.pause_target = Some(true);
-        state.message(
-            json!({"request_id":"pause:4","error":"success","data":false}),
-            &events,
-        );
-        assert_eq!(state.pause_target, None);
-        assert!(!state.paused);
+        playback.state.pause_revision = 4;
+        playback.state.pause_target = Some(true);
+        playback.message(json!({"request_id":"pause:4","error":"success","data":false}));
+        assert_eq!(playback.state.pause_target, None);
+        assert!(!playback.state.paused);
         assert!(matches!(
-            received.try_recv(),
+            playback.received.try_recv(),
             Ok(PlayerEvent::Paused { paused: false, .. })
         ));
     }
@@ -1904,42 +1807,30 @@ pub(super) mod tests {
         assert!(serde_json::from_value::<PlaybackSpeed>(json!(0.1)).is_err());
         let speed = serde_json::from_value::<PlaybackSpeed>(json!(1.5)).unwrap();
         assert_eq!(serde_json::to_value(speed).unwrap(), json!(1.5));
-        let (events, received) = async_channel::unbounded();
-        let mut state = PlaybackState::default();
-        state.message(
-            json!({"event":"property-change","name":"speed","data":1.5}),
-            &events,
+        let mut playback = Playback::new(PlaybackState::default());
+        playback.message(json!({"event":"property-change","name":"speed","data":1.5}));
+        assert!(
+            matches!(playback.received.try_recv(), Ok(PlayerEvent::Speed(value)) if value == speed)
         );
-        assert!(matches!(received.try_recv(), Ok(PlayerEvent::Speed(value)) if value == speed));
-        state.message(
-            json!({"event":"property-change","name":"speed","data":0}),
-            &events,
-        );
-        assert!(received.try_recv().is_err());
+        playback.message(json!({"event":"property-change","name":"speed","data":0}));
+        assert!(playback.received.try_recv().is_err());
     }
 
     #[test]
     fn subprocess_diagnostics_cannot_enter_playback_errors() {
-        let (tx, rx) = async_channel::unbounded();
-        let mut state = PlaybackState {
+        let mut playback = Playback::new(PlaybackState {
             desired: Some(1),
             ..Default::default()
-        };
-        state.message(
-            json!({"request_id":1,"error":"success","data":{"playlist_entry_id":10}}),
-            &tx,
-        );
-        state.message(json!({"event":"log-message","prefix":"ytdl_hook","text":"Cookie: SAPISID=INVENTED_SECRET"}), &tx);
-        state.message(
-            json!({"event":"end-file","playlist_entry_id":10,"reason":"error"}),
-            &tx,
-        );
-        match rx.try_recv().unwrap() {
+        });
+        playback.message(json!({"request_id":1,"error":"success","data":{"playlist_entry_id":10}}));
+        playback.message(json!({"event":"log-message","prefix":"ytdl_hook","text":"Cookie: SAPISID=INVENTED_SECRET"}));
+        playback.end_file(10, "error");
+        match playback.received.try_recv().unwrap() {
             PlayerEvent::Error { message, .. } => assert!(!message.contains("INVENTED_SECRET")),
             event => panic!("unexpected event: {event:?}"),
         }
-        state.message(json!({"request_id":1,"error":"INVENTED_SECRET"}), &tx);
-        match rx.try_recv().unwrap() {
+        playback.message(json!({"request_id":1,"error":"INVENTED_SECRET"}));
+        match playback.received.try_recv().unwrap() {
             PlayerEvent::Error { message, .. } => assert!(!message.contains("INVENTED_SECRET")),
             event => panic!("unexpected event: {event:?}"),
         }
@@ -1948,103 +1839,77 @@ pub(super) mod tests {
     #[test]
     fn external_stop_reports_the_current_load_without_finishing_or_stopping_a_replacement() {
         for desired in [Some(1), Some(2), None] {
-            let (events, received) = async_channel::unbounded();
-            let mut state = PlaybackState {
+            let mut playback = Playback::new(PlaybackState {
                 desired,
                 current: Some(1),
                 entries: HashMap::from([(10, 1)]),
                 loaded: true,
                 restarted: true,
                 ..Default::default()
-            };
-            state.message(
-                json!({"event":"end-file","playlist_entry_id":10,"reason":"stop"}),
-                &events,
-            );
+            });
+            playback.end_file(10, "stop");
             if desired == Some(1) {
                 assert!(matches!(
-                    received.try_recv(),
+                    playback.received.try_recv(),
                     Ok(PlayerEvent::Stopped { track_id: 1 })
                 ));
-                assert!(!state.loaded && !state.restarted);
-                assert_eq!(state.desired, None);
+                assert!(!playback.state.loaded && !playback.state.restarted);
+                assert_eq!(playback.state.desired, None);
             } else {
-                assert!(state.loaded);
-                assert_eq!(state.desired, desired);
+                assert!(playback.state.loaded);
+                assert_eq!(playback.state.desired, desired);
             }
-            assert!(received.try_recv().is_err());
-            state.message(
-                json!({"event":"property-change","id":1,"name":"time-pos","data":30.}),
-                &events,
-            );
-            assert!(received.try_recv().is_err());
+            assert!(playback.received.try_recv().is_err());
+            playback.time_pos(1, 30.);
+            assert!(playback.received.try_recv().is_err());
         }
     }
 
     #[test]
     fn seekability_is_published_for_the_loaded_track_and_resets_for_replacement() {
-        let (events, received) = async_channel::unbounded();
-        let mut state = PlaybackState {
+        let mut playback = Playback::new(PlaybackState {
             desired: Some(1),
             entries: HashMap::from([(10, 1), (11, 2)]),
             ..Default::default()
-        };
-        state.message(
-            json!({"event":"start-file","playlist_entry_id":10}),
-            &events,
-        );
-        state.message(
-            json!({"event":"property-change","id":0,"name":"seekable","data":true}),
-            &events,
-        );
-        assert!(received.try_recv().is_err());
-        state.message(json!({"event":"file-loaded"}), &events);
+        });
+        playback.start_file(10);
+        playback.message(json!({"event":"property-change","id":0,"name":"seekable","data":true}));
+        assert!(playback.received.try_recv().is_err());
+        playback.message(json!({"event":"file-loaded"}));
         assert!(matches!(
-            received.try_recv(),
+            playback.received.try_recv(),
             Ok(PlayerEvent::Started { track_id: 1, .. })
         ));
         assert!(matches!(
-            received.try_recv(),
+            playback.received.try_recv(),
             Ok(PlayerEvent::Seekable {
                 track_id: 1,
                 seekable: true
             })
         ));
-        state.message(
-            json!({"event":"property-change","id":0,"name":"seekable","data":false}),
-            &events,
-        );
+        playback.message(json!({"event":"property-change","id":0,"name":"seekable","data":false}));
         assert!(matches!(
-            received.try_recv(),
+            playback.received.try_recv(),
             Ok(PlayerEvent::Seekable {
                 track_id: 1,
                 seekable: false
             })
         ));
-        state.desired = Some(2);
-        state.loaded = false;
-        state.message(
-            json!({"event":"start-file","playlist_entry_id":11}),
-            &events,
-        );
-        assert!(!state.seekable);
-        state.message(json!({"event":"file-loaded"}), &events);
+        playback.state.desired = Some(2);
+        playback.state.loaded = false;
+        playback.start_file(11);
+        assert!(!playback.state.seekable);
+        playback.message(json!({"event":"file-loaded"}));
         assert!(matches!(
-            received.try_recv(),
+            playback.received.try_recv(),
             Ok(PlayerEvent::Started { track_id: 2, .. })
         ));
-        assert!(received.try_recv().is_err());
-        state.message(
-            json!({"request_id":"loaded-seekable:1","error":"success","data":true}),
-            &events,
-        );
-        assert!(received.try_recv().is_err());
-        state.message(
-            json!({"request_id":"loaded-seekable:2","error":"success","data":true}),
-            &events,
-        );
+        assert!(playback.received.try_recv().is_err());
+        playback.message(json!({"request_id":"loaded-seekable:1","error":"success","data":true}));
+        assert!(playback.received.try_recv().is_err());
+        playback.message(json!({"request_id":"loaded-seekable:2","error":"success","data":true}));
         assert!(matches!(
-            received.try_recv(),
+            playback.received.try_recv(),
             Ok(PlayerEvent::Seekable {
                 track_id: 2,
                 seekable: true
@@ -2054,7 +1919,6 @@ pub(super) mod tests {
 
     #[test]
     fn captions_load_with_their_video_only_once_shown() {
-        let (events, received) = async_channel::unbounded();
         let (mut socket, mut mpv) = IpcStream::pair().unwrap();
         mpv.set_read_timeout(Some(Duration::from_millis(100)))
             .unwrap();
@@ -2071,21 +1935,22 @@ pub(super) mod tests {
             available: None,
             captions: Some(captions.into()),
         };
-        let mut state = PlaybackState {
+        let mut playback = Playback::new(PlaybackState {
             desired: Some(2),
             pause_after_load: true,
             entries: HashMap::from([(5, 2)]),
             ..Default::default()
-        };
-        state.load_captions(2, &stream);
+        });
+        playback.state.load_captions(2, &stream);
         let mut pending =
             b"{\"event\":\"start-file\",\"playlist_entry_id\":5}\n{\"event\":\"file-loaded\"}\n"
                 .to_vec();
-        state
-            .read_messages(&mut socket, &mut pending, &mut [0; 1024], &events)
+        playback
+            .state
+            .read_messages(&mut socket, &mut pending, &mut [0; 1024], &playback.events)
             .unwrap();
         assert!(matches!(
-            received.try_recv(),
+            playback.received.try_recv(),
             Ok(PlayerEvent::Started {
                 track_id: 2,
                 captions: true,
@@ -2115,12 +1980,12 @@ pub(super) mod tests {
             Some(&json!(["set_property", "sub-visibility", false]))
         );
 
-        state.captions_enabled = true;
-        state.apply_captions(&mut socket).unwrap();
-        state.captions_enabled = false;
-        state.apply_captions(&mut socket).unwrap();
-        state.captions_enabled = true;
-        state.apply_captions(&mut socket).unwrap();
+        playback.state.captions_enabled = true;
+        playback.state.apply_captions(&mut socket).unwrap();
+        playback.state.captions_enabled = false;
+        playback.state.apply_captions(&mut socket).unwrap();
+        playback.state.captions_enabled = true;
+        playback.state.apply_captions(&mut socket).unwrap();
         assert_eq!(
             commands(),
             [
@@ -2134,52 +1999,48 @@ pub(super) mod tests {
 
     #[test]
     fn adopting_a_loaded_stream_refreshes_duration_and_seekability() {
-        let (events, received) = async_channel::unbounded();
         let (mut socket, mut mpv) = IpcStream::pair().unwrap();
         mpv.set_read_timeout(Some(Duration::from_millis(100)))
             .unwrap();
         // mpv finished loading before the UI adopted this occurrence. Its first
         // duration/seekability notifications belonged to the old UI track.
-        let mut state = PlaybackState {
+        let mut playback = Playback::new(PlaybackState {
             current: Some(2),
             desired: Some(2),
             loaded: true,
             pause_after_load: true,
             ..Default::default()
-        };
+        });
         let mut pending = b"{\"event\":\"playback-restart\"}\n".to_vec();
-        state
-            .read_messages(&mut socket, &mut pending, &mut [0; 1024], &events)
+        playback
+            .state
+            .read_messages(&mut socket, &mut pending, &mut [0; 1024], &playback.events)
             .unwrap();
         for (property, data) in [("seekable", json!(true)), ("duration", json!(281.521))] {
             let command = socket_message(&mut mpv);
             assert_eq!(command["command"], json!(["get_property", property]));
-            state.message(
-                json!({"request_id":command["request_id"],"error":"success","data":data}),
-                &events,
-            );
+            playback
+                .message(json!({"request_id":command["request_id"],"error":"success","data":data}));
         }
         assert!(matches!(
-            received.try_recv(),
+            playback.received.try_recv(),
             Ok(PlayerEvent::Seekable {
                 track_id: 2,
                 seekable: true
             })
         ));
         assert!(matches!(
-            received.try_recv(),
+            playback.received.try_recv(),
             Ok(PlayerEvent::Duration {
                 track_id: 2,
                 seconds: 281.521
             })
         ));
-        state.desired = Some(3);
-        state.message(
-            json!({"request_id":"loaded-duration:2","error":"success","data":281.521}),
-            &events,
-        );
+        playback.state.desired = Some(3);
+        playback
+            .message(json!({"request_id":"loaded-duration:2","error":"success","data":281.521}));
         assert!(
-            received.is_empty(),
+            playback.received.is_empty(),
             "late duration must not overwrite a replacement track"
         );
     }
@@ -2187,42 +2048,31 @@ pub(super) mod tests {
     #[test]
     fn replacing_track_does_not_finish_the_new_track() {
         for reason in ["eof", "error", "stop"] {
-            let (tx, rx) = async_channel::unbounded();
-            let mut state = PlaybackState {
+            let mut playback = Playback::new(PlaybackState {
                 desired: Some(2),
                 ..Default::default()
-            };
-            state.message(
-                json!({"request_id":1,"error":"success","data":{"playlist_entry_id":10}}),
-                &tx,
-            );
-            state.message(
-                json!({"request_id":2,"error":"success","data":{"playlist_entry_id":11}}),
-                &tx,
-            );
-            state.message(json!({"event":"start-file","playlist_entry_id":11}), &tx);
-            state.message(json!({"event":"file-loaded"}), &tx);
+            });
+            playback
+                .message(json!({"request_id":1,"error":"success","data":{"playlist_entry_id":10}}));
+            playback
+                .message(json!({"request_id":2,"error":"success","data":{"playlist_entry_id":11}}));
+            playback.start_file(11);
+            playback.message(json!({"event":"file-loaded"}));
             assert!(matches!(
-                rx.try_recv(),
+                playback.received.try_recv(),
                 Ok(PlayerEvent::Started {
                     track_id: 2,
                     paused: false,
                     ..
                 })
             ));
-            state.message(
-                json!({"event":"end-file","playlist_entry_id":10,"reason":reason}),
-                &tx,
-            );
-            state.message(json!({"request_id":1,"error":"load failed"}), &tx);
-            assert!(rx.try_recv().is_err());
-            assert!(state.loaded);
-            state.message(
-                json!({"event":"end-file","playlist_entry_id":11,"reason":"eof"}),
-                &tx,
-            );
+            playback.end_file(10, reason);
+            playback.message(json!({"request_id":1,"error":"load failed"}));
+            assert!(playback.received.try_recv().is_err());
+            assert!(playback.state.loaded);
+            playback.end_file(11, "eof");
             assert!(matches!(
-                rx.try_recv(),
+                playback.received.try_recv(),
                 Ok(PlayerEvent::Ended { track_id: 2 })
             ));
         }
@@ -2230,30 +2080,23 @@ pub(super) mod tests {
 
     #[test]
     fn reloading_a_prepared_occurrence_ignores_its_old_stop() {
-        let (events, received) = async_channel::unbounded();
-        let mut state = PlaybackState {
+        let mut playback = Playback::new(PlaybackState {
             current: Some(1),
             desired: Some(2),
             entries: HashMap::from([(8, 2)]),
             ..Default::default()
-        };
-        state.replace_entry(2);
+        });
+        playback.state.replace_entry(2);
 
-        state.message(json!({"event":"start-file","playlist_entry_id":8}), &events);
-        state.message(
-            json!({"event":"end-file","playlist_entry_id":8,"reason":"stop"}),
-            &events,
-        );
-        assert!(received.is_empty());
+        playback.start_file(8);
+        playback.end_file(8, "stop");
+        assert!(playback.received.is_empty());
 
-        state.message(
-            json!({"request_id":2,"error":"success","data":{"playlist_entry_id":9}}),
-            &events,
-        );
-        state.message(json!({"event":"start-file","playlist_entry_id":9}), &events);
-        state.message(json!({"event":"file-loaded"}), &events);
+        playback.message(json!({"request_id":2,"error":"success","data":{"playlist_entry_id":9}}));
+        playback.start_file(9);
+        playback.message(json!({"event":"file-loaded"}));
         assert!(matches!(
-            received.try_recv(),
+            playback.received.try_recv(),
             Ok(PlayerEvent::Started { track_id: 2, .. })
         ));
     }
