@@ -206,7 +206,13 @@ fn renewed_session_preserves_loaded_rows_and_can_continue_them() -> Result<()> {
                     },
                     cx,
                 );
-                assert!(view.sync.playlist_failures.contains_key("renewed"));
+                assert!(
+                    view.sync
+                        .playlist_refreshes
+                        .iter()
+                        .any(|refresh| refresh.id == "renewed"
+                            && refresh.readback == crate::app::sync::PlaylistReadback::Failed)
+                );
                 view.refresh_playlist_metadata("old-other", Vec::new(), None, None, cx);
                 let metadata = view.catalog_requests.pending.try_recv().unwrap();
                 assert!(matches!(metadata.query, Query::PlaylistMetadata(_)));
@@ -231,9 +237,8 @@ fn renewed_session_preserves_loaded_rows_and_can_continue_them() -> Result<()> {
         window
             .update(cx, |view, _, cx| {
                 assert!(Arc::ptr_eq(&view.account.as_ref().unwrap().session, &next));
-                assert!(view.sync.playlist_refreshes.is_empty());
                 assert!(
-                    view.sync.playlist_failures.is_empty(),
+                    view.sync.playlist_refreshes.is_empty(),
                     "Renewal releases failed readback facts and old-session row snapshots"
                 );
                 assert!(

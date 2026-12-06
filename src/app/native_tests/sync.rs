@@ -1039,7 +1039,7 @@ fn failed_move_readback_can_adopt_a_later_server_order_on_reload() -> Result<()>
                         assert!(view.error.is_none(), "Reload must recover from a failed move readback: {id}");
                         assert_eq!(view.page.header.as_ref().unwrap().stats, total);
                         assert_eq!(view.sidebar_playlists[0].subtitle, total);
-                        assert!(view.sync.playlist_failures.is_empty());
+                        assert!(!view.sync.playlist_refreshes.iter().any(|refresh| refresh.readback == crate::app::sync::PlaylistReadback::Failed));
                         assert!(
                             view.forward_page.as_ref().unwrap().fetched_at.is_none(),
                             "A recovery without matching order evidence stays out of the forward cache: {id}"
@@ -1366,6 +1366,76 @@ fn confirmed_playlist_addition_survives_an_older_terminal_continuation() -> Resu
                 "There is no follow-up read"
             );
             expected.check_rows(view, id);
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn opening_a_playlist_after_save_keeps_the_confirmed_tail() -> Result<()> {
+    check_playlist(|view, window, cx| {
+        let (sender, commands) = async_channel::bounded(1);
+        view.account_commands = sender;
+        for destination in ["unopened", "interrupted", "back", "reload", "fresh-tail"] {
+            view.navigate(Route::Explore, cx);
+            reply(view, page(1, false), cx);
+            let route = Route::Browse(BrowseLink::new(format!("VL{destination}"), "Destination"));
+            let added =
+                submit_playlist_edit(view, destination, PlaylistEdit::Add(100), &commands, cx);
+            view.account_event(added, window, cx);
+            let metadata = view.catalog_requests.pending.try_recv().unwrap();
+            let Query::PlaylistMetadata(refresh) = &metadata.query else {
+                panic!()
+            };
+            let first = playlist_snapshot(&[0, 1], 4, true);
+            assert!(crate::catalog::playlist_metadata_visible(
+                &first,
+                &refresh.addition_ids(),
+                &refresh.removals
+            ));
+            let interrupted = (destination == "interrupted").then(|| {
+                view.navigate(route.clone(), cx);
+                view.catalog_requests.pending.try_recv().unwrap()
+            });
+            deliver(view, metadata, Ok(first.clone()), cx);
+            if let Some(interrupted) = interrupted {
+                view.navigate(Route::Explore, cx);
+                reply(view, page(1, false), cx);
+                deliver(view, interrupted, Ok(first.clone()), cx);
+                view.go_back(cx);
+            } else {
+                view.navigate(route, cx);
+            }
+            assert!(matches!(reply(view, first.clone(), cx), Query::Browse(_)));
+            if destination == "back" {
+                view.navigate(Route::Explore, cx);
+                reply(view, page(1, false), cx);
+                view.go_back(cx);
+                assert!(matches!(
+                    reply(view, first.clone(), cx),
+                    Query::Revalidate(_)
+                ));
+            }
+            if destination == "reload" {
+                let (page_read, guide_read) = reload_jobs(view, cx);
+                deliver(view, page_read, Ok(first), cx);
+                deliver(view, guide_read, Ok(guide(destination, "4 tracks")), cx);
+            }
+            PlaylistModel { rows: vec![0, 1] }.check_rows(view, (destination, "first page"));
+            view.prefetch_page(2, 2, 0, cx);
+            let tail = if destination == "fresh-tail" {
+                &[2, 100][..]
+            } else {
+                &[2][..]
+            };
+            assert!(matches!(
+                reply(view, playlist_snapshot(tail, 4, false), cx),
+                Query::More { .. }
+            ));
+            PlaylistModel {
+                rows: vec![0, 1, 2, 100],
+            }
+            .check_rows(view, (destination, "terminal page"));
         }
     })
 }
