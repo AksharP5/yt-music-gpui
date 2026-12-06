@@ -217,7 +217,7 @@ fn a_multi_line_field_wraps_and_moves_by_row() -> anyhow::Result<()> {
 fn a_playlist_description_keeps_its_lines_through_an_edit() -> anyhow::Result<()> {
     use crate::account::{Command, Mutation};
     use crate::catalog::BrowseLink;
-    const DESCRIPTION: &str = "First line\nSecond line, long enough to wrap in the dialog's description box\r\n\nLast line";
+    const DESCRIPTION: &str = "First line\nSecond line, long enough to wrap in the dialog's description box in a café\r\n\nLast line";
 
     check_cache_window(async |window, cx| {
         let (sender, commands) = async_channel::unbounded();
@@ -234,8 +234,11 @@ fn a_playlist_description_keeps_its_lines_through_an_edit() -> anyhow::Result<()
             })
             .unwrap();
         wait_for_presented_frame(window, cx).await;
-        // Enter in the description starts a line; only Cmd/Ctrl+Enter saves.
-        for keystroke in ["tab", "enter", "o", "k", "enter"] {
+        // Insert at the end of the CRLF line, then append with Enter without saving.
+        for keystroke in [
+            "tab", "home", "up", "up", "end", "x", "down", "down", "end", "enter", "o", "k",
+            "enter",
+        ] {
             key(window, cx, keystroke).await;
         }
         assert!(
@@ -251,8 +254,8 @@ fn a_playlist_description_keeps_its_lines_through_an_edit() -> anyhow::Result<()
         };
         assert_eq!(
             description,
-            format!("{DESCRIPTION}\nok\n"),
-            "Editing keeps every existing line break, byte for byte"
+            format!("{}\nok\n", DESCRIPTION.replace("\r\n", "x\r\n")),
+            "End and insertion must keep the existing CRLF break intact"
         );
     })
 }

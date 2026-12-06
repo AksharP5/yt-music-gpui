@@ -883,10 +883,16 @@ impl Rows {
             - row.start_x
     }
 
-    /// The last caret offset that stays on this row: a wrapped row's end belongs to the next.
+    /// The last caret offset on this row, before a wrap or a line break.
     fn last_index(&self, content: &str, row: &Row) -> usize {
         if row.wrapped {
             content.floor_char_boundary(row.end - 1).max(row.start)
+        } else if content
+            .as_bytes()
+            .get(..=row.end)
+            .is_some_and(|prefix| prefix.ends_with(b"\r\n"))
+        {
+            row.end - 1
         } else {
             row.end
         }
