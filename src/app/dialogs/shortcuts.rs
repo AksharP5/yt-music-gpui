@@ -56,7 +56,7 @@ impl Music {
                 .gap(px(27.))
                 .children(sections.iter().map(section))
         };
-        let body = div()
+        let body = overlay_surface()
             .id("overlay-body")
             .w(px(2. * COLUMN + GAP + 48.))
             .max_w(relative(0.95))
@@ -66,7 +66,6 @@ impl Music {
             .p(px(24.))
             .rounded(px(3.))
             .bg(rgb(0x333333))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .mb(px(23.))

@@ -1,6 +1,6 @@
 //! The Share dialog: a link to copy and, for songs and videos, a Start at time.
 
-use super::super::*;
+use super::{super::*, overlay_surface};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::app) struct Share {
@@ -150,7 +150,7 @@ impl Music {
                         .child(clock(seconds as f64)),
                 )
         });
-        let body = div()
+        let body = overlay_surface()
             .id("overlay-body")
             .w(px(518.))
             .px(px(24.))
@@ -161,7 +161,6 @@ impl Music {
             .text_color(rgb(0xf1f1f1))
             .text_size(px(14.))
             .line_height(px(20.))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .h(px(40.))
@@ -169,13 +168,7 @@ impl Music {
                     .items_center()
                     .justify_between()
                     .child(div().text_size(px(16.)).line_height(px(22.)).child("Share"))
-                    .child(
-                        button("close-share", "close", "Close or remove", theme)
-                            .mr(px(-3.))
-                            .on_click(
-                                cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
-                            ),
-                    ),
+                    .child(self.overlay_close_button("close-share", cx).mr(px(-3.))),
             )
             .child(link)
             .children(start_at);

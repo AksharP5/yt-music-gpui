@@ -16,14 +16,13 @@ impl Music {
         content: Option<&Result<SongText, String>>,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let theme = self.theme;
         let muted = gpui::white().opacity(0.7);
         let credits = match content {
             Some(Ok(SongText::Credits(credits))) => Some(credits),
             _ => None,
         };
         let title = credits.map_or("Song credits", |credits| credits.title.as_str());
-        let mut body = div()
+        let mut body = overlay_surface()
             .id("overlay-body")
             .w(px(WIDTH))
             .max_h(relative(0.9))
@@ -35,7 +34,6 @@ impl Music {
             .bg(rgb(0x212121))
             .text_size(px(14.))
             .line_height(px(16.8))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .h(px(60.))
@@ -49,13 +47,7 @@ impl Music {
                             .text_color(rgb(0xaaaaaa))
                             .child(title.to_owned()),
                     )
-                    .child(
-                        button("close-overlay", "close", "Close or remove", theme)
-                            .mr(px(-12.))
-                            .on_click(
-                                cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
-                            ),
-                    ),
+                    .child(self.overlay_close_button("close-overlay", cx).mr(px(-12.))),
             );
         match content {
             None => body = body.child(div().text_color(muted).child("Loading…")),

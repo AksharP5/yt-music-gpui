@@ -1,6 +1,6 @@
 //! Account menu and sign-in dialog rendering.
 
-use super::super::*;
+use super::{super::*, overlay_surface};
 
 impl Music {
     pub(in crate::app) fn account_action(
@@ -39,13 +39,12 @@ impl Music {
             .as_ref()
             .map(|connection| connection.account.clone());
         let separator = gpui::white().opacity(0.2);
-        let mut body = div()
+        let mut body = overlay_surface()
             .w(px(300.))
             .rounded(px(12.))
             .overflow_hidden()
             .bg(rgb(0x282828))
-            .text_color(rgb(0xf1f1f1))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            .text_color(rgb(0xf1f1f1));
         let signed_in = account.is_some();
         if let Some(account) = account {
             let avatar = self.account_avatar(40.);
@@ -159,32 +158,11 @@ impl Music {
                     )),
             )
         };
-        div()
+        let position = self
+            .overlay_anchor
+            .unwrap_or_else(|| point(window.viewport_size().width - px(400.), px(56.)));
+        self.anchored_menu(position, px(8.), body, Self::close_overlay, cx)
             .id("account-focus")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|view, _, window, cx| {
-                    cx.stop_propagation();
-                    view.close_overlay(window, cx);
-                }),
-            )
-            .child(
-                anchored()
-                    .position(
-                        self.overlay_anchor.unwrap_or_else(|| {
-                            point(window.viewport_size().width - px(400.), px(56.))
-                        }),
-                    )
-                    .snap_to_window_with_margin(px(8.))
-                    .child(
-                        div()
-                            .on_children_prepainted(self.covers_video())
-                            .child(body),
-                    ),
-            )
             .into_any_element()
     }
 
@@ -213,7 +191,7 @@ impl Music {
             }
             _ => ("Sign in to YouTube Music", None, error.map(|_| "Try again")),
         };
-        let body = div()
+        let body = overlay_surface()
             .w(px(480.))
             .max_w(relative(0.9))
             .p(px(24.))
@@ -221,7 +199,6 @@ impl Music {
             .bg(self.theme.panel)
             .border_1()
             .border_color(gpui::white().opacity(0.2))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .flex()
@@ -229,11 +206,7 @@ impl Music {
                     .justify_between()
                     .gap(px(16.))
                     .child(div().text_size(px(20.)).child(title))
-                    .child(
-                        button("close-sign-in", "close", "Close or remove", self.theme).on_click(
-                            cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
-                        ),
-                    ),
+                    .child(self.overlay_close_button("close-sign-in", cx)),
             )
             .when_some(description, |body, description| {
                 body.child(
