@@ -1,7 +1,4 @@
-use super::mpv::{
-    MpvCore, PlaybackState, load_command, read_message, request, resync_opening_seek,
-    write_command, write_pause,
-};
+use super::mpv::{MpvConnection, MpvCore, PlaybackState, load_command};
 use super::native;
 use super::stream::{
     ConnectionFailed, NativeResolver, PreparedTarget, ResolvedStream, ResolverLane, StreamKey,
@@ -16,7 +13,9 @@ use crate::auth::PlaybackCredentials;
 use crate::auth::private_runtime;
 #[cfg(target_os = "macos")]
 use crate::auth::validate_private_runtime;
-use crate::os::{AsWaitable, IpcStream, Waitable, Waker, ipc_path, wait_readable};
+#[cfg(test)]
+use crate::os::IpcStream;
+use crate::os::{AsWaitable, Waitable, Waker, ipc_path, wait_readable};
 use crate::video::NativeVideo;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -32,7 +31,7 @@ use std::{
 };
 
 pub(super) fn wait_for_player_input(
-    socket: &IpcStream,
+    socket: &impl AsWaitable,
     wake: &Waker,
     resolver: Option<Waitable>,
     deadline: Option<Instant>,
@@ -65,8 +64,7 @@ impl Drop for AttachedVideo {
 }
 
 fn replace_playback_credentials(
-    socket: &mut IpcStream,
-    pending: &mut Vec<u8>,
+    connection: &mut MpvConnection,
     current: &mut Option<ExtractorCredentials>,
     source: Option<PlaybackCredentials>,
     plugin_dir: &Path,
@@ -77,12 +75,9 @@ fn replace_playback_credentials(
         plugin_dir: plugin_dir.to_owned(),
         source,
     });
-    request(socket, pending, json!(["stop"]), |value| {
-        state.message(value, events)
-    })?;
-    let client = request(socket, pending, json!(["client_name"]), |value| {
-        state.message(value, events)
-    })?;
+    connection.request(json!(["stop"]), |value| state.message(value, events))?;
+    let client =
+        connection.request(json!(["client_name"]), |value| state.message(value, events))?;
     let client = client
         .as_str()
         .context("mpv did not identify its IPC client")?;
@@ -91,19 +86,14 @@ fn replace_playback_credentials(
     // mpv's stop clears the playlist on the core thread. A targeted message then
     // joins the same FIFO as start-file/end-file (mpv player/client.c), unlike IPC
     // replies. Consume it before trusting file_active: a start may still be queued.
-    request(
-        socket,
-        pending,
-        json!(["script-message-to", client, marker[0]]),
-        |value| {
-            marker_seen |= value["event"] == "client-message" && value["args"] == marker;
-            state.message(value, events);
-        },
-    )?;
+    connection.request(json!(["script-message-to", client, marker[0]]), |value| {
+        marker_seen |= value["event"] == "client-message" && value["args"] == marker;
+        state.message(value, events);
+    })?;
     // Drain the old file's events before accepting loads under the new identity.
     let deadline = Instant::now() + Duration::from_secs(5);
     while !marker_seen || state.file_active {
-        let value = read_message(socket, pending, deadline)?;
+        let value = connection.read_message(deadline)?;
         marker_seen |= value["event"] == "client-message" && value["args"] == marker;
         state.message(value, events);
     }
@@ -178,19 +168,18 @@ pub(super) fn run(
         resolver.warm_up(credentials.as_ref());
     }
     #[cfg(test)]
-    let socket = match test_socket {
-        Some(socket) => socket,
+    let connection = match test_socket {
+        Some(socket) => MpvConnection::new(socket),
         None => core.connect(&socket_path)?,
     };
     #[cfg(not(test))]
-    let socket = core.connect(&socket_path)?;
+    let connection = core.connect(&socket_path)?;
     let mut actor = Actor {
-        pending: Vec::new(),
         state: PlaybackState {
             captions_enabled: options.captions,
             ..PlaybackState::default()
         },
-        socket,
+        connection,
         video: None,
         paused_stream: None,
         prepared: None,
@@ -207,7 +196,6 @@ pub(super) fn run(
         events,
         ytdlp,
     };
-    let mut buffer = [0_u8; 16384];
     loop {
         loop {
             match commands.try_recv() {
@@ -224,16 +212,14 @@ pub(super) fn run(
                     state.pause_target = Some(paused);
                     state.paused = paused;
                     state.pause_after_load = !state.loaded;
-                    write_pause(&mut actor.socket, paused, state.pause_revision)?;
+                    actor.connection.pause(paused, state.pause_revision)?;
                 }
                 Ok(PlayerCommand::Captions(enabled)) => {
                     actor.state.captions_enabled = enabled;
-                    actor.state.apply_captions(&mut actor.socket)?;
+                    actor.state.apply_captions(&mut actor.connection)?;
                 }
                 Ok(PlayerCommand::Seek(request)) => actor.state.queue_seek(request, events),
-                Ok(PlayerCommand::Json(command)) => {
-                    write_command(&mut actor.socket, command, None)?
-                }
+                Ok(PlayerCommand::Json(command)) => actor.connection.command(command, None)?,
                 Ok(PlayerCommand::Credentials { next, reply }) => {
                     actor.replace_credentials(next, reply)?
                 }
@@ -244,7 +230,7 @@ pub(super) fn run(
                 Ok(PlayerCommand::Stop) => actor.stop()?,
                 Ok(PlayerCommand::Quit) | Err(mpsc::TryRecvError::Disconnected) => {
                     actor.resolver.stop();
-                    let _ = write_command(&mut actor.socket, json!(["quit"]), None);
+                    let _ = actor.connection.command(json!(["quit"]), None);
                     return Ok(());
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
@@ -256,7 +242,7 @@ pub(super) fn run(
         actor.refresh_expired_preparation()?;
         actor.enable_video();
         actor.deliver_account_notice();
-        actor.state.write_seek(&mut actor.socket)?;
+        actor.state.write_seek(&mut actor.connection)?;
         ensure!(!actor.core.is_shutdown(), "mpv stopped unexpectedly");
         actor.watch_paused_stream();
         let deadline = actor
@@ -266,15 +252,10 @@ pub(super) fn run(
             .chain(actor.expiry())
             .chain(actor.opens_at())
             .min();
-        if actor.pending.contains(&b'\n')
-            || wait_for_player_input(&actor.socket, wake, actor.resolver.fd(), deadline)?
+        if actor.connection.has_message()
+            || wait_for_player_input(&actor.connection, wake, actor.resolver.fd(), deadline)?
         {
-            actor.state.read_messages(
-                &mut actor.socket,
-                &mut actor.pending,
-                &mut buffer,
-                events,
-            )?;
+            actor.state.read_messages(&mut actor.connection, events)?;
         }
     }
 }
@@ -283,9 +264,8 @@ pub(super) fn run(
 /// order: the renderer before the resolver, and the resolver, which may hold
 /// the account in a running extractor, before the core and the credentials.
 struct Actor<'a> {
-    pending: Vec<u8>,
     state: PlaybackState,
-    socket: IpcStream,
+    connection: MpvConnection,
     // Every actor exit frees the renderer before destroying the core.
     video: Option<AttachedVideo>,
     // The paused song and when its stream must be refreshed, once per pause.
@@ -321,7 +301,7 @@ impl Actor<'_> {
         });
         self.prepared = None;
         self.state.discard_upcoming();
-        write_command(&mut self.socket, json!(["playlist-clear"]), None)?;
+        self.connection.command(json!(["playlist-clear"]), None)?;
         // A queue render can prepare the following song while Play is
         // resolving. Interactive playback keeps the single request slot.
         if self.pending_play.is_none() {
@@ -378,7 +358,8 @@ impl Actor<'_> {
                 state.pause_after_load = true;
                 // mpv may have reached this last prepared entry before
                 // its start-file event reaches us. Weak leaves it playing.
-                write_command(&mut self.socket, json!(["playlist-next", "weak"]), None)?;
+                self.connection
+                    .command(json!(["playlist-next", "weak"]), None)?;
             } else if state.loaded {
                 // EOF may have transitioned before the UI consumed Ended.
                 let _ = self.events.send_blocking(PlayerEvent::Started {
@@ -388,19 +369,18 @@ impl Actor<'_> {
                 });
             }
             state.pause_revision += 1;
-            return write_pause(&mut self.socket, options.paused, state.pause_revision);
+            return self.connection.pause(options.paused, state.pause_revision);
         }
         state.replace_entry(track_id);
         #[cfg(test)]
         if Path::new(&url).is_absolute() {
             self.resolver.cancel();
-            return write_command(
-                &mut self.socket,
+            return self.connection.command(
                 load_command(&url, &title, 0., options),
                 Some(json!(track_id)),
             );
         }
-        write_command(&mut self.socket, json!(["stop"]), None)?;
+        self.connection.command(json!(["stop"]), None)?;
         let target = PreparedTarget {
             lane: if options.full_lookup {
                 ResolverLane::Full
@@ -461,8 +441,7 @@ impl Actor<'_> {
         self.state.desired = None;
         self.state.loaded = false;
         let result = replace_playback_credentials(
-            &mut self.socket,
-            &mut self.pending,
+            &mut self.connection,
             &mut self.credentials,
             next,
             &self.plugin_dir,
@@ -510,12 +489,11 @@ impl Actor<'_> {
             .as_ref()
             .is_some_and(|video| Arc::ptr_eq(&video.video, current))
         {
-            let result = request(
-                &mut self.socket,
-                &mut self.pending,
-                json!(["set_property", "vid", "no"]),
-                |value| self.state.message(value, self.events),
-            );
+            let result = self
+                .connection
+                .request(json!(["set_property", "vid", "no"]), |value| {
+                    self.state.message(value, self.events)
+                });
             self.video.take();
             if result.is_err() {
                 let _ = self.events.send_blocking(PlayerEvent::VideoError {
@@ -535,7 +513,7 @@ impl Actor<'_> {
         self.state.invalidate_seeks();
         self.state.desired = None;
         self.state.loaded = false;
-        write_command(&mut self.socket, json!(["stop"]), None)
+        self.connection.command(json!(["stop"]), None)
     }
 
     /// Load a resolved click, or keep a resolved preparation for appending.
@@ -598,8 +576,7 @@ impl Actor<'_> {
             ..options
         };
         self.state.load_captions(target.track_id, &stream);
-        write_command(
-            &mut self.socket,
+        self.connection.command(
             load_command(&stream.url, &title, stream.gain_db, options),
             Some(json!(target.track_id)),
         )?;
@@ -651,11 +628,8 @@ impl Actor<'_> {
             command["flags"] = json!("append");
             self.state.upcoming = Some(target.track_id);
             self.state.load_captions(target.track_id, stream);
-            write_command(
-                &mut self.socket,
-                command,
-                Some(json!(format!("prepare:{}", target.track_id))),
-            )?;
+            self.connection
+                .command(command, Some(json!(format!("prepare:{}", target.track_id))))?;
             #[cfg(test)]
             let _ = self.events.send_blocking(PlayerEvent::Prepared {
                 video_id: stream.key.url.rsplit_once("v=").unwrap().1.to_owned(),
@@ -669,7 +643,7 @@ impl Actor<'_> {
             self.state.current != Some(target.track_id) && SystemTime::now() >= stream.expires
         }) {
             self.state.discard_upcoming();
-            write_command(&mut self.socket, json!(["playlist-clear"]), None)?;
+            self.connection.command(json!(["playlist-clear"]), None)?;
             let _ = self.resolver.start(target, self.credentials.as_ref());
         }
         Ok(())
@@ -685,30 +659,26 @@ impl Actor<'_> {
             if ready && !attached.ready {
                 // A native lookup can load video before EGL/libmpv finishes
                 // starting. Enabling it sooner leaves mpv with no renderer.
-                request(
-                    &mut self.socket,
-                    &mut self.pending,
-                    json!(["set_property", "vid", "auto"]),
-                    |value| self.state.message(value, self.events),
-                )
-                .map_err(|_| anyhow::anyhow!("Could not enable the video track"))?;
+                self.connection
+                    .request(json!(["set_property", "vid", "auto"]), |value| {
+                        self.state.message(value, self.events)
+                    })
+                    .map_err(|_| anyhow::anyhow!("Could not enable the video track"))?;
                 attached.ready = true;
                 let _ = self.events.send_blocking(PlayerEvent::VideoChanged);
                 // Play on a restored video loads it before the renderer is
                 // ready, so the track can turn on mid-seek.
-                resync_opening_seek(&mut self.socket, &mut self.pending, |value| {
-                    self.state.message(value, self.events)
-                })?;
+                self.connection
+                    .resync_opening_seek(|value| self.state.message(value, self.events))?;
             }
             Ok(())
         });
         if let Err(error) = result {
-            let _ = request(
-                &mut self.socket,
-                &mut self.pending,
-                json!(["set_property", "vid", "no"]),
-                |value| self.state.message(value, self.events),
-            );
+            let _ = self
+                .connection
+                .request(json!(["set_property", "vid", "no"]), |value| {
+                    self.state.message(value, self.events)
+                });
             self.video.take();
             let _ = self.events.send_blocking(PlayerEvent::VideoError {
                 message: error.to_string(),
@@ -743,12 +713,11 @@ impl Actor<'_> {
         });
         if paused_track != self.paused_stream.map(|(id, _)| id) {
             self.paused_stream = paused_track.map(|id| {
-                let path = request(
-                    &mut self.socket,
-                    &mut self.pending,
-                    json!(["get_property", "path"]),
-                    |value| self.state.message(value, self.events),
-                );
+                let path = self
+                    .connection
+                    .request(json!(["get_property", "path"]), |value| {
+                        self.state.message(value, self.events)
+                    });
                 let refresh = path
                     .ok()
                     .as_ref()
@@ -761,13 +730,12 @@ impl Actor<'_> {
             && SystemTime::now() >= refresh
         {
             self.paused_stream = Some((track_id, None));
-            let buffered_to_end = request(
-                &mut self.socket,
-                &mut self.pending,
-                json!(["get_property", "demuxer-cache-state"]),
-                |value| self.state.message(value, self.events),
-            )
-            .is_ok_and(|cache| cache["eof"] == true);
+            let buffered_to_end = self
+                .connection
+                .request(json!(["get_property", "demuxer-cache-state"]), |value| {
+                    self.state.message(value, self.events)
+                })
+                .is_ok_and(|cache| cache["eof"] == true);
             if !buffered_to_end {
                 let _ = self
                     .events
@@ -1135,10 +1103,8 @@ pub(super) mod tests {
 
     #[test]
     fn credential_changes_wait_for_old_file_events() {
-        let (mut client, mut server) = IpcStream::pair().unwrap();
-        client
-            .set_read_timeout(Some(Duration::from_millis(80)))
-            .unwrap();
+        let (client, mut server) = IpcStream::pair().unwrap();
+        let mut client = MpvConnection::new(client);
         server
             .set_read_timeout(Some(Duration::from_secs(1)))
             .unwrap();
@@ -1187,12 +1153,10 @@ pub(super) mod tests {
             }
             server
         });
-        let mut pending = Vec::new();
         let mut state = PlaybackState::default();
         let (events, _) = async_channel::unbounded();
         replace_playback_credentials(
             &mut client,
-            &mut pending,
             &mut current,
             Some(synthetic_credentials("INVENTED_SECOND")),
             plugin_dir,
@@ -1204,7 +1168,6 @@ pub(super) mod tests {
         assert!(String::from_utf8_lossy(installed).contains("INVENTED_SECOND"));
         replace_playback_credentials(
             &mut client,
-            &mut pending,
             &mut current,
             None,
             plugin_dir,
@@ -1222,10 +1185,8 @@ pub(super) mod tests {
             vec![],
             vec![json!({"event":"start-file"}), json!({"event":"end-file"})],
         ] {
-            let (mut client, mut server) = IpcStream::pair().unwrap();
-            client
-                .set_read_timeout(Some(Duration::from_millis(80)))
-                .unwrap();
+            let (client, mut server) = IpcStream::pair().unwrap();
+            let mut client = MpvConnection::new(client);
             let worker = thread::spawn(move || {
                 let stop = socket_message(&mut server);
                 writeln!(
@@ -1243,7 +1204,6 @@ pub(super) mod tests {
             let (events, _) = async_channel::unbounded();
             replace_playback_credentials(
                 &mut client,
-                &mut Vec::new(),
                 &mut None,
                 None,
                 Path::new("/private/plugins"),
@@ -1258,10 +1218,8 @@ pub(super) mod tests {
     #[test]
     fn failed_credential_cleanup_does_not_report_success() {
         for failure in ["stop", "marker", "end-file"] {
-            let (mut client, mut server) = IpcStream::pair().unwrap();
-            client
-                .set_read_timeout(Some(Duration::from_secs(1)))
-                .unwrap();
+            let (client, mut server) = IpcStream::pair().unwrap();
+            let mut client = MpvConnection::new(client);
             server
                 .set_read_timeout(Some(Duration::from_secs(1)))
                 .unwrap();
@@ -1298,7 +1256,6 @@ pub(super) mod tests {
             let (events, _) = async_channel::unbounded();
             let result = replace_playback_credentials(
                 &mut client,
-                &mut Vec::new(),
                 &mut current,
                 None,
                 plugin_dir,

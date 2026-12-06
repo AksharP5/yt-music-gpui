@@ -1,6 +1,6 @@
 use super::stream::ResolvedStream;
 use super::{PlayOptions, PlaybackSpeed, PlayerEvent, PlayerOptions};
-use crate::os::IpcStream;
+use crate::os::{AsWaitable, IpcStream, Waitable};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -227,9 +227,9 @@ impl MpvCore {
     }
 
     /// Open mpv's control socket and observe the properties the player reports.
-    pub(super) fn connect(&self, socket_path: &Path) -> Result<IpcStream> {
+    pub(super) fn connect(&self, socket_path: &Path) -> Result<MpvConnection> {
         let deadline = Instant::now() + Duration::from_secs(5);
-        let mut socket = loop {
+        let socket = loop {
             match IpcStream::connect(socket_path) {
                 Ok(socket) => break socket,
                 Err(_) if Instant::now() < deadline => {
@@ -239,7 +239,10 @@ impl MpvCore {
                 Err(error) => return Err(error).context("mpv did not open its control socket"),
             }
         };
-        socket.set_write_timeout(Some(Duration::from_secs(2)))?;
+        let mut connection = MpvConnection::new(socket);
+        connection
+            .socket
+            .set_write_timeout(Some(Duration::from_secs(2)))?;
         // UI and MPRIS own volume. Delayed mpv acknowledgments must not
         // replace the retained level with an earlier mute's zero.
         for (id, name) in [
@@ -253,15 +256,11 @@ impl MpvCore {
         .iter()
         .enumerate()
         {
-            write_command(&mut socket, json!(["observe_property", id + 1, name]), None)?;
+            connection.command(json!(["observe_property", id + 1, name]), None)?;
         }
         // Position observers use 1 + 6n; reserve zero for seekability.
-        write_command(
-            &mut socket,
-            json!(["observe_property", 0, "seekable"]),
-            None,
-        )?;
-        Ok(socket)
+        connection.command(json!(["observe_property", 0, "seekable"]), None)?;
+        Ok(connection)
     }
 
     pub(super) fn is_shutdown(&self) -> bool {
@@ -282,32 +281,6 @@ impl Drop for MpvCore {
     }
 }
 
-pub(super) fn write_command(
-    socket: &mut IpcStream,
-    command: Value,
-    request_id: Option<Value>,
-) -> Result<()> {
-    let mut message = json!({ "command": command });
-    if let Some(id) = request_id {
-        message["request_id"] = id;
-    }
-    let mut bytes = serde_json::to_vec(&message)?;
-    bytes.push(b'\n');
-    socket
-        .write_all(&bytes)
-        .context("Could not send the command to mpv")
-}
-
-pub(super) fn write_pause(socket: &mut IpcStream, paused: bool, revision: u64) -> Result<()> {
-    write_command(socket, json!(["set_property", "pause", paused]), None)?;
-    // A no-op set produces no property-change; always acknowledge the latest intent.
-    write_command(
-        socket,
-        json!(["get_property", "pause"]),
-        Some(json!(format!("pause:{revision}"))),
-    )
-}
-
 pub(super) fn load_command(url: &str, title: &str, gain_db: f64, options: PlayOptions) -> Value {
     // Named arguments, because mpv 0.38 inserted an index argument before the
     // options; positional ones work with only one side of that change.
@@ -323,88 +296,136 @@ pub(super) fn load_command(url: &str, title: &str, gain_db: f64, options: PlayOp
     }})
 }
 
-pub(super) fn request(
-    socket: &mut IpcStream,
-    pending: &mut Vec<u8>,
-    command: Value,
-    mut on_event: impl FnMut(Value),
-) -> Result<Value> {
-    // Positive IDs identify tracks and seeks; mpv uses zero for ID-less commands.
-    static NEXT_REQUEST_ID: AtomicI64 = AtomicI64::new(-1);
-    let request_id = NEXT_REQUEST_ID.fetch_sub(1, Ordering::Relaxed);
-    write_command(socket, command, Some(json!(request_id)))?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let value = read_message(socket, pending, deadline)?;
-        if value["request_id"].as_i64() == Some(request_id) {
-            ensure!(
-                value["error"] == "success",
-                "mpv could not update playback credentials"
-            );
-            return Ok(value["data"].clone());
-        }
-        on_event(value);
+/// Owns the socket and its unread messages across both request and event reads.
+pub(super) struct MpvConnection {
+    socket: IpcStream,
+    pending: Vec<u8>,
+    buffer: [u8; 16384],
+}
+
+const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+
+impl AsWaitable for MpvConnection {
+    fn as_waitable(&self) -> Waitable<'_> {
+        self.socket.as_waitable()
     }
 }
 
-/// mpv starts a track enabled during a file's opening seek from 0:00, not from
-/// the position the other tracks seek to. A video resumed partway would then
-/// read and decode everything before that point first, which at 720p and up
-/// takes minutes. Seeking again starts every track at that position.
-pub(super) fn resync_opening_seek(
-    socket: &mut IpcStream,
-    pending: &mut Vec<u8>,
-    mut on_event: impl FnMut(Value),
-) -> Result<()> {
-    let seeking = request(
-        socket,
-        pending,
-        json!(["get_property", "seeking"]),
-        &mut on_event,
-    );
-    if !seeking.is_ok_and(|seeking| seeking == true) {
-        return Ok(());
-    }
-    // While seeking, mpv reports the seek's target as the position.
-    let Ok(position) = request(
-        socket,
-        pending,
-        json!(["get_property", "time-pos"]),
-        &mut on_event,
-    ) else {
-        return Ok(());
-    };
-    write_command(socket, json!(["seek", position, "absolute+exact"]), None)
-}
-
-pub(super) fn read_message(
-    socket: &mut IpcStream,
-    pending: &mut Vec<u8>,
-    deadline: Instant,
-) -> Result<Value> {
-    loop {
-        let timeout = deadline
-            .checked_duration_since(Instant::now())
-            .filter(|timeout| !timeout.is_zero())
-            .context("mpv stopped responding")?;
-        if let Some(end) = pending.iter().position(|c| *c == b'\n') {
-            let line: Vec<_> = pending.drain(..=end).collect();
-            return serde_json::from_slice(&line).context("Invalid mpv response");
+impl MpvConnection {
+    pub(super) fn new(socket: IpcStream) -> Self {
+        Self {
+            socket,
+            pending: Vec::new(),
+            buffer: [0; 16384],
         }
-        let mut bytes = [0; 16384];
-        socket.set_read_timeout(Some(timeout))?;
-        match socket.read(&mut bytes) {
-            Ok(0) => bail!("mpv closed its connection"),
+    }
+
+    pub(super) fn command(&mut self, command: Value, request_id: Option<Value>) -> Result<()> {
+        let mut message = json!({ "command": command });
+        if let Some(id) = request_id {
+            message["request_id"] = id;
+        }
+        let mut bytes = serde_json::to_vec(&message)?;
+        bytes.push(b'\n');
+        self.socket
+            .write_all(&bytes)
+            .context("Could not send the command to mpv")
+    }
+
+    pub(super) fn pause(&mut self, paused: bool, revision: u64) -> Result<()> {
+        self.command(json!(["set_property", "pause", paused]), None)?;
+        // A no-op set produces no property-change; always acknowledge the latest intent.
+        self.command(
+            json!(["get_property", "pause"]),
+            Some(json!(format!("pause:{revision}"))),
+        )
+    }
+
+    pub(super) fn request(
+        &mut self,
+        command: Value,
+        mut on_event: impl FnMut(Value),
+    ) -> Result<Value> {
+        // Positive IDs identify tracks and seeks; mpv uses zero for ID-less commands.
+        static NEXT_REQUEST_ID: AtomicI64 = AtomicI64::new(-1);
+        let request_id = NEXT_REQUEST_ID.fetch_sub(1, Ordering::Relaxed);
+        self.command(command, Some(json!(request_id)))?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let value = self.read_message(deadline)?;
+            if value["request_id"].as_i64() == Some(request_id) {
+                ensure!(
+                    value["error"] == "success",
+                    "mpv could not update playback credentials"
+                );
+                return Ok(value["data"].clone());
+            }
+            on_event(value);
+        }
+    }
+
+    /// mpv starts a track enabled during a file's opening seek from 0:00, not from
+    /// the position the other tracks seek to. A video resumed partway would then
+    /// read and decode everything before that point first, which at 720p and up
+    /// takes minutes. Seeking again starts every track at that position.
+    pub(super) fn resync_opening_seek(&mut self, mut on_event: impl FnMut(Value)) -> Result<()> {
+        let seeking = self.request(json!(["get_property", "seeking"]), &mut on_event);
+        if !seeking.is_ok_and(|seeking| seeking == true) {
+            return Ok(());
+        }
+        // While seeking, mpv reports the seek's target as the position.
+        let Ok(position) = self.request(json!(["get_property", "time-pos"]), &mut on_event) else {
+            return Ok(());
+        };
+        self.command(json!(["seek", position, "absolute+exact"]), None)
+    }
+
+    pub(super) fn has_message(&self) -> bool {
+        self.pending.contains(&b'\n')
+    }
+
+    fn take_message(&mut self) -> Option<Result<Value>> {
+        let end = self.pending.iter().position(|byte| *byte == b'\n')?;
+        let message = serde_json::from_slice(&self.pending[..=end]).context("Invalid mpv response");
+        drop(self.pending.drain(..=end));
+        Some(message)
+    }
+
+    fn read_chunk(&mut self, closed: &str) -> Result<bool> {
+        match self.socket.read(&mut self.buffer) {
+            Ok(0) => bail!("{closed}"),
             Ok(size) => {
-                pending.extend_from_slice(&bytes[..size]);
-                ensure!(pending.len() <= 1024 * 1024, "Oversized mpv response");
+                self.pending.extend_from_slice(&self.buffer[..size]);
+                Ok(true)
             }
             Err(error)
                 if matches!(
                     error.kind(),
                     ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
-                ) => {}
-            Err(error) => return Err(error).context("Lost the connection to mpv"),
+                ) =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error).context("Lost the connection to mpv"),
+        }
+    }
+
+    pub(super) fn read_message(&mut self, deadline: Instant) -> Result<Value> {
+        loop {
+            let timeout = deadline
+                .checked_duration_since(Instant::now())
+                .filter(|timeout| !timeout.is_zero())
+                .context("mpv stopped responding")?;
+            if let Some(message) = self.take_message() {
+                return message;
+            }
+            self.socket.set_read_timeout(Some(timeout))?;
+            if self.read_chunk("mpv closed its connection")? {
+                ensure!(
+                    self.pending.len() <= MAX_RESPONSE_BYTES,
+                    "Oversized mpv response"
+                );
+            }
         }
     }
 }
@@ -464,57 +485,42 @@ pub(super) struct PlaybackState {
 impl PlaybackState {
     pub(super) fn read_messages(
         &mut self,
-        socket: &mut IpcStream,
-        pending: &mut Vec<u8>,
-        buffer: &mut [u8],
+        connection: &mut MpvConnection,
         events: &async_channel::Sender<PlayerEvent>,
     ) -> Result<()> {
         // A synchronous request can leave complete events after its reply.
-        if !pending.contains(&b'\n') {
-            match socket.read(buffer) {
-                Ok(0) => bail!("mpv closed its connection. Restart the app to reconnect."),
-                Ok(size) => pending.extend_from_slice(&buffer[..size]),
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
-                    ) =>
-                {
-                    return Ok(());
-                }
-                Err(error) => return Err(error).context("Lost the connection to mpv"),
-            }
+        if !connection.has_message()
+            && !connection.read_chunk("mpv closed its connection. Restart the app to reconnect.")?
+        {
+            return Ok(());
         }
-        while let Some(end) = pending.iter().position(|c| *c == b'\n') {
-            let line: Vec<_> = pending.drain(..=end).collect();
-            if let Ok(message) = serde_json::from_slice(&line) {
-                self.message(message, events);
-                if self.loaded && self.pause_after_load {
-                    self.pause_after_load = false;
-                    if let Some(track_id) = self.current {
-                        write_command(
-                            socket,
-                            json!(["get_property", "seekable"]),
-                            Some(json!(format!("loaded-seekable:{track_id}"))),
-                        )?;
-                        write_command(
-                            socket,
-                            json!(["get_property", "duration"]),
-                            Some(json!(format!("loaded-duration:{track_id}"))),
-                        )?;
-                    }
-                    if let Some(paused) = self.pause_target {
-                        self.pause_revision += 1;
-                        write_pause(socket, paused, self.pause_revision)?;
-                    }
-                    self.captions_added = false;
-                    self.apply_captions(socket)?;
+        // Asynchronous events have no caller awaiting a specific response.
+        while let Some(message) = connection.take_message() {
+            let Ok(message) = message else { continue };
+            self.message(message, events);
+            if self.loaded && self.pause_after_load {
+                self.pause_after_load = false;
+                if let Some(track_id) = self.current {
+                    connection.command(
+                        json!(["get_property", "seekable"]),
+                        Some(json!(format!("loaded-seekable:{track_id}"))),
+                    )?;
+                    connection.command(
+                        json!(["get_property", "duration"]),
+                        Some(json!(format!("loaded-duration:{track_id}"))),
+                    )?;
                 }
-                self.write_seek(socket)?;
+                if let Some(paused) = self.pause_target {
+                    self.pause_revision += 1;
+                    connection.pause(paused, self.pause_revision)?;
+                }
+                self.captions_added = false;
+                self.apply_captions(connection)?;
             }
+            self.write_seek(connection)?;
         }
         ensure!(
-            pending.len() <= 1024 * 1024,
+            connection.pending.len() <= MAX_RESPONSE_BYTES,
             "mpv returned an oversized response."
         );
         Ok(())
@@ -532,17 +538,16 @@ impl PlaybackState {
 
     /// Show or hide captions on the loaded file. mpv fetches the track the
     /// first time they show, so a video watched without them never loads it.
-    pub(super) fn apply_captions(&mut self, socket: &mut IpcStream) -> Result<()> {
+    pub(super) fn apply_captions(&mut self, connection: &mut MpvConnection) -> Result<()> {
         if self.captions_enabled
             && !self.captions_added
             && self.loaded
             && let Some(url) = self.current.and_then(|id| self.captions.get(&id))
         {
-            write_command(socket, json!(["sub-add", url, "select"]), None)?;
+            connection.command(json!(["sub-add", url, "select"]), None)?;
             self.captions_added = true;
         }
-        write_command(
-            socket,
+        connection.command(
             json!(["set_property", "sub-visibility", self.captions_enabled]),
             None,
         )
@@ -619,13 +624,12 @@ impl PlaybackState {
         self.restarted = false;
     }
 
-    pub(super) fn write_seek(&mut self, socket: &mut IpcStream) -> Result<()> {
+    pub(super) fn write_seek(&mut self, connection: &mut MpvConnection) -> Result<()> {
         if self.seek.is_none()
             && self.restarted
             && let Some(request) = self.next_seek.take()
         {
-            write_command(
-                socket,
+            connection.command(
                 json!(["get_property", "seekable"]),
                 Some(json!(format!("seekable:{}", request.revision))),
             )?;
@@ -637,8 +641,7 @@ impl PlaybackState {
         if let Some(seek) = &mut self.seek
             && seek.phase == SeekPhase::Command
         {
-            write_command(
-                socket,
+            connection.command(
                 json!(["seek", seek.request.seconds, "absolute"]),
                 Some(json!(seek.request.revision)),
             )?;
@@ -650,9 +653,8 @@ impl PlaybackState {
             // A fresh observer fences out cached position notifications from before the seek.
             let old_observer = self.position_observer.max(1);
             self.position_observer = old_observer + 6;
-            write_command(socket, json!(["unobserve_property", old_observer]), None)?;
-            write_command(
-                socket,
+            connection.command(json!(["unobserve_property", old_observer]), None)?;
+            connection.command(
                 json!(["observe_property", self.position_observer, "time-pos"]),
                 Some(json!(format!("seek-position:{}", seek.request.revision))),
             )?;
@@ -1068,7 +1070,11 @@ pub(super) mod tests {
                 .queue_seek(seek_request(revision, seconds), &self.events);
         }
 
-        fn accepted_seek_command(&mut self, socket: &mut IpcStream, mpv: &mut IpcStream) -> Value {
+        fn accepted_seek_command(
+            &mut self,
+            socket: &mut MpvConnection,
+            mpv: &mut IpcStream,
+        ) -> Value {
             self.state.write_seek(socket).unwrap();
             let check = socket_message(mpv);
             assert_eq!(check["command"], json!(["get_property", "seekable"]));
@@ -1117,7 +1123,8 @@ pub(super) mod tests {
     #[test]
     fn a_rejected_end_seek_preserves_early_eof_recovery() {
         for (seekable, newer_seek) in [(false, false), (true, false), (true, true)] {
-            let (mut socket, mut mpv) = IpcStream::pair().unwrap();
+            let (socket, mut mpv) = IpcStream::pair().unwrap();
+            let mut socket = MpvConnection::new(socket);
             let mut playback = Playback::new(PlaybackState {
                 desired: Some(1),
                 entries: HashMap::from([(42, 1)]),
@@ -1181,7 +1188,8 @@ pub(super) mod tests {
 
     #[test]
     fn a_seek_to_the_end_finishes_the_track_even_when_mpv_lands_earlier() {
-        let (mut socket, mut mpv) = IpcStream::pair().unwrap();
+        let (socket, mut mpv) = IpcStream::pair().unwrap();
+        let mut socket = MpvConnection::new(socket);
         let mut playback = Playback::new(PlaybackState {
             desired: Some(1),
             entries: HashMap::from([(42, 1)]),
@@ -1296,16 +1304,14 @@ pub(super) mod tests {
 
     #[test]
     fn synchronous_reads_use_the_remaining_deadline() {
-        let (mut socket, _mpv) = IpcStream::pair().unwrap();
+        let (socket, _mpv) = IpcStream::pair().unwrap();
+        let mut socket = MpvConnection::new(socket);
         socket
+            .socket
             .set_read_timeout(Some(Duration::from_millis(500)))
             .unwrap();
         let start = Instant::now();
-        let result = read_message(
-            &mut socket,
-            &mut Vec::new(),
-            start + Duration::from_millis(25),
-        );
+        let result = socket.read_message(start + Duration::from_millis(25));
         assert!(
             result
                 .unwrap_err()
@@ -1342,8 +1348,10 @@ pub(super) mod tests {
 
     #[test]
     fn synchronous_requests_ignore_zero_and_previous_request_replies() {
-        let (mut socket, mut mpv) = IpcStream::pair().unwrap();
+        let (socket, mut mpv) = IpcStream::pair().unwrap();
+        let mut socket = MpvConnection::new(socket);
         socket
+            .socket
             .set_read_timeout(Some(Duration::from_millis(80)))
             .unwrap();
         mpv.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
@@ -1365,19 +1373,8 @@ pub(super) mod tests {
             .unwrap();
             (first_id, second_id, mpv)
         });
-        let mut pending = Vec::new();
-        let first = request(
-            &mut socket,
-            &mut pending,
-            json!(["set_property", "vid", "auto"]),
-            |_| {},
-        );
-        let second = request(
-            &mut socket,
-            &mut pending,
-            json!(["set_property", "vid", "no"]),
-            |_| {},
-        );
+        let first = socket.request(json!(["set_property", "vid", "auto"]), |_| {});
+        let second = socket.request(json!(["set_property", "vid", "no"]), |_| {});
         let (first_id, second_id, _mpv) = worker.join().unwrap();
         for result in [first, second] {
             assert_eq!(
@@ -1392,8 +1389,10 @@ pub(super) mod tests {
 
     #[test]
     fn buffered_seek_completion_is_delivered_while_mpv_is_silent() {
-        let (mut socket, mut mpv) = IpcStream::pair().unwrap();
+        let (socket, mut mpv) = IpcStream::pair().unwrap();
+        let mut socket = MpvConnection::new(socket);
         socket
+            .socket
             .set_read_timeout(Some(Duration::from_millis(80)))
             .unwrap();
         mpv.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
@@ -1418,21 +1417,18 @@ pub(super) mod tests {
             }),
             ..Default::default()
         });
-        let mut pending = Vec::new();
-        request(
-            &mut socket,
-            &mut pending,
-            json!(["set_property", "vid", "auto"]),
-            |value| playback.message(value),
-        )
-        .unwrap();
+        socket
+            .request(json!(["set_property", "vid", "auto"]), |value| {
+                playback.message(value)
+            })
+            .unwrap();
         let _mpv = worker.join().unwrap();
-        assert!(pending.contains(&b'\n'));
+        assert!(socket.has_message());
         assert!(playback.received.try_recv().is_err());
 
         playback
             .state
-            .read_messages(&mut socket, &mut pending, &mut [0; 16384], &playback.events)
+            .read_messages(&mut socket, &playback.events)
             .unwrap();
         assert!(matches!(
             playback.received.try_recv(),
@@ -1446,7 +1442,8 @@ pub(super) mod tests {
 
     #[test]
     fn seek_waits_for_restart_then_confirms_position_with_a_fresh_observer() {
-        let (mut socket, mut mpv) = IpcStream::pair().unwrap();
+        let (socket, mut mpv) = IpcStream::pair().unwrap();
+        let mut socket = MpvConnection::new(socket);
         mpv.set_read_timeout(Some(Duration::from_millis(50)))
             .unwrap();
         let mut playback = Playback::with_loaded_track(false);
@@ -1506,7 +1503,8 @@ pub(super) mod tests {
 
     #[test]
     fn rapid_seeks_coalesce_behind_one_in_flight_seek_and_no_op_is_acknowledged() {
-        let (mut socket, mut mpv) = IpcStream::pair().unwrap();
+        let (socket, mut mpv) = IpcStream::pair().unwrap();
+        let mut socket = MpvConnection::new(socket);
         let mut playback = Playback::with_loaded_track(true);
         playback.seek(2, 10.);
         assert_eq!(
@@ -1572,7 +1570,8 @@ pub(super) mod tests {
 
     #[test]
     fn seek_errors_end_of_file_and_invalidation_do_not_leave_pending_work() {
-        let (mut socket, mut mpv) = IpcStream::pair().unwrap();
+        let (socket, mut mpv) = IpcStream::pair().unwrap();
+        let mut socket = MpvConnection::new(socket);
         let mut playback = Playback::new(PlaybackState {
             desired: Some(1),
             current: Some(1),
@@ -1665,7 +1664,8 @@ pub(super) mod tests {
             json!({"error":"success","data":false}),
             json!({"error":"property unavailable"}),
         ] {
-            let (mut socket, mut mpv) = IpcStream::pair().unwrap();
+            let (socket, mut mpv) = IpcStream::pair().unwrap();
+            let mut socket = MpvConnection::new(socket);
             let mut playback = Playback::with_loaded_track(true);
             playback.seek(2, 10.);
             playback.state.write_seek(&mut socket).unwrap();
@@ -1686,7 +1686,8 @@ pub(super) mod tests {
             ));
             assert!(playback.state.seek.is_none());
         }
-        let (mut socket, mut mpv) = IpcStream::pair().unwrap();
+        let (socket, mut mpv) = IpcStream::pair().unwrap();
+        let mut socket = MpvConnection::new(socket);
         let mut playback = Playback::with_loaded_track(true);
         playback.seek(2, 10.);
         playback.state.write_seek(&mut socket).unwrap();
@@ -1919,7 +1920,8 @@ pub(super) mod tests {
 
     #[test]
     fn captions_load_with_their_video_only_once_shown() {
-        let (mut socket, mut mpv) = IpcStream::pair().unwrap();
+        let (socket, mut mpv) = IpcStream::pair().unwrap();
+        let mut socket = MpvConnection::new(socket);
         mpv.set_read_timeout(Some(Duration::from_millis(100)))
             .unwrap();
         let captions = "https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&lang=en&fmt=vtt";
@@ -1942,12 +1944,12 @@ pub(super) mod tests {
             ..Default::default()
         });
         playback.state.load_captions(2, &stream);
-        let mut pending =
+        socket.pending =
             b"{\"event\":\"start-file\",\"playlist_entry_id\":5}\n{\"event\":\"file-loaded\"}\n"
                 .to_vec();
         playback
             .state
-            .read_messages(&mut socket, &mut pending, &mut [0; 1024], &playback.events)
+            .read_messages(&mut socket, &playback.events)
             .unwrap();
         assert!(matches!(
             playback.received.try_recv(),
@@ -1999,7 +2001,8 @@ pub(super) mod tests {
 
     #[test]
     fn adopting_a_loaded_stream_refreshes_duration_and_seekability() {
-        let (mut socket, mut mpv) = IpcStream::pair().unwrap();
+        let (socket, mut mpv) = IpcStream::pair().unwrap();
+        let mut socket = MpvConnection::new(socket);
         mpv.set_read_timeout(Some(Duration::from_millis(100)))
             .unwrap();
         // mpv finished loading before the UI adopted this occurrence. Its first
@@ -2011,10 +2014,10 @@ pub(super) mod tests {
             pause_after_load: true,
             ..Default::default()
         });
-        let mut pending = b"{\"event\":\"playback-restart\"}\n".to_vec();
+        socket.pending = b"{\"event\":\"playback-restart\"}\n".to_vec();
         playback
             .state
-            .read_messages(&mut socket, &mut pending, &mut [0; 1024], &playback.events)
+            .read_messages(&mut socket, &playback.events)
             .unwrap();
         for (property, data) in [("seekable", json!(true)), ("duration", json!(281.521))] {
             let command = socket_message(&mut mpv);
