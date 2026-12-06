@@ -955,14 +955,13 @@ impl Music {
                 CommentLink::Web(url) => cx.open_url(url.as_str()),
                 CommentLink::Timestamp { video_id, seconds } => {
                     let _ = music.update(cx, |view, cx| {
-                        if let Some(track) = view
+                        if view
                             .library
                             .queue
                             .current()
-                            .filter(|track| &track.id == video_id)
-                            .cloned()
+                            .is_some_and(|track| &track.id == video_id)
                         {
-                            view.play_chapter(track, *seconds, cx);
+                            view.play_from_timestamp(None, f64::from(*seconds), cx);
                         }
                     });
                 }

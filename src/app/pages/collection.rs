@@ -285,7 +285,9 @@ impl Music {
                 EpisodeNoteLink::External(url) => cx.open_url(url.as_str()),
                 EpisodeNoteLink::Timestamp(seconds) => {
                     let _ = music.update(cx, |view, cx| {
-                        if view.play_chapter((*track).clone(), *seconds, cx) && !view.player_open {
+                        if view.play_from_timestamp(Some((*track).clone()), f64::from(*seconds), cx)
+                            && !view.player_open
+                        {
                             view.toggle_player_page(cx);
                         }
                     });

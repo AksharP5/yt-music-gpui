@@ -829,7 +829,11 @@ impl Music {
                             .child(div().flex_1().min_w_0().child(chapter.title.clone()))
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 view.close_overlay(window, cx);
-                                view.play_chapter((*selected).clone(), seconds, cx);
+                                view.play_from_timestamp(
+                                    Some((*selected).clone()),
+                                    seconds as f64,
+                                    cx,
+                                );
                             })),
                     );
                 }

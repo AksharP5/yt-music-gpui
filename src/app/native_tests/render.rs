@@ -2808,12 +2808,17 @@ pub(in crate::app) fn observe_song_text_retry(body: gpui::Div) -> gpui::Div {
 #[test]
 #[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
 fn timed_lyrics_follow_the_playing_line_until_the_user_scrolls() -> Result<()> {
-    use crate::song_text::{Lyrics, LyricsText, TimedLine};
+    use crate::{
+        player::record_play_requests,
+        song_text::{Lyrics, LyricsText, TimedLine},
+    };
 
     super::navigation::check_cache_window(async |window, cx| {
         let mut ui = NativeWindow { window, cx };
+        let (player, play_requests) = record_play_requests();
         resize_for_render(&mut ui, (1240., 700.), |music, _, cx| {
             music.account = None;
+            music.player = Some(player);
             let song = music.page.tracks().remove(0);
             music.library.queue.replace(vec![song.clone()], 0);
             // A restored song: clicking a line moves its start position.
@@ -2831,7 +2836,7 @@ fn timed_lyrics_follow_the_playing_line_until_the_user_scrolls() -> Result<()> {
             music.select_player_tab(PlayerTab::Lyrics, cx);
             let lines = (0..40)
                 .map(|line| TimedLine {
-                    start_seconds: f64::from(line) * 5.,
+                    start_seconds: f64::from(line) * 5. + 0.5,
                     text: format!("Line {line}"),
                 })
                 .collect();
@@ -2878,11 +2883,16 @@ fn timed_lyrics_follow_the_playing_line_until_the_user_scrolls() -> Result<()> {
             on_screen(music, 6).expect("the top of the lyrics stays where the user scrolled")
         });
         ui.click(clicked.center(), gpui::MouseButton::Left);
+        assert_eq!(
+            play_requests(),
+            [(30.5, false)],
+            "A stopped song should begin playing at the clicked cue"
+        );
         ui.frame().await;
         ui.update(|music, _, _| {
             assert_eq!(
                 music.playback_position(),
-                30.,
+                30.5,
                 "Clicking a line plays from it"
             );
             assert_eq!(music.player_page.lyrics_follow.line, Some(6));
