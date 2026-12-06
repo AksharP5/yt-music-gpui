@@ -178,13 +178,13 @@ impl Mutation {
     pub fn key(&self) -> String {
         match self {
             Self::RateSong { track, .. } | Self::SongLibrary { track, .. } => track.id.clone(),
-            Self::CollectionLibrary { collection, .. } => collection.id.clone(),
+            Self::CollectionLibrary { collection, .. } => playlist_id(&collection.id).to_owned(),
             Self::CreatePlaylist { .. } => "create-playlist".into(),
             Self::EditPlaylist { id, .. }
             | Self::DeletePlaylist { id }
             | Self::AddToPlaylist { id, .. }
             | Self::RemoveFromPlaylist { id, .. }
-            | Self::MoveInPlaylist { id, .. } => id.clone(),
+            | Self::MoveInPlaylist { id, .. } => playlist_id(id).to_owned(),
             Self::RemoveHistory { token } | Self::RemoveSearchHistory { token } => token.clone(),
         }
     }
