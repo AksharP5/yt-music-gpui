@@ -803,7 +803,7 @@ impl Drop for VideoBinding {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::mpv::{MpvCore, load_command, read_message, write_command};
+    use super::mpv::{MpvConnection, MpvCore, load_command};
     #[cfg(target_os = "linux")]
     use super::stream::tests::synthetic_full_extractor;
     #[cfg(unix)]
@@ -1884,7 +1884,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
         );
     }
 
-    fn silent_mpv(directory: &Path) -> Result<(MpvCore, IpcStream)> {
+    fn silent_mpv(directory: &Path) -> Result<(MpvCore, MpvConnection)> {
         let path = ipc_path(directory)?;
         let options = silent_options();
         let core = MpvCore::new(&options, &path)?;
@@ -1895,32 +1895,21 @@ os.kill(os.getpid(), signal.SIGSTOP)
     #[test]
     #[ignore = "requires libmpv with a PNG encoder; offline with null video and audio outputs"]
     fn high_resolution_video_shows_captions_only_during_the_cue() -> Result<()> {
-        use super::mpv::{PlaybackState, request};
+        use super::mpv::PlaybackState;
 
         let dir = tempfile::tempdir()?;
         let (_core, mut socket) = silent_mpv(dir.path())?;
-        let mut pending = Vec::new();
         for (name, value) in [("vo", "null"), ("vid", "auto")] {
-            request(
-                &mut socket,
-                &mut pending,
-                json!(["set_property", name, value]),
-                |_| {},
-            )?;
+            socket.request(json!(["set_property", name, value]), |_| {})?;
         }
         // Read the first frame after a load or exact seek. A command reply alone
         // can arrive before the requested frame is ready to capture.
-        let mut present = |socket: &mut IpcStream, command, capture: Option<&Path>| -> Result<()> {
-            write_command(socket, command, None)?;
+        let present = |socket: &mut MpvConnection, command, capture: Option<&Path>| -> Result<()> {
+            socket.command(command, None)?;
             let deadline = Instant::now() + Duration::from_secs(5);
-            while read_message(socket, &mut pending, deadline)?["event"] != "playback-restart" {}
+            while socket.read_message(deadline)?["event"] != "playback-restart" {}
             if let Some(path) = capture {
-                request(
-                    socket,
-                    &mut pending,
-                    json!(["screenshot-to-file", path, "subtitles"]),
-                    |_| {},
-                )?;
+                socket.request(json!(["screenshot-to-file", path, "subtitles"]), |_| {})?;
             }
             Ok(())
         };
@@ -1997,14 +1986,13 @@ os.kill(os.getpid(), signal.SIGSTOP)
             .to_string_lossy()
             .into_owned();
         let (_core, mut socket) = silent_mpv(directory.path()).unwrap();
-        let mut pending = Vec::new();
         let mut next_id = 0;
         let mut request = |command: Value| {
             next_id += 1;
-            write_command(&mut socket, command, Some(json!(next_id))).unwrap();
+            socket.command(command, Some(json!(next_id))).unwrap();
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
-                let reply = read_message(&mut socket, &mut pending, deadline).unwrap();
+                let reply = socket.read_message(deadline).unwrap();
                 if reply["request_id"] == next_id {
                     break reply;
                 }
@@ -2082,7 +2070,6 @@ os.kill(os.getpid(), signal.SIGSTOP)
         let directory = tempfile::tempdir()?;
         let media = fs::read(silent_audio(directory.path(), 5))?;
         let (_core, mut socket) = silent_mpv(directory.path())?;
-        let mut pending = Vec::new();
 
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
@@ -2095,8 +2082,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
             .with_no_client_auth()
             .with_single_cert(vec![cert], key)?;
         let url = format!("https://{}/silence.wav", listener.local_addr()?);
-        write_command(
-            &mut socket,
+        socket.command(
             load_command(&url, "Untrusted TLS", 0., PlayOptions::default()),
             None,
         )?;
@@ -2159,7 +2145,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
         drop(listener);
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            let event = read_message(&mut socket, &mut pending, deadline)?;
+            let event = socket.read_message(deadline)?;
             match event["event"].as_str() {
                 Some("file-loaded") => panic!("mpv opened audio from an untrusted TLS peer"),
                 Some("end-file") => {
@@ -2175,14 +2161,13 @@ os.kill(os.getpid(), signal.SIGSTOP)
         // Signed googlevideo URLs expire and YouTube blocks guest extraction
         // on GitHub runners. This public sample checks the system trust store.
         let url = "https://actions.google.com/sounds/v1/alarms/alarm_clock.ogg";
-        write_command(
-            &mut socket,
+        socket.command(
             load_command(url, "Trusted TLS", 0., PlayOptions::default()),
             None,
         )?;
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            let event = read_message(&mut socket, &mut pending, deadline)?;
+            let event = socket.read_message(deadline)?;
             match event["event"].as_str() {
                 Some("property-change") if event["name"] == "time-pos" => {
                     if event["data"].as_f64().is_some_and(|position| position > 0.) {
@@ -2376,12 +2361,13 @@ printf 'file://%s\n' "$file"
     #[test]
     #[ignore = "requires libmpv; uses a synthetic extractor, local silent audio, null audio and no network"]
     fn natural_eof_does_not_reappend_the_prepared_song() -> Result<()> {
-        use super::mpv::request;
         use std::os::fd::AsRawFd;
 
         let directory = tempfile::tempdir()?;
         // mpv quits when this IPC client closes. Keep both ends alive through Player::drop.
-        let (mut query, peer) = IpcStream::pair()?;
+        let (query, peer) = IpcStream::pair()?;
+        query.set_write_timeout(Some(Duration::from_secs(2)))?;
+        let mut query = MpvConnection::new(query);
         let (a, b, c) = ("aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc");
         let extractor = local_song_extractor(directory.path(), &[(a, 1), (b, 4), (c, 4)]);
         let player = Player::with_extractor(silent_options(), extractor)?;
@@ -2435,13 +2421,7 @@ printf 'file://%s\n' "$file"
             "input-ipc-client",
             format!("fd://{}", peer.as_raw_fd())
         ]))?;
-        query.set_write_timeout(Some(Duration::from_secs(2)))?;
-        let playlist = request(
-            &mut query,
-            &mut Vec::new(),
-            json!(["get_property", "playlist"]),
-            |_| {},
-        )?;
+        let playlist = query.request(json!(["get_property", "playlist"]), |_| {})?;
         let filename = format!("/{b}.test-stream.wav");
         let copies = playlist
             .as_array()
