@@ -84,6 +84,35 @@ pub(in crate::app) struct PlaybackJob {
     pub(in crate::app) query: PlaybackQuery,
     pub(in crate::app) session: Option<Arc<Session>>,
 }
+
+impl PlaybackJob {
+    pub(in crate::app) fn watch_result(self, result: anyhow::Result<Watch>) -> PlaybackResult {
+        let (update, collection) = match self.query {
+            PlaybackQuery::Watch { mode, .. } => (mode.into(), None),
+            PlaybackQuery::Playlist(_) => (QueueUpdate::Replace, None),
+            PlaybackQuery::Collection(mut collection) => {
+                let retained = result
+                    .as_ref()
+                    .is_ok_and(|watch| collection.apply_watch(watch));
+                (QueueUpdate::Replace, retained.then_some(collection))
+            }
+            #[expect(
+                clippy::unreachable,
+                reason = "fetch_playback completes radio continuations with a WatchPage before calling this constructor"
+            )]
+            PlaybackQuery::More(_) => unreachable!("A radio continuation returns a WatchPage"),
+        };
+        PlaybackResult::Watch {
+            id: self.id,
+            account_revision: self.account_revision,
+            update,
+            collection,
+            session_rejected: result.as_ref().is_err_and(auth::session_was_rejected),
+            result: result.map(Box::new).map_err(|error| format!("{error:#}")),
+        }
+    }
+}
+
 pub(in crate::app) enum PlaybackResult {
     Watch {
         id: u64,

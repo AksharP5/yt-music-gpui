@@ -1,10 +1,10 @@
 use crate::app::{
     AccountOperation, BrowserConnection, CatalogRequests, CatalogResult, CatalogTarget, Drag, Job,
-    Music, Overlay, Playback, PlaybackQuery, PlaybackResult, Query, QueueUpdate, Route, Startup,
+    Music, Overlay, Playback, PlaybackQuery, Query, Route, Startup,
 };
 use crate::{
     account::{self, Connection, Mutation},
-    auth::{BrowserProfile, Operation, Session},
+    auth::{BrowserProfile, Operation, RejectedSession, Session},
     catalog::{Account, BrowseLink, Item, Rating, Track},
     library::{LibraryWriter, Repeat, Store},
     media_controls,
@@ -502,7 +502,7 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                 prepare(view, original.clone());
                 view.start_queue(PlaybackQuery::Watch { track: Box::new(track("invalid-radio")), mode: WatchMode::Radio }, cx);
                 let job = view.playback_jobs.captured().try_recv().unwrap();
-                view.playback_result(PlaybackResult::Watch { collection: None, id: job.id, account_revision: job.account_revision, update: QueueUpdate::Replace, result: Err("Synthetic rejected Radio read".into()), session_rejected: true }, cx);
+                view.playback_result(job.watch_result(Err(anyhow::Error::new(RejectedSession).context("Synthetic rejected Radio read"))), cx);
                 let account::Command::Refresh { operation, .. } = commands.try_recv().unwrap() else { panic!("Radio rejection must refresh"); };
                 assert!(view.playback_jobs.captured().is_empty());
                 view.account_event(verified_session(operation, original.clone()), window, cx);
@@ -521,7 +521,7 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                 let job = view.playback_jobs.captured().try_recv().unwrap();
                 assert!(matches!(job.query, PlaybackQuery::Watch { track, mode: WatchMode::Radio } if track.id == "invalid-radio"));
                 assert!(job.session.is_some_and(|session| Arc::ptr_eq(&session, &original)));
-                view.playback_result(PlaybackResult::Watch { collection: None, id: superseded.id, account_revision: superseded.account_revision, update: QueueUpdate::Replace, result: Err("Superseded read".into()), session_rejected: true }, cx);
+                view.playback_result(superseded.watch_result(Err(anyhow::Error::new(RejectedSession).context("Superseded read"))), cx);
                 assert!(view.active_id.is_none() && view.error.is_none() && commands.is_empty());
 
                 for advance in [false, true] {
@@ -577,7 +577,7 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                 let job = view.playback_jobs.captured().try_recv().unwrap();
                 view.next(false, cx);
                 assert!(view.queue_waiting.is_some_and(|intent| !intent.playback.is_paused()), "Next from pause plays the song it reaches");
-                view.playback_result(PlaybackResult::Watch { collection: None, id: job.id, account_revision: job.account_revision, update: QueueUpdate::Adopt, result: Err("Synthetic rejected playlist read".into()), session_rejected: true }, cx);
+                view.playback_result(job.watch_result(Err(anyhow::Error::new(RejectedSession).context("Synthetic rejected playlist read"))), cx);
                 let account::Command::Refresh { operation, .. } = commands.try_recv().unwrap() else { panic!("Issued rejection must retain the advance while refreshing"); };
                 view.account_event(account::Event::Connected { operation, result: Err("Synthetic unavailable refresh".into()), save_session: false }, window, cx);
                 assert!(matches!(view.account_operation, Some(AccountOperation::RefreshFailed { .. })));
@@ -586,12 +586,12 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                 let account::Command::Refresh { operation, .. } = commands.try_recv().unwrap() else { panic!("Pause during failed recovery must retry the pending read"); };
                 view.account_event(verified_session(operation, original.clone()), window, cx);
                 let job = view.playback_jobs.captured().try_recv().unwrap();
-                assert!(matches!(job.query, PlaybackQuery::Watch { track, mode: WatchMode::Issued } if track.id == "invalid-first"));
-                assert!(job.session.is_some_and(|session| Arc::ptr_eq(&session, &original)));
+                assert!(matches!(&job.query, PlaybackQuery::Watch { track, mode: WatchMode::Issued } if track.id == "invalid-first"));
+                assert!(job.session.as_ref().is_some_and(|session| Arc::ptr_eq(session, &original)));
                 assert!(view.queue_waiting.is_some_and(|intent| intent.playback.is_paused()) && view.playback.is_paused(), "Recovery must keep the pause pressed while it failed");
                 assert!(view.error.is_none() && commands.is_empty());
                 let watch = Watch { current: Some(track("invalid-first")), current_index: Some(0), queue: vec![track("invalid-first"), track("invalid-second")], source: None, lyrics: None, related: None, comments: None, alternatives: None, continuation: None, source_target: None, shuffle: None, chips: Vec::new() };
-                view.playback_result(PlaybackResult::Watch { collection: None, id: job.id, account_revision: job.account_revision, update: QueueUpdate::Adopt, result: Ok(Box::new(watch)), session_rejected: false }, cx);
+                view.playback_result(job.watch_result(Ok(watch)), cx);
                 assert_eq!(view.library.queue.index, Some(1));
                 assert_eq!(view.library.queue.current().unwrap().id, "invalid-second");
                 assert!(view.queue_waiting.is_none() && view.active_id.is_none());
@@ -778,31 +778,17 @@ fn account_handoff_discards_earlier_pages_and_playback_lookups() -> Result<()> {
             let PlaybackQuery::Watch {
                 track,
                 mode: WatchMode::Radio,
-            } = job.query
+            } = &job.query
             else {
                 panic!("Expected a radio lookup");
             };
-            PlaybackResult::Watch {
-                collection: None,
-                id: job.id,
-                account_revision: job.account_revision,
-                update: QueueUpdate::Replace,
-                result: Ok(Box::new(Watch {
-                    current: Some((*track).clone()),
-                    queue: vec![*track],
-                    current_index: Some(0),
-                    source: None,
-                    lyrics: None,
-                    related: None,
-                    comments: None,
-                    alternatives: None,
-                    continuation: None,
-                    source_target: None,
-                    shuffle: None,
-                    chips: Vec::new(),
-                })),
-                session_rejected: false,
-            }
+            let track = (**track).clone();
+            job.watch_result(Ok(Watch {
+                current: Some(track.clone()),
+                queue: vec![track],
+                current_index: Some(0),
+                ..Watch::default()
+            }))
         };
 
         // Each old reply can land before B is verified, while its playback
