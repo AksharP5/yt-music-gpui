@@ -32,23 +32,9 @@ pub(super) fn deliver_page(
     result: Result<Page, String>,
     cx: &mut Context<Music>,
 ) -> Query {
-    let append = matches!(job.query, Query::More { .. } | Query::SidebarMore(_));
-    let revalidate = matches!(job.query, Query::Revalidate(_));
-    view.catalog_result(
-        CatalogResult {
-            id: job.id,
-            account_revision: job.account_revision,
-            account_generation: job.account_generation,
-            history_generation: job.history_generation,
-            append,
-            revalidate,
-            result,
-            session_rejected: false,
-            target: job.query.target(),
-        },
-        cx,
-    );
-    job.query
+    let query = job.query.clone();
+    view.catalog_result(CatalogResult::fixture(job, result), cx);
+    query
 }
 
 fn reply_playlist_metadata(view: &mut Music, job: super::super::Job, cx: &mut Context<Music>) {
@@ -1982,14 +1968,13 @@ fn keyboard_reaches_offscreen_save_destinations() -> Result<()> {
                 let mut destinations = view.playlist_picker_choices().rows(0..40);
                 destinations.rotate_left(1);
                 view.playlist_choices_result(
-                    crate::app::PlaylistChoicesResult {
+                    CatalogResult::fixture(
                         job,
-                        result: Ok(crate::playlist_choices::Choices {
+                        Ok(crate::playlist_choices::Choices {
                             destinations,
                             empty: None,
                         }),
-                        session_rejected: false,
-                    },
+                    ),
                     window,
                     cx,
                 );
@@ -2085,14 +2070,13 @@ fn refreshing_save_destinations_does_not_retarget_a_mouse_click() -> Result<()> 
                 let mut destinations = view.playlist_picker_choices().rows(0..2);
                 destinations.swap(0, 1);
                 view.playlist_choices_result(
-                    crate::app::PlaylistChoicesResult {
+                    CatalogResult::fixture(
                         job,
-                        result: Ok(crate::playlist_choices::Choices {
+                        Ok(crate::playlist_choices::Choices {
                             destinations,
                             empty: None,
                         }),
-                        session_rejected: false,
-                    },
+                    ),
                     window,
                     cx,
                 );
@@ -2425,14 +2409,13 @@ fn playlist_choices_keep_fallback_rows_and_never_toggle_an_existing_like() -> Re
                 destinations[1].byline = "8 songs".into();
                 destinations[1].privacy = Some(crate::account::Privacy::Private);
                 view.playlist_choices_result(
-                    crate::app::PlaylistChoicesResult {
+                    CatalogResult::fixture(
                         job,
-                        result: Ok(crate::playlist_choices::Choices {
+                        Ok(crate::playlist_choices::Choices {
                             destinations,
                             empty: None,
                         }),
-                        session_rejected: false,
-                    },
+                    ),
                     window,
                     cx,
                 );
@@ -2453,14 +2436,13 @@ fn playlist_choices_keep_fallback_rows_and_never_toggle_an_existing_like() -> Re
                 view.refresh_playlist_choices(cx);
                 let job = playlist_choices_job(view);
                 view.playlist_choices_result(
-                    crate::app::PlaylistChoicesResult {
+                    CatalogResult::fixture(
                         job,
-                        result: Err(
+                        Err(
                             "Could not reach YouTube Music. Check your connection and try again."
                                 .into(),
                         ),
-                        session_rejected: false,
-                    },
+                    ),
                     window,
                     cx,
                 );
@@ -2513,20 +2495,21 @@ fn playlist_choices_ignore_closed_reopened_and_changed_account_responses() -> Re
     use crate::playlist_choices::{Choice, Choices, Destination};
 
     check_cache(|view, window, cx| {
-        let response = |job, title: &str| crate::app::PlaylistChoicesResult {
-            job,
-            result: Ok(Choices {
-                destinations: vec![Choice {
-                    target: Destination::Playlist("PLsynthetic".into()),
-                    title: title.into(),
-                    byline: String::new(),
-                    thumbnail: None,
-                    privacy: None,
-                    pinned: false,
-                }],
-                empty: None,
-            }),
-            session_rejected: false,
+        let response = |job, title: &str| {
+            CatalogResult::fixture(
+                job,
+                Ok(Choices {
+                    destinations: vec![Choice {
+                        target: Destination::Playlist("PLsynthetic".into()),
+                        title: title.into(),
+                        byline: String::new(),
+                        thumbnail: None,
+                        privacy: None,
+                        pinned: false,
+                    }],
+                    empty: None,
+                }),
+            )
         };
         let tracks = view.page.tracks()[..2].to_vec();
         view.playlist_picker(tracks.clone(), window, cx);

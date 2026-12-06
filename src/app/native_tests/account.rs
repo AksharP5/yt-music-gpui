@@ -193,17 +193,7 @@ fn renewed_session_preserves_loaded_rows_and_can_continue_them() -> Result<()> {
                 );
                 let failed = view.catalog_requests.pending.try_recv().unwrap();
                 view.catalog_result(
-                    CatalogResult {
-                        id: failed.id,
-                        account_revision: failed.account_revision,
-                        account_generation: failed.account_generation,
-                        history_generation: failed.history_generation,
-                        append: false,
-                        revalidate: false,
-                        result: Err("Old-session readback failed".into()),
-                        session_rejected: false,
-                        target: CatalogTarget::PlaylistMetadata,
-                    },
+                    CatalogResult::fixture(failed, Err("Old-session readback failed".into())),
                     cx,
                 );
                 assert!(
@@ -253,17 +243,10 @@ fn renewed_session_preserves_loaded_rows_and_can_continue_them() -> Result<()> {
                     "Cookie renewal cancels further reads with the old session"
                 );
                 view.catalog_result(
-                    CatalogResult {
-                        id: stale_metadata.id,
-                        account_revision: stale_metadata.account_revision,
-                        account_generation: stale_metadata.account_generation,
-                        history_generation: stale_metadata.history_generation,
-                        append: false,
-                        revalidate: false,
-                        result: Err("Old-session metadata must not publish".into()),
-                        session_rejected: false,
-                        target: CatalogTarget::PlaylistMetadata,
-                    },
+                    CatalogResult::fixture(
+                        stale_metadata,
+                        Err("Old-session metadata must not publish".into()),
+                    ),
                     cx,
                 );
                 assert!(view.error.is_none());
@@ -1060,17 +1043,7 @@ fn startup_result(job: &Job) -> CatalogResult {
             "id":"VLsynthetic-startup", "title":"Restored playlist", "subtitle":"Synthetic playlist"
         })).unwrap())];
     }
-    CatalogResult {
-        id: job.id,
-        account_revision: job.account_revision,
-        account_generation: job.account_generation,
-        history_generation: job.history_generation,
-        append: false,
-        revalidate: false,
-        result: Ok(page),
-        session_rejected: false,
-        target: job.query.target(),
-    }
+    CatalogResult::fixture(job.clone(), Ok(page))
 }
 
 fn deliver_startup_reads(view: &mut Music, jobs: &[Job; 2], cx: &mut Context<Music>) {
@@ -1822,7 +1795,6 @@ fn signing_out_discards_a_pending_save_to_playlist_collection() -> Result<()> {
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_picker_keeps_its_selection_when_the_account_reconnects() -> Result<()> {
     use super::render::{key, wait_for_presented_frame};
-    use crate::app::PlaylistChoicesResult;
     use crate::playlist_choices::{Choice, Choices, Destination};
 
     super::navigation::check_cache_window(async |window, cx| {
@@ -1846,7 +1818,7 @@ fn playlist_picker_keeps_its_selection_when_the_account_reconnects() -> Result<(
         wait_for_presented_frame(window, cx).await;
         window
             .update(cx, |view, window, cx| {
-                let response = PlaylistChoicesResult {
+                let response = CatalogResult {
                     job: rejected.clone(),
                     result: Err("Synthetic expired session".into()),
                     session_rejected: true,
@@ -1883,19 +1855,18 @@ fn playlist_picker_keeps_its_selection_when_the_account_reconnects() -> Result<(
                     matches!(&fresh.query, Query::PlaylistChoices(ids) if ids == &["00000000000"])
                 );
                 view.playlist_choices_result(
-                    PlaylistChoicesResult {
-                        job: rejected,
-                        result: Err("Late result from the old session".into()),
-                        session_rejected: false,
-                    },
+                    CatalogResult::fixture(
+                        rejected,
+                        Err("Late result from the old session".into()),
+                    ),
                     window,
                     cx,
                 );
                 assert!(view.catalog_requests.playlist_choices_error.is_none());
                 view.playlist_choices_result(
-                    PlaylistChoicesResult {
-                        job: fresh,
-                        result: Ok(Choices {
+                    CatalogResult::fixture(
+                        fresh,
+                        Ok(Choices {
                             destinations: vec![Choice {
                                 target: Destination::Playlist("PLrenewed".into()),
                                 title: "Fresh destination".into(),
@@ -1906,8 +1877,7 @@ fn playlist_picker_keeps_its_selection_when_the_account_reconnects() -> Result<(
                             }],
                             empty: None,
                         }),
-                        session_rejected: false,
-                    },
+                    ),
                     window,
                     cx,
                 );
