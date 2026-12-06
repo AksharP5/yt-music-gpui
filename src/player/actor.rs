@@ -158,7 +158,8 @@ pub(super) fn run(
         source,
     });
     // Destroy the core before removing the private runtime.
-    let core = MpvCore::new(&options, &socket_path)?;
+    let mut core = MpvCore::new(&options, &socket_path)?;
+    core.wake_on_events(wake);
     let native = lookup.map(|lookup| NativeResolver::new(lookup, wake.clone()));
     let mut resolver = StreamResolver::new(ytdlp, credentials.as_ref(), native);
     if options
@@ -467,7 +468,7 @@ impl Actor<'_> {
     fn attach_video(&mut self, next: Arc<NativeVideo>) {
         let result: Result<()> = (|| {
             ensure!(self.video.is_none(), "A video surface is already attached");
-            next.start(self.core.0.as_ptr(), self.wake)?;
+            next.start(self.core.handle.as_ptr(), self.wake)?;
             let attached = AttachedVideo {
                 video: next,
                 ready: false,

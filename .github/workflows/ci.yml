@@ -41,6 +41,7 @@ jobs:
           export XDG_RUNTIME_DIR=$(mktemp -d /dev/shm/yt-music-ci.XXXXXX)
           bin/test -- --ignored --exact \
             player::tests::plays_with_the_installed_libmpv \
+            player::tests::mpv_shutdown_wakes_the_player_without_socket_readiness \
             player::tests::verifies_https_with_the_installed_libmpv \
             player::tests::high_resolution_video_shows_captions_only_during_the_cue \
             player::tests::playback_checks_the_account_version_once_when_needed \
@@ -79,6 +80,7 @@ jobs:
         run: >-
           bin/test -- --ignored --exact
           player::tests::plays_with_the_installed_libmpv
+          player::tests::mpv_shutdown_wakes_the_player_without_socket_readiness
           player::tests::verifies_https_with_the_installed_libmpv
           player::tests::natural_eof_does_not_reappend_the_prepared_song
 
@@ -127,6 +129,7 @@ jobs:
         run: >-
           bin/test -- --ignored --exact
           player::tests::plays_with_the_installed_libmpv
+          player::tests::mpv_shutdown_wakes_the_player_without_socket_readiness
           player::tests::verifies_https_with_the_installed_libmpv
 
   performance:

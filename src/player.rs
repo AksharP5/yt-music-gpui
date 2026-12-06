@@ -1893,6 +1893,30 @@ os.kill(os.getpid(), signal.SIGSTOP)
     }
 
     #[test]
+    #[ignore = "requires libmpv; no network, display or audio"]
+    fn mpv_shutdown_wakes_the_player_without_socket_readiness() -> Result<()> {
+        use crate::os::{AsWaitable, wait_readable};
+
+        let directory = tempfile::tempdir()?;
+        let (mut core, mut connection) = silent_mpv(directory.path())?;
+        let wake = Arc::new(Waker::new()?);
+        core.wake_on_events(&wake);
+        assert!(!core.is_shutdown());
+        wake.drain()?;
+
+        connection.command(json!(["quit"]), None)?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let [ready] = wait_readable([Some(wake.as_waitable())], Some(deadline))?;
+            assert!(ready, "mpv did not wake the player on shutdown");
+            wake.drain()?;
+            if core.is_shutdown() {
+                return Ok(());
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires libmpv with a PNG encoder; offline with null video and audio outputs"]
     fn high_resolution_video_shows_captions_only_during_the_cue() -> Result<()> {
         use super::mpv::PlaybackState;
