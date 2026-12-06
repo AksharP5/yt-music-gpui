@@ -128,22 +128,7 @@ fn track_byline(track: &Track, issued: Option<&Track>) -> Vec<crate::catalog::Cr
 
 impl Music {
     pub(in crate::app) fn collection_playback(&self) -> Option<&queue_source::CollectionPlayback> {
-        let pending = self
-            .watch_pending
-            .as_ref()
-            .map(|pending| &pending.request)
-            .or(match self.account_operation.as_ref() {
-                Some(
-                    AccountOperation::Refreshing { resume, .. }
-                    | AccountOperation::Activating { resume, .. }
-                    | AccountOperation::RefreshFailed { resume },
-                ) => match resume {
-                    Some(PlaybackIntent::Queue { query, .. }) => Some(query),
-                    _ => None,
-                },
-                _ => None,
-            });
-        match pending {
+        match self.pending_playback_query() {
             Some(PlaybackQuery::Collection(collection)) => Some(collection),
             None
             | Some(PlaybackQuery::Watch {

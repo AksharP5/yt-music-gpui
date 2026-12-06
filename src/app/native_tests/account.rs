@@ -534,6 +534,13 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                     if advance {
                         view.skip_next(cx);
                     }
+                    view.remove_queue_track(0, cx);
+                    assert!(matches!(
+                        view.account_operation,
+                        Some(AccountOperation::Refreshing {
+                            resume: Some(crate::app::PlaybackIntent::Queue { .. }), ..
+                        })
+                    ), "Removing an old row must preserve the mix waiting for reconnect");
 
                     let (jobs, receiver) = async_channel::bounded(1);
                     receiver.close();
