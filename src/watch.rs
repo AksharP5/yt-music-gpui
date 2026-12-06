@@ -827,6 +827,24 @@ mod tests {
         assert!(error.to_string().contains("Radio is not available"));
     }
 
+    #[track_caller]
+    fn parse_requested_watch(response: &Value, seed: &Track, mode: WatchMode) -> Result<Watch> {
+        let request = watch_request(seed, mode).unwrap();
+        parse_watch(response, Some(seed), request, None, mode)
+    }
+
+    #[track_caller]
+    fn parse_counterpart_watch(response: &Value, id: &str) -> Watch {
+        parse_watch(
+            response,
+            Some(&track(id)),
+            json!({}),
+            None,
+            WatchMode::Details,
+        )
+        .unwrap()
+    }
+
     fn watch_response(rows: Value) -> Value {
         json!({"contents":{"singleColumnMusicWatchNextResultsRenderer":{"tabbedRenderer":{
             "watchNextTabbedResultsRenderer":{"tabs":[
@@ -1015,14 +1033,7 @@ mod tests {
             for (primary, counterpart) in [(song.clone(), video.clone()), (video, song)] {
                 let response = watch_response(json!([media_wrapper(primary, counterpart)]));
                 for current in ["abcdefghijk", "lmnopqrstuv"] {
-                    let watch = parse_watch(
-                        &response,
-                        Some(&track(current)),
-                        json!({}),
-                        None,
-                        WatchMode::Details,
-                    )
-                    .unwrap();
+                    let watch = parse_counterpart_watch(&response, current);
                     assert_eq!(watch.current.as_ref().unwrap().id, current);
                     assert_eq!(watch.queue.len(), 1);
                     assert_eq!(watch.queue[0].id, current);
@@ -1069,14 +1080,7 @@ mod tests {
                 current_video,
             );
             let response = watch_response(json!([first, row("vwxyzABCDEF", false), selected]));
-            let watch = parse_watch(
-                &response,
-                Some(&track("lmnopqrstuv")),
-                json!({}),
-                None,
-                WatchMode::Details,
-            )
-            .unwrap();
+            let watch = parse_counterpart_watch(&response, "lmnopqrstuv");
             assert_eq!(watch.current_index, Some(2));
             assert_eq!(
                 watch
@@ -1124,14 +1128,7 @@ mod tests {
             *invalid["playlistPanelVideoWrapperRenderer"]
                 .pointer_mut(path)
                 .unwrap() = value;
-            let watch = parse_watch(
-                &watch_response(json!([invalid])),
-                Some(&track("abcdefghijk")),
-                json!({}),
-                None,
-                WatchMode::Details,
-            )
-            .unwrap();
+            let watch = parse_counterpart_watch(&watch_response(json!([invalid])), "abcdefghijk");
             assert!(watch.alternatives.is_none());
             assert_eq!(watch.current.unwrap().id, "abcdefghijk");
         }
@@ -1150,37 +1147,16 @@ mod tests {
             }));
         for invalid in [unavailable, same_id, ambiguous] {
             assert!(
-                parse_watch(
-                    &watch_response(json!([invalid])),
-                    Some(&track("abcdefghijk")),
-                    json!({}),
-                    None,
-                    WatchMode::Details
-                )
-                .unwrap()
-                .alternatives
-                .is_none()
+                parse_counterpart_watch(&watch_response(json!([invalid])), "abcdefghijk")
+                    .alternatives
+                    .is_none()
             );
         }
         let response = watch_response(json!([wrapper.clone()]));
-        let unrelated = parse_watch(
-            &response,
-            Some(&track("vwxyzABCDEF")),
-            json!({}),
-            None,
-            WatchMode::Details,
-        )
-        .unwrap();
+        let unrelated = parse_counterpart_watch(&response, "vwxyzABCDEF");
         assert!(unrelated.current.is_none() && unrelated.alternatives.is_none());
         let response = watch_response(json!([row("abcdefghijk", true), wrapper]));
-        let selected = parse_watch(
-            &response,
-            Some(&track("abcdefghijk")),
-            json!({}),
-            None,
-            WatchMode::Details,
-        )
-        .unwrap();
+        let selected = parse_counterpart_watch(&response, "abcdefghijk");
         assert_eq!(selected.current_index, Some(0));
         assert!(selected.alternatives.is_none());
     }
@@ -1196,14 +1172,8 @@ mod tests {
                 "counterpartRenderer":row("vwxyzABCDEF",false)
             }]}}
         ]));
-        let watch = parse_watch(
-            &response,
-            Some(&track("abcdefghijk")),
-            watch_request(&track("abcdefghijk"), WatchMode::Details).unwrap(),
-            None,
-            WatchMode::Details,
-        )
-        .unwrap();
+        let watch =
+            parse_requested_watch(&response, &track("abcdefghijk"), WatchMode::Details).unwrap();
         assert_eq!(
             watch
                 .queue
@@ -1245,14 +1215,8 @@ mod tests {
         let tabs = &mut response["contents"]["singleColumnMusicWatchNextResultsRenderer"]["tabbedRenderer"]
             ["watchNextTabbedResultsRenderer"]["tabs"];
         tabs[2]["tabRenderer"]["unselectable"] = json!(true);
-        let watch = parse_watch(
-            &response,
-            Some(&track("abcdefghijk")),
-            watch_request(&track("abcdefghijk"), WatchMode::Details).unwrap(),
-            None,
-            WatchMode::Details,
-        )
-        .unwrap();
+        let watch =
+            parse_requested_watch(&response, &track("abcdefghijk"), WatchMode::Details).unwrap();
         assert!(watch.current.is_none());
         assert_eq!(watch.current_index, None);
         assert_eq!(watch.queue.len(), 1);
@@ -1271,26 +1235,18 @@ mod tests {
             json!([row("lmnopqrstuv", true)]),
             json!([unavailable, row("lmnopqrstuv", true)]),
         ] {
-            let error = parse_watch(
-                &watch_response(rows),
-                Some(&seed),
-                watch_request(&seed, WatchMode::Issued).unwrap(),
-                None,
-                WatchMode::Issued,
-            )
-            .err()
-            .unwrap();
+            let error = parse_requested_watch(&watch_response(rows), &seed, WatchMode::Issued)
+                .err()
+                .unwrap();
             assert!(
                 error
                     .to_string()
                     .contains("did not include the requested song")
             );
         }
-        let watch = parse_watch(
+        let watch = parse_requested_watch(
             &watch_response(json!([row("lmnopqrstuv", false), row("abcdefghijk", true)])),
-            Some(&seed),
-            watch_request(&seed, WatchMode::Issued).unwrap(),
-            None,
+            &seed,
             WatchMode::Issued,
         )
         .unwrap();
@@ -1320,14 +1276,7 @@ mod tests {
             episode_row,
             row("abcdefghijk", true)
         ]));
-        let watch = parse_watch(
-            &response,
-            Some(&seed),
-            watch_request(&seed, WatchMode::Details).unwrap(),
-            None,
-            WatchMode::Details,
-        )
-        .unwrap();
+        let watch = parse_requested_watch(&response, &seed, WatchMode::Details).unwrap();
         assert_eq!(watch.current_index, Some(2));
         assert_eq!(watch.queue.len(), 3);
         let current = watch.current.unwrap();
@@ -1350,14 +1299,8 @@ mod tests {
         let panel = response.pointer_mut("/contents/singleColumnMusicWatchNextResultsRenderer/tabbedRenderer/watchNextTabbedResultsRenderer/tabs/1/tabRenderer/content/musicQueueRenderer/content/playlistPanelRenderer").unwrap();
         panel["continuations"] =
             json!([{"nextRadioContinuationData":{"continuation":"first-token"}}]);
-        let watch = parse_watch(
-            &response,
-            Some(&track("abcdefghijk")),
-            watch_request(&track("abcdefghijk"), WatchMode::Radio).unwrap(),
-            None,
-            WatchMode::Radio,
-        )
-        .unwrap();
+        let watch =
+            parse_requested_watch(&response, &track("abcdefghijk"), WatchMode::Radio).unwrap();
         let continuation = watch.continuation.unwrap();
         assert_eq!(continuation.token(), "first-token");
         assert_eq!(continuation.request["continuation"], "first-token");
@@ -1423,14 +1366,7 @@ mod tests {
     #[test]
     fn empty_watch_responses_are_reported() {
         assert!(
-            parse_watch(
-                &json!({}),
-                Some(&track("abcdefghijk")),
-                watch_request(&track("abcdefghijk"), WatchMode::Details).unwrap(),
-                None,
-                WatchMode::Details
-            )
-            .is_err()
+            parse_requested_watch(&json!({}), &track("abcdefghijk"), WatchMode::Details).is_err()
         );
     }
 
