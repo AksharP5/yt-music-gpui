@@ -194,6 +194,7 @@ pub enum Effect {
     Changed,
     CreatedPlaylist {
         id: String,
+        page: Box<Page>,
     },
     PlaylistAdded {
         additions: Vec<(String, String)>,
@@ -613,16 +614,21 @@ impl Catalog {
             || self.mutation_request(mutation),
             |endpoint, body| self.request(endpoint, body),
         )?;
-        let effect = mutation_effect(mutation, &response)?;
-        let playlist = match (&effect, mutation) {
-            (Effect::CreatedPlaylist { id }, _) => Some(id),
-            (_, Mutation::EditPlaylist { id, .. }) => Some(id),
-            _ => None,
-        };
-        if let Some(id) = playlist {
-            self.wait_for_playlist(id, current, expected, mutation)?;
+        match mutation {
+            Mutation::CreatePlaylist { .. } => {
+                let id = created_playlist_id(&response)?;
+                let page = self.wait_for_playlist(id, current, expected, mutation)?;
+                Ok(Effect::CreatedPlaylist {
+                    id: playlist_id(id).to_owned(),
+                    page: Box::new(page),
+                })
+            }
+            Mutation::EditPlaylist { id, .. } => {
+                self.wait_for_playlist(id, current, expected, mutation)?;
+                Ok(Effect::Changed)
+            }
+            _ => mutation_effect(mutation, &response),
         }
-        Ok(effect)
     }
 
     fn wait_for_playlist(
@@ -631,7 +637,7 @@ impl Catalog {
         current: &SharedSession,
         expected: &Arc<Session>,
         mutation: &Mutation,
-    ) -> Result<()> {
+    ) -> Result<Page> {
         // Playlist reads can lag an acknowledged write. Retry reads, never the write.
         for attempt in 0..5 {
             require_current_session(current, expected)?;
@@ -644,7 +650,7 @@ impl Catalog {
                     let tracks_visible = match mutation {
                         Mutation::CreatePlaylist {
                             initial_video_ids, ..
-                        } => playlist_tracks_visible(initial_video_ids, page, |continuation| {
+                        } => playlist_tracks_visible(initial_video_ids, &page, |continuation| {
                             require_current_session(current, expected)?;
                             let page = self.more(continuation).context(
                                     "YouTube accepted the change, but refreshing the rest of the playlist failed. Refresh the playlist.",
@@ -655,7 +661,7 @@ impl Catalog {
                         _ => true,
                     };
                     if tracks_visible {
-                        return Ok(());
+                        return Ok(page);
                     }
                 }
             }
@@ -822,12 +828,8 @@ fn playlist_metadata_visible(mutation: &Mutation, page: &Page) -> bool {
             description,
             privacy,
             ..
-        } => {
-            page.title == title.trim()
-                && page.description == *description
-                && page.privacy.as_deref() == Some(privacy.value())
         }
-        Mutation::EditPlaylist {
+        | Mutation::EditPlaylist {
             title,
             description,
             privacy,
@@ -843,12 +845,14 @@ fn playlist_metadata_visible(mutation: &Mutation, page: &Page) -> bool {
 
 fn playlist_tracks_visible(
     video_ids: &[String],
-    mut page: Page,
+    first: &Page,
     mut more: impl FnMut(&Continuation) -> Result<Page>,
 ) -> Result<bool> {
     let mut confirmed = 0;
     let mut continuations = HashSet::new();
+    let mut tail = None;
     while confirmed < video_ids.len() {
+        let page = tail.as_ref().unwrap_or(first);
         let before = confirmed;
         for track in page.tracks() {
             if track.id != video_ids[confirmed] {
@@ -859,26 +863,24 @@ fn playlist_tracks_visible(
                 return Ok(true);
             }
         }
-        let Some(continuation) = page.continuation else {
+        let Some(continuation) = &page.continuation else {
             return Ok(false);
         };
         if confirmed == before || !continuations.insert(continuation.token().to_owned()) {
             return Ok(false);
         }
-        page = more(&continuation)?;
+        tail = Some(more(continuation)?);
     }
     Ok(true)
 }
 
+fn created_playlist_id(response: &Value) -> Result<&str> {
+    response["playlistId"]
+        .as_str()
+        .context("YouTube did not return the new playlist")
+}
+
 fn mutation_effect(mutation: &Mutation, response: &Value) -> Result<Effect> {
-    if let Mutation::CreatePlaylist { .. } = mutation {
-        return Ok(Effect::CreatedPlaylist {
-            id: response["playlistId"]
-                .as_str()
-                .context("YouTube did not return the new playlist")?
-                .to_owned(),
-        });
-    }
     if let Mutation::AddToPlaylist {
         video_ids,
         duplicates,
@@ -1302,14 +1304,12 @@ mod tests {
                 Some(expected) => assert_eq!(body["videoIds"], expected),
                 None => assert!(body.get("videoIds").is_none()),
             }
-            let Effect::CreatedPlaylist { id } =
-                mutation_effect(&submitted, &json!({"playlistId":"PLcreated"})).unwrap()
-            else {
-                panic!("expected the created playlist")
-            };
-            assert_eq!(id, "PLcreated");
-            assert!(mutation_effect(&submitted, &json!({})).is_err());
         }
+        assert_eq!(
+            created_playlist_id(&json!({"playlistId":"PLcreated"})).unwrap(),
+            "PLcreated"
+        );
+        assert!(created_playlist_id(&json!({})).is_err());
         for invalid in 0..3 {
             let mut initial_video_ids = vec!["abcdefghijk".into(); 3];
             initial_video_ids[invalid] = "invalid".into();
@@ -1349,7 +1349,7 @@ mod tests {
         let ids = ["abcdefghijk", "lmnopqrstuv", "abcdefghijk"].map(str::to_owned);
         let mut reads = 0;
         assert!(
-            playlist_tracks_visible(&ids, page(&["abcdefghijk"], Some("tail")), |token| {
+            playlist_tracks_visible(&ids, &page(&["abcdefghijk"], Some("tail")), |token| {
                 reads += 1;
                 assert_eq!(token.token(), "tail");
                 Ok(page(&["lmnopqrstuv", "abcdefghijk"], Some("unused")))
@@ -1366,7 +1366,7 @@ mod tests {
         ] {
             let mut reads = 0;
             assert!(
-                !playlist_tracks_visible(&ids, page(&["abcdefghijk"], Some("tail")), |_| {
+                !playlist_tracks_visible(&ids, &page(&["abcdefghijk"], Some("tail")), |_| {
                     reads += 1;
                     assert_eq!(reads, 1, "Repeated or empty pages must not keep loading");
                     Ok(tail.clone())
@@ -1375,7 +1375,7 @@ mod tests {
                 "A prefix, missing duplicate, wrong order or looping continuation is not confirmation"
             );
         }
-        let failed = playlist_tracks_visible(&ids, page(&["abcdefghijk"], Some("tail")), |_| {
+        let failed = playlist_tracks_visible(&ids, &page(&["abcdefghijk"], Some("tail")), |_| {
             anyhow::bail!("Synthetic continuation failure")
         });
         assert!(

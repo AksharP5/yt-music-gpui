@@ -542,6 +542,15 @@ impl Music {
     }
 
     pub(in crate::app) fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
+        self.navigate_with_page(route, None, cx);
+    }
+
+    pub(super) fn navigate_with_page(
+        &mut self,
+        route: Route,
+        page: Option<Page>,
+        cx: &mut Context<Self>,
+    ) {
         self.close_narrow_search(cx);
         // Like the web's drawer, the guide closes once it has taken you somewhere.
         self.guide_drawer = false;
@@ -598,6 +607,23 @@ impl Music {
                         &route,
                     )
             });
+        let cached = page
+            .map(|page| {
+                self.remember_track_ratings(&page);
+                CachedPage {
+                    route: route.clone(),
+                    account_revision: self.account_revision,
+                    account_generation: self.account_generation,
+                    history_generation: self.history_generation,
+                    fetched_at: Instant::now(),
+                    coverage: sync::PageCoverage {
+                        first_page_len: page.shelves.len(),
+                        continued: false,
+                    },
+                    page,
+                }
+            })
+            .or(cached);
         if self.page_cache.len() > PAGE_CACHE_LIMIT {
             self.page_cache.pop_front();
         }
@@ -640,21 +666,7 @@ impl Music {
         self.sync.page_error = None;
         self.error = None;
         self.notice = None;
-        self.page.shelves.clear();
-        self.page.header = None;
-        self.page.background = None;
-        self.page.continuation = None;
-        self.page.retained_previous_tail = false;
-        self.page.editable = false;
-        self.page.description.clear();
-        self.page.privacy = None;
-        self.page.chips.clear();
-        self.page.countries.clear();
-        self.page.search_filters.clear();
-        self.page.correction = None;
-        self.page.library = None;
-        self.page.playlist_sort.clear();
-        self.page.podcast = None;
+        self.page = Page::default();
         if self.overlay.as_ref().is_some_and(Overlay::in_page) {
             self.drop_overlay(cx);
         }
@@ -1026,6 +1038,34 @@ impl Music {
         cx.notify();
     }
 
+    fn remember_track_ratings(&mut self, page: &Page) {
+        for track in page
+            .shelves
+            .iter()
+            .flat_map(|shelf| &shelf.items)
+            .filter_map(|item| match item {
+                Item::Track(track) => Some(track),
+                _ => None,
+            })
+        {
+            if self.account.is_some()
+                && self
+                    .library
+                    .queue
+                    .current()
+                    .is_some_and(|current| current.id == track.id)
+            {
+                continue;
+            }
+            if self.sync.rating_overrides.contains(&track.id) {
+                continue;
+            }
+            if let Some(rating) = track.details.rating {
+                self.ratings.insert(track.id.clone(), rating);
+            }
+        }
+    }
+
     pub(in crate::app) fn catalog_result(&mut self, result: CatalogResult, cx: &mut Context<Self>) {
         // Quarantine early responses before finish(), refresh, ratings, page/cache,
         // or sidebar state can observe them. Activation consumes each held request.
@@ -1117,31 +1157,7 @@ impl Music {
                 }
                 replayed_changes |=
                     self.replay_playlist_edits(&mut page, !result.append, &mut retained_coverage);
-                for track in page
-                    .shelves
-                    .iter()
-                    .flat_map(|shelf| &shelf.items)
-                    .filter_map(|item| match item {
-                        Item::Track(track) => Some(track),
-                        _ => None,
-                    })
-                {
-                    if self.account.is_some()
-                        && self
-                            .library
-                            .queue
-                            .current()
-                            .is_some_and(|current| current.id == track.id)
-                    {
-                        continue;
-                    }
-                    if self.sync.rating_overrides.contains(&track.id) {
-                        continue;
-                    }
-                    if let Some(rating) = track.details.rating {
-                        self.ratings.insert(track.id.clone(), rating);
-                    }
-                }
+                self.remember_track_ratings(&page);
                 self.sync.page_fetched_at =
                     (!replayed_changes && reload_verified).then(Instant::now);
                 if let Some(active) = &mut self.forward_page

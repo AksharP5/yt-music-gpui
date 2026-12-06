@@ -2880,92 +2880,125 @@ fn already_added_shows_a_rejected_retry_inside_the_dialog() -> Result<()> {
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn a_queue_can_create_its_first_playlist_without_losing_songs() -> Result<()> {
-    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
-
+    use super::{NativeWindow, render::key};
     check_cache_window(async |window, cx| {
-        let (commands, submitted) = async_channel::bounded(1);
-        window
-            .update(cx, |view, _, cx| {
-                view.account_commands = commands;
-                view.sidebar_playlists.clear();
-                let tracks = view.page.tracks();
-                view.library.queue.replace(
-                    vec![tracks[0].clone(), tracks[1].clone(), tracks[0].clone()],
-                    0,
-                );
-                view.player_open = true;
-                cx.notify();
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        let save = window
-            .update(cx, |view, _, _| {
-                let queue = view.player_page.queue_bounds.get();
-                // Save is above the 62px autoplay section, centered in its 64px header.
-                point(queue.right() - px(45.), queue.top() - px(94.))
-            })
-            .unwrap();
-        for event in [
-            PlatformInput::MouseDown(MouseDownEvent {
-                button: MouseButton::Left,
-                position: save,
-                modifiers: Default::default(),
-                click_count: 1,
-                first_mouse: false,
-            }),
-            PlatformInput::MouseUp(MouseUpEvent {
-                button: MouseButton::Left,
-                position: save,
-                modifiers: Default::default(),
-                click_count: 1,
-            }),
-        ] {
-            cx.update_window(window.into(), |_, window, cx| {
-                window.dispatch_event(event, cx)
-            })
-            .unwrap();
-            wait_for_presented_frame(window, cx).await;
-        }
-        window
-            .update(cx, |view, _, _| {
-                assert!(matches!(
-                    &view.overlay,
-                    Some(crate::app::Overlay::PlaylistPicker { tracks, .. }) if tracks.len() == 3
-                ));
-            })
-            .unwrap();
+        let mut ui = NativeWindow { window, cx };
+        let (commands, submitted) = async_channel::unbounded();
+        ui.update(|view, _, cx| {
+            view.account_commands = commands;
+            view.sidebar_playlists.clear();
+            let tracks = view.page.tracks();
+            view.library.queue.replace(
+                vec![tracks[0].clone(), tracks[1].clone(), tracks[0].clone()],
+                0,
+            );
+            view.player_open = true;
+            cx.notify();
+        });
+        ui.frame().await;
+        let save = ui.update(|view, _, _| {
+            let queue = view.player_page.queue_bounds.get();
+            // Save is above the 62px autoplay section, centered in its 64px header.
+            point(queue.right() - px(45.), queue.top() - px(94.))
+        });
+        ui.press(save).await;
+        ui.release(save);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(matches!(
+                &view.overlay,
+                Some(crate::app::Overlay::PlaylistPicker { tracks, .. }) if tracks.len() == 3
+            ));
+        });
         // With no saved playlists, the dialog has Close and New playlist as its tab stops.
-        super::render::key(window, cx, "tab").await;
-        super::render::key(window, cx, "tab").await;
-        super::render::key(window, cx, "enter").await;
-        window
-            .update(cx, |view, _, _| {
-                assert!(
-                    matches!(view.overlay, Some(crate::app::Overlay::PlaylistForm { .. })),
-                    "New playlist must be available when saving a queue with no editable playlists"
-                );
-            })
-            .unwrap();
-        for key in ["q", "u", "e", "u", "e", "d", "enter"] {
-            super::render::key(window, cx, key).await;
+        for key_name in ["tab", "tab", "enter"] {
+            key(ui.window, ui.cx, key_name).await;
         }
-        let account::Command::Apply { mutation, .. } = submitted.try_recv().unwrap() else {
-            panic!("Expected a playlist creation request")
+        ui.update(|view, _, _| {
+            assert!(
+                matches!(view.overlay, Some(crate::app::Overlay::PlaylistForm { .. })),
+                "New playlist must be available when saving a queue with no editable playlists"
+            );
+        });
+        for key_name in ["q", "u", "e", "u", "e", "d", "enter"] {
+            key(ui.window, ui.cx, key_name).await;
+        }
+        let account::Command::Apply { session, mutation } = submitted.try_recv().unwrap() else {
+            panic!("Expected a playlist creation request");
         };
         let Mutation::CreatePlaylist {
             title,
             initial_video_ids,
             ..
-        } = *mutation
+        } = mutation.as_ref()
         else {
-            panic!("Expected New playlist to create the selected queue")
+            panic!("Expected New playlist to create the selected queue");
         };
+        let expected = ["00000000000", "00000000001", "00000000000"];
         assert_eq!(title, "queued");
-        assert_eq!(
-            initial_video_ids,
-            ["00000000000", "00000000001", "00000000000"],
-            "Saving a queue must preserve every song in order, including repeats"
-        );
+        assert_eq!(initial_video_ids, &expected);
+        assert!(submitted.try_recv().is_err(), "Save sends one write");
+
+        ui.update(|view, window, cx| {
+            assert!(
+                view.overlay.is_none(),
+                "Save closes the form before the reply"
+            );
+            let mut confirmed = page("queued", "unused");
+            confirmed.continuation = None;
+            confirmed.shelves[0].items = view
+                .library
+                .queue
+                .tracks
+                .iter()
+                .enumerate()
+                .map(|(index, track)| {
+                    let mut track = track.clone();
+                    track.details.set_video_id = Some(format!("created-occurrence-{index}"));
+                    crate::catalog::Item::Track(track)
+                })
+                .collect();
+            view.account_event(
+                account::Event::Applied {
+                    session,
+                    mutation,
+                    result: Ok(Effect::CreatedPlaylist {
+                        id: "PLcreated".into(),
+                        page: Box::new(confirmed),
+                    }),
+                    session_rejected: false,
+                },
+                window,
+                cx,
+            );
+            assert!(matches!(&view.route, Route::Browse(link) if link.id == "VLPLcreated"));
+            assert_eq!(view.page.title, "queued");
+            assert_eq!(
+                view.page
+                    .tracks()
+                    .iter()
+                    .map(|track| track.id.as_str())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            let jobs: Vec<_> =
+                std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok()).collect();
+            assert!(
+                jobs.iter()
+                    .any(|job| job.query.target() == CatalogTarget::Sidebar)
+            );
+            assert!(
+                !jobs
+                    .iter()
+                    .any(|job| matches!(&job.query, Query::Browse(link)
+                    if link.id == "VLPLcreated")),
+                "Opening the confirmed playlist must not issue another Browse"
+            );
+            assert!(
+                submitted.try_recv().is_err(),
+                "Acknowledgement sends no additional writes"
+            );
+        });
     })
 }
 

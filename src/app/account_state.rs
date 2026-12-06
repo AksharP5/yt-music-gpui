@@ -1108,19 +1108,17 @@ impl Music {
                             });
                         }
                         match effect {
-                            Effect::CreatedPlaylist { id } => {
+                            Effect::CreatedPlaylist { id, page } => {
                                 self.request(
                                     Query::Revalidate(Box::new(Query::SidebarPlaylists)),
                                     cx,
                                 );
                                 if self.overlay.is_none() {
-                                    self.navigate(
-                                        Route::Browse(BrowseLink::new(
-                                            format!("VL{id}"),
-                                            "Playlist",
-                                        )),
-                                        cx,
-                                    );
+                                    let route = Route::Browse(BrowseLink::new(
+                                        format!("VL{id}"),
+                                        &page.title,
+                                    ));
+                                    self.navigate_with_page(route, Some(*page), cx);
                                 }
                             }
                             Effect::AlreadyAdded => {
