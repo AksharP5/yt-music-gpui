@@ -2417,28 +2417,27 @@ fn an_empty_podcast_filter_keeps_the_header_height() -> Result<()> {
     use crate::app::sync::tests::response;
     use crate::catalog::{BrowseLink, PodcastFilters};
 
-    super::navigation::check_cache_window(async |window, cx| {
-        window
-            .update(cx, |music, window, cx| {
-                window.resize(size(px(900.), px(800.)));
-                music.account = None;
-                music.navigate(Route::Browse(BrowseLink::new("MPSPPLshow", "Show")), cx);
-                let mut page = response(&[("", vec![0])], None, false);
-                page.header = crate::catalog::parse_page(
-                    &serde_json::json!({
-                        "header": {"musicResponsiveHeaderRenderer": {
-                            "title": {"simpleText": "Show"}
-                        }},
-                        "contents": []
-                    }),
-                    "Show",
-                )
-                .unwrap()
-                .header;
-                super::navigation::reply(music, page, cx);
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
+    super::navigation::check_cache_window(async |mut ui| {
+        let window = ui.window;
+        ui.update(|music, window, cx| {
+            window.resize(size(px(900.), px(800.)));
+            music.account = None;
+            music.navigate(Route::Browse(BrowseLink::new("MPSPPLshow", "Show")), cx);
+            let mut page = response(&[("", vec![0])], None, false);
+            page.header = crate::catalog::parse_page(
+                &serde_json::json!({
+                    "header": {"musicResponsiveHeaderRenderer": {
+                        "title": {"simpleText": "Show"}
+                    }},
+                    "contents": []
+                }),
+                "Show",
+            )
+            .unwrap()
+            .header;
+            super::navigation::reply(music, page, cx);
+        });
+        ui.frame().await;
         let header_height = |cx: &mut AsyncApp| {
             window
                 .update(cx, |music, _, _| {
@@ -2453,22 +2452,20 @@ fn an_empty_podcast_filter_keeps_the_header_height() -> Result<()> {
                 })
                 .unwrap()
         };
-        let populated = header_height(cx);
-        window
-            .update(cx, |music, _, cx| {
-                music.page.shelves.clear();
-                music.page.podcast = Some(PodcastFilters {
-                    reload: None,
-                    chips: Vec::new(),
-                    empty: Some("No episodes match the filters you applied.".into()),
-                });
-                music.rebuild_rows();
-                cx.notify();
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
+        let populated = header_height(ui.cx);
+        ui.update(|music, _, cx| {
+            music.page.shelves.clear();
+            music.page.podcast = Some(PodcastFilters {
+                reload: None,
+                chips: Vec::new(),
+                empty: Some("No episodes match the filters you applied.".into()),
+            });
+            music.rebuild_rows();
+            cx.notify();
+        });
+        ui.frame().await;
         assert_eq!(
-            header_height(cx),
+            header_height(ui.cx),
             populated,
             "The empty message belongs in the episode list, not the header"
         );
@@ -2478,8 +2475,7 @@ fn an_empty_podcast_filter_keeps_the_header_height() -> Result<()> {
 #[test]
 #[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
 fn short_player_window_keeps_video_and_queue_visible() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
-        let mut ui = NativeWindow { window, cx };
+    super::navigation::check_cache_window(async |mut ui| {
         for (width, height, side_by_side) in [(914., 481., true), (850., 700., false)] {
             resize_for_render(&mut ui, (width, height), |music, _, _| {
                 let songs = music.page.tracks();
@@ -2513,8 +2509,7 @@ fn short_player_window_keeps_video_and_queue_visible() -> Result<()> {
 #[test]
 #[ignore = "requires a private native desktop, D-Bus and X11 pixel capture; synthetic tracks only"]
 fn the_sidebar_rail_stays_opaque_beside_a_playing_video() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
-        let mut ui = NativeWindow { window, cx };
+    super::navigation::check_cache_window(async |mut ui| {
         let (width, height) = (760., 560.);
         resize_for_render(&mut ui, (width, height), |music, _, _| {
             music.library.queue.replace(music.page.tracks(), 0);
@@ -2551,8 +2546,7 @@ fn the_sidebar_rail_stays_opaque_beside_a_playing_video() -> Result<()> {
 #[test]
 #[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
 fn tabbing_onto_a_clipped_player_tab_scrolls_it_into_view() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
-        let mut ui = NativeWindow { window, cx };
+    super::navigation::check_cache_window(async |mut ui| {
         resize_for_render(&mut ui, (1240., 700.), |music, _, cx| {
             let song = music.page.tracks().remove(0);
             music.library.queue.replace(vec![song.clone()], 0);
@@ -2636,8 +2630,7 @@ fn up_next_centers_a_new_song_only_when_its_row_is_out_of_view() -> Result<()> {
             .y
     }
 
-    super::navigation::check_cache_window(async |window, cx| {
-        let mut ui = NativeWindow { window, cx };
+    super::navigation::check_cache_window(async |mut ui| {
         ui.update(|music, _, cx| {
             music
                 .library
@@ -2702,8 +2695,7 @@ fn song_and_video_select_the_requested_mode_and_escape_dismisses_help_first() ->
     use crate::app::{PlaybackJobs, PlaybackQuery};
     use crate::watch::{MediaPair, WatchMode};
 
-    super::navigation::check_cache_window(async |window, cx| {
-        let mut ui = NativeWindow { window, cx };
+    super::navigation::check_cache_window(async |mut ui| {
         let (song, video) = ui.update(|music, _, cx| {
             let (jobs, pending) = async_channel::bounded(1);
             music.playback_jobs = PlaybackJobs::capture(jobs, pending);
@@ -2826,8 +2818,7 @@ fn timed_lyrics_follow_the_playing_line_until_the_user_scrolls() -> Result<()> {
         song_text::{Lyrics, LyricsText, TimedLine},
     };
 
-    super::navigation::check_cache_window(async |window, cx| {
-        let mut ui = NativeWindow { window, cx };
+    super::navigation::check_cache_window(async |mut ui| {
         let (player, play_requests) = record_play_requests();
         resize_for_render(&mut ui, (1240., 700.), |music, _, cx| {
             music.account = None;
@@ -2935,8 +2926,7 @@ fn prepare_panel_song(music: &mut Music) -> crate::catalog::Track {
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data"]
 fn failed_lyrics_offer_a_retry_that_asks_again() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
-        let mut ui = NativeWindow { window, cx };
+    super::navigation::check_cache_window(async |mut ui| {
         ui.update(|music, _, cx| {
             cx.set_global(SongTextRetry::default());
             let song = prepare_panel_song(music);
@@ -2976,38 +2966,34 @@ fn failed_lyrics_offer_a_retry_that_asks_again() -> Result<()> {
 #[test]
 #[ignore = "requires an isolated X11 desktop and ImageMagick to read the player tabs"]
 fn a_focused_player_tab_shows_its_whole_focus_ring() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
-        window
-            .update(cx, |music, window, cx| {
-                music.account = None;
-                music.player_open = true;
-                let song = music.page.tracks().remove(0);
-                music.library.queue.replace(vec![song.clone()], 0);
-                music.now_playing = Some(watch_without_panels(song));
-                music.select_player_tab(PlayerTab::UpNext, cx);
-                window.focus(&music.focus, cx);
-                cx.notify();
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|music, window, cx| {
+            music.account = None;
+            music.player_open = true;
+            let song = music.page.tracks().remove(0);
+            music.library.queue.replace(vec![song.clone()], 0);
+            music.now_playing = Some(watch_without_panels(song));
+            music.select_player_tab(PlayerTab::UpNext, cx);
+            window.focus(&music.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
         // The tab strip clips everything outside a tab, so the ring's top and bottom
         // edges must be drawn within Up next itself.
         for _ in 0..60 {
-            key(window, cx, "tab").await;
-            let ringed = window
-                .update(cx, |music, window, _| {
-                    let Some(tab) = music.player_page.tabs_scroll.bounds_for_item(0) else {
-                        return false;
-                    };
-                    let image = capture(window, "player-tab-focus");
-                    let device = |n: gpui::Pixels| (f32::from(n) * window.scale_factor()) as u32;
-                    let edge = |y: gpui::Pixels| {
-                        (device(tab.left() + px(8.))..device(tab.right() - px(8.)))
-                            .all(|x| image.get_pixel(x, device(y))[0] > 200)
-                    };
-                    edge(tab.top() + px(1.)) && edge(tab.bottom() - px(1.))
-                })
-                .unwrap();
+            ui.key("tab").await;
+            let ringed = ui.update(|music, window, _| {
+                let Some(tab) = music.player_page.tabs_scroll.bounds_for_item(0) else {
+                    return false;
+                };
+                let image = capture(window, "player-tab-focus");
+                let device = |n: gpui::Pixels| (f32::from(n) * window.scale_factor()) as u32;
+                let edge = |y: gpui::Pixels| {
+                    (device(tab.left() + px(8.))..device(tab.right() - px(8.)))
+                        .all(|x| image.get_pixel(x, device(y))[0] > 200)
+                };
+                edge(tab.top() + px(1.)) && edge(tab.bottom() - px(1.))
+            });
             if ringed {
                 return;
             }
@@ -3041,54 +3027,51 @@ fn new_ring_bounds(
 #[test]
 #[ignore = "requires an isolated X11 desktop and ImageMagick to read song row controls"]
 fn a_focused_song_row_button_shows_its_whole_focus_ring() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
-        window
-            .update(cx, |music, window, cx| {
-                music.account = None;
-                music.route = Route::Search(crate::app::Search::new(
-                    "test",
-                    crate::search::SearchScope::Catalog,
-                ));
-                music.page = crate::app::sync::tests::page(1, false);
-                music.rebuild_rows();
-                window.focus(&music.focus, cx);
-                cx.notify();
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
+    super::navigation::check_cache_window(async |mut ui| {
+        let window = ui.window;
+        ui.update(|music, window, cx| {
+            music.account = None;
+            music.route = Route::Search(crate::app::Search::new(
+                "test",
+                crate::search::SearchScope::Catalog,
+            ));
+            music.page = crate::app::sync::tests::page(1, false);
+            music.rebuild_rows();
+            window.focus(&music.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
         let shot = |window: WindowHandle<Music>, cx: &mut AsyncApp| {
             window
                 .update(cx, |_, window, _| capture(window, "song-row-focus"))
                 .unwrap()
         };
         // The song's line in the page list, in device pixels, with room for its ring.
-        let (item_left, item_top, item_right, item_bottom) = window
-            .update(cx, |music, window, _| {
-                let row = music
-                    .list_rows
-                    .iter()
-                    .position(|row| matches!(row, crate::app::ListRow::Item(_)))
-                    .unwrap();
-                let item = music
-                    .detail_list
-                    .state
-                    .bounds_for_item(row + usize::from(music.detail_list.inline_header))
-                    .unwrap();
-                let device = |n: gpui::Pixels| (f32::from(n) * window.scale_factor()) as u32;
-                (
-                    device(item.left()),
-                    device(item.top()).saturating_sub(8),
-                    device(item.right()),
-                    device(item.bottom()) + 8,
-                )
-            })
-            .unwrap();
-        let mut previous = shot(window, cx);
+        let (item_left, item_top, item_right, item_bottom) = ui.update(|music, window, _| {
+            let row = music
+                .list_rows
+                .iter()
+                .position(|row| matches!(row, crate::app::ListRow::Item(_)))
+                .unwrap();
+            let item = music
+                .detail_list
+                .state
+                .bounds_for_item(row + usize::from(music.detail_list.inline_header))
+                .unwrap();
+            let device = |n: gpui::Pixels| (f32::from(n) * window.scale_factor()) as u32;
+            (
+                device(item.left()),
+                device(item.top()).saturating_sub(8),
+                device(item.right()),
+                device(item.bottom()) + 8,
+            )
+        });
+        let mut previous = shot(window, ui.cx);
         // The song row is the first stop whose ring spans most of that line.
         let mut row = None;
         for _ in 0..60 {
-            key(window, cx, "tab").await;
-            let image = shot(window, cx);
+            ui.key("tab").await;
+            let image = shot(window, ui.cx);
             let ring = new_ring_bounds(
                 &previous,
                 &image,
@@ -3106,8 +3089,8 @@ fn a_focused_song_row_button_shows_its_whole_focus_ring() -> Result<()> {
         // Inside the row's own ring, the first stop in its right third is Like.
         let controls = (right - (right - left) / 3, top + 6, right - 6, bottom - 6);
         for _ in 0..8 {
-            key(window, cx, "tab").await;
-            let image = shot(window, cx);
+            ui.key("tab").await;
+            let image = shot(window, ui.cx);
             let ring = new_ring_bounds(&previous, &image, controls);
             previous = image;
             let Some((l, t, r, b)) = ring else {
@@ -3131,7 +3114,8 @@ fn a_focused_top_result_shows_its_ring_inside_the_card() -> Result<()> {
     use crate::app::ListRow;
     use crate::catalog::{Item, ShelfLayout};
 
-    super::navigation::check_cache_window(async |window, cx| {
+    super::navigation::check_cache_window(async |mut ui| {
+        let window = ui.window;
         let mut page = crate::app::sync::tests::page(1, false);
         let artist = crate::catalog::parse_page(&serde_json::json!({"contents":[{"musicCardShelfRenderer":{
             "title":{"runs":[{"text":"Daft Punk","navigationEndpoint":{"browseEndpoint":{"browseId":"UCartist"}}}]},
@@ -3141,52 +3125,48 @@ fn a_focused_top_result_shows_its_ring_inside_the_card() -> Result<()> {
         assert!(matches!(&artist, Item::Collection(_)));
         page.shelves[0].items.insert(0, artist);
         page.shelves[0].layout = ShelfLayout::Featured;
-        window
-            .update(cx, |music, window, cx| {
-                window.resize(size(px(1280.), px(800.)));
-                music.account = None;
-                music.route = Route::Search(crate::app::Search::new(
-                    "daft punk",
-                    crate::search::SearchScope::Catalog,
-                ));
-                music.page = page;
-                music.rebuild_rows();
-                window.focus(&music.focus, cx);
-                cx.notify();
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
+        ui.update(|music, window, cx| {
+            window.resize(size(px(1280.), px(800.)));
+            music.account = None;
+            music.route = Route::Search(crate::app::Search::new(
+                "daft punk",
+                crate::search::SearchScope::Catalog,
+            ));
+            music.page = page;
+            music.rebuild_rows();
+            window.focus(&music.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
         // The top result's line in the page list, in device pixels.
-        let (left, top, right, bottom) = window
-            .update(cx, |music, window, _| {
-                let row = music
-                    .list_rows
-                    .iter()
-                    .position(|row| matches!(row, ListRow::Featured { .. }))
-                    .unwrap();
-                let card = music
-                    .detail_list
-                    .state
-                    .bounds_for_item(row + usize::from(music.detail_list.inline_header))
-                    .unwrap();
-                let device = |n: gpui::Pixels| (f32::from(n) * window.scale_factor()) as u32;
-                (
-                    device(card.left()),
-                    device(card.top()),
-                    device(card.right()),
-                    device(card.bottom()),
-                )
-            })
-            .unwrap();
+        let (left, top, right, bottom) = ui.update(|music, window, _| {
+            let row = music
+                .list_rows
+                .iter()
+                .position(|row| matches!(row, ListRow::Featured { .. }))
+                .unwrap();
+            let card = music
+                .detail_list
+                .state
+                .bounds_for_item(row + usize::from(music.detail_list.inline_header))
+                .unwrap();
+            let device = |n: gpui::Pixels| (f32::from(n) * window.scale_factor()) as u32;
+            (
+                device(card.left()),
+                device(card.top()),
+                device(card.right()),
+                device(card.bottom()),
+            )
+        });
         let shot = |window: WindowHandle<Music>, cx: &mut AsyncApp| {
             window
                 .update(cx, |_, window, _| capture(window, "top-result-focus"))
                 .unwrap()
         };
-        let mut previous = shot(window, cx);
+        let mut previous = shot(window, ui.cx);
         for _ in 0..60 {
-            key(window, cx, "tab").await;
-            let image = shot(window, cx);
+            ui.key("tab").await;
+            let image = shot(window, ui.cx);
             let ring = new_ring_bounds(&previous, &image, (left, top, right, bottom));
             previous = image;
             // The card fills the left half beside its related songs; their rows start mid-way.
@@ -3207,8 +3187,7 @@ fn a_focused_top_result_shows_its_ring_inside_the_card() -> Result<()> {
 #[test]
 #[ignore = "requires an isolated X11 desktop and ImageMagick to read player panel frames"]
 fn player_tabs_stop_loading_after_a_failed_or_missing_panel() -> Result<()> {
-    super::navigation::check_cache_window(async |window, cx| {
-        let mut ui = NativeWindow { window, cx };
+    super::navigation::check_cache_window(async |mut ui| {
         let song = ui.update(|music, _, cx| {
             let song = prepare_panel_song(music);
             cx.notify();
@@ -3262,8 +3241,7 @@ fn scrolling_past_the_playlist_sort_button_restores_keyboard_controls() -> Resul
     use crate::catalog::{BrowseLink, Continuation, SortChoice};
     use serde_json::{Value, json};
 
-    super::navigation::check_cache_window(async |window, cx| {
-        let mut ui = NativeWindow { window, cx };
+    super::navigation::check_cache_window(async |mut ui| {
         ui.update(|music, window, cx| {
             window.resize(size(px(1280.), px(800.)));
             music.navigate(Route::Browse(BrowseLink::new("VLPLsort", "Sort songs")), cx);
@@ -3334,10 +3312,10 @@ fn stacked_playlist_back_stays_above_a_retained_page_error() -> anyhow::Result<(
     use crate::catalog::BrowseLink;
     use image::GenericImageView;
 
-    super::navigation::check_cache_window(async |window, cx| {
+    super::navigation::check_cache_window(async |mut ui| {
+        let window = ui.window;
         let error = "Could not load more playlist songs";
-        let crop = window
-            .update(cx, |view, window, cx| {
+        let crop = ui.update(|view, window, cx| {
                 window.resize(size(px(1280.), px(800.)));
                 view.sidebar_collapsed = false;
                 view.navigate(Route::Browse(BrowseLink::new("VLPLlayout", "Playlist")), cx);
@@ -3366,19 +3344,16 @@ fn stacked_playlist_back_stays_above_a_retained_page_error() -> anyhow::Result<(
                     pixels(320.),
                     pixels(94.),
                 )
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        let reference = capture_frame(window, cx, "playlist-banner-general");
-        window
-            .update(cx, |view, _, cx| {
-                view.error = None;
-                view.sync.page_error = Some(error.into());
-                cx.notify();
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        let retained = capture_frame(window, cx, "playlist-banner-retained");
+            });
+        ui.frame().await;
+        let reference = capture_frame(window, ui.cx, "playlist-banner-general");
+        ui.update(|view, _, cx| {
+            view.error = None;
+            view.sync.page_error = Some(error.into());
+            cx.notify();
+        });
+        ui.frame().await;
+        let retained = capture_frame(window, ui.cx, "playlist-banner-retained");
         let (x, y, w, h) = crop;
         let reference = image::imageops::crop_imm(&reference, x, y, w, h);
         let retained = image::imageops::crop_imm(&retained, x, y, w, h);
@@ -3593,7 +3568,8 @@ fn artist_biography_reveals_links_and_ignores_secondary_clicks() -> anyhow::Resu
     use crate::{app::sync::tests::page, catalog::BrowseLink};
     use gpui::MouseButton;
 
-    check_cache_window(async |window, cx| {
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
         let prefix = "Artist biography.\n".repeat(48);
         let first = prefix.len();
         let first_label = "Wikipedia";
@@ -3601,7 +3577,7 @@ fn artist_biography_reveals_links_and_ignores_secondary_clicks() -> anyhow::Resu
         let second = first + first_label.len() + 1;
         let wiki: reqwest::Url = "https://example.com/wiki".parse().unwrap();
         let license: reqwest::Url = "https://example.com/license".parse().unwrap();
-        let mut ui = NativeWindow { window, cx };
+
         ui.update(|view, _, cx| {
             cx.set_global(BiographyControls::default());
             view.navigate(Route::Browse(BrowseLink::new("UCartist", "Artist")), cx);
