@@ -1384,63 +1384,28 @@ impl PlaybackJobs {
     }
 }
 
-fn fetch_playback(job: PlaybackJob) -> PlaybackResult {
-    let catalog = Catalog::with_session(job.session);
-    match job.query {
+fn fetch_playback(mut job: PlaybackJob) -> PlaybackResult {
+    let catalog = Catalog::with_session(job.session.take());
+    let result = match &mut job.query {
         PlaybackQuery::Watch { track, mode } => {
-            let result = catalog
-                .and_then(|catalog| catalog.watch(&track, mode))
-                .map(Box::new);
-            let session_rejected = result.as_ref().is_err_and(auth::session_was_rejected);
-            PlaybackResult::Watch {
-                id: job.id,
-                account_revision: job.account_revision,
-                update: mode.into(),
-                collection: None,
-                session_rejected,
-                result: result.map_err(|error| format!("{error:#}")),
-            }
+            catalog.and_then(|catalog| catalog.watch(track, *mode))
         }
         PlaybackQuery::Playlist(target) => {
-            let result = catalog
-                .and_then(|catalog| catalog.watch_playlist(&target))
-                .map(Box::new);
-            let session_rejected = result.as_ref().is_err_and(auth::session_was_rejected);
-            PlaybackResult::Watch {
-                id: job.id,
-                account_revision: job.account_revision,
-                update: QueueUpdate::Replace,
-                collection: None,
-                session_rejected,
-                result: result.map_err(|error| format!("{error:#}")),
-            }
+            catalog.and_then(|catalog| catalog.watch_playlist(target))
         }
-        PlaybackQuery::Collection(mut collection) => {
-            let result = catalog
-                .and_then(|catalog| collection.watch(&catalog))
-                .map(Box::new);
-            let session_rejected = result.as_ref().is_err_and(auth::session_was_rejected);
-            let retained = result
-                .as_ref()
-                .is_ok_and(|watch| collection.apply_watch(watch));
-            PlaybackResult::Watch {
-                id: job.id,
-                account_revision: job.account_revision,
-                update: QueueUpdate::Replace,
-                collection: retained.then_some(collection),
-                session_rejected,
-                result: result.map_err(|error| format!("{error:#}")),
-            }
+        PlaybackQuery::Collection(collection) => {
+            catalog.and_then(|catalog| collection.watch(&catalog))
         }
         PlaybackQuery::More(continuation) => {
-            let result = catalog.and_then(|catalog| catalog.watch_more(&continuation));
-            PlaybackResult::More {
+            let result = catalog.and_then(|catalog| catalog.watch_more(continuation));
+            return PlaybackResult::More {
                 id: job.id,
                 session_rejected: result.as_ref().is_err_and(auth::session_was_rejected),
                 result: result.map_err(|error| format!("{error:#}")),
-            }
+            };
         }
-    }
+    };
+    job.watch_result(result)
 }
 
 pub(in crate::app) struct PlaybackChannels {
@@ -1496,21 +1461,10 @@ mod playback_workers {
         let (jobs, completed) =
             PlaybackJobs::start(&playback_generation, &radio_generation, move |job| {
                 requested.send(job.id).unwrap();
-                let update = match job.query {
-                    PlaybackQuery::Watch { .. } => {
-                        held.recv_blocking().unwrap();
-                        QueueUpdate::Preserve
-                    }
-                    _ => QueueUpdate::Replace,
-                };
-                PlaybackResult::Watch {
-                    id: job.id,
-                    account_revision: job.account_revision,
-                    update,
-                    collection: None,
-                    session_rejected: false,
-                    result: Ok(Box::new(watch(&["abcdefghijk"], None, None))),
+                if matches!(job.query, PlaybackQuery::Watch { .. }) {
+                    held.recv_blocking().unwrap();
                 }
+                job.watch_result(Ok(watch(&["abcdefghijk"], None, None)))
             });
         let submit = |id, query| {
             assert!(jobs.submit(PlaybackJob {

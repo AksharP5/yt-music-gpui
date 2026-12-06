@@ -3127,11 +3127,7 @@ fn clicking_a_queued_row_plays_it_and_dragging_reorders() -> Result<()> {
         }
 
         let reply = ui.update(|view, _, cx| {
-            use crate::{
-                app::{PlaybackQuery, PlaybackResult, QueueUpdate},
-                catalog::PlaylistTarget,
-                watch::Watch,
-            };
+            use crate::{app::PlaybackQuery, catalog::PlaylistTarget, watch::Watch};
             let (jobs, pending) = async_channel::bounded(1);
             view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
             let source = PlaylistTarget::from_navigation(&serde_json::json!({
@@ -3146,27 +3142,13 @@ fn clicking_a_queued_row_plays_it_and_dragging_reorders() -> Result<()> {
                 true,
             )
             .tracks();
-            PlaybackResult::Watch {
-                id: job.id,
-                account_revision: job.account_revision,
-                update: QueueUpdate::Replace,
-                collection: None,
-                result: Ok(Box::new(Watch {
-                    current: Some(replacement[0].clone()),
-                    current_index: Some(0),
-                    queue: replacement,
-                    source: Some("Replacement playlist".into()),
-                    lyrics: None,
-                    related: None,
-                    comments: None,
-                    alternatives: None,
-                    continuation: None,
-                    source_target: None,
-                    chips: Vec::new(),
-                    shuffle: None,
-                })),
-                session_rejected: false,
-            }
+            job.watch_result(Ok(Watch {
+                current: Some(replacement[0].clone()),
+                current_index: Some(0),
+                queue: replacement,
+                source: Some("Replacement playlist".into()),
+                ..Watch::default()
+            }))
         });
         ui.frame().await;
         start_drag(ui.cx).await;

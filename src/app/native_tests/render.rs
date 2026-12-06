@@ -1,8 +1,6 @@
 use super::NativeWindow;
 use crate::app::{
-    CatalogTarget, Music, Overlay, PageSort, Playback, Route, Startup,
-    playback::{PlaybackJob, PlaybackResult, QueueUpdate},
-    player_page::PlayerTab,
+    CatalogTarget, Music, Overlay, PageSort, Playback, Route, Startup, player_page::PlayerTab,
 };
 use crate::player::PlayerEvent;
 use crate::watch::Watch;
@@ -1867,25 +1865,6 @@ fn watch_without_panels(track: crate::catalog::Track) -> Watch {
     }
 }
 
-fn deliver_watch_details(
-    music: &mut Music,
-    job: PlaybackJob,
-    result: Result<Watch, String>,
-    cx: &mut Context<Music>,
-) {
-    music.playback_result(
-        PlaybackResult::Watch {
-            id: job.id,
-            account_revision: job.account_revision,
-            update: QueueUpdate::Preserve,
-            collection: None,
-            result: result.map(Box::new),
-            session_rejected: false,
-        },
-        cx,
-    );
-}
-
 async fn player_chrome(window: WindowHandle<Music>, cx: &mut AsyncApp) {
     use crate::app::{Route, Search};
     use crate::search::{SearchFilter, SearchScope};
@@ -2741,7 +2720,10 @@ fn song_and_video_select_the_requested_mode_and_escape_dismisses_help_first() ->
         );
 
         ui.update(|music, _, cx| {
-            deliver_watch_details(music, song_request, Ok(watch_without_panels(song)), cx);
+            music.playback_result(
+                song_request.watch_result(Ok(watch_without_panels(song))),
+                cx,
+            );
             assert!(
                 music.now_playing.is_none(),
                 "A stale reply must not replace Video details"
@@ -2756,7 +2738,7 @@ fn song_and_video_select_the_requested_mode_and_escape_dismisses_help_first() ->
         ui.update(|music, _, cx| {
             let mut details = watch_without_panels(video);
             details.lyrics = Some("video-lyrics".into());
-            deliver_watch_details(music, video_request, Ok(details), cx);
+            music.playback_result(video_request.watch_result(Ok(details)), cx);
             assert_eq!(
                 music.current_watch().unwrap().lyrics.as_deref(),
                 Some("video-lyrics")
@@ -2938,7 +2920,7 @@ fn failed_lyrics_offer_a_retry_that_asks_again() -> Result<()> {
                 lyrics: Some("MPLY!invalid".into()),
                 ..watch_without_panels(song)
             };
-            deliver_watch_details(music, job, Ok(watch), cx);
+            music.playback_result(job.watch_result(Ok(watch)), cx);
         });
         let deadline = Instant::now() + Duration::from_secs(10);
         let retry = loop {
@@ -3207,10 +3189,10 @@ fn player_tabs_stop_loading_after_a_failed_or_missing_panel() -> Result<()> {
             ui.frame().await;
             let pending = capture_frame(ui.window, ui.cx, &format!("panel-{tab:?}-pending"));
             ui.update(|music, _, cx| {
-                deliver_watch_details(
-                    music,
-                    job,
-                    watch.ok_or_else(|| "Fixture watch read failed".into()),
+                music.playback_result(
+                    job.watch_result(
+                        watch.ok_or_else(|| anyhow::anyhow!("Fixture watch read failed")),
+                    ),
                     cx,
                 );
                 assert!(music.watch_pending.is_none());

@@ -145,7 +145,7 @@ fn removing_the_playing_last_row_moves_on_like_next() -> Result<()> {
 #[ignore = "requires an isolated desktop; synthetic mix and queue responses"]
 fn removing_an_old_queue_row_keeps_the_start_of_a_loading_mix() -> Result<()> {
     use crate::{
-        app::{PlaybackQuery, PlaybackResult, QueueUpdate},
+        app::PlaybackQuery,
         queue_source::{Worker, tests::watch},
         watch::WatchMode,
     };
@@ -212,17 +212,7 @@ fn removing_an_old_queue_row_keeps_the_start_of_a_loading_mix() -> Result<()> {
                 ui.update(|view, _, cx| view.queue_source_result(event, cx));
             }
             ui.update(|view, _, cx| {
-                view.playback_result(
-                    PlaybackResult::Watch {
-                        id: job.id,
-                        account_revision: job.account_revision,
-                        update: QueueUpdate::Replace,
-                        collection: None,
-                        result: Ok(Box::new(mix)),
-                        session_rejected: false,
-                    },
-                    cx,
-                );
+                view.playback_result(job.watch_result(Ok(mix)), cx);
                 selected.push((
                     view.library.queue.current().map(|track| track.id.clone()),
                     reopened,
@@ -242,7 +232,7 @@ fn removing_an_old_queue_row_keeps_the_start_of_a_loading_mix() -> Result<()> {
 #[ignore = "requires an isolated desktop; no player, synthetic watch details"]
 fn a_song_waiting_for_play_loads_its_player_page() -> Result<()> {
     use crate::{
-        app::{PlaybackQuery, PlaybackResult, QueueUpdate},
+        app::PlaybackQuery,
         library::{LibraryWriter, Store},
         queue_source::tests::watch,
         watch::{Watch, WatchMode},
@@ -300,17 +290,7 @@ fn a_song_waiting_for_play_loads_its_player_page() -> Result<()> {
                         &job.query,
                         PlaybackQuery::Watch { track, mode: WatchMode::Details } if track.id == ids[current]
                     ));
-                    view.playback_result(
-                        PlaybackResult::Watch {
-                            id: job.id,
-                            account_revision: job.account_revision,
-                            update: QueueUpdate::Preserve,
-                            collection: None,
-                            result: Ok(Box::new(details(current))),
-                            session_rejected: false,
-                        },
-                        cx,
-                    );
+                    view.playback_result(job.watch_result(Ok(details(current))), cx);
 
                     assert_eq!(view.playback, Playback::Stopped, "Details must not start the song");
                     assert!(view.active_id.is_none());
@@ -1464,7 +1444,7 @@ fn desktop_seek_past_end_uses_next_availability() -> Result<()> {
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic account and playlist commands only"]
 fn account_changes_cancel_pending_shuffle_in_desktop_controls() -> Result<()> {
     use crate::{
-        app::{AccountOperation, BrowserConnection, PlaybackQuery, PlaybackResult, QueueUpdate},
+        app::{AccountOperation, BrowserConnection, PlaybackQuery},
         media_controls::Event,
         watch::WatchMode,
     };
@@ -1620,14 +1600,7 @@ fn account_changes_cancel_pending_shuffle_in_desktop_controls() -> Result<()> {
                 }
                 if let Some(job) = job {
                     view.playback_result(
-                        PlaybackResult::Watch {
-                            id: job.id,
-                            account_revision: job.account_revision,
-                            update: QueueUpdate::Replace,
-                            collection: Some(collection_source().toggled()),
-                            result: Err("Late cancelled shuffle".into()),
-                            session_rejected: false,
-                        },
+                        job.watch_result(Err(anyhow::anyhow!("Late cancelled shuffle"))),
                         cx,
                     );
                 }
@@ -1826,9 +1799,7 @@ fn collection_shuffle_stays_on_the_open_page() -> Result<()> {
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playlist responses only"]
 fn collection_shuffle_toggles_pending_requests_and_ignores_stale_results() -> Result<()> {
-    use crate::app::{
-        AccountOperation, PlaybackIntent, PlaybackQuery, PlaybackResult, QueueUpdate,
-    };
+    use crate::app::{AccountOperation, PlaybackIntent, PlaybackQuery};
     use std::sync::atomic::Ordering;
 
     super::navigation::check_cache_window(async |mut ui| {
@@ -1884,16 +1855,13 @@ fn collection_shuffle_toggles_pending_requests_and_ignores_stale_results() -> Re
             let latest = view.playback_jobs.captured().try_recv().unwrap();
             assert!(matches!(&latest.query, PlaybackQuery::Collection(source) if source.order == PlaybackOrder::Original));
             assert!(latest.id > first.id);
-            view.playback_result(PlaybackResult::Watch {
-                id:first.id, account_revision:first.account_revision, update:QueueUpdate::Replace,
-                collection:Some(source.toggled()), result:Ok(Box::new(watch(true))), session_rejected:false,
-            },cx);
+            view.playback_result(first.watch_result(Ok(watch(true))), cx);
             assert_eq!(view.library.queue.index, Some(2));
             assert_eq!(view.library.queue.collection.as_ref().unwrap().order, PlaybackOrder::Original);
-            view.playback_result(PlaybackResult::Watch {
-                id:latest.id, account_revision:latest.account_revision, update:QueueUpdate::Replace,
-                collection:Some(source.clone()), result:Err("Synthetic unavailable playlist".into()), session_rejected:false,
-            },cx);
+            view.playback_result(
+                latest.watch_result(Err(anyhow::anyhow!("Synthetic unavailable playlist"))),
+                cx,
+            );
             assert_eq!(view.library.queue.index, Some(2));
             assert_eq!(view.error.as_deref(), Some("Synthetic unavailable playlist"));
             view.error = None;
@@ -1901,20 +1869,10 @@ fn collection_shuffle_toggles_pending_requests_and_ignores_stale_results() -> Re
         ui.key("s").await;
         ui.update(|view, _, cx| {
             let job = view.playback_jobs.captured().try_recv().unwrap();
-            let PlaybackQuery::Collection(collection) = job.query else {
+            let PlaybackQuery::Collection(_) = &job.query else {
                 panic!("Shuffle needs its collection source")
             };
-            view.playback_result(
-                PlaybackResult::Watch {
-                    id: job.id,
-                    account_revision: job.account_revision,
-                    update: QueueUpdate::Replace,
-                    collection: Some(collection),
-                    result: Ok(Box::new(watch(true))),
-                    session_rejected: false,
-                },
-                cx,
-            );
+            view.playback_result(job.watch_result(Ok(watch(true))), cx);
             assert_eq!(view.library.queue.tracks.as_slice(), watch(true).queue);
             assert_eq!(view.library.queue.index, Some(0));
             assert!(
@@ -1944,21 +1902,12 @@ fn collection_shuffle_toggles_pending_requests_and_ignores_stale_results() -> Re
         ui.key("s").await;
         ui.update(|view, _, cx| {
             let job = view.playback_jobs.captured().try_recv().unwrap();
-            let PlaybackQuery::Collection(collection) = job.query else {
+            let PlaybackQuery::Collection(collection) = &job.query else {
                 panic!("Unshuffle needs its collection source")
             };
             assert_eq!(collection.order, PlaybackOrder::Original);
-            view.playback_result(
-                PlaybackResult::Watch {
-                    id: job.id,
-                    account_revision: job.account_revision,
-                    update: QueueUpdate::Replace,
-                    collection: Some(collection),
-                    result: Ok(Box::new(watch(false))),
-                    session_rejected: false,
-                },
-                cx,
-            );
+            let issued_id = job.id;
+            view.playback_result(job.watch_result(Ok(watch(false))), cx);
             assert_eq!(view.library.queue.tracks.as_slice(), tracks);
             assert_eq!(view.library.queue.index, Some(0));
             view.library.queue =
@@ -1983,7 +1932,7 @@ fn collection_shuffle_toggles_pending_requests_and_ignores_stale_results() -> Re
             };
             assert_eq!(collection.order, PlaybackOrder::Original);
             assert!(view.playback_jobs.captured().is_empty());
-            assert!(view.playback_generation.load(Ordering::Relaxed) > job.id);
+            assert!(view.playback_generation.load(Ordering::Relaxed) > issued_id);
             view.account_operation = None;
         });
     })
@@ -2293,7 +2242,7 @@ fn an_older_watch_reply_cannot_undo_a_like_after_refresh() -> Result<()> {
 
 fn check_older_watch_reply_after_song_menu_edit(library: bool, refresh: bool) -> Result<()> {
     use crate::account::{self, Effect, Mutation};
-    use crate::app::{PlaybackQuery, PlaybackResult, QueueUpdate};
+    use crate::app::PlaybackQuery;
     use crate::catalog::Rating;
     use crate::watch::{Watch, WatchMode};
 
@@ -2382,17 +2331,7 @@ fn check_older_watch_reply_after_song_menu_edit(library: bool, refresh: bool) ->
                 current_index: Some(0),
                 ..Watch::default()
             };
-            view.playback_result(
-                PlaybackResult::Watch {
-                    id: job.id,
-                    account_revision: job.account_revision,
-                    update: QueueUpdate::Preserve,
-                    collection: None,
-                    result: Ok(Box::new(watch)),
-                    session_rejected: false,
-                },
-                cx,
-            );
+            view.playback_result(job.watch_result(Ok(watch)), cx);
             assert!(
                 view.current_watch().is_some(),
                 "The song still needs its playback details"
