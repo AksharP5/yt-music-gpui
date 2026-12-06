@@ -872,6 +872,8 @@ pub struct Page {
     pub continuation: Option<Continuation>,
     /// A revalidation kept a tail from an earlier browse. It may have moved or missing rows.
     pub(crate) retained_previous_tail: bool,
+    /// Acknowledged rows whose location is beyond this visit's loaded pages.
+    pub(crate) pending_playlist_additions: Vec<Track>,
     pub editable: bool,
     pub description: String,
     pub privacy: Option<String>,

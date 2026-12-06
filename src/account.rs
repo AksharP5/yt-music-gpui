@@ -1026,8 +1026,6 @@ mod tests {
 
     fn playlist_page(occurrences: &[&str]) -> Page {
         Page {
-            header: None,
-            background: None,
             title: "Renamed".into(),
             description: "Updated description".into(),
             privacy: Some("PRIVATE".into()),
@@ -1049,17 +1047,8 @@ mod tests {
                     })
                     .collect(),
             }],
-            continuation: None,
-            retained_previous_tail: false,
             editable: true,
-            chips: Vec::new(),
-            countries: Vec::new(),
-            country_divider: None,
-            playlist_sort: Vec::new(),
-            podcast: None,
-            search_filters: Vec::new(),
-            correction: None,
-            library: None,
+            ..Default::default()
         }
     }
 

@@ -886,8 +886,6 @@ impl Music {
         };
         self.page = Page {
             title: title.into(),
-            header: None,
-            background: None,
             shelves: vec![Shelf {
                 rows_per_column: None,
                 strapline: String::new(),
@@ -896,19 +894,8 @@ impl Music {
                 more: None,
                 items: rows,
             }],
-            continuation: None,
-            retained_previous_tail: false,
-            editable: false,
-            description: String::new(),
-            privacy: None,
-            chips: Vec::new(),
-            countries: Vec::new(),
-            country_divider: None,
-            search_filters: Vec::new(),
-            correction: None,
             library,
-            playlist_sort: Vec::new(),
-            podcast: None,
+            ..Default::default()
         };
         self.rebuild_rows();
     }
@@ -1158,17 +1145,6 @@ impl Music {
                 replayed_changes |=
                     self.replay_playlist_edits(&mut page, !result.append, &mut retained_coverage);
                 self.remember_track_ratings(&page);
-                self.sync.page_fetched_at =
-                    (!replayed_changes && reload_verified).then(Instant::now);
-                if let Some(active) = &mut self.forward_page
-                    && active.list_id == self.list_id
-                    && !result.append
-                    && (!result.revalidate || self.sync.page_reload.is_some())
-                {
-                    active.account_generation = result.account_generation;
-                    active.history_generation = result.history_generation;
-                    active.fetched_at = self.sync.page_fetched_at;
-                }
                 self.sync.page_error = None;
                 if !result.append && self.sync.page_reload.is_some() {
                     self.clear_failed_public_recommendations();
@@ -1182,7 +1158,8 @@ impl Music {
                         });
                         self.page = page;
                     } else {
-                        sync::merge_page(&mut self.page, page, &mut self.sync.page_coverage);
+                        replayed_changes |=
+                            sync::merge_page(&mut self.page, page, &mut self.sync.page_coverage);
                     }
                     self.rebuild_rows();
                     if self.sync.page_reload.is_none() {
@@ -1194,8 +1171,19 @@ impl Music {
                     let was_grouped = self.grouped_rows();
                     self.page.continuation = page.continuation;
                     self.page.shelves.extend(page.shelves);
+                    sync::remember_playlist_additions(
+                        &mut self.page,
+                        &page.pending_playlist_additions,
+                    );
+                    let replayed_addition = sync::finish_playlist_additions(&mut self.page);
+                    replayed_changes |= replayed_addition;
+                    let filled_previous_shelf =
+                        replayed_addition && self.page.shelves.len() == first_shelf;
                     // A second titled shelf can turn a plain list into sections.
-                    if self.history_groups() || self.grouped_rows() != was_grouped {
+                    if filled_previous_shelf
+                        || self.history_groups()
+                        || self.grouped_rows() != was_grouped
+                    {
                         self.rebuild_rows();
                     } else {
                         let start = self.append_rows(first_shelf);
@@ -1215,6 +1203,17 @@ impl Music {
                         self.drop_overlay(cx);
                     }
                     self.rebuild_rows();
+                }
+                self.sync.page_fetched_at =
+                    (!replayed_changes && reload_verified).then(Instant::now);
+                if let Some(active) = &mut self.forward_page
+                    && active.list_id == self.list_id
+                    && !result.append
+                    && (!result.revalidate || self.sync.page_reload.is_some())
+                {
+                    active.account_generation = result.account_generation;
+                    active.history_generation = result.history_generation;
+                    active.fetched_at = self.sync.page_fetched_at;
                 }
                 if self.sync.page_reload.is_some() {
                     self.rebuild_rows();

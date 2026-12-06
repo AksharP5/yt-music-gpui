@@ -1212,6 +1212,162 @@ fn partial_playlist_reload_keeps_queued_addition_readback() -> Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn confirmed_playlist_addition_survives_an_older_terminal_continuation() -> Result<()> {
+    check_playlist(|view, window, cx| {
+        let (sender, commands) = async_channel::bounded(1);
+        view.account_commands = sender;
+        let first: Vec<_> = (0..50).collect();
+        let cases = [
+            "details-first",
+            "tail-first",
+            "fresh-tail",
+            "back",
+            "back-move",
+            "ordered",
+            "complete-refresh",
+            "removed",
+            "stale-inflight",
+            "fresh-inflight",
+        ];
+        for id in cases {
+            let back = matches!(id, "back" | "back-move");
+            let moved = id == "back-move";
+            let ordered = id == "ordered";
+            let removed = id == "removed";
+            let included = matches!(id, "fresh-tail" | "removed" | "fresh-inflight");
+            let inflight = id.ends_with("-inflight");
+            let loaded = if back || ordered { 75 } else { 50 };
+            let mut expected = PlaylistModel {
+                rows: (0..101).collect(),
+            };
+            view.navigate(Route::Browse(BrowseLink::new(format!("VL{id}"), id)), cx);
+            let mut initial = playlist_snapshot(&first, 100, true);
+            initial.editable = true;
+            reply(view, initial, cx);
+            if loaded == 75 {
+                view.prefetch_page(50, 50, 0, cx);
+                let middle = (50..75).collect::<Vec<_>>();
+                reply(view, playlist_snapshot(&middle, 100, true), cx);
+            }
+            let prefetch = |view: &mut Music, cx: &mut Context<Music>| {
+                view.prefetch_page(loaded, loaded, 0, cx);
+                let job = view.catalog_requests.pending.try_recv().unwrap();
+                assert!(matches!(&job.query, Query::More { token, .. } if token.token() == "next"));
+                job
+            };
+            let more = inflight.then(|| prefetch(view, cx));
+            let source = view.page.tracks()[0].clone();
+            let ack = submit_playlist_edit(view, id, PlaylistEdit::Add(100), &commands, cx);
+            view.mutation_sources(id).unwrap().push(source);
+            view.account_event(ack, window, cx);
+            assert_eq!(
+                view.rows.len(),
+                loaded,
+                "A confirmed tail row has no visible position yet"
+            );
+
+            let details = view.catalog_requests.pending.try_recv().unwrap();
+            let Query::PlaylistMetadata(refresh) = &details.query else {
+                panic!("The acknowledgement must request playlist details");
+            };
+            let mut new_head = playlist_snapshot(&first, 101, true);
+            new_head.continuation = response(&[], Some("new-head-tail"), true).continuation;
+            assert!(crate::catalog::playlist_metadata_visible(
+                &new_head,
+                &refresh.additions,
+                &refresh.removals
+            ));
+            let mut metadata = Some((details, new_head.clone()));
+            if id != "tail-first" && !inflight {
+                let (job, result) = metadata.take().unwrap();
+                deliver(view, job, Ok(result), cx);
+            }
+
+            if id == "complete-refresh" {
+                view.revalidate_page(cx);
+                expected.acknowledge(PlaylistEdit::Remove(100));
+                assert!(matches!(
+                    reply(view, playlist_snapshot(&expected.rows, 100, false), cx),
+                    Query::Revalidate(_)
+                ));
+                expected.check_rows(view, id);
+                continue;
+            }
+            if moved {
+                let edit = PlaylistEdit::Move {
+                    row: 60,
+                    before: 55,
+                };
+                let ack = submit_playlist_edit(view, id, edit, &commands, cx);
+                view.account_event(ack, window, cx);
+                expected.acknowledge(edit);
+                let details = view.catalog_requests.pending.try_recv().unwrap();
+                assert!(matches!(&details.query, Query::PlaylistMetadata(_)));
+                metadata = Some((details, playlist_snapshot(&expected.rows, 101, false)));
+            }
+            if back {
+                view.navigate(Route::Explore, cx);
+                reply(view, page(1, false), cx);
+                view.go_back(cx);
+                assert!(matches!(reply(view, new_head, cx), Query::Revalidate(_)));
+                assert_eq!(view.rows.len(), loaded);
+            }
+            if ordered {
+                view.revalidate_page(cx);
+                let page = view.catalog_requests.pending.try_recv().unwrap();
+                assert!(matches!(&page.query, Query::Revalidate(_)));
+                let edit = PlaylistEdit::Add(101);
+                let ack = submit_playlist_edit(view, id, edit, &commands, cx);
+                let mut source = view.page.tracks()[1].clone();
+                source.id = recording(101);
+                view.mutation_sources(id).unwrap().push(source);
+                view.account_event(ack, window, cx);
+                expected.acknowledge(edit);
+                let details = view.catalog_requests.pending.try_recv().unwrap();
+                assert!(matches!(&details.query, Query::PlaylistMetadata(_)));
+                let new_head = playlist_snapshot(&first, 102, true);
+                deliver(view, page, Ok(new_head.clone()), cx);
+                deliver(view, details, Ok(new_head), cx);
+            }
+            if removed {
+                expected.acknowledge(PlaylistEdit::Remove(100));
+                let ack = submit_playlist_edit(view, id, PlaylistEdit::Remove(100), &commands, cx);
+                view.account_event(ack, window, cx);
+                let details = view.catalog_requests.pending.try_recv().unwrap();
+                assert!(matches!(&details.query, Query::PlaylistMetadata(_)));
+                metadata = Some((details, playlist_snapshot(&first, 100, true)));
+            }
+
+            let more = more.unwrap_or_else(|| prefetch(view, cx));
+            let tail: Vec<_> = (loaded..if included { 101 } else { 100 }).collect();
+            deliver(view, more, Ok(playlist_snapshot(&tail, 101, false)), cx);
+            if inflight {
+                assert_eq!(
+                    view.sync.page_fetched_at.is_some(),
+                    included,
+                    "Only a server-confirmed tail can be reused as a fresh collection"
+                );
+            }
+            if let Some((job, result)) = metadata {
+                deliver(view, job, Ok(result), cx);
+            }
+            assert_eq!(
+                view.page.header.as_ref().unwrap().stats,
+                format!("{} tracks", expected.rows.len()),
+                "{id}"
+            );
+            assert!(view.page.continuation.is_none());
+            assert!(
+                view.catalog_requests.pending.is_empty(),
+                "There is no follow-up read"
+            );
+            expected.check_rows(view, id);
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_guide_replay_ends_with_its_read() -> Result<()> {
     check_cache_window(async |window, cx| {
         window.update(cx, |view, _, cx| {
