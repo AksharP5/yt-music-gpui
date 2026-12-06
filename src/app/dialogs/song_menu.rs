@@ -1,6 +1,6 @@
 //! Which actions a song's menu offers, in music.youtube.com's order.
 
-use crate::catalog::Track;
+use super::*;
 
 /// One row of a song menu. The web also lists Download, Report and Stats for
 /// nerds, and Remove from playlist for a mix; the app can't do those, so it
@@ -45,71 +45,271 @@ pub(in crate::app) struct MenuPlace {
 pub(in crate::app) fn song_actions(track: &Track, place: MenuPlace) -> Vec<SongAction> {
     use SongAction::*;
     let details = &track.details;
-    let mut actions = Vec::new();
-    let edits =
-        if place.signed_in && place.page_row && place.editable && details.set_video_id.is_some() {
-            [
-                Some(RemoveFromPlaylist),
-                place.move_up.then_some(MoveUp),
-                place.move_down.then_some(MoveDown),
-            ]
-            .into_iter()
-            .flatten()
-            .collect()
-        } else {
-            Vec::new()
-        };
-    // A greyed-out song can't be played, so the web's guest menu for it is
-    // empty. Its playlist's owner can still move or remove it.
-    if details.unavailable {
-        return edits;
-    }
-    match &details.episode {
-        Some(episode) => {
-            actions.push(Episode);
-            if !episode.chapters.is_empty() {
-                actions.push(Chapters);
-            }
-            if episode.show_id.is_some() {
-                actions.push(Show);
-            }
-        }
-        None => actions.push(Mix),
-    }
-    actions.extend([PlayNext, AddToQueue]);
+    // A greyed-out song offers only edits that its playlist's owner can make.
+    let playable = |available, action| (!details.unavailable && available).then_some(action);
+    let editable =
+        place.signed_in && place.page_row && place.editable && details.set_video_id.is_some();
+    let episode = details.episode.as_ref();
     // Album rows offer Save to library where search rows and the player offer
-    // Add to liked songs. A guest's Save to library asks them to sign in, as
-    // Save to playlist does.
+    // Add to liked songs. A guest's Save to library asks them to sign in.
     let library = if place.signed_in {
         details.add_library.is_some() || details.remove_library.is_some()
     } else {
         place.page_row && details.in_library.is_some()
     };
-    if library {
-        actions.push(Library);
+    [
+        playable(episode.is_some(), Episode),
+        playable(
+            episode.is_some_and(|episode| !episode.chapters.is_empty()),
+            Chapters,
+        ),
+        playable(
+            episode.is_some_and(|episode| episode.show_id.is_some()),
+            Show,
+        ),
+        playable(episode.is_none(), Mix),
+        playable(true, PlayNext),
+        playable(true, AddToQueue),
+        playable(library, Library),
+        playable(!place.page_row || details.in_library.is_none(), Like),
+        playable(true, SaveToPlaylist),
+        editable.then_some(RemoveFromPlaylist),
+        (editable && place.move_up).then_some(MoveUp),
+        (editable && place.move_down).then_some(MoveDown),
+        playable(place.queued, RemoveFromQueue),
+        playable(
+            place.signed_in && details.remove_history.is_some(),
+            RemoveFromHistory,
+        ),
+        playable(details.album_id.is_some(), Album),
+        playable(details.artist_id.is_some(), Artist),
+        (!details.unavailable && track.credits_id().is_some()).then_some(Credits),
+        playable(true, Share),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+impl SongAction {
+    fn presentation(self, track: &Track, liked: bool) -> (&'static str, &'static str) {
+        match self {
+            Self::Episode => ("menu-episode", "Episode details"),
+            Self::Chapters => ("menu-chapters", "Chapters"),
+            Self::Show => ("menu-show", "Go to podcast"),
+            Self::Mix => ("menu-radio", "Start mix"),
+            Self::PlayNext => ("menu-next", "Play next"),
+            Self::AddToQueue => ("menu-enqueue", "Add to queue"),
+            Self::Library if track.details.in_library == Some(true) => {
+                ("menu-library", "Remove from library")
+            }
+            Self::Library => ("menu-library", "Save to library"),
+            Self::Like if liked => ("menu-like", "Remove from liked songs"),
+            Self::Like => ("menu-like", "Add to liked songs"),
+            Self::SaveToPlaylist => ("menu-playlist", "Save to playlist"),
+            Self::RemoveFromPlaylist => ("menu-remove-occurrence", "Remove from playlist"),
+            Self::MoveUp => ("menu-move-up", "Move up"),
+            Self::MoveDown => ("menu-move-down", "Move down"),
+            Self::RemoveFromQueue => ("menu-remove-queue", "Remove from queue"),
+            Self::RemoveFromHistory => ("menu-history", "Remove from history"),
+            Self::Album => ("menu-album", "Go to album"),
+            Self::Artist if track.details.episode.is_some() => ("menu-artist", "Go to creator"),
+            Self::Artist => ("menu-artist", "Go to artist"),
+            Self::Credits => ("menu-credits", "View song credits"),
+            Self::Share => ("menu-share", "Share"),
+        }
     }
-    if !place.page_row || details.in_library.is_none() {
-        actions.push(Like);
+}
+
+struct PlaylistMenuRow {
+    id: String,
+    // None is an unavailable move. Some(None) moves the row to the end.
+    moves: [Option<Option<String>>; 2],
+}
+
+// Keep the displayed track and playlist occurrences stable until a menu item is chosen.
+struct SongMenu {
+    track: Track,
+    playlist: Option<PlaylistMenuRow>,
+    queued: Option<QueueMenuEntry>,
+}
+
+impl SongMenu {
+    fn choose(
+        &self,
+        action: SongAction,
+        view: &mut Music,
+        window: &mut Window,
+        cx: &mut Context<Music>,
+    ) {
+        use SongAction::*;
+        let track = &self.track;
+        let details = &track.details;
+        match action {
+            Episode => view.navigate(
+                Route::Browse(BrowseLink::new(
+                    format!("MPED{}", track.id),
+                    track.title.clone(),
+                )),
+                cx,
+            ),
+            Chapters => view.open_overlay(Overlay::Chapters(Box::new(track.clone())), window, cx),
+            Show => view.navigate(
+                Route::Browse(BrowseLink::new(
+                    details
+                        .episode
+                        .as_ref()
+                        .and_then(|episode| episode.show_id.clone())
+                        .unwrap_or_default(),
+                    track.artist.clone(),
+                )),
+                cx,
+            ),
+            Mix => view.start_queue(
+                PlaybackQuery::Watch {
+                    track: Box::new(track.clone()),
+                    mode: WatchMode::Radio,
+                },
+                cx,
+            ),
+            PlayNext => {
+                view.play_next(vec![track.clone()], cx);
+                view.show_toast("Will play next", cx);
+            }
+            AddToQueue => view.enqueue(track.clone(), cx),
+            Library | SaveToPlaylist if view.account.is_none() => view.connect_account(window, cx),
+            Library => {
+                view.mutate(
+                    Mutation::SongLibrary {
+                        track: track.clone(),
+                        save: details.in_library != Some(true),
+                    },
+                    cx,
+                );
+            }
+            Like => view.toggle_like(track, cx),
+            SaveToPlaylist => view.playlist_picker(vec![track.clone()], window, cx),
+            RemoveFromPlaylist | MoveUp | MoveDown => {
+                let Some(playlist) = &self.playlist else {
+                    return;
+                };
+                let id = playlist.id.clone();
+                let set_video_id = details.set_video_id.clone().unwrap_or_default();
+                let mutation = if action == RemoveFromPlaylist {
+                    Mutation::RemoveFromPlaylist {
+                        id,
+                        video_id: track.id.clone(),
+                        set_video_id,
+                    }
+                } else {
+                    let Some(before) = &playlist.moves[usize::from(action == MoveDown)] else {
+                        return;
+                    };
+                    Mutation::MoveInPlaylist {
+                        id,
+                        set_video_id,
+                        before: before.clone(),
+                    }
+                };
+                view.mutate(mutation, cx);
+            }
+            RemoveFromQueue => {
+                if let Some(queued) = &self.queued
+                    && queued.belongs_to(&view.library.queue.tracks)
+                {
+                    view.remove_queue_track(queued.index, cx);
+                }
+            }
+            RemoveFromHistory => {
+                view.mutate(
+                    Mutation::RemoveHistory {
+                        token: details.remove_history.clone().unwrap_or_default(),
+                    },
+                    cx,
+                );
+            }
+            Album | Artist => {
+                let (target, title) = if action == Album {
+                    (&details.album_id, "Album")
+                } else {
+                    (&details.artist_id, "Artist")
+                };
+                view.navigate(
+                    Route::Browse(BrowseLink::new(target.clone().unwrap_or_default(), title)),
+                    cx,
+                );
+            }
+            Credits => view.show_song_text(
+                TextQuery::Credits(track.credits_id().unwrap_or_default()),
+                window,
+                cx,
+            ),
+            Share => view.share_track(track, window, cx),
+        }
     }
-    actions.push(SaveToPlaylist);
-    actions.extend(edits);
-    if place.queued {
-        actions.push(RemoveFromQueue);
+}
+
+impl Music {
+    pub(super) fn song_menu_actions(
+        &self,
+        track: &Track,
+        index: Option<usize>,
+        queue_entry: Option<&QueueMenuEntry>,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut track = track.clone();
+        let signed_in = self.account.is_some();
+        if signed_in
+            && let Some(current) = self
+                .library
+                .queue
+                .current()
+                .filter(|current| current.id == track.id)
+        {
+            track.details.rating = current.details.rating;
+            track.details.in_library = current.details.in_library;
+            track.details.add_library = current.details.add_library.clone();
+            track.details.remove_library = current.details.remove_library.clone();
+        }
+        let queued = queue_entry
+            .filter(|entry| entry.belongs_to(&self.library.queue.tracks))
+            .cloned();
+        let playlist = match (&self.route, index) {
+            (Route::Browse(link), Some(index)) if self.page.editable => Some(PlaylistMenuRow {
+                id: link.id.clone(),
+                moves: playlist_move_targets(&self.rows, index, self.page.continuation.is_some())
+                    .map(|target| target.map(|before| before.map(str::to_owned))),
+            }),
+            _ => None,
+        };
+        let actions = song_actions(
+            &track,
+            MenuPlace {
+                signed_in,
+                page_row: index.is_some(),
+                queued: queued.is_some(),
+                editable: playlist.is_some(),
+                move_up: playlist.as_ref().is_some_and(|row| row.moves[0].is_some()),
+                move_down: playlist.as_ref().is_some_and(|row| row.moves[1].is_some()),
+            },
+        );
+        let liked = actions.contains(&SongAction::Like) && self.is_liked(&track);
+        let menu = Rc::new(SongMenu {
+            track,
+            playlist,
+            queued,
+        });
+        actions
+            .into_iter()
+            .map(|action| {
+                let (id, label) = action.presentation(&menu.track, liked);
+                let menu = menu.clone();
+                self.menu_action(id, label, cx, move |view, window, cx| {
+                    menu.choose(action, view, window, cx)
+                })
+            })
+            .collect()
     }
-    if place.signed_in && details.remove_history.is_some() {
-        actions.push(RemoveFromHistory);
-    }
-    if details.album_id.is_some() {
-        actions.push(Album);
-    }
-    if details.artist_id.is_some() {
-        actions.push(Artist);
-    }
-    if track.credits_id().is_some() {
-        actions.push(Credits);
-    }
-    actions.push(Share);
-    actions
 }
 
 #[cfg(test)]
