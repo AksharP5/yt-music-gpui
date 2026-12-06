@@ -31,7 +31,7 @@ struct ActiveListening {
 }
 
 impl Music {
-    fn listening_scope(&self) -> String {
+    pub(super) fn listening_scope(&self) -> String {
         self.account
             .as_ref()
             .map_or_else(|| "guest".into(), |account| account.session.resume_scope())
@@ -43,21 +43,15 @@ impl Music {
         mode: WatchMode,
         cx: &mut Context<Self>,
     ) {
-        self.finish_listening(false);
-        let current = self.library.queue.current();
-        let start = self
-            .listening
-            .take_restored(current)
-            .or_else(|| {
-                current.map(|track| self.library.positions.get(&self.listening_scope(), track))
-            })
-            .unwrap_or(0.);
+        let start = self.listening.take_restored(self.library.queue.current());
         self.play_current_at(start, paused, mode, cx);
-        self.listening.resume_candidate = self
-            .library
-            .queue
-            .current()
-            .map(|track| (track.id.clone(), Instant::now()));
+        if self.active_id.is_some() {
+            self.listening.resume_candidate = self
+                .library
+                .queue
+                .current()
+                .map(|track| (track.id.clone(), Instant::now()));
+        }
     }
 
     pub(in crate::app) fn resume_account_position(&mut self, cx: &mut Context<Self>) {

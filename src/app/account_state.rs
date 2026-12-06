@@ -287,7 +287,7 @@ impl Music {
                 mode: WatchMode::Issued,
             }) => Some(PlaybackIntent::Track(PlaybackResume {
                 video_id: track.id,
-                position: self.playback_position(),
+                position: Some(self.playback_position()),
                 paused: self.playback.is_paused(),
                 mode: WatchMode::Issued,
                 watch: track.details.watch,
@@ -943,7 +943,7 @@ impl Music {
                                 self.library.queue.current().map(|track| {
                                     PlaybackIntent::Track(PlaybackResume {
                                         video_id: track.id.clone(),
-                                        position: self.playback_position(),
+                                        position: Some(self.playback_position()),
                                         paused: self.playback.is_paused(),
                                         mode: WatchMode::Details,
                                         watch: track.details.watch.clone(),

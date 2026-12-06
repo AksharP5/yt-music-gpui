@@ -384,7 +384,7 @@ fn play_requests_use_the_latest_listening_position() -> Result<()> {
 
     super::navigation::check_cache_window(async |window, cx| {
         window
-            .update(cx, |view, _, cx| {
+            .update(cx, |view, window, cx| {
                 super::isolate_playback(view);
                 view.account = None;
                 view.account_operation = None;
@@ -449,6 +449,79 @@ fn play_requests_use_the_latest_listening_position() -> Result<()> {
                     (last.track_id.as_str(), last.seconds, last.duration),
                     (ids[1], 40., Some(100.))
                 );
+
+                view.stop_playback(cx);
+                let session = super::account::session("episode-resume");
+                view.account = Some(super::account::connection(session.clone()));
+                *view.session.write().unwrap() = Some(session.clone());
+                view.library.positions.set(
+                    &session.resume_scope(),
+                    view.library.queue.current().unwrap(),
+                    42.,
+                    100.,
+                    false,
+                );
+                let (commands, pending) = async_channel::bounded(64);
+                view.account_commands = commands;
+                view.account_operation =
+                    Some(crate::app::AccountOperation::RefreshFailed { resume: None });
+                view.toggle_play(cx);
+                let crate::account::Command::Refresh { operation, .. } = pending.try_recv().unwrap()
+                else {
+                    panic!("Play must retry the failed account refresh");
+                };
+                assert!(requests().is_empty(), "Playback must wait for the account");
+                view.toggle_play(cx);
+                view.account_event(
+                    crate::account::Event::Connected {
+                        operation,
+                        result: Ok(Some(super::account::connection(session.clone()))),
+                        save_session: false,
+                    },
+                    window,
+                    cx,
+                );
+                assert_eq!(requests(), [(42., true)], "Play after reconnect must resume the account's episode position and honor Pause");
+
+                view.stop_playback(cx);
+                let previous = super::account::session_for("old-episode-resume", "previous-user||");
+                *view.session.write().unwrap() = Some(previous.clone());
+                view.account = Some(super::account::connection(previous.clone()));
+                view.library.positions.set(
+                    &previous.resume_scope(),
+                    view.library.queue.current().unwrap(),
+                    68.,
+                    100.,
+                    false,
+                );
+                view.account_operation = Some(crate::app::AccountOperation::Activating {
+                    operation: auth::Operation::default(),
+                    resume: None,
+                });
+                view.toggle_play(cx);
+                assert!(requests().is_empty(), "Play must wait for credential activation");
+                view.account_event(
+                    crate::account::Event::PlaybackReported {
+                        session: previous,
+                        video_id: ids[1].into(),
+                        result: Ok(()),
+                        session_rejected: false,
+                        watchtime: false,
+                        resume_seconds: Some(61.),
+                    },
+                    window,
+                    cx,
+                );
+                let Some(crate::app::AccountOperation::Activating { resume, .. }) =
+                    view.account_operation.take()
+                else {
+                    panic!("Playback must still be waiting for credential activation");
+                };
+                *view.session.write().unwrap() = Some(session.clone());
+                view.account = Some(super::account::connection(session));
+                view.clear_account_state(cx);
+                view.finish_account_playback(resume, false, cx);
+                assert_eq!(requests(), [(42., false)], "Use the activated account's episode position");
             })
             .unwrap();
     })
