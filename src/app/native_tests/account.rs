@@ -499,9 +499,13 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
             }).unwrap();
             let original = window.update(cx, |view, window, cx| {
                 let current = view.account.as_ref().unwrap().session.clone();
-                let mutation = Mutation::RateSong { track: track("invalid-first"), rating: Rating::Like };
-                view.pending_mutations.insert(mutation.key());
-                view.account_event(account::Event::Applied { session: current.clone(), mutation: Box::new(mutation), result: Err("Synthetic rejected edit".into()), session_rejected: true }, window, cx);
+                let song = track("invalid-first");
+                assert!(view.mutate(Mutation::RateSong { track: song.clone(), rating: Rating::Like }, cx));
+                let account::Command::Apply { mutation, .. } = commands.try_recv().unwrap() else { panic!("The first edit is submitted"); };
+                assert!(view.mutate(Mutation::SongLibrary { track: song.clone(), save: true }, cx));
+                assert!(view.mutate(Mutation::RateSong { track: song, rating: Rating::Indifferent }, cx));
+                assert!(commands.is_empty(), "Both later edits wait for the first");
+                view.account_event(account::Event::Applied { session: current.clone(), mutation, result: Err("Synthetic rejected edit".into()), session_rejected: true }, window, cx);
                 let account::Command::Refresh { operation, expected } = commands.try_recv().unwrap() else { panic!("Rejected edits must refresh without replay"); };
                 assert!(Arc::ptr_eq(&expected, &current));
                 assert!(view.pending_mutations.is_empty());
@@ -515,9 +519,10 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                 let retry = Mutation::RateSong { track: track("invalid-first"), rating: Rating::Like };
                 assert!(view.mutate(retry, cx));
                 assert!(view.error.is_none(), "An accepted explicit retry clears the reconnect message");
-                let account::Command::Apply { session, .. } = commands.try_recv().unwrap() else { panic!("Retry must submit one edit"); };
+                let account::Command::Apply { session, mutation } = commands.try_recv().unwrap() else { panic!("Retry must submit one edit"); };
                 assert!(Arc::ptr_eq(&session, &current));
-                assert!(commands.is_empty(), "Recovery never replays an edit automatically");
+                view.account_event(account::Event::Applied { session, mutation, result: Ok(account::Effect::Changed), session_rejected: false }, window, cx);
+                assert!(commands.is_empty(), "A completed retry must not send the interrupted edits");
                 view.next_session_refresh = Some(Instant::now().checked_sub(Duration::from_secs(1)).unwrap());
                 let operation = refreshing(view, &commands, cx);
                 view.account_event(verified_session(operation, current.clone()), window, cx);

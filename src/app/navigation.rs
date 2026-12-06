@@ -1044,7 +1044,7 @@ impl Music {
             {
                 continue;
             }
-            if self.sync.rating_overrides.contains(&track.id) {
+            if self.sync.rating_edits.contains_key(&track.id) {
                 continue;
             }
             if let Some(rating) = track.details.rating {

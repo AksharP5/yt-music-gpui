@@ -1442,6 +1442,79 @@ fn opening_a_playlist_after_save_keeps_the_confirmed_tail() -> Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn queued_likes_survive_confirmations_and_roll_back_on_rejection() -> Result<()> {
+    check_playlist(|view, window, cx| {
+        let (sender, commands) = async_channel::bounded(1);
+        view.account_commands = sender;
+        let track = view.page.tracks()[0].clone();
+        let save = |save| Mutation::SongLibrary {
+            track: track.clone(),
+            save,
+        };
+        let submitted = || {
+            let account::Command::Apply { session, mutation } = commands.try_recv().unwrap() else {
+                panic!("Expected a submitted song edit");
+            };
+            (session, mutation)
+        };
+
+        assert!(view.mutate(save(true), cx));
+        view.toggle_like(&track, cx);
+        assert!(view.is_liked(&track));
+        let (_, mutation) = submitted();
+        assert!(matches!(
+            *mutation,
+            Mutation::SongLibrary { save: true, .. }
+        ));
+        assert!(commands.is_empty());
+        confirm(view, window, *mutation, cx);
+        let (session, mutation) = submitted();
+        assert!(matches!(
+            *mutation,
+            Mutation::RateSong {
+                rating: Rating::Like,
+                ..
+            }
+        ));
+        view.account_event(
+            account::Event::Applied {
+                session,
+                mutation,
+                result: Err("Like failed".into()),
+                session_rejected: false,
+            },
+            window,
+            cx,
+        );
+        assert!(!view.is_liked(&track), "The rejected Like must be undone");
+        assert_eq!(view.error.as_deref(), Some("Like failed"));
+
+        view.toggle_like(&track, cx);
+        let (_, like) = submitted();
+        assert!(view.mutate(save(false), cx));
+        view.toggle_like(&track, cx);
+        assert!(!view.is_liked(&track));
+        confirm(view, window, *like, cx);
+        let (_, unsave) = submitted();
+        assert!(matches!(*unsave, Mutation::SongLibrary { save: false, .. }));
+        assert!(
+            !view.is_liked(&track),
+            "The most recent click stays visible during Save"
+        );
+        confirm(view, window, *unsave, cx);
+        let (_, unlike) = submitted();
+        assert!(matches!(
+            *unlike,
+            Mutation::RateSong {
+                rating: Rating::Indifferent,
+                ..
+            }
+        ));
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_guide_replay_ends_with_its_read() -> Result<()> {
     check_cache_window(async |window, cx| {
         window.update(cx, |view, _, cx| {
@@ -1794,7 +1867,7 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 assert!(!view.is_liked(&other),"A second click before YouTube replies unlikes the song at once");
                 view.toggle_like(&other,cx);
                 assert!(view.is_liked(&other),"A third click likes it again");
-                assert_eq!(view.queued_mutations.len(),1,"Only the newest rating waits to be sent");
+                assert_eq!(view.pending_mutations[&other.id].len(),1,"Only the newest rating waits to be sent");
                 let Ok(account::Command::Apply { mutation:first, .. }) = commands.try_recv() else { panic!("The first click is sent at once") };
                 assert!(commands.try_recv().is_err(),"Later clicks wait for the first reply");
                 let session = view.account.as_ref().unwrap().session.clone();
@@ -1804,7 +1877,7 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 assert!(matches!(*newest,Mutation::RateSong { rating:Rating::Like,.. }));
                 let session = view.account.as_ref().unwrap().session.clone();
                 view.account_event(account::Event::Applied { session,mutation:newest,result:Ok(Effect::Changed),session_rejected:false },window,cx);
-                assert!(view.is_liked(&other) && view.queued_mutations.is_empty() && commands.is_empty());
+                assert!(view.is_liked(&other) && view.pending_mutations.is_empty() && commands.is_empty());
                 let disliked = view.page.tracks()[451].clone();
                 view.ratings.insert(disliked.id.clone(),Rating::Dislike);
                 view.library.queue.replace(vec![track.clone(),disliked,view.page.tracks()[452].clone()],0);
