@@ -116,7 +116,7 @@ pub struct Music {
     history_generation: u64,
     sync: sync::SyncState,
     track_state: track_state::Worker,
-    track_state_id: Option<u64>,
+    track_state_pending: Option<PendingSongRead<u64>>,
     focus: FocusHandle,
     sidebar_focus: VirtualListFocus,
     queue_focus: VirtualListFocus,
@@ -176,7 +176,7 @@ pub struct Music {
     /// A mouse press came after the last Tab, so Space plays or pauses rather than
     /// clicking the control the press focused.
     clicked_since_tab: bool,
-    watch_pending: Option<PlaybackQuery>,
+    watch_pending: Option<PendingSongRead<PlaybackQuery>>,
     song_text: song_text::Worker,
     artwork: Artwork,
     library: Library,

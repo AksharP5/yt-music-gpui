@@ -344,7 +344,7 @@ impl Music {
             return;
         };
         self.track_state.cancel();
-        self.track_state_id = None;
+        self.track_state_pending = None;
         if !self
             .media_pair
             .as_ref()

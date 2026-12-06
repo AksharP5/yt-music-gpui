@@ -102,7 +102,7 @@ impl Music {
             self.radio_generation.fetch_add(1, Ordering::Relaxed) + 1
         } else {
             self.discard_pending_playback();
-            self.watch_pending = Some(query.clone());
+            self.watch_pending = Some(PendingSongRead::new(query.clone()));
             self.playback_generation.fetch_add(1, Ordering::Relaxed) + 1
         };
         let session = self
@@ -256,7 +256,7 @@ impl Music {
                         return;
                     }
                 }
-                self.watch_pending = None;
+                let pending = self.watch_pending.take();
                 let advance = if update != QueueUpdate::Preserve {
                     self.queue_waiting.take()
                 } else {
@@ -266,9 +266,11 @@ impl Music {
                     Ok(watch) => {
                         let mut watch = *watch;
                         let fresh = account_revision == self.account_revision;
-                        if !fresh {
-                            for track in watch.current.iter_mut().chain(&mut watch.queue) {
+                        for track in watch.current.iter_mut().chain(&mut watch.queue) {
+                            if !fresh {
                                 track.details.clear_account_state();
+                            } else if let Some(pending) = &pending {
+                                pending.replay_library_edit(track);
                             }
                         }
                         if let Some(issued) = &mut watch.current
@@ -710,7 +712,7 @@ impl Music {
         self.stop_playback(cx);
         self.queue_source.cancel();
         self.track_state.cancel();
-        self.track_state_id = None;
+        self.track_state_pending = None;
         self.library.queue = Default::default();
         self.media_pair = None;
         self.save();
@@ -848,7 +850,7 @@ impl Music {
     pub(in crate::app) fn advance_queue(&mut self, intent: QueueAdvance, cx: &mut Context<Self>) {
         let autoplay = self.library.music_autoplay();
         let wait_for_queue = matches!(
-            &self.watch_pending,
+            self.watch_pending.as_ref().map(|pending| &pending.request),
             Some(
                 PlaybackQuery::Playlist(_)
                     | PlaybackQuery::Collection(_)
@@ -858,7 +860,7 @@ impl Music {
                     }
             )
         ) || (matches!(
-            &self.watch_pending,
+            self.watch_pending.as_ref().map(|pending| &pending.request),
             Some(PlaybackQuery::Watch {
                 mode: WatchMode::Issued,
                 ..
