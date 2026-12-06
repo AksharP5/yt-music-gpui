@@ -38,10 +38,16 @@ pub(in crate::app) enum BrowserConnection {
     Reading(auth::BrowserProfile),
 }
 
+pub(super) enum RatingEdit {
+    Pending(Option<Rating>),
+    Settled,
+}
+
 /// Preserve confirmed edits made after a song read was submitted.
 pub(super) struct PendingSongRead<T> {
     pub request: T,
     library_edits: HashMap<String, (Track, bool)>,
+    protected_ratings: HashSet<String>,
 }
 
 impl<T> PendingSongRead<T> {
@@ -49,6 +55,7 @@ impl<T> PendingSongRead<T> {
         Self {
             request,
             library_edits: HashMap::new(),
+            protected_ratings: HashSet::new(),
         }
     }
 
@@ -57,10 +64,21 @@ impl<T> PendingSongRead<T> {
             .insert(track.id.clone(), (track.clone(), save));
     }
 
+    pub(super) fn protects_rating(&self, id: &str) -> bool {
+        self.protected_ratings.contains(id)
+    }
+
     pub fn replay_library_edit(&self, track: &mut Track) {
         if let Some((edited, save)) = self.library_edits.get(&track.id) {
             track.details.set_library_from(&edited.details, Some(*save));
         }
+    }
+}
+
+fn requested_rating(mutation: &Mutation) -> Option<(Rating, Option<Rating>)> {
+    match mutation {
+        Mutation::RateSong { track, rating } => Some((*rating, track.details.rating)),
+        _ => None,
     }
 }
 
@@ -99,7 +117,6 @@ impl Music {
         self.song_text.cancel();
         self.player_page.reset_account();
         self.pending_mutations.clear();
-        self.queued_mutations.clear();
         self.playback_generation.fetch_add(1, Ordering::Relaxed);
         self.watch_pending = None;
         if let Some(collection) = &mut self.library.queue.collection {
@@ -543,40 +560,32 @@ impl Music {
             return false;
         };
         let key = mutation.key();
+        let rating = requested_rating(&mutation);
         // YouTube applies edits to one playlist or song in the order they arrive.
-        if self.pending_mutations.contains(&key) {
-            if let Mutation::RateSong { track, rating } = &mutation {
-                // The heart answers every click; only the newest rating still has to be sent.
-                self.set_rating(&track.id, Some(*rating));
-                cx.notify();
-                if let Some(queued) = self.queued_mutations.iter_mut().find(|queued| {
-                    matches!(queued, Mutation::RateSong { .. }) && queued.key() == key
-                }) {
-                    *queued = mutation;
-                    return true;
-                }
+        if let Some(waiting) = self.pending_mutations.get_mut(&key) {
+            // The heart answers every click; only the newest rating still has to be sent.
+            let newest = rating.and_then(|_| {
+                waiting
+                    .iter_mut()
+                    .find(|queued| matches!(queued, Mutation::RateSong { .. }))
+            });
+            if let Some(newest) = newest {
+                *newest = mutation;
+            } else {
+                waiting.push_back(mutation);
             }
-            self.queued_mutations.push_back(mutation);
+            if let Some((rating, previous)) = rating {
+                self.preview_rating(&key, rating, previous);
+                cx.notify();
+            }
             return true;
         }
-        let optimistic = if let Mutation::RateSong { track, rating } = &mutation {
-            Some((
-                track.clone(),
-                *rating,
-                self.ratings
-                    .get(&track.id)
-                    .copied()
-                    .or(track.details.rating),
-            ))
-        } else {
-            None
-        };
         let submitted = match self.account_commands.try_send(account::Command::Apply {
             session: connection.session.clone(),
             mutation: Box::new(mutation),
         }) {
             Ok(()) => {
-                self.pending_mutations.insert(key);
+                self.pending_mutations.entry(key.clone()).or_default();
                 self.error = self.sync.page_error.clone();
                 self.sync.playlist_metadata_error = None;
                 true
@@ -591,24 +600,39 @@ impl Music {
                 false
             }
         };
-        if submitted && let Some((track, rating, previous)) = optimistic {
-            self.sync
-                .optimistic_ratings
-                .insert(track.id.clone(), previous);
-            self.sync.rating_overrides.insert(track.id.clone());
-            self.set_rating(&track.id, Some(rating));
+        if submitted && let Some((rating, previous)) = rating {
+            self.preview_rating(&key, rating, previous);
             if rating == Rating::Dislike
                 && self
                     .library
                     .queue
                     .current()
-                    .is_some_and(|current| current.id == track.id)
+                    .is_some_and(|current| current.id == key)
             {
                 self.next(false, cx);
             }
         }
         cx.notify();
         submitted
+    }
+
+    fn preview_rating(&mut self, id: &str, rating: Rating, fallback: Option<Rating>) {
+        if !matches!(self.sync.rating_edits.get(id), Some(RatingEdit::Pending(_))) {
+            let previous = self.ratings.get(id).copied().or(fallback);
+            self.sync
+                .rating_edits
+                .insert(id.into(), RatingEdit::Pending(previous));
+        }
+        self.set_rating(id, Some(rating));
+    }
+
+    fn finish_rating(&mut self, id: &str, rejected: bool) {
+        if let Some(edit) = self.sync.rating_edits.get_mut(id)
+            && let RatingEdit::Pending(previous) = std::mem::replace(edit, RatingEdit::Settled)
+            && rejected
+        {
+            self.set_rating(id, previous);
+        }
     }
 
     pub(in crate::app) fn disconnect_account(&mut self, cx: &mut Context<Self>) {
@@ -680,9 +704,18 @@ impl Music {
     }
 
     pub(in crate::app) fn refresh_remote(&mut self, cx: &mut Context<Self>) {
-        self.sync
-            .rating_overrides
-            .retain(|id| self.sync.optimistic_ratings.contains_key(id));
+        let watch = &mut self.watch_pending;
+        self.sync.rating_edits.retain(|id, edit| {
+            if matches!(edit, RatingEdit::Pending(_)) {
+                return true;
+            }
+            // The new reads may report newer values. An outstanding Watch
+            // must keep the rating until it returns or is superseded.
+            if let Some(watch) = watch {
+                watch.protected_ratings.insert(id.clone());
+            }
+            false
+        });
         self.sync.refreshed_at = Some(Instant::now());
         self.revalidate_page(cx);
         self.request(Query::Revalidate(Box::new(Query::SidebarPlaylists)), cx);
@@ -995,12 +1028,12 @@ impl Music {
                                             view.player_page.reset_account();
                                             view.now_playing = None;
                                             view.media_pair = None;
-                                            for (id, rating) in std::mem::take(&mut view.sync.optimistic_ratings) { view.set_rating(&id, rating); }
-                                            view.sync.rating_overrides.clear();
+                                            for (id, edit) in std::mem::take(&mut view.sync.rating_edits) {
+                                                if let RatingEdit::Pending(rating) = edit { view.set_rating(&id, rating); }
+                                            }
                                             view.sync.page_changes.clear();
                                             view.ratings.clear();
                                             view.pending_mutations.clear();
-                                            view.queued_mutations.clear();
                                             view.clear_suggestions();
                                             for track in view.library.queue.tracks_mut() { track.details.clear_account_state(); }
                                             match &mut view.overlay {
@@ -1081,15 +1114,10 @@ impl Music {
                 self.account_generation = self.account_generation.wrapping_add(1);
                 let mutation = *mutation;
                 let key = mutation.key();
-                self.pending_mutations.remove(&key);
-                let rollback = if let Mutation::RateSong { track, .. } = &mutation {
-                    self.sync
-                        .optimistic_ratings
-                        .remove(&track.id)
-                        .map(|rating| (track.id.clone(), rating))
-                } else {
-                    None
-                };
+                let mut waiting = self.pending_mutations.remove(&key).unwrap_or_default();
+                if matches!(mutation, Mutation::RateSong { .. }) {
+                    self.finish_rating(&key, result.is_err());
+                }
                 match result {
                     Ok(effect) => {
                         let deleting = matches!(mutation, Mutation::DeletePlaylist { .. });
@@ -1208,9 +1236,6 @@ impl Music {
                         }
                     }
                     Err(error) => {
-                        if let Some((id, rating)) = rollback {
-                            self.set_rating(&id, rating);
-                        }
                         if let Mutation::RemoveSearchHistory { token } = &mutation {
                             self.search_history_kept(token, cx);
                         } else {
@@ -1218,13 +1243,16 @@ impl Music {
                         }
                     }
                 }
-                if let Some(index) = self
-                    .queued_mutations
-                    .iter()
-                    .position(|queued| queued.key() == key)
-                    && let Some(queued) = self.queued_mutations.remove(index)
-                {
-                    self.mutate(queued, cx);
+                if let Some(next) = waiting.pop_front() {
+                    if !session_rejected && self.mutate(next, cx) {
+                        if let Some((rating, previous)) = waiting.iter().find_map(requested_rating)
+                        {
+                            self.preview_rating(&key, rating, previous);
+                        }
+                        self.pending_mutations.insert(key, waiting);
+                    } else {
+                        self.finish_rating(&key, true);
+                    }
                 }
             }
             account::Event::Persisted {

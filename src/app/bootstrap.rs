@@ -159,7 +159,7 @@ impl Music {
                                     view.library.queue.tracks_mut(),
                                     &mut view.ratings,
                                     &track,
-                                    !view.sync.rating_overrides.contains(&track.id),
+                                    !view.sync.rating_edits.contains_key(&track.id),
                                 );
                                 view.overlay_ratings();
                             }
@@ -376,8 +376,7 @@ impl Music {
             account_operation,
             next_session_refresh: None,
             restore_retries: 0,
-            pending_mutations: HashSet::new(),
-            queued_mutations: VecDeque::new(),
+            pending_mutations: HashMap::new(),
             ratings: HashMap::new(),
             account_revision: 0,
             account_generation: 0,

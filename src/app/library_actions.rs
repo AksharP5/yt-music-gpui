@@ -15,9 +15,23 @@ impl Music {
         } else {
             self.ratings.remove(id);
         }
+        self.apply_ratings(|current, _| current == id);
+    }
+
+    pub(super) fn overlay_ratings(&mut self) {
+        if !self.sync.rating_edits.is_empty() {
+            self.apply_ratings(|id, sync| sync.rating_edits.contains_key(id));
+        }
+    }
+
+    fn apply_ratings(&mut self, matches: impl Fn(&str, &sync::SyncState) -> bool) {
+        let sync = &self.sync;
+        let ratings = &self.ratings;
+        let matches = |track: &Track| matches(&track.id, sync);
+        let rating = |track: &Track| ratings.get(&track.id).copied();
         self.library.queue.update_tracks(
-            |track| track.id == id && track.details.rating != rating,
-            |track| track.details.rating = rating,
+            |track| matches(track) && track.details.rating != rating(track),
+            |track| track.details.rating = rating(track),
         );
         for track in self
             .page
@@ -26,11 +40,11 @@ impl Music {
             .flat_map(|shelf| &mut shelf.items)
             .chain(&mut self.rows)
             .filter_map(|item| match item {
-                Item::Track(track) if track.id == id => Some(track),
+                Item::Track(track) if matches(track) => Some(track),
                 _ => None,
             })
         {
-            track.details.rating = rating;
+            track.details.rating = rating(track);
         }
     }
 

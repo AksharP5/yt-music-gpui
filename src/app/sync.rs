@@ -7,9 +7,8 @@ pub(in crate::app) struct SyncState {
     pub page_fetched_at: Option<Instant>,
     pub sidebar_continuation: Option<Continuation>,
     pub sidebar_coverage: PageCoverage,
-    pub rating_overrides: HashSet<String>,
+    pub rating_edits: HashMap<String, RatingEdit>,
     pub page_changes: Vec<PageChange>,
-    pub optimistic_ratings: HashMap<String, Option<Rating>>,
     pub page_coverage: PageCoverage,
     pub page_error: Option<String>,
     pub page_reload: Option<PageReload>,
@@ -1000,34 +999,6 @@ impl Music {
                 cx,
             );
             self.sync.page_reload = Some(reload);
-        }
-    }
-
-    pub(super) fn overlay_ratings(&mut self) {
-        if self.sync.rating_overrides.is_empty() {
-            return;
-        }
-        let overrides = &self.sync.rating_overrides;
-        let ratings = &self.ratings;
-        self.library.queue.update_tracks(
-            |track| {
-                overrides.contains(&track.id)
-                    && track.details.rating != ratings.get(&track.id).copied()
-            },
-            |track| track.details.rating = ratings.get(&track.id).copied(),
-        );
-        for track in self
-            .page
-            .shelves
-            .iter_mut()
-            .flat_map(|shelf| &mut shelf.items)
-            .chain(&mut self.rows)
-            .filter_map(|item| match item {
-                Item::Track(track) if overrides.contains(&track.id) => Some(track),
-                _ => None,
-            })
-        {
-            track.details.rating = ratings.get(&track.id).copied();
         }
     }
 

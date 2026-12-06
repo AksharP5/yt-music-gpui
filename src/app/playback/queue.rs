@@ -269,7 +269,11 @@ impl Music {
                                 if let Some(pending) = &pending {
                                     pending.replay_library_edit(track);
                                 }
-                                if self.sync.rating_overrides.contains(&track.id) {
+                                if self.sync.rating_edits.contains_key(&track.id)
+                                    || pending
+                                        .as_ref()
+                                        .is_some_and(|pending| pending.protects_rating(&track.id))
+                                {
                                     track.details.rating = self.ratings.get(&track.id).copied();
                                 }
                             }

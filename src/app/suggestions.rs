@@ -527,6 +527,6 @@ impl Music {
                 && self.account_operation.is_none()
                 && !self
                     .pending_mutations
-                    .contains(suggestions.playlist.id.trim_start_matches("VL"))
+                    .contains_key(suggestions.playlist.id.trim_start_matches("VL"))
     }
 }

@@ -722,7 +722,7 @@ fn quick_edits_to_one_playlist_are_sent_in_order() -> Result<()> {
             matches!(*mutation, Mutation::AddToPlaylist { id, tracks, duplicates: false }
             if id == "PLquick" && matches!(tracks.as_slice(), [track] if track.id == "00000000000"))
         );
-        assert!(view.queued_mutations.is_empty());
+        assert!(view.pending_mutations["PLquick"].is_empty());
     })
 }
 
@@ -2850,7 +2850,7 @@ fn already_added_shows_a_rejected_retry_inside_the_dialog() -> Result<()> {
                     matches!(*mutation, Mutation::AddToPlaylist { id, tracks, duplicates: true }
                     if id == "PLduplicate" && matches!(tracks.as_slice(), [track] if track.id == "00000000000"))
                 );
-                assert!(view.pending_mutations.contains("PLduplicate"));
+                assert!(view.pending_mutations.contains_key("PLduplicate"));
             })
             .unwrap();
     })

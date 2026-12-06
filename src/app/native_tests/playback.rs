@@ -2243,16 +2243,22 @@ fn fallback_notice_survives_playback_and_shuffle_loads_the_whole_playlist() -> R
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic account and watch replies only"]
 fn an_older_watch_reply_cannot_undo_a_confirmed_library_change() -> Result<()> {
-    check_older_watch_reply_after_song_menu_edit(true)
+    check_older_watch_reply_after_song_menu_edit(true, false)
 }
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic account and watch replies only"]
 fn an_older_watch_reply_cannot_undo_a_confirmed_like() -> Result<()> {
-    check_older_watch_reply_after_song_menu_edit(false)
+    check_older_watch_reply_after_song_menu_edit(false, false)
 }
 
-fn check_older_watch_reply_after_song_menu_edit(library: bool) -> Result<()> {
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic account and watch replies only"]
+fn an_older_watch_reply_cannot_undo_a_like_after_refresh() -> Result<()> {
+    check_older_watch_reply_after_song_menu_edit(false, true)
+}
+
+fn check_older_watch_reply_after_song_menu_edit(library: bool, refresh: bool) -> Result<()> {
     use crate::account::{self, Effect, Mutation};
     use crate::app::{PlaybackQuery, PlaybackResult, QueueUpdate};
     use crate::catalog::Rating;
@@ -2333,6 +2339,9 @@ fn check_older_watch_reply_after_song_menu_edit(library: bool) -> Result<()> {
                     assert_eq!(current.details.in_library, Some(true));
                 } else {
                     assert!(view.is_liked(current));
+                }
+                if refresh {
+                    view.refresh_remote(cx);
                 }
                 let mut issued = song.clone();
                 issued.details.in_library = Some(!library);
