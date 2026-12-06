@@ -4,20 +4,14 @@ use crate::{
         BrowseLink, Catalog, CollectionDetails, Continuation, Page, PlaybackActions,
         PlaylistTarget, Track, WatchTarget,
     },
+    latest_worker::LatestWorker,
     library::Queue,
     search::Search,
     watch::{Watch, WatchContinuation},
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::HashSet,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
-    thread,
-};
+use std::{collections::HashSet, sync::Arc};
 
 #[derive(Clone)]
 pub enum PageRequest {
@@ -457,9 +451,7 @@ impl Source {
 }
 
 pub struct Worker {
-    requests: async_channel::Sender<Request>,
-    pending: async_channel::Receiver<Request>,
-    generation: Arc<AtomicU64>,
+    requests: LatestWorker<(SourceContinuation, Option<Arc<Session>>)>,
     source: Option<Source>,
 }
 
@@ -476,43 +468,31 @@ impl Worker {
         })
     }
 
-    #[expect(
-        clippy::expect_used,
-        reason = "the app cannot run without this worker, and spawning one fails only when the OS is out of threads"
-    )]
+    #[expect(clippy::expect_used, reason = "the app cannot run without this worker")]
     fn spawn(
         mut load: impl FnMut(&mut Request) -> Result<QueuePage> + Send + 'static,
     ) -> (Self, async_channel::Receiver<Event>) {
-        let (requests, pending) = async_channel::bounded::<Request>(1);
         let (events, completed) = async_channel::bounded(1);
-        let generation = Arc::new(AtomicU64::new(0));
-        let current = generation.clone();
-        let jobs = pending.clone();
-        thread::Builder::new()
-            .name("queue-source".into())
-            .spawn(move || {
-                while let Ok(mut request) = jobs.recv_blocking() {
-                    if request.id != current.load(Ordering::Acquire) {
-                        continue;
-                    }
+        let requests = LatestWorker::new();
+        requests
+            .try_spawn_to("queue-source", events, move || {
+                move |id, (continuation, session)| {
+                    let mut request = Request {
+                        id,
+                        prefix_tokens: HashSet::new(),
+                        continuation,
+                        session,
+                    };
                     let result = load(&mut request);
                     let session_rejected = result.as_ref().is_err_and(auth::session_was_rejected);
-                    let retryable =
-                        !session_rejected && result.as_ref().is_err_and(transient_read_failure);
-                    let result = result.map_err(|error| format!("{error:#}"));
-                    if request.id == current.load(Ordering::Acquire)
-                        && events
-                            .force_send(Event {
-                                id: request.id,
-                                prefix_tokens: request.prefix_tokens,
-                                result,
-                                session_rejected,
-                                retryable,
-                                session: request.session,
-                            })
-                            .is_err()
-                    {
-                        break;
+                    Event {
+                        id: request.id,
+                        prefix_tokens: request.prefix_tokens,
+                        retryable: !session_rejected
+                            && result.as_ref().is_err_and(transient_read_failure),
+                        result: result.map_err(|error| format!("{error:#}")),
+                        session_rejected,
+                        session: request.session,
                     }
                 }
             })
@@ -520,8 +500,6 @@ impl Worker {
         (
             Self {
                 requests,
-                pending,
-                generation,
                 source: None,
             },
             completed,
@@ -639,19 +617,15 @@ impl Worker {
             State::Failed { error, .. } if !retry => return Err(error.clone()),
             _ => {}
         }
-        let id = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
-        let request = Request {
-            id,
-            prefix_tokens: HashSet::new(),
-            continuation: source.continuation.clone(),
-            session: source.session.clone(),
-        };
-        if self.requests.force_send(request).is_err() {
+        let Some(id) = self
+            .requests
+            .submit((source.continuation.clone(), source.session.clone()))
+        else {
             return Err(source.fail(
                 "The queue connection stopped. Restart the app to reconnect.".into(),
                 false,
             ));
-        }
+        };
         source.state = State::Loading(id);
         Ok(true)
     }
@@ -798,7 +772,7 @@ impl Worker {
         source.session = Some(next);
         source.state = State::Ready;
         source.retried = false;
-        self.invalidate_requests();
+        self.requests.cancel();
         Ok(true)
     }
 
@@ -806,19 +780,7 @@ impl Worker {
     /// The queue's incomplete marker remains until a new queue explicitly replaces it.
     pub fn cancel(&mut self) {
         self.source = None;
-        self.invalidate_requests();
-    }
-
-    fn invalidate_requests(&self) {
-        self.generation.fetch_add(1, Ordering::AcqRel);
-        let _ = self.pending.try_recv();
-    }
-}
-
-impl Drop for Worker {
-    fn drop(&mut self) {
-        self.cancel();
-        self.requests.close();
+        self.requests.cancel();
     }
 }
 
@@ -1387,7 +1349,7 @@ pub(crate) mod tests {
             worker.load(Some(&next), false).unwrap();
             worker.renew_session(&next, next.clone()).unwrap();
             worker.load(Some(&next), false).unwrap();
-            let latest = worker.generation.load(Ordering::Acquire);
+            let latest = worker.requests.generation();
             release.send(()).unwrap();
             assert_eq!(began.recv_timeout(Duration::from_secs(2)).unwrap(), latest);
             worker.deliver(&completed, &mut queue, Some(&next)).unwrap();
@@ -1423,7 +1385,7 @@ pub(crate) mod tests {
                 worker.bind_tail(&mut queue, watch_source, bound, active);
                 worker.load(active, false).unwrap();
                 assert!(worker.deliver(&completed, &mut queue, active).is_err());
-                let generation = worker.generation.load(Ordering::Acquire);
+                let generation = worker.requests.generation();
                 let source_id = queue.source_id.clone().unwrap();
                 assert!(worker.renew_session(expected, next.clone()).is_err());
                 let source = worker.source.as_ref().unwrap();
@@ -1438,7 +1400,7 @@ pub(crate) mod tests {
                         .renew_session(bound, bound)
                         .unwrap();
                 }
-                assert_eq!(worker.generation.load(Ordering::Acquire), generation);
+                assert_eq!(worker.requests.generation(), generation);
                 assert_eq!(
                     worker.load(active, false).unwrap_err(),
                     "synthetic page failure"

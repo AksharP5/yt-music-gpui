@@ -15,7 +15,7 @@ pub struct Event<Output> {
     pub session_rejected: bool,
 }
 
-/// Run one request at a time and keep only the latest pending request.
+/// Keep only the latest pending request for the worker threads to pick up.
 /// Callers serialize submissions and cancellation on the UI thread.
 pub struct LatestWorker<Input> {
     requests: Sender<(u64, Input)>,
@@ -24,7 +24,7 @@ pub struct LatestWorker<Input> {
 }
 
 impl<Input> LatestWorker<Input> {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let (requests, pending) = async_channel::bounded(1);
         Self {
             requests,
@@ -37,6 +37,15 @@ impl<Input> LatestWorker<Input> {
     #[cfg(unix)]
     pub(crate) fn idle() -> Self {
         Self::new()
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn intercept(&mut self) -> Receiver<(u64, Input)> {
+        let (requests, pending) = async_channel::unbounded();
+        self.requests.close();
+        self.requests = requests;
+        self.pending = pending.clone();
+        pending
     }
 
     #[expect(
@@ -53,10 +62,39 @@ impl<Input> LatestWorker<Input> {
         Output: Send + 'static,
         Load: FnMut(Input) -> Result<Output>,
     {
-        let worker = Self::new();
         let (events, completed) = async_channel::unbounded();
-        let current = worker.generation.clone();
-        let jobs = worker.pending.clone();
+        let worker = Self::new();
+        worker
+            .try_spawn_to(name, events, move || {
+                let mut load = initialize();
+                move |id, input| {
+                    let result = load(input);
+                    Event {
+                        id,
+                        session_rejected: result.as_ref().is_err_and(auth::session_was_rejected),
+                        result: result.map_err(|error| format!("{error:#}")),
+                    }
+                }
+            })
+            .expect(spawn_error);
+        (worker, completed)
+    }
+
+    /// Start another worker over the same pending request slot.
+    /// Replace an unread event if the caller's event channel is full.
+    pub(crate) fn try_spawn_to<Output, Load>(
+        &self,
+        name: &str,
+        events: Sender<Output>,
+        initialize: impl FnOnce() -> Load + Send + 'static,
+    ) -> std::io::Result<()>
+    where
+        Input: Send + 'static,
+        Output: Send + 'static,
+        Load: FnMut(u64, Input) -> Output,
+    {
+        let current = self.generation.clone();
+        let jobs = self.pending.clone();
         thread::Builder::new()
             .name(name.into())
             .spawn(move || {
@@ -65,25 +103,14 @@ impl<Input> LatestWorker<Input> {
                     if id != current.load(Ordering::Acquire) {
                         continue;
                     }
-                    let result = load(input);
-                    let session_rejected = result.as_ref().is_err_and(auth::session_was_rejected);
-                    let result = result.map_err(|error| format!("{error:#}"));
+                    let event = load(id, input);
                     // Callers also check the ID in case a newer request arrives during delivery.
-                    if id == current.load(Ordering::Acquire)
-                        && events
-                            .send_blocking(Event {
-                                id,
-                                result,
-                                session_rejected,
-                            })
-                            .is_err()
-                    {
+                    if id == current.load(Ordering::Acquire) && events.force_send(event).is_err() {
                         break;
                     }
                 }
             })
-            .expect(spawn_error);
-        (worker, completed)
+            .map(drop)
     }
 
     pub fn submit(&self, input: Input) -> Option<u64> {
@@ -92,8 +119,16 @@ impl<Input> LatestWorker<Input> {
     }
 
     pub fn cancel(&self) {
-        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.invalidate();
         let _ = self.pending.try_recv();
+    }
+
+    pub(crate) fn invalidate(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
     }
 }
 
