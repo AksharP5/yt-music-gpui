@@ -1,6 +1,11 @@
 use super::NativeWindow;
-use crate::app::{CatalogTarget, Music, Overlay, Playback, Route, Startup, player_page::PlayerTab};
+use crate::app::{
+    CatalogTarget, Music, Overlay, Playback, Route, Startup,
+    playback::{PlaybackJob, PlaybackResult, QueueUpdate},
+    player_page::PlayerTab,
+};
 use crate::player::PlayerEvent;
+use crate::watch::Watch;
 use anyhow::Result;
 use gpui::{App, AppContext, AsyncApp, Context, Focusable, Window, WindowHandle, point, px, size};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -1877,21 +1882,31 @@ async fn guide_chrome(ui: &mut NativeWindow<'_>) {
     );
 }
 
-fn watch_without_panels(track: crate::catalog::Track) -> crate::watch::Watch {
-    crate::watch::Watch {
+fn watch_without_panels(track: crate::catalog::Track) -> Watch {
+    Watch {
         current: Some(track),
         current_index: Some(0),
-        queue: Vec::new(),
-        source: None,
-        lyrics: None,
-        related: None,
-        comments: None,
-        alternatives: None,
-        continuation: None,
-        source_target: None,
-        chips: Vec::new(),
-        shuffle: None,
+        ..Watch::default()
     }
+}
+
+fn deliver_watch_details(
+    music: &mut Music,
+    job: PlaybackJob,
+    result: Result<Watch, String>,
+    cx: &mut Context<Music>,
+) {
+    music.playback_result(
+        PlaybackResult::Watch {
+            id: job.id,
+            account_revision: job.account_revision,
+            update: QueueUpdate::Preserve,
+            collection: None,
+            result: result.map(Box::new),
+            session_rejected: false,
+        },
+        cx,
+    );
 }
 
 async fn player_chrome(window: WindowHandle<Music>, cx: &mut AsyncApp) {
@@ -2707,87 +2722,108 @@ fn up_next_centers_a_new_song_only_when_its_row_is_out_of_view() -> Result<()> {
 #[test]
 #[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
 fn song_and_video_select_the_requested_mode_and_escape_dismisses_help_first() -> Result<()> {
+    use crate::app::{PlaybackJobs, PlaybackQuery};
+    use crate::watch::{MediaPair, WatchMode};
+
     super::navigation::check_cache_window(async |window, cx| {
-        window
-            .update(cx, |music, _, cx| {
-                let tracks = music.page.tracks();
-                music.media_pair = Some(Box::new(crate::watch::MediaPair {
-                    song: tracks[0].clone(),
-                    video: tracks[1].clone(),
-                }));
-                music.library.queue.replace(tracks, 1);
-                music.library.video = true;
-                music.toggle_player_page(cx);
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        let center = window
-            .update(cx, |music, _, _| {
-                // The two choices straddle the center of the media pane, level with the tab strip.
-                point(
-                    music.player_page.video_bounds.get().unwrap().center().x,
-                    music.player_page.tabs_scroll.bounds().top() + px(18.),
-                )
-            })
-            .unwrap();
-        for video in [true, false, false, true] {
-            let pos = point(center.x + px(if video { 30. } else { -30. }), center.y);
-            cx.update_window(window.into(), |_, window, cx| {
-                for event in super::left_click(pos) {
-                    window.dispatch_event(event, cx);
+        let mut ui = NativeWindow { window, cx };
+        let (song, video) = ui.update(|music, _, cx| {
+            let (jobs, pending) = async_channel::bounded(1);
+            music.playback_jobs = PlaybackJobs::capture(jobs, pending);
+            let tracks = music.page.tracks();
+            let (song, video) = (tracks[0].clone(), tracks[1].clone());
+            music.media_pair = Some(Box::new(MediaPair {
+                song: song.clone(),
+                video: video.clone(),
+            }));
+            music.library.queue.replace(tracks, 1);
+            music.library.autoplay = false;
+            music.library.video = true;
+            music.now_playing = Some(watch_without_panels(video.clone()));
+            music.toggle_player_page(cx);
+            (song, video)
+        });
+        ui.frame().await;
+        let center = ui.update(|music, _, _| {
+            // The choices straddle the pane center, level with the tab strip.
+            point(
+                music.player_page.video_bounds.get().unwrap().center().x,
+                music.player_page.tabs_scroll.bounds().top() + px(18.),
+            )
+        });
+        let mut requests = Vec::new();
+        for (video_mode, changed) in [(true, false), (false, true), (false, false), (true, true)] {
+            let pos = point(center.x + px(if video_mode { 30. } else { -30. }), center.y);
+            ui.click(pos, gpui::MouseButton::Left);
+            ui.frame().await;
+            ui.update(|music, _, _| {
+                assert_eq!(music.library.video, video_mode);
+                let request = music.playback_jobs.captured().try_recv().ok();
+                if !changed {
+                    assert!(request.is_none(), "The current mode is already selected");
                 }
-            })
-            .unwrap();
-            wait_for_presented_frame(window, cx).await;
-            assert_eq!(
-                window
-                    .update(cx, |music, _, _| music.library.video)
-                    .unwrap(),
-                video
-            );
+                requests.push(request);
+            });
         }
-        window
-            .update(cx, |music, _, cx| {
-                let unpaired_song = music.page.tracks()[2].clone();
-                music.library.queue.replace(vec![unpaired_song.clone()], 0);
-                music.library.video = false;
-                music.now_playing = Some(watch_without_panels(unpaired_song));
-                cx.notify();
-            })
-            .unwrap();
-        wait_for_presented_frame(window, cx).await;
-        cx.update_window(window.into(), |_, window, cx| {
-            for event in super::left_click(point(center.x + px(30.), center.y)) {
-                window.dispatch_event(event, cx);
-            }
-        })
-        .unwrap();
-        window
-            .update(cx, |music, _, _| {
-                assert!(
-                    !music.library.video,
-                    "An unpaired song should have no Video button"
-                );
-            })
-            .unwrap();
+        let [_, song_request, _, video_request] = requests.try_into().ok().unwrap();
+        let song_request = song_request.expect("Switching to Song must request its details");
+        assert!(
+            matches!(&song_request.query, PlaybackQuery::Watch { track, mode: WatchMode::Details } if track.id == song.id)
+        );
+
+        ui.update(|music, _, cx| {
+            deliver_watch_details(music, song_request, Ok(watch_without_panels(song)), cx);
+            assert!(
+                music.now_playing.is_none(),
+                "A stale reply must not replace Video details"
+            );
+        });
+
+        let video_request = video_request
+            .expect("Returning to Video while Song details load must request Video details");
+        assert!(
+            matches!(&video_request.query, PlaybackQuery::Watch { track, mode: WatchMode::Details } if track.id == video.id)
+        );
+        ui.update(|music, _, cx| {
+            let mut details = watch_without_panels(video);
+            details.lyrics = Some("video-lyrics".into());
+            deliver_watch_details(music, video_request, Ok(details), cx);
+            assert_eq!(
+                music.current_watch().unwrap().lyrics.as_deref(),
+                Some("video-lyrics")
+            );
+            assert_eq!(music.playback, Playback::Stopped);
+
+            let unpaired_song = music.page.tracks()[2].clone();
+            music.library.queue.replace(vec![unpaired_song.clone()], 0);
+            music.library.video = false;
+            music.now_playing = Some(watch_without_panels(unpaired_song));
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.click(point(center.x + px(30.), center.y), gpui::MouseButton::Left);
+        ui.update(|music, _, _| {
+            assert!(
+                !music.library.video,
+                "An unpaired song should have no Video button"
+            );
+        });
 
         for (input, help, open) in [
             ("?", true, true),
             ("escape", false, true),
             ("escape", false, false),
         ] {
-            key(window, cx, input).await;
-            window
-                .update(cx, |music, _, _| {
-                    assert_eq!(
-                        matches!(music.overlay, Some(Overlay::Help)),
-                        help,
-                        "{input}"
-                    );
-                    assert_eq!(music.player_open, open, "{input}");
-                    assert_eq!(music.overlay.is_none(), !help, "{input}");
-                })
-                .unwrap();
+            key(ui.window, ui.cx, input).await;
+            ui.update(|music, _, _| {
+                assert_eq!(
+                    matches!(music.overlay, Some(Overlay::Help)),
+                    help,
+                    "{input}"
+                );
+                assert_eq!(music.player_open, open, "{input}");
+                assert_eq!(music.overlay.is_none(), !help, "{input}");
+            });
         }
     })
 }
@@ -2905,58 +2941,42 @@ fn timed_lyrics_follow_the_playing_line_until_the_user_scrolls() -> Result<()> {
     })
 }
 
+fn prepare_panel_song(music: &mut Music) -> crate::catalog::Track {
+    super::isolate_playback(music);
+    music.account = None;
+    music.player_open = true;
+    let song = music.page.tracks().remove(0);
+    music.library.queue.replace(vec![song.clone()], 0);
+    music.active_id = Some(1);
+    music.playback = Playback::Loaded {
+        paused: true,
+        buffering: false,
+    };
+    song
+}
+
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data"]
 fn failed_lyrics_offer_a_retry_that_asks_again() -> Result<()> {
-    use crate::app::playback::{PlaybackQuery, PlaybackResult, QueueUpdate};
-    use crate::watch::WatchMode;
-
     super::navigation::check_cache_window(async |window, cx| {
-        let (jobs, submitted) = async_channel::bounded(1);
-        window
-            .update(cx, |music, _, cx| {
-                cx.set_global(SongTextRetry::default());
-                music.account = None;
-                music.player_open = true;
-                let song = music.page.tracks().remove(0);
-                music.library.queue.replace(vec![song.clone()], 0);
-                music.active_id = Some(1);
-                music.playback = Playback::Loaded {
-                    paused: true,
-                    buffering: false,
-                };
-                music.playback_jobs = crate::app::PlaybackJobs::capture(jobs, submitted.clone());
-                music.select_player_tab(PlayerTab::Lyrics, cx);
-                music.playback_request(
-                    PlaybackQuery::Watch {
-                        track: Box::new(song.clone()),
-                        mode: WatchMode::Details,
-                    },
-                    cx,
-                );
-                let job = submitted.try_recv().unwrap();
-                // The song text worker rejects this ID before any request leaves the app.
-                let watch = crate::watch::Watch {
-                    lyrics: Some("MPLY!invalid".into()),
-                    ..watch_without_panels(song)
-                };
-                music.playback_result(
-                    PlaybackResult::Watch {
-                        id: job.id,
-                        account_revision: job.account_revision,
-                        update: QueueUpdate::Preserve,
-                        collection: None,
-                        result: Ok(Box::new(watch)),
-                        session_rejected: false,
-                    },
-                    cx,
-                );
-            })
-            .unwrap();
+        let mut ui = NativeWindow { window, cx };
+        ui.update(|music, _, cx| {
+            cx.set_global(SongTextRetry::default());
+            let song = prepare_panel_song(music);
+            music.select_player_tab(PlayerTab::Lyrics, cx);
+            music.load_current_details(cx);
+            let job = music.playback_jobs.captured().try_recv().unwrap();
+            // The song text worker rejects this ID before any request leaves the app.
+            let watch = Watch {
+                lyrics: Some("MPLY!invalid".into()),
+                ..watch_without_panels(song)
+            };
+            deliver_watch_details(music, job, Ok(watch), cx);
+        });
         let deadline = Instant::now() + Duration::from_secs(10);
         let retry = loop {
-            wait_for_presented_frame(window, cx).await;
-            if let Some(retry) = cx.update(|cx| cx.global::<SongTextRetry>().0) {
+            ui.frame().await;
+            if let Some(retry) = ui.cx.update(|cx| cx.global::<SongTextRetry>().0) {
                 break retry;
             }
             assert!(
@@ -2964,10 +2984,7 @@ fn failed_lyrics_offer_a_retry_that_asks_again() -> Result<()> {
                 "the failed lyrics never offered Retry"
             );
         };
-        let failed = window
-            .update(cx, |music, _, _| music.player_page.latest_request)
-            .unwrap();
-        let mut ui = NativeWindow { window, cx };
+        let failed = ui.update(|music, _, _| music.player_page.latest_request);
         ui.click(retry.center(), gpui::MouseButton::Left);
         ui.frame().await;
         ui.update(|music, _, _| {
@@ -3213,72 +3230,40 @@ fn a_focused_top_result_shows_its_ring_inside_the_card() -> Result<()> {
 #[test]
 #[ignore = "requires an isolated X11 desktop and ImageMagick to read player panel frames"]
 fn player_tabs_stop_loading_after_a_failed_or_missing_panel() -> Result<()> {
-    use crate::app::playback::{PlaybackQuery, PlaybackResult, QueueUpdate};
-    use crate::watch::WatchMode;
-
     super::navigation::check_cache_window(async |window, cx| {
-        let (jobs, submitted) = async_channel::bounded(1);
-        let song = window
-            .update(cx, |music, _, cx| {
-                music.account = None;
-                music.player_open = true;
-                let song = music.page.tracks().remove(0);
-                music.library.queue.replace(vec![song.clone()], 0);
-                music.active_id = Some(1);
-                music.playback = Playback::Loaded {
-                    paused: true,
-                    buffering: false,
-                };
-                music.playback_jobs = crate::app::PlaybackJobs::capture(jobs, submitted.clone());
-                cx.notify();
-                song
-            })
-            .unwrap();
-
+        let mut ui = NativeWindow { window, cx };
+        let song = ui.update(|music, _, cx| {
+            let song = prepare_panel_song(music);
+            cx.notify();
+            song
+        });
         for (tab, watch) in [
             (PlayerTab::Lyrics, None),
             (PlayerTab::Comments, None),
             (PlayerTab::Related, None),
-            (PlayerTab::Related, Some(watch_without_panels(song.clone()))),
+            (PlayerTab::Related, Some(watch_without_panels(song))),
         ] {
-            window
-                .update(cx, |music, _, cx| {
-                    music.select_player_tab(tab, cx);
-                    music.playback_request(
-                        PlaybackQuery::Watch {
-                            track: Box::new(song.clone()),
-                            mode: WatchMode::Details,
-                        },
-                        cx,
-                    );
-                })
-                .unwrap();
-            let job = submitted.try_recv().unwrap();
-            wait_for_presented_frame(window, cx).await;
-            let pending = capture_frame(window, cx, &format!("panel-{tab:?}-pending"));
-
-            window
-                .update(cx, |music, _, cx| {
-                    music.playback_result(
-                        PlaybackResult::Watch {
-                            id: job.id,
-                            account_revision: job.account_revision,
-                            update: QueueUpdate::Preserve,
-                            collection: None,
-                            result: watch
-                                .map(Box::new)
-                                .ok_or_else(|| "Fixture watch read failed".into()),
-                            session_rejected: false,
-                        },
-                        cx,
-                    );
-                    assert!(music.watch_pending.is_none());
-                    assert_eq!(music.player_page.selected_tab(), tab);
-                    assert!(music.playback.is_paused());
-                })
-                .unwrap();
-            wait_for_presented_frame(window, cx).await;
-            let unavailable = capture_frame(window, cx, &format!("panel-{tab:?}-unavailable"));
+            let job = ui.update(|music, _, cx| {
+                music.select_player_tab(tab, cx);
+                music.load_current_details(cx);
+                music.playback_jobs.captured().try_recv().unwrap()
+            });
+            ui.frame().await;
+            let pending = capture_frame(ui.window, ui.cx, &format!("panel-{tab:?}-pending"));
+            ui.update(|music, _, cx| {
+                deliver_watch_details(
+                    music,
+                    job,
+                    watch.ok_or_else(|| "Fixture watch read failed".into()),
+                    cx,
+                );
+                assert!(music.watch_pending.is_none());
+                assert_eq!(music.player_page.selected_tab(), tab);
+                assert!(music.playback.is_paused());
+            });
+            ui.frame().await;
+            let unavailable =
+                capture_frame(ui.window, ui.cx, &format!("panel-{tab:?}-unavailable"));
 
             // The player panels occupy the rightmost third of this window. Compare
             // directly below the tabs, away from the playback notice and controls.

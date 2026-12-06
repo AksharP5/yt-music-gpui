@@ -993,15 +993,23 @@ impl Music {
     /// Fetch the current song's lyrics, comments, related and mix without starting
     /// it, so a song waiting for Play shows its player page as the web does.
     pub(in crate::app) fn load_current_details(&mut self, cx: &mut Context<Self>) {
-        if self.watch_pending.is_some() || self.current_watch().is_some() {
-            return;
-        }
-        let Some(track) = self.library.queue.current().cloned() else {
+        let Some(track) = self.library.queue.current() else {
             return;
         };
+        if self.current_watch().is_some()
+            || self.watch_pending.as_ref().is_some_and(|pending| {
+                !matches!(
+                    &pending.request,
+                    PlaybackQuery::Watch { track: requested, mode: WatchMode::Details }
+                        if requested.id != track.id
+                )
+            })
+        {
+            return;
+        }
         self.playback_request(
             PlaybackQuery::Watch {
-                track: Box::new(track),
+                track: Box::new(track.clone()),
                 mode: WatchMode::Details,
             },
             cx,
