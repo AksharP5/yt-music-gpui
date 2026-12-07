@@ -72,30 +72,14 @@ impl Music {
     /// The web's centered empty library message.
     pub(in crate::app) fn library_empty(&self) -> Option<AnyElement> {
         let (title, detail) = self.page.library.as_ref()?.empty.clone()?;
-        Some(
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(8.))
-                .pb(px(96.))
-                .child(icon("music", 100., self.theme.muted))
-                .child(
-                    div()
-                        .mt(px(32.))
-                        .text_size(px(20.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .text_color(self.theme.muted)
-                        .child(detail),
-                )
-                .into_any_element(),
-        )
+        Some(super::empty_state(
+            "music",
+            100.,
+            32.,
+            title,
+            None,
+            detail,
+            self.theme.muted,
+        ))
     }
 }

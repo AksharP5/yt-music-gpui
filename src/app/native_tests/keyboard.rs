@@ -938,7 +938,7 @@ fn compact_playlist_menu_focus_reveals_the_last_action() -> anyhow::Result<()> {
         };
 
         // The podcast menu has a subtitle above its actions.
-        for (episode, first, last) in [(false, 1, 13), (true, 2, 15)] {
+        for (episode, first, last) in [(false, 1, 12), (true, 2, 14)] {
             ui.update(|view, window, cx| {
                 window.resize(size(px(850.), px(560.)));
                 view.route = Route::Browse(BrowseLink::new("VLcompact", "Editable playlist"));
@@ -1035,11 +1035,11 @@ fn album_card_menu_queues_and_goes_to_its_artist() -> anyhow::Result<()> {
         ui.frame().await;
         ui.update(|view, _, _| {
             // The hidden title row comes first, then Play next, Add to queue,
-            // Save to library, Go to artist and Share.
+            // Save album to library, Save to playlist, Go to artist and Share.
             let rows = (0..)
                 .take_while(|row| view.menu_scroll.bounds_for_item(*row).is_some())
                 .count();
-            assert_eq!(rows, 6);
+            assert_eq!(rows, 7);
         });
         ui.key("end").await;
         ui.key("up").await;

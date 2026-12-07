@@ -1213,3 +1213,72 @@ fn removing_a_recent_search_hides_it_at_once_and_restores_it_if_youtube_refuses(
         );
     })
 }
+
+#[test]
+#[ignore = "requires an isolated native window"]
+fn an_explicit_suggestion_shows_its_explicit_badge() -> anyhow::Result<()> {
+    use crate::catalog::{Item, Track};
+
+    check_cache_window(async |mut ui| {
+        let mut track: Track = serde_json::from_value(
+            serde_json::json!({"id":"song","title":"Song","artist":"Synthetic"}),
+        )
+        .unwrap();
+        ui.update(|music, window, cx| {
+            music.account = None;
+            window.focus(&music.search.focus_handle(cx), cx);
+            music.search.update(cx, |search, cx| {
+                search.set_query("song".into(), cx);
+                search.show_items(vec![Item::Track(track.clone())], cx);
+            });
+        });
+        ui.frame().await;
+        let clean = ui.update(|_, window, _| capture(window, "suggestion-clean"));
+        track.details.explicit = true;
+        ui.update(|music, _, cx| {
+            music.search.update(cx, |search, cx| {
+                search.show_items(vec![Item::Track(track)], cx);
+            });
+        });
+        ui.frame().await;
+        let explicit = ui.update(|_, window, _| capture(window, "suggestion-explicit"));
+        assert!(
+            clean != explicit,
+            "An explicit suggestion row must draw its explicit badge"
+        );
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
+fn playing_a_song_suggestion_keeps_the_search_query() -> anyhow::Result<()> {
+    use crate::catalog::{Item, Track};
+
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let track: Track = serde_json::from_value(
+            serde_json::json!({"id":"song","title":"Song","artist":"Synthetic"}),
+        )
+        .unwrap();
+        ui.update(|music, window, cx| {
+            music.account = None;
+            window.focus(&music.search.focus_handle(cx), cx);
+            music.search.update(cx, |search, cx| {
+                search.set_query("kendrick lamar".into(), cx);
+                search.show_items(vec![Item::Track(track)], cx);
+            });
+        });
+        ui.frame().await;
+        mouse(window, ui.cx, 500., 87., true);
+        mouse(window, ui.cx, 500., 87., false);
+        wait_for_presented_frame(window, ui.cx).await;
+        assert_eq!(field(window, ui.cx), "kendrick lamar");
+        ui.update(|music, window, cx| {
+            assert!(!music.search.read(cx).dropdown_open(window, cx));
+            assert_eq!(
+                music.library.queue.current().map(|track| track.id.as_str()),
+                Some("song")
+            );
+        });
+    })
+}
