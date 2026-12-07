@@ -818,11 +818,18 @@ impl Focusable for SearchBox {
 impl Render for SearchBox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
+        let viewport = window.viewport_size().width;
+        // Below 936px this field only renders in the left header overlay, where
+        // the web keeps its dark fill, hides the search icon until focused, and
+        // shows a back button while focused.
+        let narrow = viewport < px(936.);
         // Song, video and collection rows use 16px text from the web's 1364px breakpoint.
-        let large = window.viewport_size().width >= px(1364.);
+        let large = viewport >= px(1364.);
         let open = self.dropdown_open(window, cx);
         let focused = self.has_focus(window, cx);
         let empty = self.input.read(cx).value().is_empty();
+        let show_back = narrow && (self.back || focused);
+        let dark = focused || narrow;
         let edge = gpui::white().opacity(0.15);
         // The web brightens the icons while the box has focus, or on hover once it holds a query.
         let icon = |icon: Svg| {
@@ -842,19 +849,19 @@ impl Render for SearchBox {
             .pr(px(9.))
             .rounded(px(8.))
             .when(open, |view| view.rounded_b_none())
-            // Focused, the web darkens the box rather than underlining the text.
-            .bg(if focused { rgb(0x030303).into() } else { edge })
+            // Focused (or overlaying the narrow header), the web darkens the box.
+            .bg(if dark { rgb(0x030303).into() } else { edge })
             .border_1()
-            .border_color(if focused { edge } else { rgb(0x484848).into() })
+            .border_color(if dark { edge } else { rgb(0x484848).into() })
             .flex()
             .items_center()
             .gap(px(16.))
             .on_key_down(cx.listener(Self::key_down))
             .on_click(cx.listener(|view, _, window, cx| view.activate(window, cx)))
-            .when(!self.back, |view| {
+            .when(!narrow, |view| {
                 view.child(icon(svg().path("search").size(px(20.)).flex_shrink_0()))
             })
-            .when(self.back, |view| {
+            .when(show_back, |view| {
                 // The web's 32px back button sits 11px in, with the text at 53px.
                 view.pl(px(10.)).child(
                     div()
@@ -876,9 +883,14 @@ impl Render for SearchBox {
                                 .text_color(gpui::white()),
                         )
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|_, _, _, cx| {
+                        .on_click(cx.listener(|view, _, _, cx| {
                             cx.stop_propagation();
-                            cx.emit(SearchBoxEvent::Collapse);
+                            if view.back {
+                                cx.emit(SearchBoxEvent::Collapse);
+                            } else {
+                                view.close(cx);
+                                cx.emit(SearchBoxEvent::Blur);
+                            }
                         })),
                 )
             })
