@@ -625,7 +625,7 @@ impl Music {
     }
 }
 
-pub(in crate::app) fn icon(name: &'static str, edge: f32, color: Hsla) -> Svg {
+pub(crate) fn icon(name: &'static str, edge: f32, color: Hsla) -> Svg {
     svg().path(name).size(px(edge)).text_color(color)
 }
 /// The window bounds of the control a tooltip describes, measured as it paints.
