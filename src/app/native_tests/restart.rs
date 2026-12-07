@@ -39,7 +39,7 @@ fn partial_playlist_continues_after_process_restart() -> Result<()> {
     };
     let (completed, result) = async_channel::bounded::<Result<()>>(1);
     gpui_platform::application().with_assets(crate::assets::Assets).run(move |cx| {
-        cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/Roboto.ttf").as_slice())]).unwrap();
+        crate::assets::load_fonts(cx).unwrap();
         crate::input::init(cx);
         let window = cx.open_window(WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(2.), px(2.)), size(px(956.), px(1050.))))),
