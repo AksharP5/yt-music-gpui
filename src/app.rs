@@ -6,7 +6,7 @@ use crate::{
     auth::{self, Operation, Session, SharedSession},
     catalog::{
         BrowseLink, Catalog, Collection, Continuation, HeaderArtist, Item, Page, PlaylistTarget,
-        Rating, Shelf, ShelfLayout, Track, WatchTarget,
+        Rating, Shelf, ShelfLayout, ShelfMore, Track, WatchTarget,
     },
     country_picker::{CountryPicker, CountryPickerEvent, PICKER_WIDTH},
     library::{LastPosition, Library, LibraryWriter, Queue, Repeat, Store},
