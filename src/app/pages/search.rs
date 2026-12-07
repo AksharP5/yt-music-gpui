@@ -205,7 +205,8 @@ impl Music {
             .gap(px(8.))
             .child(full_text(
                 div()
-                    .truncate()
+                    .line_clamp(2)
+                    .text_ellipsis()
                     .text_size(px(24.))
                     .line_height(relative(1.2))
                     .font_weight(FontWeight::BOLD)
