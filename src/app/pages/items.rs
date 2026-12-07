@@ -589,7 +589,13 @@ impl Music {
                 .size(px(40.))
                 .rounded_full()
                 .bg(rgba(0x00000099))
-                .hover(|style| style.bg(rgba(0x000000cc)))
+                .hover(|style| {
+                    style
+                        .right(px(8.))
+                        .bottom(px(8.))
+                        .size(px(48.))
+                        .bg(gpui::black())
+                })
                 .flex()
                 .items_center()
                 .justify_center()
