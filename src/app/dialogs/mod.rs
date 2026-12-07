@@ -1418,14 +1418,14 @@ pub(in crate::app) struct Toast {
 }
 
 impl Toast {
-    /// YouTube Music's light toast, 16 px from the left and above the player bar, rising
+    /// YouTube Music's light toast, 12 px from the left and above the player bar, rising
     /// into place over 300 ms like the web's paper toast.
     pub(in crate::app) fn render(&self, bottom: f32, width: f32) -> impl IntoElement {
         div()
             .absolute()
-            .left(px(16.))
+            .left(px(12.))
             .min_w(px(288.))
-            .max_w(px(width - 32.))
+            .max_w(px(width - 24.))
             .min_h(px(48.))
             .p(px(12.))
             .flex()
