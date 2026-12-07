@@ -52,7 +52,7 @@ impl Music {
         cx: &mut Context<Self>,
     ) {
         let share = Share {
-            url: format!("https://music.youtube.com/browse/{}", collection.id),
+            url: collection_share_url(collection),
             start: None,
             start_at: false,
         };
@@ -176,9 +176,45 @@ impl Music {
     }
 }
 
+fn collection_share_url(collection: &Collection) -> String {
+    if collection.id.starts_with("UC") {
+        return format!("https://music.youtube.com/channel/{}", collection.id);
+    }
+    if let Some(list) = collection
+        .details
+        .playlist_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .or_else(|| {
+            collection
+                .id
+                .strip_prefix("VL")
+                .or_else(|| collection.id.strip_prefix("MPSP"))
+                .filter(|id| !id.is_empty())
+        })
+    {
+        return format!("https://music.youtube.com/playlist?list={list}");
+    }
+    format!("https://music.youtube.com/browse/{}", collection.id)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Share;
+    use super::{Share, collection_share_url};
+    use crate::catalog::{Collection, CollectionDetails};
+
+    fn collection(id: &str, playlist_id: Option<&str>) -> Collection {
+        Collection {
+            id: id.into(),
+            title: String::new(),
+            subtitle: String::new(),
+            thumbnail: None,
+            details: CollectionDetails {
+                playlist_id: playlist_id.map(str::to_owned),
+                ..Default::default()
+            },
+        }
+    }
 
     #[test]
     fn start_at_adds_the_time_to_the_copied_link() {
@@ -195,6 +231,36 @@ mod tests {
         assert_eq!(
             share.link(),
             "https://music.youtube.com/watch?v=kTJczUoc26U&t=46"
+        );
+    }
+
+    #[test]
+    fn collection_share_urls_match_youtube_music_links() {
+        assert_eq!(
+            collection_share_url(&collection("UC-J-KZfRV8c13fOCkhXdLiQ", None)),
+            "https://music.youtube.com/channel/UC-J-KZfRV8c13fOCkhXdLiQ"
+        );
+        assert_eq!(
+            collection_share_url(&collection(
+                "MPREb_tuSfUInIkS4",
+                Some("OLAK5uy_nm9P3X6o00Dl0ipqVu_J1gtdVIdJAUWJQ")
+            )),
+            "https://music.youtube.com/playlist?list=OLAK5uy_nm9P3X6o00Dl0ipqVu_J1gtdVIdJAUWJQ"
+        );
+        assert_eq!(
+            collection_share_url(&collection("MPREb_tuSfUInIkS4", None)),
+            "https://music.youtube.com/browse/MPREb_tuSfUInIkS4"
+        );
+        assert_eq!(
+            collection_share_url(&collection(
+                "VLRDCLAK5uy_mcZWLaApLs3D3SYsdd6r8fZWrr5dSOtI8",
+                None
+            )),
+            "https://music.youtube.com/playlist?list=RDCLAK5uy_mcZWLaApLs3D3SYsdd6r8fZWrr5dSOtI8"
+        );
+        assert_eq!(
+            collection_share_url(&collection("MPSPPLCqGc7uWCn7ug7v2c-3O3OJLYTmdoeh-E", None)),
+            "https://music.youtube.com/playlist?list=PLCqGc7uWCn7ug7v2c-3O3OJLYTmdoeh-E"
         );
     }
 }
