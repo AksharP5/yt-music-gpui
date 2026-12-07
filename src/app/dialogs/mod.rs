@@ -574,7 +574,6 @@ impl Music {
                 "menu-radio" => Some("menu-mix"),
                 "menu-shuffle" => Some("shuffle"),
                 "menu-find" => Some("search"),
-                "collection-play" => Some("play"),
                 "menu-next" => Some("menu-play-next"),
                 "menu-enqueue" => Some("menu-add-queue"),
                 "menu-library" => Some("menu-library"),
@@ -975,110 +974,15 @@ impl Music {
         collection: &Collection,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
-        // An album or public playlist's own header menu lists what the
-        // web's does; its play and save buttons sit beside it.
-        let header = matches!(&self.route, Route::Browse(link) if link.id == collection.id)
-            && (collection.id.starts_with("VL") || collection.id.starts_with("MPRE"))
-            && !self.page.editable;
+        let on_page = matches!(&self.route, Route::Browse(link) if link.id == collection.id);
+        let artist_header = on_page && collection.id.starts_with("UC");
         let album = collection.id.starts_with("MPRE");
-        let kind = if album { "Album" } else { "Playlist" };
-        let mut actions = Vec::new();
-        let play = |id, label, query: PlaybackQuery| {
-            self.menu_action(id, label, cx, move |view, _, cx| {
-                view.start_queue(query.clone(), cx)
-            })
-        };
-        if collection.details.playlist_shuffle.is_none()
-            && let Some(query) = PlaybackQuery::collection(collection, PlaybackOrder::Shuffled)
-        {
-            actions.push(play("menu-shuffle", "Shuffle play", query));
-        }
-        if header && !album {
-            actions.push(self.menu_action(
-                "menu-find",
-                "Find in playlist",
-                cx,
-                |view, window, cx| view.open_playlist_find(window, cx),
-            ));
-        }
-        if let Some(query) = PlaybackQuery::mix(collection) {
-            actions.push(play("menu-radio", "Start mix", query));
-        }
-        if !header
-            && let Some(query) = PlaybackQuery::collection(collection, PlaybackOrder::Original)
-        {
-            actions.push(play("collection-play", "Play", query));
-        }
-        if album || collection.id.starts_with("VL") {
-            for (id, label, next) in [
-                ("menu-next", "Play next", true),
-                ("menu-enqueue", "Add to queue", false),
-            ] {
-                let collection = collection.clone();
-                actions.push(self.menu_action(id, label, cx, move |view, window, cx| {
-                    view.with_collection_tracks(
-                        &collection,
-                        CollectionTrackSource::ReusePage,
-                        window,
-                        cx,
-                        move |view, tracks, _, cx| {
-                            if next {
-                                view.play_next(tracks, cx);
-                                view.show_toast(format!("{kind} will play next"), cx);
-                            } else {
-                                view.library.queue.tracks_mut().extend(tracks);
-                                view.queue_changed(cx);
-                                view.show_toast(format!("{kind} added to queue"), cx);
-                            }
-                        },
-                    )
-                }));
-            }
-        }
-        if header {
-            let saved = collection.clone();
-            actions.push(self.menu_action(
-                "menu-playlist",
-                "Save to playlist",
-                cx,
-                move |view, window, cx| {
-                    if view.account.is_none() {
-                        view.connect_account(window, cx);
-                        return;
-                    }
-                    view.with_collection_tracks(
-                        &saved,
-                        CollectionTrackSource::Browse,
-                        window,
-                        cx,
-                        |view, tracks, window, cx| view.playlist_picker(tracks, window, cx),
-                    )
-                },
-            ));
-        } else {
-            let saved = self.is_saved(collection);
-            let selected = collection.clone();
-            actions.push(self.menu_action(
-                "menu-library",
-                if collection.id.starts_with("UC") {
-                    if saved { "Unsubscribe" } else { "Subscribe" }
-                } else if saved {
-                    "Remove from library"
-                } else {
-                    "Save to library"
-                },
-                cx,
-                move |view, window, cx| {
-                    if selected.id.starts_with("UC") && view.account.is_none() {
-                        view.connect_account(window, cx);
-                        return;
-                    }
-                    view.save_collection(selected.clone(), cx);
-                },
-            ));
-        }
-        // A card names its artist in its subtitle; the album's own page
-        // in its header.
+        let playlist = collection.id.starts_with("VL");
+        let podcast = collection.id.starts_with("MPSP");
+        // An album or public playlist's own header menu omits Save to library
+        // because the Save button sits beside it.
+        let header = on_page && (album || playlist) && !self.page.editable;
+        let podcast_header = on_page && podcast;
         let artist = if header {
             self.page
                 .header
@@ -1096,21 +1000,122 @@ impl Music {
                 .find(|link| link.id.starts_with("UC"))
                 .cloned()
         };
-        if album && let Some(artist) = artist {
-            actions.push(self.menu_action(
-                "menu-artist",
-                "Go to artist",
-                cx,
-                move |view, _, cx| view.navigate(Route::Browse(artist.clone()), cx),
-            ));
-        }
-        let shared = collection.clone();
-        actions.push(
-            self.menu_action("menu-share", "Share", cx, move |view, window, cx| {
-                view.share_collection(&shared, window, cx)
-            }),
+        let saved = self.is_saved(collection);
+        let kind = if album { "Album" } else { "Playlist" };
+        let items = collection_actions(
+            collection,
+            CollectionMenuPlace {
+                artist_header,
+                header,
+                podcast_header,
+                has_artist: artist.is_some(),
+                saved,
+            },
         );
-        actions
+        items
+            .into_iter()
+            .filter_map(|action| match action {
+                CollectionAction::ShufflePlay => {
+                    let query = PlaybackQuery::collection(collection, PlaybackOrder::Shuffled)?;
+                    Some(self.menu_action(
+                        "menu-shuffle",
+                        "Shuffle play",
+                        cx,
+                        move |view, _, cx| view.start_queue(query.clone(), cx),
+                    ))
+                }
+                CollectionAction::Find(label) => Some(self.menu_action(
+                    "menu-find",
+                    label,
+                    cx,
+                    |view, window, cx| view.open_playlist_find(window, cx),
+                )),
+                CollectionAction::StartMix => {
+                    let query = PlaybackQuery::mix(collection)?;
+                    Some(
+                        self.menu_action("menu-radio", "Start mix", cx, move |view, _, cx| {
+                            view.start_queue(query.clone(), cx)
+                        }),
+                    )
+                }
+                CollectionAction::PlayNext | CollectionAction::AddToQueue => {
+                    let next = action == CollectionAction::PlayNext;
+                    let (id, label) = if next {
+                        ("menu-next", "Play next")
+                    } else {
+                        ("menu-enqueue", "Add to queue")
+                    };
+                    let collection = collection.clone();
+                    Some(self.menu_action(id, label, cx, move |view, window, cx| {
+                        view.with_collection_tracks(
+                            &collection,
+                            CollectionTrackSource::ReusePage,
+                            window,
+                            cx,
+                            move |view, tracks, _, cx| {
+                                if next {
+                                    view.play_next(tracks, cx);
+                                    view.show_toast(format!("{kind} will play next"), cx);
+                                } else {
+                                    view.library.queue.tracks_mut().extend(tracks);
+                                    view.queue_changed(cx);
+                                    view.show_toast(format!("{kind} added to queue"), cx);
+                                }
+                            },
+                        )
+                    }))
+                }
+                CollectionAction::SaveLibrary(label) => {
+                    let selected = collection.clone();
+                    Some(
+                        self.menu_action("menu-library", label, cx, move |view, window, cx| {
+                            if selected.id.starts_with("UC") && view.account.is_none() {
+                                view.connect_account(window, cx);
+                                return;
+                            }
+                            view.save_collection(selected.clone(), cx);
+                        }),
+                    )
+                }
+                CollectionAction::SaveToPlaylist => {
+                    let saved = collection.clone();
+                    Some(self.menu_action(
+                        "menu-playlist",
+                        "Save to playlist",
+                        cx,
+                        move |view, window, cx| {
+                            if view.account.is_none() {
+                                view.connect_account(window, cx);
+                                return;
+                            }
+                            view.with_collection_tracks(
+                                &saved,
+                                CollectionTrackSource::Browse,
+                                window,
+                                cx,
+                                |view, tracks, window, cx| view.playlist_picker(tracks, window, cx),
+                            )
+                        },
+                    ))
+                }
+                CollectionAction::GoToArtist => {
+                    let artist = artist.clone()?;
+                    Some(
+                        self.menu_action("menu-artist", "Go to artist", cx, move |view, _, cx| {
+                            view.navigate(Route::Browse(artist.clone()), cx)
+                        }),
+                    )
+                }
+                CollectionAction::Share => {
+                    let shared = collection.clone();
+                    Some(
+                        self.menu_action("menu-share", "Share", cx, move |view, window, cx| {
+                            view.share_collection(&shared, window, cx)
+                        }),
+                    )
+                }
+            })
+            .collect()
     }
 }
 
@@ -1553,9 +1558,190 @@ fn already_added_text(songs: usize) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CollectionAction {
+    ShufflePlay,
+    Find(&'static str),
+    StartMix,
+    PlayNext,
+    AddToQueue,
+    SaveLibrary(&'static str),
+    SaveToPlaylist,
+    GoToArtist,
+    Share,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct CollectionMenuPlace {
+    artist_header: bool,
+    header: bool,
+    podcast_header: bool,
+    has_artist: bool,
+    saved: bool,
+}
+
+fn collection_actions(
+    collection: &Collection,
+    place: CollectionMenuPlace,
+) -> Vec<CollectionAction> {
+    use CollectionAction::*;
+    if place.artist_header {
+        // Shuffle, Mix and Subscribe sit beside the artist header menu.
+        return vec![Share];
+    }
+    if place.podcast_header {
+        return vec![
+            Find("Find in show"),
+            SaveLibrary(if place.saved {
+                "Remove from library"
+            } else {
+                "Save to library"
+            }),
+            Share,
+        ];
+    }
+    let album = collection.id.starts_with("MPRE");
+    let playlist = collection.id.starts_with("VL");
+    let mut actions = Vec::new();
+    if collection.details.playlist_shuffle.is_none()
+        && PlaybackQuery::collection(collection, PlaybackOrder::Shuffled).is_some()
+    {
+        actions.push(ShufflePlay);
+    }
+    if place.header && playlist {
+        actions.push(Find("Find in playlist"));
+    }
+    if PlaybackQuery::mix(collection).is_some() {
+        actions.push(StartMix);
+    }
+    if album || playlist {
+        actions.push(PlayNext);
+        actions.push(AddToQueue);
+    }
+    if !place.header {
+        let label = if collection.id.starts_with("UC") {
+            if place.saved {
+                "Unsubscribe"
+            } else {
+                "Subscribe"
+            }
+        } else if album {
+            if place.saved {
+                "Remove album from library"
+            } else {
+                "Save album to library"
+            }
+        } else if playlist {
+            if place.saved {
+                "Remove playlist from library"
+            } else {
+                "Save playlist to library"
+            }
+        } else if place.saved {
+            "Remove from library"
+        } else {
+            "Save to library"
+        };
+        actions.push(SaveLibrary(label));
+    }
+    if album || playlist {
+        actions.push(SaveToPlaylist);
+    }
+    if album && place.has_artist {
+        actions.push(GoToArtist);
+    }
+    actions.push(Share);
+    actions
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{MENU_WIDTH, already_added_text, menu_origin};
+    use super::{
+        CollectionAction::*, CollectionMenuPlace, MENU_WIDTH, already_added_text,
+        collection_actions, menu_origin,
+    };
+    use crate::catalog::{Collection, CollectionDetails, PlaylistTarget};
+    use std::sync::Arc;
+
+    fn target(id: &str) -> Option<Arc<PlaylistTarget>> {
+        PlaylistTarget::from_navigation(&serde_json::json!({
+            "watchPlaylistEndpoint": { "playlistId": id }
+        }))
+        .map(Arc::new)
+    }
+
+    fn collection(id: &str) -> Collection {
+        Collection {
+            id: id.into(),
+            title: String::new(),
+            subtitle: String::new(),
+            thumbnail: None,
+            details: CollectionDetails {
+                play: target("OLAK5uy_play"),
+                shuffle: target("OLAK5uy_shuffle"),
+                mix: target("RDAMPL"),
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn collection_menus_match_web_order_and_labels() {
+        assert_eq!(
+            collection_actions(
+                &collection("UC-J-KZfRV8c13fOCkhXdLiQ"),
+                CollectionMenuPlace {
+                    artist_header: true,
+                    ..Default::default()
+                }
+            ),
+            [Share]
+        );
+        assert_eq!(
+            collection_actions(
+                &collection("MPREb_album"),
+                CollectionMenuPlace {
+                    has_artist: true,
+                    ..Default::default()
+                }
+            ),
+            [
+                ShufflePlay,
+                StartMix,
+                PlayNext,
+                AddToQueue,
+                SaveLibrary("Save album to library"),
+                SaveToPlaylist,
+                GoToArtist,
+                Share,
+            ]
+        );
+        assert_eq!(
+            collection_actions(
+                &collection("VLRDCLAK5uy_playlist"),
+                CollectionMenuPlace::default()
+            ),
+            [
+                ShufflePlay,
+                StartMix,
+                PlayNext,
+                AddToQueue,
+                SaveLibrary("Save playlist to library"),
+                SaveToPlaylist,
+                Share,
+            ]
+        );
+        assert_eq!(
+            collection_actions(
+                &collection("MPSPPLshow"),
+                CollectionMenuPlace {
+                    podcast_header: true,
+                    ..Default::default()
+                }
+            ),
+            [Find("Find in show"), SaveLibrary("Save to library"), Share,]
+        );
+    }
 
     #[test]
     fn saving_several_songs_uses_plural_already_added_wording() {
