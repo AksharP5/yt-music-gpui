@@ -484,7 +484,11 @@ impl SearchBox {
         match self.suggestions.get(index).cloned() {
             Some(Suggestion::Query { query, .. }) => self.submit(query, cx),
             Some(Suggestion::Item(item)) => {
-                self.set_query(String::new(), cx);
+                if matches!(item.as_ref(), Item::Track(_)) {
+                    self.close(cx);
+                } else {
+                    self.set_query(String::new(), cx);
+                }
                 cx.emit(SearchBoxEvent::Open(item));
             }
             None => {}
