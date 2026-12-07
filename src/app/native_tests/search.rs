@@ -134,8 +134,9 @@ fn a_disliked_song_row_fills_its_dislike_button() -> anyhow::Result<()> {
             cx.notify();
         });
         ui.frame().await;
-        // Hovering the row shows its Like and Dislike buttons.
-        ui.hover(point(px(426.), px(136.))).await;
+        // Hovering the row shows its Like and Dislike buttons (shifted down by
+        // the signed-in YT Music / Library scope tabs above the filter chips).
+        ui.hover(point(px(426.), px(198.))).await;
         ui.frame().await;
         let neutral = ui.update(|_, window, _| capture(window, "row-not-disliked"));
         ui.update(|view, _, cx| {
