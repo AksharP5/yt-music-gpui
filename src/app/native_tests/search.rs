@@ -681,15 +681,20 @@ fn focusing_the_empty_field_shows_only_an_accounts_recent_searches() -> anyhow::
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
-fn tab_reaches_the_search_field_after_the_logo() -> anyhow::Result<()> {
+fn tab_reaches_the_search_button_then_the_field_after_the_logo() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         let window = ui.window;
         ui.update(|music, window, cx| window.focus(&music.focus, cx));
         ui.frame().await;
-        // The guide button, the logo, then the field, as on the web.
+        // The guide button, the logo, the search button, then the field, as on the web.
         for _ in 0..3 {
             ui.key("tab").await;
         }
+        assert!(
+            !search_focused(window, ui.cx),
+            "the search button comes first"
+        );
+        ui.key("tab").await;
         assert!(search_focused(window, ui.cx));
     })
 }

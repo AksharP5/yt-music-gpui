@@ -81,6 +81,8 @@ pub struct SearchBox {
     /// The field opened from the narrow window's search button: a back arrow
     /// replaces the search icon, and leaving the field closes it.
     back: bool,
+    /// The wide box's search icon, a Tab stop of its own before the field as on the web.
+    search_focus: FocusHandle,
     clear_focus: FocusHandle,
     artwork: Option<ArtworkLookup>,
     rating: Option<RatingLookup>,
@@ -152,6 +154,7 @@ impl SearchBox {
             hovered: None,
             open: false,
             back: false,
+            search_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             clear_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             artwork: None,
             rating: None,
@@ -831,9 +834,11 @@ impl Render for SearchBox {
         let show_back = narrow && (self.back || focused);
         let dark = focused || narrow;
         let edge = gpui::white().opacity(0.15);
-        // The web brightens the icons while the box has focus, or on hover once it holds a query.
+        // The web brightens the icons while the box or its search button has focus, or on
+        // hover once it holds a query.
+        let bright = focused || self.search_focus.is_focused(window);
         let icon = |icon: Svg| {
-            icon.text_color(gpui::white().opacity(if focused { 1. } else { 0.5 }))
+            icon.text_color(gpui::white().opacity(if bright { 1. } else { 0.5 }))
                 .when(!empty, |icon| {
                     icon.group_hover("search-box", |style| style.text_color(gpui::white()))
                 })
@@ -859,7 +864,33 @@ impl Render for SearchBox {
             .on_key_down(cx.listener(Self::key_down))
             .on_click(cx.listener(|view, _, window, cx| view.activate(window, cx)))
             .when(!narrow, |view| {
-                view.child(icon(svg().path("search").size(px(20.)).flex_shrink_0()))
+                // The web's 32px "Initiate search" button: it searches for the typed
+                // text, or with none, moves to the field.
+                view.child(
+                    div()
+                        .id("search-button")
+                        .track_focus(&self.search_focus)
+                        .size(px(32.))
+                        .mx(px(-6.))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .focus_visible(|button| button.bg(gpui::white().opacity(0.1)))
+                        .child(icon(svg().path("search").size(px(20.))))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            cx.stop_propagation();
+                            let query = view.input.read(cx).value().to_owned();
+                            if query.trim().is_empty() {
+                                view.activate(window, cx);
+                            } else {
+                                view.submit(query, cx);
+                            }
+                        })),
+                )
             })
             .when(show_back, |view| {
                 // The web's 32px back button sits 11px in, with the text at 53px.
