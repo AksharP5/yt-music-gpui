@@ -411,6 +411,8 @@ impl Music {
                     .left_0()
                     .right_0()
                     .h(px(32.))
+                    // Like the web's slider, the strip above the bar takes hover from the page under it.
+                    .occlude()
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|view, event: &MouseDownEvent, _, cx| {
