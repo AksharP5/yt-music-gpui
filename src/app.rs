@@ -59,8 +59,8 @@ mod video;
 mod window;
 
 use account_state::*;
-pub(crate) use components::icon;
 use components::*;
+pub(crate) use components::{Hinted, icon};
 use dialogs::settings::{SettingMenu, SettingsSection};
 use dialogs::*;
 use interaction::Drag;
@@ -209,6 +209,8 @@ pub struct Music {
     pending_seek: Option<SeekIntent>,
     /// The player's length for the video it measured last, by video ID.
     measured_duration: Option<(String, f64)>,
+    /// The video YouTube asked this guest to sign in for, to confirm their age.
+    age_restricted: Option<String>,
     /// How far mpv has downloaded the playback it names, for the seek bar.
     buffered: Option<(u64, f64)>,
     player_page: PlayerPage,
