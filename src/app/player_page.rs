@@ -1232,8 +1232,16 @@ impl Music {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let art = self.art(item.thumbnail(), 48., ArtworkShape::Square);
+        let wide = matches!(item, Item::Track(track) if track.details.wide_thumbnail);
+        let art = self.row_thumbnail(
+            item.thumbnail(),
+            48.,
+            ArtworkShape::Square,
+            wide,
+            "related-row",
+        );
         let target = item.clone();
+        let menu_target = item.clone();
         let byline = match item {
             Item::Track(track) => {
                 let album = track.album.as_deref().map(|album| track.album_run(album));
@@ -1246,19 +1254,27 @@ impl Music {
                 cx,
             ),
         };
+        let row_id = id.0 * 1000 + id.1;
         div()
-            .id(("related-song", id.0 * 1000 + id.1))
+            .id(("related-song", row_id))
+            .group("related-row")
             .track_focus(focus)
             .keyboard_control(self.theme)
             .h(px(48.))
             .pl(px(8.))
-            .pr(px(24.))
+            .pr(px(8.))
             .flex()
             .items_center()
             .gap(px(16.))
             .rounded(px(4.))
             .cursor_pointer()
-            .hover(|row| row.bg(gpui::white().opacity(0.1)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |view, _, window, cx| {
+                    cx.stop_propagation();
+                    view.open_related_menu(&menu_target, window, cx);
+                }),
+            )
             .child(art)
             .child(
                 div()
@@ -1279,6 +1295,20 @@ impl Music {
                     ))
                     .child(byline),
             )
+            .child({
+                let menu_target = item.clone();
+                self.menu_button(
+                    ("related-song-menu", row_id),
+                    cx,
+                    move |view, window, cx| {
+                        view.open_related_menu(&menu_target, window, cx);
+                    },
+                )
+                .opacity(0.)
+                .w_0()
+                .group_hover("related-row", |style| style.opacity(1.).w(px(40.)))
+                .keyboard_focus_style(self.theme, |style| style.opacity(1.).w(px(40.)))
+            })
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);
                 view.open_related(&target, cx)
@@ -1358,7 +1388,16 @@ impl Music {
     ) -> AnyElement {
         let artist =
             matches!(item, Item::Collection(collection) if collection.id.starts_with("UC"));
-        let art = self.art(
+        let card_id = id.0 * 1000 + id.1;
+        let radius = if artist { RELATED_CARD / 2. } else { 4. };
+        let play = match item {
+            Item::Collection(collection) => {
+                PlaybackQuery::collection(collection, PlaybackOrder::Original)
+            }
+            _ => None,
+        };
+        let playable = play.is_some() || matches!(item, Item::Track(_));
+        let mut art = div().relative().size(px(RELATED_CARD)).child(self.art(
             item.thumbnail(),
             RELATED_CARD,
             if artist {
@@ -1366,10 +1405,80 @@ impl Music {
             } else {
                 ArtworkShape::Square
             },
-        );
+        ));
+        let mut hover = div()
+            .invisible()
+            .group_hover("related-card", |style| style.visible())
+            .absolute()
+            .inset_0()
+            .rounded(px(radius))
+            .when(!artist, |layer| {
+                layer.bg(linear_gradient(
+                    180.,
+                    linear_color_stop(rgba(0x00000080), 0.),
+                    linear_color_stop(rgba(0x00000000), 0.5),
+                ))
+            });
+        if playable {
+            let play_target = item.clone();
+            hover = hover.child(
+                div()
+                    .id(("related-card-play", card_id))
+                    .absolute()
+                    .right(px(12.))
+                    .bottom(px(12.))
+                    .size(px(40.))
+                    .rounded_full()
+                    .bg(rgba(0x00000099))
+                    .hover(|style| {
+                        style
+                            .right(px(8.))
+                            .bottom(px(8.))
+                            .size(px(48.))
+                            .bg(gpui::black())
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .child(icon("play", 24., self.theme.text))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&view.focus, cx);
+                        match &play {
+                            Some(query) => view.start_queue(query.clone(), cx),
+                            None => view.open_related(&play_target, cx),
+                        }
+                    })),
+            );
+        }
+        if playable || !artist {
+            art = art.child(hover);
+        }
+        if !artist {
+            let menu_target = item.clone();
+            art = art.child(
+                self.menu_button(
+                    ("related-card-menu", card_id),
+                    cx,
+                    move |view, window, cx| {
+                        view.open_related_menu(&menu_target, window, cx);
+                    },
+                )
+                .absolute()
+                .right(px(4.))
+                .top(px(8.))
+                .size(px(36.))
+                .opacity(0.)
+                .group_hover("related-card", |style| style.opacity(1.))
+                .keyboard_focus_style(self.theme, |style| style.opacity(1.)),
+            );
+        }
         let target = item.clone();
+        let menu_target = item.clone();
         div()
-            .id(("related-card", id.0 * 1000 + id.1))
+            .id(("related-card", card_id))
+            .group("related-card")
             .track_focus(focus)
             .keyboard_control(self.theme)
             .w(px(RELATED_CARD))
@@ -1400,11 +1509,26 @@ impl Music {
                             .child(item.subtitle().to_owned()),
                     ),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |view, _, window, cx| {
+                    cx.stop_propagation();
+                    view.open_related_menu(&menu_target, window, cx);
+                }),
+            )
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);
                 view.open_related(&target, cx)
             }))
             .into_any_element()
+    }
+
+    fn open_related_menu(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
+        match item.clone() {
+            Item::Track(track) => self.open_track_menu(track, None, window, cx),
+            Item::Collection(collection) => self.open_collection_menu(collection, window, cx),
+            Item::Navigation(_) => {}
+        }
     }
 
     fn open_related(&mut self, item: &Item, cx: &mut Context<Self>) {
