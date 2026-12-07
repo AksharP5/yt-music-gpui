@@ -534,7 +534,7 @@ impl Music {
         let mut actions = div()
             .flex()
             .items_center()
-            .flex_wrap()
+            .when(!podcast, |actions| actions.flex_wrap())
             .gap(px(if playlist_shuffle.is_some() || podcast {
                 16.
             } else {
