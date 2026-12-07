@@ -615,6 +615,8 @@ impl Music {
             && let Some(query) = route.first_query(self.account.is_some())
         {
             self.close_player_page();
+            self.error = None;
+            self.notice = None;
             self.request(query, cx);
             if self.catalog_requests.is_loading(CatalogTarget::Page) {
                 self.pending_navigation = Some(route);
@@ -720,11 +722,15 @@ impl Music {
 
     /// Moves to the page a waiting navigation asked for, now that its read is back.
     fn finish_navigation(&mut self, route: Route, cx: &mut Context<Self>) {
+        // What went wrong or changed while the page was on its way is still news.
+        let (error, notice) = (self.error.take(), self.notice.take());
         self.leave_page(&route);
         if self.page_cache.len() > PAGE_CACHE_LIMIT {
             self.page_cache.pop_front();
         }
         self.show_route(route, cx);
+        self.error = error;
+        self.notice = notice;
     }
 
     fn take_navigation_state(&mut self) -> NavigationState {
