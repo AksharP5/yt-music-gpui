@@ -567,25 +567,30 @@ impl Music {
                                 )
                             })
                             .child(
-                                control(
+                                icon_button(
                                     "player-page-toggle",
-                                    if self.player_open {
-                                        "collapse"
-                                    } else {
-                                        "expand"
-                                    },
+                                    icon("collapse", 24., theme.text).with_transformation(
+                                        Transformation::rotate(radians(
+                                            std::f32::consts::PI * self.toggle_turn(),
+                                        )),
+                                    ),
+                                    theme.raised,
+                                    theme,
+                                )
+                                .size(px(36.))
+                                .hint(
                                     if self.player_open {
                                         "Close player page"
                                     } else {
                                         "Open player page"
                                     },
                                     theme,
-                                    cx,
-                                    |view, window, cx| {
-                                        window.focus(&view.focus, cx);
-                                        view.toggle_player_page(cx);
-                                    },
                                 )
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    cx.stop_propagation();
+                                    window.focus(&view.focus, cx);
+                                    view.toggle_player_page(cx);
+                                }))
                                 .ml(px(-4.)),
                             ),
                     ),
@@ -836,5 +841,17 @@ mod tests {
                 .collect();
             assert_eq!(targets, expected);
         }
+    }
+}
+
+impl Music {
+    /// Half turns of the player page toggle's chevron, which points down while the page is
+    /// open and up while it is closed. It turns with the web's `transform 0.3s ease-in-out`.
+    fn toggle_turn(&self) -> f32 {
+        let Some(slide) = self.player_slide else {
+            return if self.player_page_shown { 0. } else { 1. };
+        };
+        let eased = cubic_bezier(0.42, 0., 0.58, 1., slide.progress());
+        if slide.opening { 1. - eased } else { eased }
     }
 }

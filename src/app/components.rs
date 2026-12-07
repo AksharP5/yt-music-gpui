@@ -215,7 +215,7 @@ impl RenderOnce for ChipRow {
         let arrow = |id, glyph, label: &'static str, direction: f32| {
             let handle = scroll.clone();
             // Tab already reveals each chip, so the arrows serve the mouse alone.
-            icon_button(id, glyph, theme.text, theme.raised, theme)
+            icon_button(id, icon(glyph, 24., theme.text), theme.raised, theme)
                 .size(edge)
                 .tab_stop(false)
                 .hint(label, theme)
@@ -831,14 +831,13 @@ pub(in crate::app) fn tinted_button_with_hover(
     hover: Hsla,
     theme: Theme,
 ) -> Stateful<Div> {
-    icon_button(id, name, color, hover, theme).hint(label, theme)
+    icon_button(id, icon(name, 24., color.into()), hover, theme).hint(label, theme)
 }
 
 /// A round icon button without a tooltip.
-fn icon_button(
+pub(in crate::app) fn icon_button(
     id: impl Into<ElementId>,
-    name: &'static str,
-    color: impl Into<Hsla>,
+    glyph: Svg,
     hover: Hsla,
     theme: Theme,
 ) -> Stateful<Div> {
@@ -855,7 +854,7 @@ fn icon_button(
         .text_color(theme.text)
         .cursor_pointer()
         .hover(move |d| d.bg(hover))
-        .child(icon(name, 24., color.into()))
+        .child(glyph)
 }
 impl Music {
     /// A "More options" button whose menu opens against the button, as on the web. Its
@@ -873,7 +872,7 @@ impl Music {
             self.overlay,
             Some(Overlay::Track { .. } | Overlay::Collection(_) | Overlay::Selection)
         );
-        icon_button(id, "more", theme.text, theme.raised, theme)
+        icon_button(id, icon("more", 24., theme.text), theme.raised, theme)
             .when(!menu_open, |button| button.hint("More options", theme))
             .child(
                 canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})

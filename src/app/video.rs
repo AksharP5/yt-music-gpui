@@ -21,7 +21,9 @@ impl Music {
     ) -> Stateful<Div> {
         let fullscreen = window.is_fullscreen();
         let current = self.library.queue.current();
-        let native = self.active_id.is_some()
+        let sliding = self.player_slide.is_some();
+        let native = !sliding
+            && self.active_id.is_some()
             && self.playback != Playback::Stopped
             && self.video_error.is_none()
             && self.video.is_some();
@@ -131,7 +133,7 @@ impl Music {
                         })),
                     ),
             );
-        if !native {
+        if !native && !sliding {
             let message = self.video_error.clone().unwrap_or_else(|| {
                 if current.is_some() {
                     "Press play to watch".into()
