@@ -1373,7 +1373,7 @@ async fn search_song_rows(ui: &mut NativeWindow<'_>) {
             track.details.byline = Some("Synthetic artist • Album • 4:26".into());
         }
     }
-    for (width, left, column) in [(956., 296, 592), (1920., 644, 860)] {
+    for (width, left, column) in [(956., 302, 592), (1920., 650, 860)] {
         resize_for_render(ui, (width, 1050.), |music, window, cx| {
             set_responsive_page(music, route.clone(), page.clone(), false);
             window.focus(&music.focus, cx);
