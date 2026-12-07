@@ -884,6 +884,8 @@ pub struct Page {
     pub country_divider: Option<usize>,
     pub search_filters: Vec<crate::search::FilterChip>,
     pub correction: Option<crate::search::Correction>,
+    /// The service's title and explanation for an empty search page.
+    pub search_empty: Option<(String, String)>,
     pub library: Option<LibraryFilters>,
     /// A playlist's Sort menu, such as Default ordering, Title and Artist.
     pub playlist_sort: Vec<SortChoice>,
