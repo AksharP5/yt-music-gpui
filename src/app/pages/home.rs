@@ -115,7 +115,11 @@ impl Music {
         div()
             .w_full()
             .px(px(layout.inset))
-            .pb(px(56.))
+            .pb(px(if layout.tier == Tier::Narrow {
+                38.
+            } else {
+                56.
+            }))
             .child(tiles)
             .into_any_element()
     }
