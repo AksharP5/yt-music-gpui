@@ -239,6 +239,8 @@ pub(in crate::app) struct ScrollbarArea {
     /// The web scrolls a browse page with the whole document, so its thumb travels the
     /// window's full height, over the header and player bar.
     pub(in crate::app) spans_window: bool,
+    /// The page visit it scrolls, so landing on a page doesn't count as a scroll.
+    pub(in crate::app) visit: usize,
 }
 
 impl Scroller {
@@ -295,6 +297,7 @@ enum Press {
 
 #[derive(Default)]
 struct BarState {
+    visit: usize,
     offset: Pixels,
     max: Pixels,
     /// When the area last scrolled.
@@ -398,6 +401,7 @@ fn scrollbar(
     let ScrollbarArea {
         scroller,
         spans_window,
+        visit,
         ..
     } = area;
     let paint_state = state.clone();
@@ -408,9 +412,10 @@ fn scrollbar(
             let mut bar = state.borrow_mut();
             let (offset, max) = scroller.position();
             // A scroll shows the thumb. A new page, or more rows arriving, doesn't.
-            if offset != bar.offset && max == bar.max {
+            if offset != bar.offset && max == bar.max && visit == bar.visit {
                 bar.scrolled = Some(now);
             }
+            bar.visit = visit;
             bar.offset = offset;
             bar.max = max;
             let viewport = scroller.bounds();
@@ -697,16 +702,19 @@ impl Music {
                 surface: Surface::Page,
                 scroller,
                 spans_window: !player_page,
+                visit: self.list_id,
             });
         let guide = (self.guide_drawer || self.guide_shown(window)).then(|| ScrollbarArea {
             surface: Surface::Guide,
             scroller: Scroller::from(&self.sidebar_scroll),
             spans_window: false,
+            visit: 0,
         });
         let dialog = self.dialog_scroller().map(|scroller| ScrollbarArea {
             surface: Surface::Dialog,
             scroller,
             spans_window: false,
+            visit: 0,
         });
         page.into_iter().chain(guide).chain(dialog).collect()
     }
