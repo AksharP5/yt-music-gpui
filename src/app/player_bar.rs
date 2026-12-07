@@ -540,6 +540,7 @@ impl Music {
                                         40.,
                                         theme.text,
                                     ))
+                                    .child(PressFeedback)
                                     .on_click(cx.listener(|view, _, _, cx| {
                                         cx.stop_propagation();
                                         view.toggle_play(cx);
