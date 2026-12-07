@@ -492,30 +492,16 @@ impl Music {
                 "Try different keywords".into(),
             )
         });
-        let muted = rgb(0x717171);
-        Some(
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(8.))
-                .pb(px(96.))
-                .child(icon("search", 96., muted.into()))
-                .child(
-                    div()
-                        .mt(px(24.))
-                        .text_size(px(20.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(muted)
-                        .child(title),
-                )
-                .when(!detail.is_empty(), |empty| {
-                    empty.child(div().text_size(px(14.)).text_color(muted).child(detail))
-                })
-                .into_any_element(),
-        )
+        let muted: Hsla = rgb(0x717171).into();
+        Some(super::empty_state(
+            "search",
+            96.,
+            24.,
+            title,
+            Some(muted),
+            detail,
+            muted,
+        ))
     }
 
     /// The web's line under the chips: "Showing results for" the corrected
