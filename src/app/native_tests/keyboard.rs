@@ -784,6 +784,26 @@ fn mute_preserves_the_chosen_volume_and_slider_changes_unmute() -> anyhow::Resul
             expect_volume(20.);
         });
         super::render::capture_frame(window, ui.cx, "volume-unmuted-from-zero");
+
+        // As on the web, every wheel event over the slider steps by 10, whatever
+        // its size, and a muted slider steps from the volume it would unmute to.
+        ui.key("m").await;
+        expect_volume(0.);
+        hover_slider(ui.cx).await;
+        for (delta, volume) in [(4., 30.), (-400., 20.)] {
+            ui.dispatch([PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+                position: slider,
+                delta: gpui::ScrollDelta::Pixels(point(gpui::px(0.), gpui::px(delta))),
+                touch_phase: gpui::TouchPhase::Moved,
+                ..Default::default()
+            })]);
+            ui.frame().await;
+            ui.update(|music, _, _| {
+                assert!(!music.library.muted);
+                assert_eq!(music.library.volume, volume);
+            });
+            expect_volume(volume);
+        }
     })
 }
 
