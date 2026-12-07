@@ -1,5 +1,5 @@
 use crate::{
-    app::{HEADER_HEIGHT, icon},
+    app::{HEADER_HEIGHT, Hinted, icon},
     auth::{self, Session},
     catalog::{Catalog, Item, Rating, Track},
     input::{InputEvent, SearchInput},
@@ -868,6 +868,7 @@ impl Render for SearchBox {
                         .justify_center()
                         .cursor_pointer()
                         .hover(|button| button.bg(gpui::white().opacity(0.1)))
+                        .hint("Back", theme)
                         .child(
                             svg()
                                 .path("arrow-back")
@@ -896,6 +897,7 @@ impl Render for SearchBox {
                         .cursor_pointer()
                         .hover(|button| button.bg(gpui::white().opacity(0.1)))
                         .focus_visible(|button| button.bg(gpui::white().opacity(0.1)))
+                        .hint("Clear", theme)
                         .child(icon(svg().path("search-clear").size(px(18.))))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|view, _, window, cx| {
