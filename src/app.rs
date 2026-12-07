@@ -202,6 +202,8 @@ pub struct Music {
     selected_songs: Vec<Track>,
     video_fullscreen: bool,
     video_transparent: bool,
+    /// What the window is titled, "Song | YouTube Music" while a song plays, as the web's tab.
+    window_title: String,
     video_error: Option<String>,
     video_click: Option<Task<()>>,
     active_id: Option<u64>,
