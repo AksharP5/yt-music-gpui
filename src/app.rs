@@ -59,8 +59,8 @@ mod video;
 mod window;
 
 use account_state::*;
-pub(crate) use components::icon;
 use components::*;
+pub(crate) use components::{Hinted, icon};
 use dialogs::settings::{SettingMenu, SettingsSection};
 use dialogs::*;
 use interaction::Drag;
