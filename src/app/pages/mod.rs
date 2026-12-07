@@ -13,6 +13,38 @@ pub(in crate::app) use collection::PlaylistFind;
 
 use super::*;
 
+pub(super) fn empty_state(
+    glyph: &'static str,
+    edge: f32,
+    title_gap: f32,
+    title: String,
+    title_color: Option<Hsla>,
+    detail: String,
+    muted: Hsla,
+) -> AnyElement {
+    div()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .pb(px(96.))
+        .child(icon(glyph, edge, muted))
+        .child(
+            div()
+                .mt(px(title_gap))
+                .text_size(px(20.))
+                .font_weight(FontWeight::MEDIUM)
+                .when_some(title_color, |heading, color| heading.text_color(color))
+                .child(title),
+        )
+        .when(!detail.is_empty(), |empty| {
+            empty.child(div().text_size(px(14.)).text_color(muted).child(detail))
+        })
+        .into_any_element()
+}
+
 pub(super) fn error_summary(error: &str) -> String {
     if [
         "error sending request",
@@ -719,7 +751,7 @@ impl Music {
                 self.shelf(self.page.shelves.len() + index, inset, 0., window, cx)
             }
             ListRow::More(index) => {
-                let Some(link) = self.page.shelves[index].more.clone() else {
+                let Some(ShelfMore::Browse(link)) = self.page.shelves[index].more.clone() else {
                     return div().into_any_element();
                 };
                 div()
@@ -931,7 +963,7 @@ impl Music {
         let heading = (collection && stacked).then(|| self.page_heading(cover, layout, cx));
         if self.rows.is_empty()
             && !collection
-            && let Some(empty) = self.library_empty()
+            && let Some(empty) = self.library_empty().or_else(|| self.search_empty())
         {
             return content.child(empty).into_any_element();
         }
