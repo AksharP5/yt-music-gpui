@@ -623,6 +623,8 @@ impl Music {
                 div()
                     .absolute()
                     .inset_0()
+                    .rounded(px(radius))
+                    .group_hover("music-card", |layer| layer.bg(rgba(0x00000080)))
                     .flex()
                     .items_center()
                     .justify_center()
