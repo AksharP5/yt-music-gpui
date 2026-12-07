@@ -1282,7 +1282,7 @@ mod tests {
         isolate()?;
         let (finished, result) = async_channel::bounded::<Result<()>>(1);
         gpui_platform::application().with_assets(crate::assets::Assets).run(move |cx| {
-            cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/Roboto.ttf").as_slice())]).unwrap();
+            crate::assets::load_fonts(cx).unwrap();
             crate::input::init(cx);
             cx.set_global(CommentTextLayout::default());
             let window = cx.open_window(WindowOptions {
@@ -1473,7 +1473,7 @@ mod tests {
         isolate()?;
         let (finished, result) = async_channel::bounded::<Result<()>>(1);
         gpui_platform::application().with_assets(crate::assets::Assets).run(move |cx| {
-            cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/Roboto.ttf").as_slice())]).unwrap();
+            crate::assets::load_fonts(cx).unwrap();
             crate::input::init(cx);
             let window = cx.open_window(WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(20.), px(20.)), size(px(1280.), px(800.))))),
