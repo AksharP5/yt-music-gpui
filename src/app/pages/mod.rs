@@ -391,6 +391,13 @@ impl PageLayout {
         (header_left, header_left + header + 40.)
     }
 
+    /// Side margin of a narrow album, playlist or podcast show track list
+    /// (`#secondary` uses `margin: 0 56px`, or `0 22.5px` below 616px,
+    /// instead of centering the browse column).
+    pub(in crate::app) fn collection_inset(self) -> f32 {
+        if self.window < 616. { 22.5 } else { 56. }
+    }
+
     /// Left margin of the centered search column.
     pub(in crate::app) fn search_inset(self) -> f32 {
         (self.column + 2. * self.inset - self.search_width()) / 2.
@@ -796,15 +803,17 @@ impl Music {
     ) -> AnyElement {
         let layout = PageLayout::new(window, available);
         let search = matches!(self.route, Route::Search(_));
-        let inset = if search {
-            layout.search_inset()
-        } else {
-            layout.inset
-        };
         let home = self.route.is_home() || matches!(self.route, Route::Explore);
         let collection = !home && self.page.header.is_some();
         let artist = collection && self.route.is_artist();
         let stacked = collection && !artist && layout.tier >= Tier::Wide;
+        let inset = if search {
+            layout.search_inset()
+        } else if collection && !artist && !stacked {
+            layout.collection_inset()
+        } else {
+            layout.inset
+        };
         let floating_back = stacked
             && self.error.is_none()
             && self.sync.page_error.is_none()
