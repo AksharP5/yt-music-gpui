@@ -241,9 +241,8 @@ impl Music {
                 .filter(|(id, _)| Some(*id) == self.active_id)
                 .map_or(0., |(_, seconds)| seconds),
         );
-        let preview = seek_position
-            .map(fraction)
-            .or(seek_hover)
+        // As on the web, the time shows only while the pointer is on the bar, even mid-drag.
+        let preview = seek_hover
             .filter(|_| transport.duration > 0.)
             .map(|at| (at, seek_label(at, transport.duration)));
         let playing = transport.status == media_controls::PlaybackStatus::Playing;
@@ -410,6 +409,7 @@ impl Music {
         let seek_bounds = self.seek_bounds.clone();
         div()
             .id("player-bar")
+            .group("player-bar")
             .h(px(if width < 936. { 64. } else { 72. }))
             .flex_shrink_0()
             .relative()
@@ -423,10 +423,12 @@ impl Music {
                 div()
                     .id("seek-track")
                     .absolute()
-                    .top(px(-8.))
+                    .top(px(-15.))
                     .left_0()
                     .right_0()
-                    .h(px(16.))
+                    .h(px(32.))
+                    // Like the web's slider, the strip above the bar takes hover from the page under it.
+                    .occlude()
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|view, event: &MouseDownEvent, _, cx| {
@@ -504,7 +506,7 @@ impl Music {
                             )
                             .child(next)
                             .when(width >= 936., |d| {
-                                d.child(div().text_size(px(12.)).text_color(theme.muted).child(
+                                d.child(div().text_size(px(12.)).text_color(rgb(0xaaaaaa)).child(
                                     format!(
                                         "{} / {}",
                                         clock(position.floor()),

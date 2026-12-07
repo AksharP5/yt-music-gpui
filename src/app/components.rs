@@ -1038,10 +1038,10 @@ pub(in crate::app) fn seek_label(at: f32, duration: f64) -> String {
     clock((f64::from(at) * duration).floor())
 }
 
-/// The player bar's progress line: 2 px at rest, 4 px with a knob while
-/// hovered or dragged. The buffered range shows in a lighter grey, and
-/// `preview`, set while the pointer is on the bar or dragging, floats the
-/// time under it above the bar.
+/// The player bar's progress line: 2 px at rest, 4 px while hovered or
+/// dragged. The buffered range shows in a lighter grey, and `preview`, set
+/// while the pointer is on the bar, floats the time under it above the bar. Like the
+/// web's, its 32 px hit area is centered on the line's top edge.
 pub(in crate::app) fn seek_bar(
     ratio: f32,
     buffered: f32,
@@ -1050,9 +1050,16 @@ pub(in crate::app) fn seek_bar(
     dragging: bool,
     theme: Theme,
 ) -> impl IntoElement {
-    // The web scales its 14 px knob by 1.5 while dragging.
-    let knob = if dragging { 21. } else { 14. };
-    let active = preview.is_some();
+    let active = preview.is_some() || dragging;
+    // The web shows a 12 px knob while the pointer is anywhere on the player
+    // bar, 14 px on the seek bar, and scales that by 1.5 while dragging.
+    let knob = if dragging {
+        21.
+    } else if active {
+        14.
+    } else {
+        12.
+    };
     let track = || div().absolute().top_0().left_0().h_full();
     div()
         .size_full()
@@ -1067,10 +1074,10 @@ pub(in crate::app) fn seek_bar(
                 .absolute()
                 .left_0()
                 .right_0()
-                .top(px(8.))
+                .top(px(15.))
                 .h(px(2.))
                 .bg(gpui::white().opacity(0.1))
-                .when(active, |track| track.top(px(7.)).h(px(4.)))
+                .when(active, |track| track.top(px(14.)).h(px(4.)))
                 .child(track().w(relative(buffered)).bg(gpui::white().opacity(0.1)))
                 .child(track().w(relative(ratio)).bg(linear_gradient(
                     90.,
@@ -1081,20 +1088,23 @@ pub(in crate::app) fn seek_bar(
         .child(
             div()
                 .absolute()
-                .top(px(9. - knob / 2.))
+                .top(px(16. - knob / 2.))
                 .left(relative(ratio))
                 .ml(px(-knob / 2.))
                 .size(px(knob))
                 .rounded_full()
                 .bg(theme.accent)
-                .when(!active, |knob| knob.invisible()),
+                .when(!active, |knob| {
+                    knob.invisible()
+                        .group_hover("player-bar", |knob| knob.visible())
+                }),
         )
         .when_some(preview, |bar, (at, label)| {
             // A zero-width anchor at the pointer centers the label on it.
             bar.child(
                 div()
                     .absolute()
-                    .bottom(px(16.))
+                    .bottom(px(25.))
                     .left(relative(at))
                     .w_0()
                     .flex()
