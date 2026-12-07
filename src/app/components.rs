@@ -223,7 +223,7 @@ impl RenderOnce for ChipRow {
         let arrow = |id, glyph, label: &'static str, direction: f32| {
             let handle = scroll.clone();
             // Tab already reveals each chip, so the arrows serve the mouse alone.
-            icon_button(id, glyph, theme.text, theme.raised, theme)
+            icon_button(id, icon(glyph, 24., theme.text), theme.raised, theme)
                 .size(edge)
                 .tab_stop(false)
                 .hint(label, theme)
@@ -845,15 +845,14 @@ pub(in crate::app) fn tinted_button_with_hover(
 ) -> Stateful<Div> {
     let label = label.into();
     // Like the web's empty title, an empty label shows no tooltip.
-    icon_button(id, name, color, hover, theme)
+    icon_button(id, icon(name, 24., color.into()), hover, theme)
         .when(!label.is_empty(), |button| button.hint(label, theme))
 }
 
 /// A round icon button without a tooltip.
-fn icon_button(
+pub(in crate::app) fn icon_button(
     id: impl Into<ElementId>,
-    name: &'static str,
-    color: impl Into<Hsla>,
+    glyph: Svg,
     hover: Hsla,
     theme: Theme,
 ) -> Stateful<Div> {
@@ -870,7 +869,7 @@ fn icon_button(
         .text_color(theme.text)
         .cursor_pointer()
         .hover(move |d| d.bg(hover))
-        .child(icon(name, 24., color.into()))
+        .child(glyph)
 }
 impl Music {
     /// A "More options" button whose menu opens against the button, as on the web. Its
@@ -901,7 +900,7 @@ impl Music {
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let measured = bounds.clone();
         let theme = self.theme;
-        icon_button(id, "more", theme.text, hover, theme)
+        icon_button(id, icon("more", 24., theme.text), hover, theme)
             .child(
                 canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
                     .absolute()
@@ -1140,6 +1139,24 @@ pub(in crate::app) fn clock(seconds: f64) -> String {
     } else {
         format!("{}:{:02}", seconds / 60, seconds % 60)
     }
+}
+
+/// CSS's `cubic-bezier(x1, y1, x2, y2)` timing function at progress `x`.
+pub(in crate::app) fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
+    let at = |t: f32, a: f32, b: f32| {
+        3. * a * t * (1. - t).powi(2) + 3. * b * t * t * (1. - t) + t.powi(3)
+    };
+    // x(t) rises monotonically from 0 to 1, so bisect for the t that reaches x.
+    let (mut low, mut high) = (0f32, 1f32);
+    for _ in 0..24 {
+        let mid = (low + high) / 2.;
+        if at(mid, x1, x2) < x {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    at((low + high) / 2., y1, y2)
 }
 
 #[cfg(test)]
