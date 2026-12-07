@@ -76,7 +76,7 @@ use playback::*;
 use player_bar::PlayerBar;
 use player_page::PlayerPage;
 use scrolling::{ScrollAreas, Scroller};
-use window::MusicContent;
+use window::{MusicContent, Network, NetworkBanner, PlayerSlide, Slide};
 
 pub(crate) const HEADER_HEIGHT: f32 = 64.;
 /// The web's breakpoint below which the guide shrinks to its mini form and
@@ -100,6 +100,8 @@ pub struct Music {
     shelf_render_times: Vec<std::time::Duration>,
     content_view: Entity<MusicContent>,
     player_bar: Entity<PlayerBar>,
+    player_slide_view: Entity<PlayerSlide>,
+    network_banner: Entity<NetworkBanner>,
     theme: Theme,
     session: SharedSession,
     account: Option<Connection>,
@@ -157,6 +159,7 @@ pub struct Music {
     error: Option<String>,
     notice: Option<String>,
     toast: Option<Toast>,
+    network: Network,
     catalog_requests: CatalogRequests,
     playback_jobs: PlaybackJobs,
     playback_generation: Arc<AtomicU64>,
@@ -189,6 +192,9 @@ pub struct Music {
     video: Option<VideoAttachment>,
     /// The full-window player page, showing artwork or video beside its tabs.
     player_open: bool,
+    /// Whether the player page was open at the last frame, to see when it opens or closes.
+    player_page_shown: bool,
+    player_slide: Option<Slide>,
     sort_focus: FocusHandle,
     /// A playlist's Find in playlist bar, which filters its loaded rows.
     playlist_find: Option<pages::PlaylistFind>,
@@ -196,6 +202,8 @@ pub struct Music {
     selected_songs: Vec<Track>,
     video_fullscreen: bool,
     video_transparent: bool,
+    /// What the window is titled, "Song | YouTube Music" while a song plays, as the web's tab.
+    window_title: String,
     video_error: Option<String>,
     video_click: Option<Task<()>>,
     active_id: Option<u64>,

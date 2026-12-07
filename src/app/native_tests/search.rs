@@ -1,4 +1,5 @@
 //! Search box input with the real window event path.
+use super::account::{connection, session};
 use super::navigation::check_cache_window;
 use super::render::{capture, wait_for_presented_frame};
 use crate::app::{Music, Route};
@@ -123,7 +124,8 @@ fn episode_title_opens_notes_and_its_thumbnail_plays() -> anyhow::Result<()> {
 fn a_disliked_song_row_fills_its_dislike_button() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         ui.update(|view, _, cx| {
-            view.account = None;
+            // Like the web, only signed-in search rows show Like and Dislike.
+            view.account = Some(connection(session("dislike")));
             view.route = Route::Search(Search::new("test", SearchScope::Catalog));
             view.page = crate::app::sync::tests::page(1, false);
             // Without a shelf title the first row starts at the top, under the hover point.
@@ -132,8 +134,9 @@ fn a_disliked_song_row_fills_its_dislike_button() -> anyhow::Result<()> {
             cx.notify();
         });
         ui.frame().await;
-        // Hovering the row shows its Like and Dislike buttons.
-        ui.hover(point(px(426.), px(136.))).await;
+        // Hovering the row shows its Like and Dislike buttons (shifted down by
+        // the signed-in YT Music / Library scope tabs above the filter chips).
+        ui.hover(point(px(426.), px(198.))).await;
         ui.frame().await;
         let neutral = ui.update(|_, window, _| capture(window, "row-not-disliked"));
         ui.update(|view, _, cx| {

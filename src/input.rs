@@ -76,6 +76,13 @@ pub struct SearchInput {
     is_selecting: bool,
     scroll: Point<Pixels>,
     text_size: Pixels,
+    line_height: Pixels,
+    /// The text and caret color.
+    color: Hsla,
+    /// Selectable and copyable, but typing, pasting and deleting change nothing.
+    read_only: bool,
+    /// The characters typing and pasting may insert; the rest are dropped.
+    allowed: fn(char) -> bool,
     theme: Theme,
     /// Enter starts a new line and text wraps, as in a text area.
     multiline: bool,
@@ -161,6 +168,7 @@ fn bindings() -> Vec<KeyBinding> {
 
 impl SearchInput {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let theme = Theme::load();
         Self {
             // A text field is an ordinary Tab stop, as on the web.
             focus_handle: cx.focus_handle().tab_stop(true),
@@ -176,7 +184,11 @@ impl SearchInput {
             is_selecting: false,
             scroll: point(px(0.), px(0.)),
             text_size: px(16.),
-            theme: Theme::load(),
+            line_height: px(24.),
+            color: theme.text,
+            read_only: false,
+            allowed: |_| true,
+            theme,
             multiline: false,
             rows: None,
             follow_caret: true,
@@ -197,6 +209,24 @@ impl SearchInput {
     }
     pub fn set_text_size(&mut self, size: Pixels) {
         self.text_size = size;
+    }
+    pub fn set_line_height(&mut self, height: Pixels) {
+        self.line_height = height;
+    }
+    pub fn set_color(&mut self, color: impl Into<Hsla>) {
+        self.color = color.into();
+    }
+    pub fn set_read_only(&mut self) {
+        self.read_only = true;
+    }
+    pub fn set_allowed(&mut self, allowed: fn(char) -> bool) {
+        self.allowed = allowed;
+    }
+    /// Select the whole text, as a browser's `select()` does.
+    pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
+        self.selected_range = 0..self.content.len();
+        self.selection_reversed = false;
+        cx.notify();
     }
     pub fn value(&self) -> &str {
         &self.content
@@ -621,6 +651,10 @@ impl SearchInput {
 
     /// Replace a byte range and return the byte range occupied by the inserted text.
     fn replace(&mut self, range: Range<usize>, text: &str) -> Option<Range<usize>> {
+        if self.read_only {
+            return None;
+        }
+        let text: String = text.chars().filter(|&ch| (self.allowed)(ch)).collect();
         let before = self.content.get(..range.start)?;
         let after = self.content.get(range.end..)?;
         self.content = format!("{before}{text}{after}").into();
@@ -734,7 +768,9 @@ impl EntityInputHandler for SearchInput {
         self.selected_range = match new_selected_range_utf16 {
             Some(range) => {
                 let relative = byte_range(new_text, range);
-                inserted.start + relative.start..inserted.start + relative.end
+                // Dropped characters can leave the IME's range past the inserted text.
+                (inserted.start + relative.start).min(inserted.end)
+                    ..(inserted.start + relative.end).min(inserted.end)
             }
             None => inserted.end..inserted.end,
         };
@@ -1161,7 +1197,7 @@ impl Element for TextElement {
         let cursor = selected_range.is_empty().then(|| {
             fill(
                 rows.bounds(origin, caret_row, cursor..cursor, px(2.)),
-                input.theme.text,
+                input.color,
             )
         });
         PrepaintState {
@@ -1260,13 +1296,13 @@ impl Render for SearchInput {
             .on_action(cx.listener(Self::blur))
             .w_full()
             .overflow_hidden()
-            .text_color(self.theme.text)
-            .line_height(px(24.))
+            .text_color(self.color)
+            .line_height(self.line_height)
             .text_size(self.text_size)
             .child(
                 div()
                     .w_full()
-                    .when(!self.multiline, |text| text.h(px(24.)))
+                    .when(!self.multiline, |text| text.h(self.line_height))
                     .child(TextElement { input: cx.entity() }),
             )
     }

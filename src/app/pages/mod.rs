@@ -45,8 +45,9 @@ pub(super) fn empty_state(
         .into_any_element()
 }
 
-pub(super) fn error_summary(error: &str) -> String {
-    if [
+/// Whether an error means YouTube Music could not be reached at all.
+pub(super) fn is_offline(error: &str) -> bool {
+    [
         "error sending request",
         "dns error",
         "Connection refused",
@@ -55,7 +56,10 @@ pub(super) fn error_summary(error: &str) -> String {
     ]
     .iter()
     .any(|cause| error.contains(cause))
-    {
+}
+
+pub(super) fn error_summary(error: &str) -> String {
+    if is_offline(error) {
         return "Could not connect to YouTube Music. Check your connection and try again.".into();
     }
     let message = error.lines().next().unwrap_or("Could not load music");
@@ -387,6 +391,13 @@ impl PageLayout {
         (header_left, header_left + header + 40.)
     }
 
+    /// Side margin of a narrow album, playlist or podcast show track list
+    /// (`#secondary` uses `margin: 0 56px`, or `0 22.5px` below 616px,
+    /// instead of centering the browse column).
+    pub(in crate::app) fn collection_inset(self) -> f32 {
+        if self.window < 616. { 22.5 } else { 56. }
+    }
+
     /// Left margin of the centered search column.
     pub(in crate::app) fn search_inset(self) -> f32 {
         (self.column + 2. * self.inset - self.search_width()) / 2.
@@ -693,9 +704,10 @@ impl Music {
             ListRow::Item(track_index) => {
                 if self.route.is_podcast_show()
                     && let Some(track) = self.rows[track_index].track().cloned()
-                    && let Some(episode) = track.details.episode.as_deref()
+                    && track.details.episode.is_some()
                 {
-                    return self.show_episode_row(index, track_index, inset, &track, episode, cx);
+                    let text_size = self.page_layout(window).text_size();
+                    return self.show_episode_row(index, track_index, inset, text_size, &track, cx);
                 }
                 self.row(track_index, inset, window, cx)
             }
@@ -792,15 +804,17 @@ impl Music {
     ) -> AnyElement {
         let layout = PageLayout::new(window, available);
         let search = matches!(self.route, Route::Search(_));
-        let inset = if search {
-            layout.search_inset()
-        } else {
-            layout.inset
-        };
         let home = self.route.is_home() || matches!(self.route, Route::Explore);
         let collection = !home && self.page.header.is_some();
         let artist = collection && self.route.is_artist();
         let stacked = collection && !artist && layout.tier >= Tier::Wide;
+        let inset = if search {
+            layout.search_inset()
+        } else if collection && !artist && !stacked {
+            layout.collection_inset()
+        } else {
+            layout.inset
+        };
         let floating_back = stacked
             && self.error.is_none()
             && self.sync.page_error.is_none()
@@ -849,7 +863,8 @@ impl Music {
         }
         // Like the web, Explore pages such as Charts and Moods & genres have no
         // back button, and their title scrolls away with the page.
-        let titled = !home && !search && !collection && !library;
+        let guest_empty = self.guest_empty_prompt();
+        let titled = !home && !search && !collection && !library && !guest_empty;
         let title_scrolls = titled && (self.grouped_rows() || self.collection_grid());
         if titled && !title_scrolls {
             content = content.child(self.browse_heading(inset, cx));
@@ -862,7 +877,9 @@ impl Music {
         if self.rows.is_empty() {
             content = self.search_filters(content, inset, cx);
         }
-        content = self.library_filters(content, inset, cx);
+        if !guest_empty {
+            content = self.library_filters(content, inset, cx);
+        }
         if !matches!(self.overlay, Some(Overlay::SignIn { .. }))
             && let Some(error) = self.error.as_ref().or(self.sync.page_error.as_ref())
         {
@@ -870,6 +887,23 @@ impl Music {
             let message = error_message(error, theme);
             // Retry reloads the page, so it only belongs under the page's own error.
             if self.rows.is_empty() && !collection && self.sync.page_error.as_ref() == Some(error) {
+                // An unreachable YouTube Music gets the web's offline page, without its
+                // artwork and Premium-only "Go to downloads".
+                let message = if is_offline(error) {
+                    div()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child("Connect to the internet"),
+                        )
+                        .child(
+                            div()
+                                .mt(px(16.))
+                                .child("You're offline. Check your connection."),
+                        )
+                } else {
+                    div().child(message)
+                };
                 return content
                     .child(
                         div()
@@ -880,16 +914,29 @@ impl Music {
                             .flex_col()
                             .justify_center()
                             .items_center()
-                            .gap(px(16.))
                             .text_center()
                             .text_size(px(14.))
+                            .line_height(px(20.))
                             .child(message)
-                            .child(filter_chip("retry-page", "Retry", false, theme).on_click(
-                                cx.listener(|view, _, window, cx| {
-                                    window.focus(&view.focus, cx);
-                                    view.reload_current_page(cx);
-                                }),
-                            )),
+                            .child(
+                                div()
+                                    .id("retry-page")
+                                    .keyboard_control(theme)
+                                    .mt(px(24.))
+                                    .h(px(36.))
+                                    .px(px(16.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded_full()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .cursor_pointer()
+                                    .hover(|button| button.bg(gpui::white().opacity(0.1)))
+                                    .child("Retry")
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        window.focus(&view.focus, cx);
+                                        view.reload_current_page(cx);
+                                    })),
+                            ),
                     )
                     .into_any_element();
             }
@@ -965,7 +1012,10 @@ impl Music {
         let heading = (collection && stacked).then(|| self.page_heading(cover, layout, cx));
         if self.rows.is_empty()
             && !collection
-            && let Some(empty) = self.library_empty().or_else(|| self.search_empty())
+            && let Some(empty) = self
+                .guest_empty_state(layout, cx)
+                .or_else(|| self.library_empty())
+                .or_else(|| self.search_empty())
         {
             return content.child(empty).into_any_element();
         }
@@ -1045,7 +1095,7 @@ impl Music {
                         let header = div()
                             .w_full()
                             .px(px(inset))
-                            .pb(px(32.))
+                            .pb(px(36.))
                             .flex()
                             .justify_center()
                             .child(div().w_full().max_w(px(500.)).child(heading).when(

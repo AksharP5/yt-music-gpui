@@ -44,10 +44,11 @@ impl Music {
         cx: &Context<Self>,
     ) -> AnyElement {
         let avatar = self.account.is_some().then(|| self.account_avatar(26.));
-        // Below 936px the web folds the search field into a button, except on the
-        // search page, and opens it as a field over the left of the header.
+        // Below 936px the web folds the search field into a button, and opens it
+        // (and keeps it open on search results) over the left of the header.
         let search = matches!(self.route, Route::Search(_));
-        let narrow = width < 936. && !search;
+        let narrow = width < 936.;
+        let search_overlay = narrow && (search || self.search_open);
         // The web's account controls keep this padding inside a header that,
         // like the page, stops at the scrollbar.
         let account_inset = pages::SCROLLBAR_WIDTH
@@ -130,7 +131,11 @@ impl Music {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .pl(px((search_left - brand_width).max(0.)))
+                    .pl(px(if narrow {
+                        0.
+                    } else {
+                        (search_left - brand_width).max(0.)
+                    }))
                     .pr(px(account_inset))
                     .flex()
                     .items_center()
@@ -141,7 +146,7 @@ impl Music {
                     .when(narrow, |header| {
                         header
                             .child(div().flex_1())
-                            .when(!self.search_open, |header| {
+                            .when(!search_overlay, |header| {
                                 header.child(
                                     div()
                                         .id("search-open")
@@ -165,7 +170,8 @@ impl Music {
                                                 .items_center()
                                                 .justify_center()
                                                 .hover(|button| button.bg(self.theme.raised))
-                                                .child(icon("search", 18., self.theme.text)),
+                                                .child(icon("search", 18., self.theme.text))
+                                                .child(PressFeedback),
                                         )
                                         .on_click(cx.listener(|view, _, window, cx| {
                                             view.open_search(window, cx)
@@ -249,7 +255,7 @@ impl Music {
                         )
                     }),
             )
-            .when(narrow && self.search_open, |header| {
+            .when(search_overlay, |header| {
                 header.child(
                     div()
                         .absolute()

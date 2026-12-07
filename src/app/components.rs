@@ -223,7 +223,7 @@ impl RenderOnce for ChipRow {
         let arrow = |id, glyph, label: &'static str, direction: f32| {
             let handle = scroll.clone();
             // Tab already reveals each chip, so the arrows serve the mouse alone.
-            icon_button(id, glyph, theme.text, theme.raised, theme)
+            icon_button(id, icon(glyph, 24., theme.text), theme.raised, theme)
                 .size(edge)
                 .tab_stop(false)
                 .hint(label, theme)
@@ -843,14 +843,16 @@ pub(in crate::app) fn tinted_button_with_hover(
     hover: Hsla,
     theme: Theme,
 ) -> Stateful<Div> {
-    icon_button(id, name, color, hover, theme).hint(label, theme)
+    let label = label.into();
+    // Like the web's empty title, an empty label shows no tooltip.
+    icon_button(id, icon(name, 24., color.into()), hover, theme)
+        .when(!label.is_empty(), |button| button.hint(label, theme))
 }
 
 /// A round icon button without a tooltip.
-fn icon_button(
+pub(in crate::app) fn icon_button(
     id: impl Into<ElementId>,
-    name: &'static str,
-    color: impl Into<Hsla>,
+    glyph: Svg,
     hover: Hsla,
     theme: Theme,
 ) -> Stateful<Div> {
@@ -867,8 +869,139 @@ fn icon_button(
         .text_color(theme.text)
         .cursor_pointer()
         .hover(move |d| d.bg(hover))
-        .child(icon(name, 24., color.into()))
+        .child(glyph)
+        .child(PressFeedback)
 }
+
+/// How long a released icon button's press fill and ring take to fade, as on the web.
+const PRESS_FADE: Duration = Duration::from_millis(400);
+
+#[derive(Clone, Copy, Default)]
+enum Press {
+    #[default]
+    Idle,
+    Down,
+    Released(Instant),
+}
+
+/// music.youtube.com's press feedback for icon buttons (its `yt-interaction`): a white
+/// fill at 10% covers the circle while the pointer is down. On release the fill fades out
+/// and a 1px white ring flashes at 20% and fades with it. Frames are requested only
+/// while the fade runs.
+pub(in crate::app) struct PressFeedback;
+
+impl IntoElement for PressFeedback {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for PressFeedback {
+    type RequestLayoutState = ();
+    type PrepaintState = Hitbox;
+
+    fn id(&self) -> Option<ElementId> {
+        Some("press-feedback".into())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let style = Style {
+            position: Position::Absolute,
+            inset: Edges::all(px(0.).into()),
+            size: Size::full(),
+            ..Default::default()
+        };
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        _: &mut App,
+    ) -> Hitbox {
+        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        hitbox: &mut Hitbox,
+        window: &mut Window,
+        _: &mut App,
+    ) {
+        let Some(id) = id else {
+            return;
+        };
+        let press = window.with_element_state(id, |press: Option<Rc<Cell<Press>>>, _| {
+            let press = press.unwrap_or_default();
+            (press.clone(), press)
+        });
+        let view = window.current_view();
+        let hitbox = hitbox.clone();
+        let down = press.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase.bubble() && event.button == MouseButton::Left && hitbox.is_hovered(window) {
+                down.set(Press::Down);
+                cx.notify(view);
+            }
+        });
+        let up = press.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+            if phase.bubble()
+                && event.button == MouseButton::Left
+                && matches!(up.get(), Press::Down)
+            {
+                up.set(Press::Released(Instant::now()));
+                cx.notify(view);
+            }
+        });
+        let (fill, ring) = match press.get() {
+            Press::Idle => return,
+            Press::Down => (0.1, 0.),
+            Press::Released(at) => {
+                let progress = at.elapsed().as_secs_f32() / PRESS_FADE.as_secs_f32();
+                if progress >= 1. {
+                    press.set(Press::Idle);
+                    return;
+                }
+                window.request_animation_frame();
+                (
+                    0.1 * (1. - cubic_bezier(0.05, 0., 0., 1., progress)),
+                    0.2 * (1. - cubic_bezier(0.2, 0., 0.6, 1., progress)),
+                )
+            }
+        };
+        let radius = bounds.size.width.min(bounds.size.height) / 2.;
+        window.paint_quad(quad(
+            bounds,
+            radius,
+            gpui::white().opacity(fill),
+            px(1.),
+            gpui::white().opacity(ring),
+            BorderStyle::Solid,
+        ));
+    }
+}
+
 impl Music {
     /// A "More options" button whose menu opens against the button, as on the web. Its
     /// tooltip is withheld while a menu is open, since GPUI keeps an occluded tooltip visible.
@@ -878,15 +1011,27 @@ impl Music {
         cx: &Context<Self>,
         open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        let bounds = Rc::new(Cell::new(Bounds::default()));
-        let measured = bounds.clone();
-        let theme = self.theme;
         let menu_open = matches!(
             self.overlay,
             Some(Overlay::Track { .. } | Overlay::Collection(_) | Overlay::Selection)
         );
-        icon_button(id, "more", theme.text, theme.raised, theme)
+        let theme = self.theme;
+        self.menu_trigger(id, theme.raised, cx, open)
             .when(!menu_open, |button| button.hint("More options", theme))
+    }
+
+    /// [`Self::menu_button`] without a tooltip, hovering in `hover`, as the web's player bar draws it.
+    pub(in crate::app) fn menu_trigger(
+        &self,
+        id: impl Into<ElementId>,
+        hover: Hsla,
+        cx: &Context<Self>,
+        open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let bounds = Rc::new(Cell::new(Bounds::default()));
+        let measured = bounds.clone();
+        let theme = self.theme;
+        icon_button(id, icon("more", 24., theme.text), hover, theme)
             .child(
                 canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
                     .absolute()
@@ -967,9 +1112,15 @@ pub(in crate::app) fn menu_chip(
         .child(icon("expand-more", 18., theme.text))
 }
 /// The volume slider, drawn as the web's: a 2 px track inset 16 px on each
-/// side of its 100 px box, grey with a white fill, and a 12 px round knob.
-/// `bounds` receives the track, so drags map onto the painted width.
-pub(in crate::app) fn slider(ratio: f32, bounds: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
+/// side of its 100 px box, grey with a white fill, and a 12 px round knob
+/// that grows by half while `dragging`. `bounds` receives the track, so drags
+/// map onto the painted width.
+pub(in crate::app) fn slider(
+    ratio: f32,
+    dragging: bool,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+) -> impl IntoElement {
+    let knob = if dragging { 18. } else { 12. };
     div().size_full().px(px(16.)).child(
         div()
             .size_full()
@@ -1002,10 +1153,10 @@ pub(in crate::app) fn slider(ratio: f32, bounds: Rc<Cell<Bounds<Pixels>>>) -> im
                 div()
                     .absolute()
                     .top(relative(0.5))
-                    .mt(px(-6.))
+                    .mt(px(-knob / 2.))
                     .left(relative(ratio))
-                    .ml(px(-6.))
-                    .size(px(12.))
+                    .ml(px(-knob / 2.))
+                    .size(px(knob))
                     .rounded_full()
                     .bg(gpui::white()),
             ),
@@ -1017,10 +1168,10 @@ pub(in crate::app) fn seek_label(at: f32, duration: f64) -> String {
     clock((f64::from(at) * duration).floor())
 }
 
-/// The player bar's progress line: 2 px at rest, 4 px with a knob while
-/// hovered or dragged. The buffered range shows in a lighter grey, and
-/// `preview`, set while the pointer is on the bar or dragging, floats the
-/// time under it above the bar.
+/// The player bar's progress line: 2 px at rest, 4 px while hovered or
+/// dragged. The buffered range shows in a lighter grey, and `preview`, set
+/// while the pointer is on the bar, floats the time under it above the bar. Like the
+/// web's, its 32 px hit area is centered on the line's top edge.
 pub(in crate::app) fn seek_bar(
     ratio: f32,
     buffered: f32,
@@ -1029,9 +1180,16 @@ pub(in crate::app) fn seek_bar(
     dragging: bool,
     theme: Theme,
 ) -> impl IntoElement {
-    // The web scales its 14 px knob by 1.5 while dragging.
-    let knob = if dragging { 21. } else { 14. };
-    let active = preview.is_some();
+    let active = preview.is_some() || dragging;
+    // The web shows a 12 px knob while the pointer is anywhere on the player
+    // bar, 14 px on the seek bar, and scales that by 1.5 while dragging.
+    let knob = if dragging {
+        21.
+    } else if active {
+        14.
+    } else {
+        12.
+    };
     let track = || div().absolute().top_0().left_0().h_full();
     div()
         .size_full()
@@ -1046,10 +1204,10 @@ pub(in crate::app) fn seek_bar(
                 .absolute()
                 .left_0()
                 .right_0()
-                .top(px(8.))
+                .top(px(15.))
                 .h(px(2.))
                 .bg(gpui::white().opacity(0.1))
-                .when(active, |track| track.top(px(7.)).h(px(4.)))
+                .when(active, |track| track.top(px(14.)).h(px(4.)))
                 .child(track().w(relative(buffered)).bg(gpui::white().opacity(0.1)))
                 .child(track().w(relative(ratio)).bg(linear_gradient(
                     90.,
@@ -1060,20 +1218,23 @@ pub(in crate::app) fn seek_bar(
         .child(
             div()
                 .absolute()
-                .top(px(9. - knob / 2.))
+                .top(px(16. - knob / 2.))
                 .left(relative(ratio))
                 .ml(px(-knob / 2.))
                 .size(px(knob))
                 .rounded_full()
                 .bg(theme.accent)
-                .when(!active, |knob| knob.invisible()),
+                .when(!active, |knob| {
+                    knob.invisible()
+                        .group_hover("player-bar", |knob| knob.visible())
+                }),
         )
         .when_some(preview, |bar, (at, label)| {
             // A zero-width anchor at the pointer centers the label on it.
             bar.child(
                 div()
                     .absolute()
-                    .bottom(px(16.))
+                    .bottom(px(25.))
                     .left(relative(at))
                     .w_0()
                     .flex()
@@ -1109,6 +1270,24 @@ pub(in crate::app) fn clock(seconds: f64) -> String {
     } else {
         format!("{}:{:02}", seconds / 60, seconds % 60)
     }
+}
+
+/// CSS's `cubic-bezier(x1, y1, x2, y2)` timing function at progress `x`.
+pub(in crate::app) fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
+    let at = |t: f32, a: f32, b: f32| {
+        3. * a * t * (1. - t).powi(2) + 3. * b * t * t * (1. - t) + t.powi(3)
+    };
+    // x(t) rises monotonically from 0 to 1, so bisect for the t that reaches x.
+    let (mut low, mut high) = (0f32, 1f32);
+    for _ in 0..24 {
+        let mid = (low + high) / 2.;
+        if at(mid, x1, x2) < x {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    at((low + high) / 2., y1, y2)
 }
 
 #[cfg(test)]
