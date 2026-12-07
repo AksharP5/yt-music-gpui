@@ -5,6 +5,8 @@ use crate::catalog::CreditRun;
 
 /// A 56 px row plus its 1 px divider, as on music.youtube.com.
 const ROW_HEIGHT: f32 = 57.;
+/// The web's grey for Up next's artists, durations and Autoplay description.
+const SECONDARY: u32 = 0xaaaaaa;
 /// The width the web's always-shown scrollbar takes from the rows.
 const SCROLLBAR_GUTTER: f32 = 15.;
 
@@ -239,7 +241,8 @@ impl Music {
                 .pt(px(22.))
                 .text_size(px(text))
                 .line_height(px(20.))
-                .text_color(self.theme.muted)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(gpui::white().opacity(0.5))
                 .child("Autoplay is on")
                 .into_any_element(),
             UpNextRow::AutoplayChips => {
@@ -395,7 +398,7 @@ impl Music {
                         div()
                             .text_size(px(12.))
                             .line_height(px(18.))
-                            .text_color(self.theme.muted)
+                            .text_color(rgb(SECONDARY))
                             .child("Add similar content to the end of the queue"),
                     ),
             )
@@ -673,12 +676,15 @@ impl Music {
                         track.title.clone(),
                         self.theme,
                     ))
-                    .child(self.byline(
-                        track.details.explicit,
-                        vec![CreditRun::Plain(track.artist.clone())],
-                        text,
-                        cx,
-                    )),
+                    .child(
+                        self.byline(
+                            track.details.explicit,
+                            vec![CreditRun::Plain(track.artist.clone())],
+                            text,
+                            cx,
+                        )
+                        .text_color(rgb(SECONDARY)),
+                    ),
             )
             .child(
                 div()
@@ -694,7 +700,7 @@ impl Music {
                             .flex()
                             .items_center()
                             .justify_end()
-                            .text_color(self.theme.muted)
+                            .text_color(rgb(SECONDARY))
                             .group_hover("up-next-row", |duration| duration.invisible())
                             .child(duration),
                     )
