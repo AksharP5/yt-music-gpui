@@ -778,13 +778,21 @@ impl Music {
                             .id(("shelf-more", index))
                             .keyboard_control(self.theme)
                             .h(px(36.))
-                            .px(px(16.))
+                            .px(px(15.))
                             .rounded_full()
                             .border_1()
-                            .border_color(self.theme.border)
+                            .border_color(gpui::white().opacity(0.2))
                             .flex()
                             .items_center()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(0xf1f1f1))
                             .cursor_pointer()
+                            .hover(|button| {
+                                button
+                                    .bg(gpui::white().opacity(0.2))
+                                    .border_color(gpui::transparent_black())
+                            })
                             .child(link.title.clone())
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.navigate(Route::Browse(link.clone()), cx);

@@ -326,6 +326,39 @@ impl Music {
                 }))
             })
         };
+        let title_link = match &more {
+            Some(ShelfMore::Browse(link)) => Some(link.clone()),
+            _ => None,
+        };
+        let heading_title = {
+            let text = div()
+                .max_w_full()
+                .truncate()
+                .text_size(px(heading_size))
+                .line_height(relative(1.2))
+                .font_weight(FontWeight::BOLD)
+                .child(title);
+            if let Some(link) = title_link {
+                div()
+                    .flex()
+                    .min_w_0()
+                    .child(
+                        text.id(("shelf-title", index))
+                            .role(Role::Link)
+                            .tab_index(0)
+                            .focus_visible(|style| style.underline())
+                            .cursor_pointer()
+                            .hover(|title| title.underline())
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                window.focus(&view.focus, cx);
+                                view.navigate(Route::Browse(link.clone()), cx);
+                            })),
+                    )
+                    .into_any_element()
+            } else {
+                text.into_any_element()
+            }
+        };
         let element = div()
             .id(("shelf", index))
             .w_full()
@@ -360,14 +393,7 @@ impl Music {
                                         .child(strapline),
                                 )
                             })
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(heading_size))
-                                    .line_height(relative(1.2))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child(title),
-                            ),
+                            .child(heading_title),
                     )
                     .child(
                         div()
@@ -379,12 +405,15 @@ impl Music {
                                     .keyboard_control(self.theme)
                                     .mr(px(8.))
                                     .h(px(36.))
-                                    .px(px(16.))
+                                    .px(px(15.))
                                     .rounded_full()
                                     .border_1()
                                     .border_color(gpui::white().opacity(0.2))
                                     .flex()
                                     .items_center()
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(0xf1f1f1))
                                     .cursor_pointer()
                                     .hover(|button| {
                                         button
