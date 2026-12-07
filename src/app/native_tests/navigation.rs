@@ -3028,7 +3028,7 @@ fn clicking_a_queued_row_plays_it_and_dragging_reorders() -> Result<()> {
         });
         ui.frame().await;
         let queue = ui.update(|view, _, _| view.player_page.queue_bounds.get());
-        // A 57 px row whose 32 px artwork starts 8 px in, followed by the title.
+        // A 57 px row whose hover handle fills 8-32 px, before the artwork and title.
         let row = |index: usize, x: f32| {
             point(
                 queue.left() + px(x),

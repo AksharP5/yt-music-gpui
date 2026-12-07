@@ -9,8 +9,39 @@ pub(super) struct PlayerBar {
     controls_focus: FocusHandle,
     /// Where the pointer rests on the seek bar, as a fraction of its width.
     seek_hover: Option<f32>,
+    volume_fade: VolumeFade,
     #[cfg(test)]
     pub(super) renders: usize,
+}
+
+/// The volume slider fading in or out as the pointer enters or leaves the volume control,
+/// with the web's `transition: opacity 0.2s`.
+struct VolumeFade {
+    start: Instant,
+    from: f32,
+    to: f32,
+}
+
+impl VolumeFade {
+    const DURATION: Duration = Duration::from_millis(200);
+
+    fn progress(&self) -> f32 {
+        (self.start.elapsed().as_secs_f32() / Self::DURATION.as_secs_f32()).min(1.)
+    }
+
+    fn opacity(&self) -> f32 {
+        // CSS's default `ease`.
+        self.from + (self.to - self.from) * cubic_bezier(0.25, 0.1, 0.25, 1., self.progress())
+    }
+
+    /// Head for `to` from wherever the fade is now, as a CSS transition does.
+    fn retarget(&mut self, to: f32) {
+        *self = Self {
+            start: Instant::now(),
+            from: self.opacity(),
+            to,
+        };
+    }
 }
 
 impl PlayerBar {
@@ -20,6 +51,11 @@ impl PlayerBar {
             controls_expanded: false,
             controls_focus: cx.focus_handle(),
             seek_hover: None,
+            volume_fade: VolumeFade {
+                start: Instant::now(),
+                from: 0.,
+                to: 0.,
+            },
             #[cfg(test)]
             renders: 0,
         }
@@ -39,9 +75,13 @@ impl Render for PlayerBar {
         let expanded = self.controls_expanded && width < COMPACT_BELOW;
         let focus = self.controls_focus.clone();
         let hover = self.seek_hover;
+        if self.volume_fade.progress() < 1. {
+            window.request_animation_frame();
+        }
+        let volume = self.volume_fade.opacity();
         self.music
             .update(cx, |music, cx| {
-                music.player_bar(width, expanded, focus, hover, cx)
+                music.player_bar(width, expanded, focus, hover, volume, cx)
             })
             .unwrap_or_else(|_| div().into_any_element())
     }
@@ -215,6 +255,7 @@ impl Music {
         expanded: bool,
         controls_focus: FocusHandle,
         seek_hover: Option<f32>,
+        volume_opacity: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let compact = width < COMPACT_BELOW;
@@ -499,6 +540,7 @@ impl Music {
                                         40.,
                                         theme.text,
                                     ))
+                                    .child(PressFeedback)
                                     .on_click(cx.listener(|view, _, _, cx| {
                                         cx.stop_propagation();
                                         view.toggle_play(cx);
@@ -542,7 +584,7 @@ impl Music {
                                 },
                             ))
                             .when(!compact, |group| {
-                                group.child(self.player_controls(false, cx))
+                                group.child(self.player_controls(false, volume_opacity, cx))
                             })
                             .when(compact, |group| {
                                 group.child(
@@ -574,7 +616,7 @@ impl Music {
                                         .h(px(36.))
                                         .px(px(12.))
                                         .bg(theme.panel)
-                                        .child(self.player_controls(true, cx))
+                                        .child(self.player_controls(true, 1., cx))
                                         .occlude()
                                         .on_click(|_, _, cx| cx.stop_propagation())
                                         .on_mouse_down_out(cx.listener(|view, _, _, cx| {
@@ -617,7 +659,13 @@ impl Music {
             .into_any_element()
     }
 
-    fn player_controls(&self, expanded: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    /// `volume_opacity` is how far the volume slider has faded in.
+    fn player_controls(
+        &self,
+        expanded: bool,
+        volume_opacity: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = self.theme;
         let volume_bounds = self.volume_bounds.clone();
         let adjusting_volume = self.drag == Some(Drag::Volume);
@@ -633,7 +681,13 @@ impl Music {
             .child(
                 div()
                     .id("volume")
-                    .group("volume")
+                    .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+                        let to = if *hovered { 1. } else { 0. };
+                        view.player_bar.update(cx, |bar, cx| {
+                            bar.volume_fade.retarget(to);
+                            cx.notify();
+                        });
+                    }))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
@@ -645,7 +699,11 @@ impl Music {
                             .w(px(100.))
                             .h(px(32.))
                             .when(!expanded && !adjusting_volume, |d| {
-                                d.invisible().group_hover("volume", |d| d.visible())
+                                if volume_opacity == 0. {
+                                    d.invisible()
+                                } else {
+                                    d.opacity(volume_opacity)
+                                }
                             })
                             .on_mouse_down(
                                 MouseButton::Left,

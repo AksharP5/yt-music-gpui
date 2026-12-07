@@ -704,9 +704,10 @@ impl Music {
             ListRow::Item(track_index) => {
                 if self.route.is_podcast_show()
                     && let Some(track) = self.rows[track_index].track().cloned()
-                    && let Some(episode) = track.details.episode.as_deref()
+                    && track.details.episode.is_some()
                 {
-                    return self.show_episode_row(index, track_index, inset, &track, episode, cx);
+                    let text_size = self.page_layout(window).text_size();
+                    return self.show_episode_row(index, track_index, inset, text_size, &track, cx);
                 }
                 self.row(track_index, inset, window, cx)
             }
@@ -862,7 +863,8 @@ impl Music {
         }
         // Like the web, Explore pages such as Charts and Moods & genres have no
         // back button, and their title scrolls away with the page.
-        let titled = !home && !search && !collection && !library;
+        let guest_empty = self.guest_empty_prompt();
+        let titled = !home && !search && !collection && !library && !guest_empty;
         let title_scrolls = titled && (self.grouped_rows() || self.collection_grid());
         if titled && !title_scrolls {
             content = content.child(self.browse_heading(inset, cx));
@@ -875,7 +877,9 @@ impl Music {
         if self.rows.is_empty() {
             content = self.search_filters(content, inset, cx);
         }
-        content = self.library_filters(content, inset, cx);
+        if !guest_empty {
+            content = self.library_filters(content, inset, cx);
+        }
         if !matches!(self.overlay, Some(Overlay::SignIn { .. }))
             && let Some(error) = self.error.as_ref().or(self.sync.page_error.as_ref())
         {
@@ -1008,7 +1012,10 @@ impl Music {
         let heading = (collection && stacked).then(|| self.page_heading(cover, layout, cx));
         if self.rows.is_empty()
             && !collection
-            && let Some(empty) = self.library_empty().or_else(|| self.search_empty())
+            && let Some(empty) = self
+                .guest_empty_state(layout, cx)
+                .or_else(|| self.library_empty())
+                .or_else(|| self.search_empty())
         {
             return content.child(empty).into_any_element();
         }
@@ -1088,7 +1095,7 @@ impl Music {
                         let header = div()
                             .w_full()
                             .px(px(inset))
-                            .pb(px(32.))
+                            .pb(px(36.))
                             .flex()
                             .justify_center()
                             .child(div().w_full().max_w(px(500.)).child(heading).when(

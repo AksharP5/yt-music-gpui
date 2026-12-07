@@ -870,7 +870,138 @@ pub(in crate::app) fn icon_button(
         .cursor_pointer()
         .hover(move |d| d.bg(hover))
         .child(glyph)
+        .child(PressFeedback)
 }
+
+/// How long a released icon button's press fill and ring take to fade, as on the web.
+const PRESS_FADE: Duration = Duration::from_millis(400);
+
+#[derive(Clone, Copy, Default)]
+enum Press {
+    #[default]
+    Idle,
+    Down,
+    Released(Instant),
+}
+
+/// music.youtube.com's press feedback for icon buttons (its `yt-interaction`): a white
+/// fill at 10% covers the circle while the pointer is down. On release the fill fades out
+/// and a 1px white ring flashes at 20% and fades with it. Frames are requested only
+/// while the fade runs.
+pub(in crate::app) struct PressFeedback;
+
+impl IntoElement for PressFeedback {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for PressFeedback {
+    type RequestLayoutState = ();
+    type PrepaintState = Hitbox;
+
+    fn id(&self) -> Option<ElementId> {
+        Some("press-feedback".into())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let style = Style {
+            position: Position::Absolute,
+            inset: Edges::all(px(0.).into()),
+            size: Size::full(),
+            ..Default::default()
+        };
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        _: &mut App,
+    ) -> Hitbox {
+        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        hitbox: &mut Hitbox,
+        window: &mut Window,
+        _: &mut App,
+    ) {
+        let Some(id) = id else {
+            return;
+        };
+        let press = window.with_element_state(id, |press: Option<Rc<Cell<Press>>>, _| {
+            let press = press.unwrap_or_default();
+            (press.clone(), press)
+        });
+        let view = window.current_view();
+        let hitbox = hitbox.clone();
+        let down = press.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase.bubble() && event.button == MouseButton::Left && hitbox.is_hovered(window) {
+                down.set(Press::Down);
+                cx.notify(view);
+            }
+        });
+        let up = press.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+            if phase.bubble()
+                && event.button == MouseButton::Left
+                && matches!(up.get(), Press::Down)
+            {
+                up.set(Press::Released(Instant::now()));
+                cx.notify(view);
+            }
+        });
+        let (fill, ring) = match press.get() {
+            Press::Idle => return,
+            Press::Down => (0.1, 0.),
+            Press::Released(at) => {
+                let progress = at.elapsed().as_secs_f32() / PRESS_FADE.as_secs_f32();
+                if progress >= 1. {
+                    press.set(Press::Idle);
+                    return;
+                }
+                window.request_animation_frame();
+                (
+                    0.1 * (1. - cubic_bezier(0.05, 0., 0., 1., progress)),
+                    0.2 * (1. - cubic_bezier(0.2, 0., 0.6, 1., progress)),
+                )
+            }
+        };
+        let radius = bounds.size.width.min(bounds.size.height) / 2.;
+        window.paint_quad(quad(
+            bounds,
+            radius,
+            gpui::white().opacity(fill),
+            px(1.),
+            gpui::white().opacity(ring),
+            BorderStyle::Solid,
+        ));
+    }
+}
+
 impl Music {
     /// A "More options" button whose menu opens against the button, as on the web. Its
     /// tooltip is withheld while a menu is open, since GPUI keeps an occluded tooltip visible.
