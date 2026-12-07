@@ -1035,11 +1035,11 @@ fn album_card_menu_queues_and_goes_to_its_artist() -> anyhow::Result<()> {
         ui.frame().await;
         ui.update(|view, _, _| {
             // The hidden title row comes first, then Play next, Add to queue,
-            // Save to library, Go to artist and Share.
+            // Save album to library, Save to playlist, Go to artist and Share.
             let rows = (0..)
                 .take_while(|row| view.menu_scroll.bounds_for_item(*row).is_some())
                 .count();
-            assert_eq!(rows, 6);
+            assert_eq!(rows, 7);
         });
         ui.key("end").await;
         ui.key("up").await;
