@@ -297,7 +297,8 @@ impl PageLayout {
             width if width < 1578. => Tier::Large,
             _ => Tier::Huge,
         };
-        // The page stops at the scrollbar, and its margins are equal within it.
+        // The web's content width subtracts its 12px scrollbar token, then centers
+        // that column in the full area beside the guide.
         let page = available - SCROLLBAR_WIDTH;
         let column = if tier >= Tier::Wide {
             (page - 200.).min(1478.)
@@ -310,7 +311,7 @@ impl PageLayout {
         Self {
             window,
             tier,
-            inset: (page - column) / 2.,
+            inset: (available - column) / 2.,
             column,
         }
     }
@@ -698,7 +699,7 @@ impl Music {
                 }
                 self.row(track_index, inset, window, cx)
             }
-            ListRow::Shelf(index) => self.shelf(index, inset, 0., window, cx),
+            ListRow::Shelf(index) => self.shelf(index, inset, window, cx),
             ListRow::EmptyPlaylist if self.playlist_find.is_some() => {
                 let query = self
                     .playlist_find
@@ -749,7 +750,7 @@ impl Music {
             ListRow::Suggestion(index) => self.suggestion_row(index, inset, cx),
             ListRow::SuggestionsFooter => self.suggestions_footer(inset, cx),
             ListRow::Related(index) => {
-                self.shelf(self.page.shelves.len() + index, inset, 0., window, cx)
+                self.shelf(self.page.shelves.len() + index, inset, window, cx)
             }
             ListRow::ArtistAbout => self.artist_about(inset, window, cx),
             ListRow::More(index) => {
@@ -810,7 +811,6 @@ impl Music {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .pr(px(SCROLLBAR_WIDTH))
             .relative()
             .flex()
             .flex_col();

@@ -8,6 +8,7 @@ impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
         Ok(match path {
             "sort" => Some(Cow::Borrowed(include_bytes!("../assets/icons/sort.svg"))),
+            "error" => Some(Cow::Borrowed(include_bytes!("../assets/icons/error.svg"))),
             "chart-up" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/chart-up.svg"
             ))),

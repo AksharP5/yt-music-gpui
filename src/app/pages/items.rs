@@ -279,7 +279,7 @@ impl Music {
             line.flex()
                 .items_center()
                 .gap(px(4.))
-                .child(icon("explicit", 16., self.theme.muted).flex_shrink_0())
+                .child(icon("explicit", 16., gpui::white().opacity(0.7)).flex_shrink_0())
                 .child(div().flex_1().min_w_0().truncate().child(text))
         } else {
             line.truncate().child(text)
