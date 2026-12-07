@@ -497,7 +497,13 @@ impl Music {
                 .rounded(px(4.))
                 .child(self.ranked(art, item.rank()))
                 .child(self.compact_title(&item, text_size, item.explicit(), cx))
-                .child(self.item_row_menu("quick-menu", id, "music-row", cx))
+                .child(
+                    // The web gives titles the menu's room until the row is hovered.
+                    self.item_row_menu("quick-menu", id, "music-row", cx)
+                        .w_0()
+                        .group_hover("music-row", |style| style.opacity(1.).w(px(40.)))
+                        .keyboard_focus_style(self.theme, |style| style.opacity(1.).w(px(40.))),
+                )
                 .on_click(cx.listener(move |view, _, window, cx| {
                     window.focus(&view.focus, cx);
                     view.play_item(id, cx);
