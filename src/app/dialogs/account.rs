@@ -250,4 +250,57 @@ impl Music {
             });
         self.backdrop(body.into_any_element(), cx)
     }
+
+    /// music.youtube.com's guest prompt before launching sign-in from Save to playlist.
+    pub(in crate::app) fn save_sign_in_prompt(&self, cx: &Context<Self>) -> AnyElement {
+        let ink = rgb(0x0f0f0f);
+        let body = overlay_surface()
+            .id("overlay-body")
+            .w(px(320.))
+            .max_w(relative(0.9))
+            .p(px(16.))
+            .rounded(px(2.))
+            .bg(rgb(0x3ea6ff))
+            .text_color(ink)
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .text_size(px(28.))
+                    .line_height(px(34.))
+                    .font_weight(FontWeight::BOLD)
+                    .child("Save this for later"),
+            )
+            .child(
+                div()
+                    .mt(px(8.))
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .child("Make playlists and share them after signing in"),
+            )
+            .child(
+                div().mt(px(16.)).flex().justify_end().child(
+                    div()
+                        .id("prompt-sign-in")
+                        .keyboard_control(self.theme)
+                        .h(px(36.))
+                        .px(px(16.))
+                        .rounded_full()
+                        .bg(rgb(0xf1f1f1))
+                        .hover(|button| button.bg(rgb(0xd9d9d9)))
+                        .text_color(ink)
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .child("Sign in")
+                        .on_click(
+                            cx.listener(|view, _, window, cx| view.connect_account(window, cx)),
+                        ),
+                ),
+            );
+        self.backdrop(body.into_any_element(), cx)
+    }
 }

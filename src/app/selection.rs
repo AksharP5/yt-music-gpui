@@ -67,7 +67,7 @@ impl Music {
 
     fn save_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.account.is_none() {
-            self.connect_account(window, cx);
+            self.open_overlay(Overlay::SignInPrompt, window, cx);
             return;
         }
         let tracks = self.take_selection();

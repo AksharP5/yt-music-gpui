@@ -44,6 +44,8 @@ pub(in crate::app) enum Overlay {
     SignIn {
         error: Option<String>,
     },
+    /// music.youtube.com's "Save this for later" prompt when a guest chooses Save to playlist.
+    SignInPrompt,
     Account,
     CountryPicker(Entity<CountryPicker>),
     Description {
@@ -683,6 +685,7 @@ impl Music {
                 self.credits_dialog(content.as_ref(), cx)
             }
             Overlay::SignIn { error } => self.sign_in_dialog(error.as_deref(), cx),
+            Overlay::SignInPrompt => self.save_sign_in_prompt(cx),
             Overlay::Settings | Overlay::SettingChoices(..) => self.settings_dialog(window, cx),
             Overlay::PlaylistPicker { .. } => self.playlist_picker_dialog(window, cx),
             Overlay::Share(share) => self.share_dialog(share, cx),
@@ -1085,7 +1088,7 @@ impl Music {
                         cx,
                         move |view, window, cx| {
                             if view.account.is_none() {
-                                view.connect_account(window, cx);
+                                view.open_overlay(Overlay::SignInPrompt, window, cx);
                                 return;
                             }
                             view.with_collection_tracks(
