@@ -357,9 +357,12 @@ impl Music {
         let toggle_height = if show_toggle { TOGGLE_HEIGHT } else { 0. };
         let spacing = Spacing::for_width(width);
         let inner = width - sidebar - spacing.horizontal * 2.;
+        // Below 936 px, music.youtube.com sets `--ytmusic-player-page-content-gap`
+        // to 64 px (32 px below 616 px) as top margin on the stacked side panel.
+        let stacked_gap = if width < 616. { 32. } else { 64. };
         // Stacking reserves room for the gap above the tabs, the tabs, queue header,
         // Autoplay and a song row.
-        let room_above_queue = height - spacing.vertical * 2. - 256.;
+        let room_above_queue = height - spacing.vertical - stacked_gap - 256.;
         let stacked_height = (width * 0.5625)
             .min(height * 0.5)
             .min(room_above_queue.max(toggle_height));
@@ -453,7 +456,7 @@ impl Music {
             .w(px(side))
             .flex_shrink_0()
             .min_h_0()
-            .when(stacked, |side| side.flex_1().mt(px(spacing.vertical)))
+            .when(stacked, |side| side.flex_1().mt(px(stacked_gap)))
             .when(!stacked, |side| side.h_full().ml(px(spacing.gap)))
             .flex()
             .flex_col()
