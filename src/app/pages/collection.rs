@@ -451,6 +451,8 @@ impl Music {
                     .text_size(px(layout.heading_size().min(28.)))
                     .line_height(relative(1.2))
                     .font_weight(FontWeight::BOLD)
+                    .line_clamp(2)
+                    .text_ellipsis()
                     .child(title),
             );
             if !header.owner.is_empty() {

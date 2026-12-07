@@ -23,6 +23,9 @@ enum Control {
     Replies(usize),
 }
 
+/// Room after a comment's text: the web list's 12 px scrollbar and its 4 px margin.
+const COMMENT_END: f32 = 16.;
+
 fn comment_indent(depth: usize) -> f32 {
     if depth == 0 {
         0.
@@ -187,7 +190,10 @@ impl State {
         for entry in &mut self.entries {
             let text = &entry.thread.comment.text;
             let available = (width
-                - px(comment_indent(entry.depth) + if entry.depth == 0 { 96. } else { 84. }))
+                - px(comment_indent(entry.depth)
+                    + if entry.depth == 0 { 36. } else { 24. }
+                    + 16.
+                    + COMMENT_END))
             .max(px(1.));
             let run = TextRun {
                 len: text.len(),
@@ -1095,7 +1101,7 @@ impl Music {
             .w_full()
             .pb(px(if depth > 0 || open { 12. } else { 24. }))
             .pl(px(comment_indent(depth)))
-            .pr(px(44.))
+            .pr(px(COMMENT_END))
             .flex()
             .items_start()
             .gap(px(16.))
@@ -1276,7 +1282,7 @@ mod tests {
         isolate()?;
         let (finished, result) = async_channel::bounded::<Result<()>>(1);
         gpui_platform::application().with_assets(crate::assets::Assets).run(move |cx| {
-            cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/Roboto.ttf").as_slice())]).unwrap();
+            crate::assets::load_fonts(cx).unwrap();
             crate::input::init(cx);
             cx.set_global(CommentTextLayout::default());
             let window = cx.open_window(WindowOptions {
@@ -1467,7 +1473,7 @@ mod tests {
         isolate()?;
         let (finished, result) = async_channel::bounded::<Result<()>>(1);
         gpui_platform::application().with_assets(crate::assets::Assets).run(move |cx| {
-            cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/Roboto.ttf").as_slice())]).unwrap();
+            crate::assets::load_fonts(cx).unwrap();
             crate::input::init(cx);
             let window = cx.open_window(WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(20.), px(20.)), size(px(1280.), px(800.))))),

@@ -685,7 +685,7 @@ impl Music {
             button(
                 "player-tabs-scroll",
                 if back { "back" } else { "forward" },
-                if back { "Go back" } else { "Next items" },
+                if back { "Previous" } else { "Next" },
                 self.theme,
             )
             .size(px(48.))
@@ -921,7 +921,7 @@ impl Music {
         Self::lyrics_pane(id, &scroll, theme)
             .text_size(px(20.))
             .line_height(px(28.))
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(FontWeight::BOLD)
             .children(lines.iter().enumerate().map(|(index, line)| {
                 let start = line.start_seconds;
                 div()
@@ -1056,20 +1056,28 @@ impl Music {
                      enabled: bool,
                      step: f32| {
             let scroll = scroll.clone();
-            button((id, index), name, label, self.theme)
+            let hover = if enabled {
+                gpui::white().opacity(0.1)
+            } else {
+                gpui::transparent_black()
+            };
+            tinted_button_with_hover((id, index), name, label, self.theme.text, hover, self.theme)
                 .tab_stop(enabled)
                 .size(px(36.))
                 .border_1()
                 .border_color(gpui::white().opacity(0.2))
-                .opacity(if enabled { 1. } else { 0.35 })
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    let offset = scroll.offset();
-                    scroll.set_offset(point(
-                        (offset.x + px(step)).clamp(-scroll.max_offset().x, px(0.)),
-                        offset.y,
-                    ));
-                    cx.notify();
-                }))
+                .opacity(if enabled { 1. } else { 0.4 })
+                .when(!enabled, |button| button.cursor_default())
+                .when(enabled, |button| {
+                    button.on_click(cx.listener(move |_, _, _, cx| {
+                        let offset = scroll.offset();
+                        scroll.set_offset(point(
+                            (offset.x + px(step)).clamp(-scroll.max_offset().x, px(0.)),
+                            offset.y,
+                        ));
+                        cx.notify();
+                    }))
+                })
         };
         div()
             .w_full()
@@ -1101,14 +1109,14 @@ impl Music {
                             .child(arrow(
                                 "related-previous",
                                 "back",
-                                "Go back",
+                                "Previous",
                                 scroll.offset().x < px(-1.),
                                 stride,
                             ))
                             .child(arrow(
                                 "related-next",
                                 "forward",
-                                "Next items",
+                                "Next",
                                 -f32::from(scroll.offset().x) + side + 1.
                                     < count as f32 * stride - gap,
                                 -stride,

@@ -170,7 +170,7 @@ impl Render for PlaylistForm {
             .child(
                 div()
                     .text_size(px(23.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::BOLD)
                     .child("Playlist details"),
             )
             .children(
@@ -283,7 +283,7 @@ impl Render for PlaylistForm {
                             .focus_visible(|style| style.border_color(theme.text))
                             .bg(if can_save { theme.accent } else { theme.raised })
                             .text_color(if can_save { theme.bg } else { theme.muted })
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .when(can_save, |button| button.cursor_pointer())
                             .child("Save")
                             .when(can_save, |button| {

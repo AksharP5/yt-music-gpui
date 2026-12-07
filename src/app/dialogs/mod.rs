@@ -27,6 +27,37 @@ impl QueueMenuEntry {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum SignInPrompt {
+    SaveToPlaylist,
+    SaveToLibrary,
+    Dislike,
+    Subscribe,
+}
+
+impl SignInPrompt {
+    pub(super) fn copy(self) -> (&'static str, &'static str) {
+        match self {
+            Self::SaveToPlaylist => (
+                "Save this for later",
+                "Make playlists and share them after signing in",
+            ),
+            Self::SaveToLibrary => (
+                "Save this for later",
+                "Save favorites to your library after signing in",
+            ),
+            Self::Dislike => (
+                "Not a fan?",
+                "Improve your recommendations after signing in",
+            ),
+            Self::Subscribe => (
+                "Subscribe to this artist",
+                "Sign in to subscribe to this artist and never miss a beat",
+            ),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum PageSort {
     Library,
@@ -44,6 +75,8 @@ pub(in crate::app) enum Overlay {
     SignIn {
         error: Option<String>,
     },
+    /// music.youtube.com's anchored sign-in prompt popover for guest actions.
+    SignInPrompt(SignInPrompt),
     Account,
     CountryPicker(Entity<CountryPicker>),
     Description {
@@ -683,6 +716,7 @@ impl Music {
                 self.credits_dialog(content.as_ref(), cx)
             }
             Overlay::SignIn { error } => self.sign_in_dialog(error.as_deref(), cx),
+            Overlay::SignInPrompt(prompt) => self.sign_in_prompt_popover(*prompt, window, cx),
             Overlay::Settings | Overlay::SettingChoices(..) => self.settings_dialog(window, cx),
             Overlay::PlaylistPicker { .. } => self.playlist_picker_dialog(window, cx),
             Overlay::Share(share) => self.share_dialog(share, cx),
@@ -723,7 +757,7 @@ impl Music {
                     .child(
                         div()
                             .text_size(px(18.))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::BOLD)
                             .child(title.clone()),
                     )
                     .child(div().mt(px(18.)).text_size(px(14.)).child(text.clone()))
@@ -784,7 +818,7 @@ impl Music {
                     .min_w_0()
                     .truncate()
                     .text_size(px(23.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::BOLD)
                     .child(title.to_owned()),
             )
             .child(
@@ -848,7 +882,7 @@ impl Music {
             div()
                 .mb(px(18.))
                 .text_size(px(18.))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::BOLD)
                 .child(track.title.clone()),
         );
         let Some(episode) = &track.details.episode else {
@@ -1070,7 +1104,7 @@ impl Music {
                     Some(
                         self.menu_action("menu-library", label, cx, move |view, window, cx| {
                             if selected.id.starts_with("UC") && view.account.is_none() {
-                                view.connect_account(window, cx);
+                                view.open_sign_in_prompt(SignInPrompt::Subscribe, window, cx);
                                 return;
                             }
                             view.save_collection(selected.clone(), cx);
@@ -1085,7 +1119,7 @@ impl Music {
                         cx,
                         move |view, window, cx| {
                             if view.account.is_none() {
-                                view.connect_account(window, cx);
+                                view.open_sign_in_prompt(SignInPrompt::SaveToPlaylist, window, cx);
                                 return;
                             }
                             view.with_collection_tracks(
@@ -1418,14 +1452,14 @@ pub(in crate::app) struct Toast {
 }
 
 impl Toast {
-    /// YouTube Music's light toast, 16 px from the left and above the player bar, rising
+    /// YouTube Music's light toast, 12 px from the left and above the player bar, rising
     /// into place over 300 ms like the web's paper toast.
     pub(in crate::app) fn render(&self, bottom: f32, width: f32) -> impl IntoElement {
         div()
             .absolute()
-            .left(px(16.))
+            .left(px(12.))
             .min_w(px(288.))
-            .max_w(px(width - 32.))
+            .max_w(px(width - 24.))
             .min_h(px(48.))
             .p(px(12.))
             .flex()
