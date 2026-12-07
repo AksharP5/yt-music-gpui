@@ -44,10 +44,11 @@ impl Music {
         cx: &Context<Self>,
     ) -> AnyElement {
         let avatar = self.account.is_some().then(|| self.account_avatar(26.));
-        // Below 936px the web folds the search field into a button, except on the
-        // search page, and opens it as a field over the left of the header.
+        // Below 936px the web folds the search field into a button, and opens it
+        // (and keeps it open on search results) over the left of the header.
         let search = matches!(self.route, Route::Search(_));
-        let narrow = width < 936. && !search;
+        let narrow = width < 936.;
+        let search_overlay = narrow && (search || self.search_open);
         // The web's account controls keep this padding inside a header that,
         // like the page, stops at the scrollbar.
         let account_inset = pages::SCROLLBAR_WIDTH
@@ -66,15 +67,17 @@ impl Music {
         } else {
             guide_width
         };
+        // The web's header stops at the scrollbar, so its search field sits
+        // half a scrollbar width left of the centered page column.
         let search_left = if search {
-            guide_width + layout.search_inset() + 1.
+            guide_width + layout.search_inset() - pages::SCROLLBAR_WIDTH / 2. + 1.
         } else if narrow {
             brand_width
         } else if compact && width < 1150. {
             // Below the wide breakpoint, center between the brand and account controls.
             brand_width + ((width - brand_width - 194. - crate::search_box::WIDTH) / 2.).max(0.)
         } else {
-            guide_width + layout.inset
+            guide_width + layout.inset - pages::SCROLLBAR_WIDTH / 2.
         };
         // Only an expanded, unscrolled guide has its own header background.
         div()
@@ -128,7 +131,11 @@ impl Music {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .pl(px((search_left - brand_width).max(0.)))
+                    .pl(px(if narrow {
+                        0.
+                    } else {
+                        (search_left - brand_width).max(0.)
+                    }))
                     .pr(px(account_inset))
                     .flex()
                     .items_center()
@@ -139,7 +146,7 @@ impl Music {
                     .when(narrow, |header| {
                         header
                             .child(div().flex_1())
-                            .when(!self.search_open, |header| {
+                            .when(!search_overlay, |header| {
                                 header.child(
                                     div()
                                         .id("search-open")
@@ -247,7 +254,7 @@ impl Music {
                         )
                     }),
             )
-            .when(narrow && self.search_open, |header| {
+            .when(search_overlay, |header| {
                 header.child(
                     div()
                         .absolute()

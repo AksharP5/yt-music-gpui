@@ -105,32 +105,49 @@ impl Music {
                     }
                 }),
             )
+            // On hover the web darkens the video's top quarter and shows its
+            // controls as bare 24 px icons, 24 px in from the corner.
             .child(
                 div()
                     .absolute()
-                    .top(px(12.))
-                    .right(px(12.))
+                    .inset_0()
                     .invisible()
-                    .group_hover("video-viewport", |button| button.visible())
+                    .group_hover("video-viewport", |overlay| overlay.visible())
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(gpui::black().opacity(0.6), 0.),
+                        linear_color_stop(gpui::black().opacity(0.), 0.25),
+                    ))
                     .child(
-                        button(
-                            "video-fullscreen",
-                            if fullscreen {
-                                "exit-fullscreen"
-                            } else {
-                                "fullscreen"
-                            },
-                            if fullscreen {
-                                "Exit fullscreen"
-                            } else {
-                                "Fullscreen"
-                            },
-                            self.theme,
-                        )
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            cx.stop_propagation();
-                            view.toggle_video_fullscreen(window, cx)
-                        })),
+                        div()
+                            .id("video-fullscreen")
+                            .keyboard_control(self.theme)
+                            .absolute()
+                            .top(px(24.))
+                            .right(px(24.))
+                            .size(px(24.))
+                            .cursor_pointer()
+                            .child(icon(
+                                if fullscreen {
+                                    "exit-fullscreen"
+                                } else {
+                                    "fullscreen"
+                                },
+                                24.,
+                                gpui::white(),
+                            ))
+                            .hint(
+                                if fullscreen {
+                                    "Exit full screen"
+                                } else {
+                                    "Enter full screen"
+                                },
+                                self.theme,
+                            )
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                cx.stop_propagation();
+                                view.toggle_video_fullscreen(window, cx)
+                            })),
                     ),
             );
         if !native && !sliding {
