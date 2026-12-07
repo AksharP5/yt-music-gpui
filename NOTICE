@@ -11,6 +11,11 @@ Copyright 2011 The Roboto Project Authors. Licensed under the SIL Open Font
 License 1.1, included in assets/fonts/OFL.txt. They are the web/static fonts of
 https://github.com/googlefonts/roboto-3-classic/releases/tag/v3.015.
 
+assets/fonts/RobotoMono-Bold.ttf is Roboto Mono Bold, Copyright 2015 The Roboto
+Mono Project Authors. Licensed under the SIL Open Font License 1.1, included in
+assets/fonts/OFL.txt. It is fonts/ttf/RobotoMono-Bold.ttf of
+https://github.com/googlefonts/RobotoMono/tree/v3.001.
+
 The YouTube Music wordmark and symbol in assets/icons/brand.svg and
 assets/icons/wordmark.svg are from
 https://music.youtube.com/img/on_platform_logo_dark.svg.

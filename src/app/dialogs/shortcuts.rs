@@ -45,6 +45,7 @@ impl Music {
                                 .flex_1()
                                 .min_w_0()
                                 .line_height(px(16.))
+                                .font_family("Roboto Mono")
                                 .font_weight(FontWeight::BOLD)
                                 .child(keys.replace("CTRL/CMD", crate::input::SHORTCUT_MODIFIER)),
                         )
