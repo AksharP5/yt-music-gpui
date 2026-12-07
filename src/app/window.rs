@@ -97,13 +97,16 @@ impl Music {
     fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         #[cfg(ytm_perf)]
         self.mark_startup_frames(window);
-        let player_page = self.player_open && self.library.queue.current().is_some();
+        // While it slides, the player page is drawn above this view, over the page.
+        let player_page = self.player_open
+            && self.library.queue.current().is_some()
+            && self.player_slide.is_none();
         let fullscreen = player_page && self.library.video && window.is_fullscreen();
         let viewport = window.viewport_size();
         let width: f32 = viewport.width.into();
         let height: f32 = viewport.height.into();
         let compact = self.sidebar_compact(width);
-        let sidebar_width = if compact { 72. } else { 240. };
+        let sidebar_width = self.sidebar_width(width);
         let available = width - sidebar_width;
         let background = self.page_background(compact, width, height, window, cx);
         let header = (!fullscreen).then(|| self.header(compact, width, cx));
@@ -111,7 +114,8 @@ impl Music {
         let divider = (!fullscreen).then(|| self.header_divider()).flatten();
         self.scroll_areas = Default::default();
         let content = if player_page {
-            let body = height - player_bar_height(width) - if fullscreen { 0. } else { 64. };
+            let body =
+                height - player_bar_height(width) - if fullscreen { 0. } else { HEADER_HEIGHT };
             self.player_page(width, sidebar_width, body, window, cx)
         } else {
             if self.route.is_podcast_show() {
@@ -136,6 +140,49 @@ impl Music {
             )
             .children(divider)
             .into_any_element()
+    }
+    /// The player page on its way up or down, until it settles into the content view.
+    fn render_slide(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(slide) = self.player_slide else {
+            return div().into_any_element();
+        };
+        if slide.progress() < 1. {
+            window.request_animation_frame();
+        } else {
+            // The content view takes over where the page settled. Notifying during the
+            // draw would not redraw it, so this waits until the frame is done.
+            let music = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = music.update(cx, |music, cx| {
+                    if music.player_slide == Some(slide) {
+                        music.player_slide = None;
+                        cx.notify();
+                    }
+                });
+            });
+        }
+        let viewport = window.viewport_size();
+        let width: f32 = viewport.width.into();
+        let height: f32 = viewport.height.into();
+        let sidebar = self.sidebar_width(width);
+        let body = height - player_bar_height(width) - HEADER_HEIGHT;
+        // The web starts the page a full window height down, behind the player bar.
+        let page = div()
+            .absolute()
+            .left_0()
+            .top(px((1. - slide.openness()) * height))
+            .size_full()
+            .flex()
+            .child(self.player_page(width, sidebar, body, window, cx));
+        div().size_full().relative().child(page).into_any_element()
+    }
+
+    pub(in crate::app) fn sidebar_width(&self, width: f32) -> f32 {
+        if self.sidebar_compact(width) {
+            72.
+        } else {
+            240.
+        }
     }
 }
 
@@ -163,7 +210,20 @@ impl Render for Music {
         {
             self.video_error = Some("Video is unavailable. Try again or switch to audio.".into());
         }
+        let page_open = self.player_open && self.library.queue.current().is_some();
+        if page_open != self.player_page_shown {
+            self.player_page_shown = page_open;
+            self.player_slide = (self.library.queue.current().is_some()
+                && !window.is_fullscreen()
+                && !Slide::DURATION.is_zero())
+            .then(|| Slide {
+                start: Instant::now(),
+                opening: page_open,
+            });
+        }
+        // The video window can't move with the page, so it waits for the slide to settle.
         let native_video = self.player_open
+            && self.player_slide.is_none()
             && self.library.video
             && self.active_id.is_some()
             && self.playback != Playback::Stopped
@@ -194,6 +254,19 @@ impl Render for Music {
             },
             flex_shrink: Some(0.),
             ..Default::default()
+        });
+        // The web's player page sits below the header and beside the guide, and slides
+        // up from behind the player bar.
+        let slide = self.player_slide.is_some().then(|| {
+            let left = self.sidebar_width(width);
+            div()
+                .absolute()
+                .top(px(HEADER_HEIGHT))
+                .left(px(left))
+                .w(px(width - left))
+                .h(px((height - player_height - HEADER_HEIGHT).max(0.)))
+                .overflow_hidden()
+                .child(self.player_slide_view.clone())
         });
         let player = has_player.then(|| self.player_bar.clone());
         self.guide_drawer &= width < GUIDE_DRAWER_BELOW;
@@ -230,7 +303,7 @@ impl Render for Music {
         let toast = self
             .toast
             .as_ref()
-            .map(|toast| toast.render(player_height + 12., width));
+            .map(|toast| toast.render(player_height, width));
         div()
             .size_full()
             .relative()
@@ -271,10 +344,75 @@ impl Render for Music {
                 cx.listener(|view, _, _, cx| view.end_drag(cx)),
             )
             .child(content)
+            .children(slide)
             .children(player)
             .children(drawer)
             .children(selection)
             .children(overlay)
             .children(toast)
+    }
+}
+
+/// The player page sliding up over the page, or back down, as it opens or closes.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Slide {
+    start: Instant,
+    pub(super) opening: bool,
+}
+
+impl Slide {
+    /// The web moves the page with `transform 0.3s`. Tests skip the slide.
+    const DURATION: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 300 });
+
+    /// The elapsed fraction of the slide, reaching 1 when it settles.
+    pub(super) fn progress(self) -> f32 {
+        (self.start.elapsed().as_secs_f32() / Self::DURATION.as_secs_f32()).min(1.)
+    }
+
+    /// How far open the page is: the web's `cubic-bezier(0.2, 0, 0.6, 1)` applied to
+    /// the progress, counting down while the page closes.
+    fn openness(self) -> f32 {
+        let eased = cubic_bezier(0.2, 0., 0.6, 1., self.progress());
+        if self.opening { eased } else { 1. - eased }
+    }
+}
+
+/// Draws the player page during a slide. It is its own view so each frame of the
+/// slide redraws only the player page, while the page under it stays cached.
+pub(super) struct PlayerSlide {
+    music: WeakEntity<Music>,
+}
+
+impl PlayerSlide {
+    pub(super) fn new(music: WeakEntity<Music>) -> Self {
+        Self { music }
+    }
+}
+
+impl Render for PlayerSlide {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.music
+            .update(cx, |music, cx| music.render_slide(window, cx))
+            .unwrap_or_else(|_| div().into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cubic_bezier;
+
+    #[test]
+    fn slide_easing_matches_chromium() {
+        // Chromium's own values for the web player page's cubic-bezier(0.2, 0, 0.6, 1).
+        for (x, y) in [
+            (0.1, 0.0580),
+            (0.25, 0.2461),
+            (0.5, 0.6044),
+            (0.75, 0.8863),
+            (0.9, 0.9803),
+        ] {
+            let eased = cubic_bezier(0.2, 0., 0.6, 1., x);
+            assert!((eased - y).abs() < 1e-3, "{x}: {eased} != {y}");
+        }
     }
 }
