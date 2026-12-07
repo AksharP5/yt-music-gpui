@@ -93,6 +93,10 @@ volume.svg, mute.svg, repeat.svg, repeat-one.svg, shuffle.svg, more.svg,
 explicit.svg and collapse.svg are from the icons rendered by
 https://music.youtube.com/. Copyright Google LLC. expand.svg rotates the
 collapse caret. These replace the earlier sources listed above for those files.
+The account menu glyphs in assets/icons/premium.svg, settings.svg, policy.svg,
+help.svg and feedback.svg are from the icons rendered by
+https://music.youtube.com/. Copyright Google LLC. These replace the earlier
+Material Symbols source listed above for those files.
 The back.svg and forward.svg chevrons are project-drawn, sized to the web's
 8x12px carousel glyphs.
 
