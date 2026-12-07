@@ -332,7 +332,12 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let video = self.library.video;
+        let age_check = self
+            .library
+            .queue
+            .current()
+            .is_some_and(|track| self.age_restricted.as_ref() == Some(&track.id));
+        let video = self.library.video && !age_check;
         if video && window.is_fullscreen() {
             return self
                 .video_viewport(window, cx)
@@ -375,7 +380,9 @@ impl Music {
             height - spacing.vertical * 2.
         };
         let media_height = main_height - toggle_height;
-        let media = if video {
+        let media = if age_check {
+            self.age_check(main_width.min(media_height * 16. / 9.).max(0.), cx)
+        } else if video {
             let video_width = main_width.min(media_height * 16. / 9.).max(0.);
             self.video_viewport(window, cx)
                 .w(px(video_width))
@@ -481,6 +488,66 @@ impl Music {
             .when(!video, |page| page.bg(background))
             .child(main)
             .child(side_panel)
+            .into_any_element()
+    }
+
+    /// The web player's "Sign in to confirm your age" screen, in place of the media.
+    fn age_check(&mut self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        self.player_page.video_bounds.set(None);
+        div()
+            .w(px(width))
+            .h(px(width * 9. / 16.))
+            .flex_shrink_0()
+            .p(px(24.))
+            .bg(rgb(0x000000))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon("error", 144., rgb(0xffffff).into()).flex_shrink_0())
+            .child(
+                div()
+                    .pl(px(24.))
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .text_color(rgb(0xffffff))
+                    .child(
+                        div()
+                            .text_size(px(24.))
+                            .line_height(px(32.))
+                            .font_weight(FontWeight::BOLD)
+                            .child("Sign in to confirm your age"),
+                    )
+                    .child(
+                        div()
+                            .my(px(8.))
+                            .text_size(px(14.))
+                            .line_height(px(20.))
+                            .child("This video may be inappropriate for some users."),
+                    )
+                    .child(
+                        div()
+                            .id("age-check-sign-in")
+                            .keyboard_control(self.theme)
+                            .ml(px(12.))
+                            .h(px(36.))
+                            .px(px(16.))
+                            .rounded_full()
+                            .bg(rgb(0x3ea6ff))
+                            .hover(|button| button.bg(rgb(0x65b8ff)))
+                            .text_color(rgb(0x0f0f0f))
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .child("Sign in")
+                            .on_click(
+                                cx.listener(|view, _, window, cx| view.connect_account(window, cx)),
+                            ),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -685,7 +752,7 @@ impl Music {
             button(
                 "player-tabs-scroll",
                 if back { "back" } else { "forward" },
-                if back { "Go back" } else { "Next items" },
+                if back { "Previous" } else { "Next" },
                 self.theme,
             )
             .size(px(48.))
@@ -1056,20 +1123,28 @@ impl Music {
                      enabled: bool,
                      step: f32| {
             let scroll = scroll.clone();
-            button((id, index), name, label, self.theme)
+            let hover = if enabled {
+                gpui::white().opacity(0.1)
+            } else {
+                gpui::transparent_black()
+            };
+            tinted_button_with_hover((id, index), name, label, self.theme.text, hover, self.theme)
                 .tab_stop(enabled)
                 .size(px(36.))
                 .border_1()
                 .border_color(gpui::white().opacity(0.2))
-                .opacity(if enabled { 1. } else { 0.35 })
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    let offset = scroll.offset();
-                    scroll.set_offset(point(
-                        (offset.x + px(step)).clamp(-scroll.max_offset().x, px(0.)),
-                        offset.y,
-                    ));
-                    cx.notify();
-                }))
+                .opacity(if enabled { 1. } else { 0.4 })
+                .when(!enabled, |button| button.cursor_default())
+                .when(enabled, |button| {
+                    button.on_click(cx.listener(move |_, _, _, cx| {
+                        let offset = scroll.offset();
+                        scroll.set_offset(point(
+                            (offset.x + px(step)).clamp(-scroll.max_offset().x, px(0.)),
+                            offset.y,
+                        ));
+                        cx.notify();
+                    }))
+                })
         };
         div()
             .w_full()
@@ -1101,14 +1176,14 @@ impl Music {
                             .child(arrow(
                                 "related-previous",
                                 "back",
-                                "Go back",
+                                "Previous",
                                 scroll.offset().x < px(-1.),
                                 stride,
                             ))
                             .child(arrow(
                                 "related-next",
                                 "forward",
-                                "Next items",
+                                "Next",
                                 -f32::from(scroll.offset().x) + side + 1.
                                     < count as f32 * stride - gap,
                                 -stride,

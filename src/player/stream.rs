@@ -25,6 +25,18 @@ impl std::fmt::Display for ConnectionFailed {
 
 impl std::error::Error for ConnectionFailed {}
 
+/// YouTube serves this video only to signed-in adults.
+#[derive(Debug)]
+pub(super) struct AgeRestricted;
+
+impl std::fmt::Display for AgeRestricted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Sign in to confirm your age")
+    }
+}
+
+impl std::error::Error for AgeRestricted {}
+
 /// YouTube Music's loudness normalization, as its web player computes it
 /// (base.js for youtube.player.web_20261110): a track louder than the target
 /// is turned down to it, a quieter one is never boosted. The selected format's
@@ -484,7 +496,14 @@ impl StreamResolver {
         if let Some((mut target, result, started)) =
             self.native.as_mut().and_then(NativeResolver::finish)
         {
-            if result.is_ok() {
+            // yt-dlp can't pass a guest through YouTube's age check either.
+            // A signed-in adult can, so their full lookup still runs.
+            if result.is_ok()
+                || credentials.is_none()
+                    && result
+                        .as_ref()
+                        .is_err_and(|error| error.is::<AgeRestricted>())
+            {
                 return Some((target, result));
             }
             let serving_play = play.is_some_and(|play| {
@@ -845,6 +864,39 @@ YtMusicAccountIE._real_extract = extract
         let full_stream = resolved(&mut resolver, None);
         assert!(full_stream.url.ends_with("/full"));
         assert!(resolver.fd().is_some());
+        server.join().unwrap();
+    }
+
+    /// YouTube's age check (VISIONOS response for dqRZDebPIGs, 2026-12-07)
+    /// fails a guest at once, without the full lookup, which can't pass it either.
+    #[cfg(unix)]
+    #[test]
+    fn guest_age_check_fails_without_the_full_resolver() {
+        let directory = tempfile::tempdir().unwrap();
+        let extractor = synthetic_full_extractor(directory.path(), false);
+        let (commands, _received) = command_channel().unwrap();
+        let (lookup, server) = native::tests::server(vec![
+            native::tests::homepage(),
+            include_str!("fixtures/age_restricted_player.json").into(),
+        ]);
+        let mut resolver = StreamResolver::new(
+            &extractor,
+            None,
+            Some(NativeResolver::new(lookup, commands.wake)),
+        );
+        let mut track = resolver_target("dqRZDebPIGs", 1);
+        track.lane = ResolverLane::Fast;
+        resolver.start(track, None).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let error = loop {
+            if let Some((_, Err(error))) = resolver.finish(None, None) {
+                break error;
+            }
+            assert!(Instant::now() < deadline, "resolver did not answer");
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert!(error.is::<AgeRestricted>(), "{error:#}");
+        assert!(resolver.fd().is_none() && resolver.target.is_none());
         server.join().unwrap();
     }
 
