@@ -309,7 +309,10 @@ fn renewed_session_preserves_loaded_rows_and_can_continue_them() -> Result<()> {
                 cx,
             );
             assert!(
-                view.rows.is_empty(),
+                view.pending_navigation.is_some()
+                    && view
+                        .catalog_requests
+                        .is_loading(crate::app::CatalogTarget::Page),
                 "A new visit must fetch its own first page after renewal"
             );
             assert!(matches!(
@@ -817,7 +820,14 @@ fn account_handoff_discards_earlier_pages_and_playback_lookups() -> Result<()> {
                     let private = take_page_request(view);
                     assert!(Arc::ptr_eq(private.session.as_ref().unwrap(), &a));
                     deliver_page(view, private, Ok(page("A private", 1)), cx);
-                    assert_eq!(view.rows.len(), 1);
+                    // A page reaches the cache once the next one replaces it.
+                    view.navigate(
+                        Route::Browse(BrowseLink::new("VLlibrary-a", "A library")),
+                        cx,
+                    );
+                    let library = take_page_request(view);
+                    deliver_page(view, library, Ok(page("A library", 1)), cx);
+                    assert_eq!(view.page.title, "A library");
                 })
                 .unwrap();
             wait_for_presented_frame(window, cx).await;
@@ -850,7 +860,8 @@ fn account_handoff_discards_earlier_pages_and_playback_lookups() -> Result<()> {
                 .unwrap();
 
             let mut selected = "local";
-            let mut displayed = ("A loading", 0);
+            // A's page stays up while the next one loads.
+            let mut displayed = ("A library", 1);
             for phase in 0..3 {
                 let disconnect = window.update(cx, |view, window, cx| {
                     if phase == 1 {

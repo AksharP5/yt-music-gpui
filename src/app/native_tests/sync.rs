@@ -184,10 +184,15 @@ fn confirmed_playlist_deletion_survives_stale_library_and_guide_replies() -> Res
             cx,
         );
         assert_eq!(guide_ids(view), [remaining]);
-        assert!(matches!(view.route, Route::Library(Section::Playlists)));
+        // The deleted playlist stays on screen until the library arrives.
+        assert!(matches!(
+            view.pending_navigation,
+            Some(Route::Library(Section::Playlists))
+        ));
         let guide = view.catalog_requests.pending.try_recv().unwrap();
         assert!(guide.query.target() == CatalogTarget::Sidebar);
         reply(view, stale.clone(), cx);
+        assert!(matches!(view.route, Route::Library(Section::Playlists)));
         deliver(view, guide, Ok(stale), cx);
 
         let items = &view.page.shelves[0].items;
@@ -451,7 +456,11 @@ fn playlist_reopen_keeps_edits_acknowledged_away_from_loaded_rows() -> Result<()
                     model.check_rows(view, (&id, "cached visit"));
                     // Reselecting the open playlist requests it again.
                     view.navigate(route.clone(), cx);
-                    assert!(view.rows.is_empty(), "{id} must be a loading visit");
+                    assert!(
+                        view.pending_navigation.as_ref() == Some(&route)
+                            && view.catalog_requests.is_loading(CatalogTarget::Page),
+                        "{id} must be a loading visit"
+                    );
                 }
                 view.account_event(ack, window, cx);
                 model.acknowledge(add);
@@ -1107,8 +1116,9 @@ fn playlist_reopening_during_a_move_does_not_capture_loading_rows() -> Result<()
             assert!(matches!(pending.try_recv().unwrap(), account::Command::Apply { .. }));
             view.navigate(route, cx);
             let browse = view.catalog_requests.pending.try_recv().unwrap();
-            assert!(view.rows.is_empty());
-            assert!(view.page.header.is_none());
+            // The moved rows stay on screen while the playlist is read again.
+            assert!(view.pending_navigation.is_some());
+            assert_eq!(view.rows.len(), 3);
             confirm(view, window, mutation, cx);
             let metadata = view.catalog_requests.pending.try_recv().unwrap();
             deliver(view, browse, Ok(playlist(3, false, "3 tracks")), cx);
@@ -1542,13 +1552,13 @@ fn opening_a_playlist_after_save_keeps_the_confirmed_tail() -> Result<()> {
             });
             deliver(view, metadata, Ok(first.clone()), cx);
             if let Some(interrupted) = interrupted {
+                // Leaving before the destination arrives drops its read; it never
+                // reached the screen, so it is opened again rather than reached by Back.
                 view.navigate(Route::Explore, cx);
                 reply(view, page(1, false), cx);
                 deliver(view, interrupted, Ok(first.clone()), cx);
-                view.go_back(cx);
-            } else {
-                view.navigate(route, cx);
             }
+            view.navigate(route, cx);
             assert!(matches!(reply(view, first.clone(), cx), Query::Browse(_)));
             if destination == "back" {
                 view.navigate(Route::Explore, cx);
@@ -1756,7 +1766,7 @@ fn playlist_refreshes_expire_cached_pages_and_cancel_deleted_playlists() -> Resu
             assert!(view.page_cache.iter().any(|entry| matches!(&entry.route, Route::Browse(link) if link.id=="VLalpha")), "The lagging destination must have entered the forward cache");
             deliver(view, metadata, Ok(fresh.clone()), cx);
             view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
-            assert!(view.rows.is_empty(), "Forward must not reuse the playlist with stale details");
+            assert!(view.route == Route::Explore && view.pending_navigation.is_some(), "Forward must not reuse the playlist with stale details");
             assert!(view.catalog_requests.is_loading(CatalogTarget::Page), "Verified metadata expires the stale forward visit");
             assert!(matches!(reply(view, fresh.clone(), cx), Query::Browse(_)));
             assert_eq!(view.rows.len(), 1);
@@ -2083,15 +2093,14 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 view.go_back(cx);
                 assert_eq!(view.rows.len(),500);
                 view.navigate(Route::Browse(BrowseLink::new("VLtarget","Target playlist")),cx);
-                view.page = page(0,false);
                 view.library.queue = Default::default();
                 let ack = added_row(view, "target", &track.id, "new-occurrence", false);
                 view.account_event(ack, window, cx);
-                assert_eq!(view.rows.len(),1,"An addition carries the submitted track into the destination");
-                assert_eq!(view.page.tracks()[0].details.set_video_id.as_deref(),Some("new-occurrence"));
+                assert_eq!(view.rows.len(),500,"The loaded page stays on screen until the destination arrives");
                 let job = super::navigation::take_page_request(view);
                 view.catalog_result(CatalogResult::fixture(job, Ok(page(0,false))), cx);
-                assert_eq!(view.rows.len(),1,"An older page reply must preserve the acknowledged addition");
+                assert_eq!(view.rows.len(),1,"An older page reply must carry the acknowledged addition into the destination");
+                assert_eq!(view.page.tracks()[0].details.set_video_id.as_deref(),Some("new-occurrence"));
                 view.go_back(cx);
                 assert_eq!(view.rows.len(),500);
                 cx.notify();

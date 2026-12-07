@@ -412,12 +412,14 @@ fn related_playlist_cards_open_the_rendered_collection() -> Result<()> {
                 }
                 ui.frame().await;
             }
-            ui.update(|view, _, _| {
+            ui.update(|view, _, cx| {
                 assert!(
-                    matches!(&view.route, Route::Browse(link) if link.id == "VLPLrelated"),
+                    matches!(&view.pending_navigation, Some(Route::Browse(link)) if link.id == "VLPLrelated"),
                     "Related card must open on {}",
                     if keyboard { "Enter" } else { "click" }
                 );
+                reply(view, playlist(view, 0), cx);
+                assert!(matches!(&view.route, Route::Browse(link) if link.id == "VLPLrelated"));
                 let original = view.back.last().unwrap().page.as_ref().unwrap();
                 assert_eq!(original.tracks().len(), if keyboard { 3 } else { 4 });
             });

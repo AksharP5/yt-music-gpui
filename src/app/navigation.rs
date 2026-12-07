@@ -580,6 +580,15 @@ impl Music {
         self.navigate_with_page(route, None, cx);
     }
 
+    /// Opens Home at once after an account change: the last account's page must not stay
+    /// on screen, or reach Back, while Home loads.
+    pub(in crate::app) fn open_account_home(&mut self, cx: &mut Context<Self>) {
+        self.pending_navigation = None;
+        self.leave_page(&Route::Home);
+        self.back.clear();
+        self.load_route(Route::Home, None, cx);
+    }
+
     pub(super) fn navigate_with_page(
         &mut self,
         route: Route,
@@ -761,7 +770,6 @@ impl Music {
         self.shelf_scroll.clear();
         self.sync.page_fetched_at = None;
         self.sync.page_reload = None;
-        self.sync.page_changes.clear();
         self.sync.page_coverage = sync::PageCoverage::default();
         self.sync.page_error = None;
         self.error = None;
