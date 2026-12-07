@@ -808,7 +808,7 @@ impl Music {
                 }
                 self.rows.push(item.clone());
             }
-            if sectioned && !carousel && shelf.more.is_some() {
+            if sectioned && !carousel && matches!(shelf.more, Some(ShelfMore::Browse(_))) {
                 self.list_rows.push(ListRow::More(index));
             }
         }
@@ -820,6 +820,9 @@ impl Music {
                 .is_some_and(|podcast| podcast.empty.is_some())
         {
             self.list_rows.push(ListRow::EmptyPodcast);
+        }
+        if self.route.is_artist() && !self.page.description.is_empty() {
+            self.list_rows.push(ListRow::ArtistAbout);
         }
         if self.history_groups() {
             self.list_rows.clear();

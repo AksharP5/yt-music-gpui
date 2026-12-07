@@ -1,5 +1,5 @@
 use crate::{
-    app::HEADER_HEIGHT,
+    app::{HEADER_HEIGHT, icon},
     auth::{self, Session},
     catalog::{Catalog, Item, Rating, Track},
     input::{InputEvent, SearchInput},
@@ -484,7 +484,11 @@ impl SearchBox {
         match self.suggestions.get(index).cloned() {
             Some(Suggestion::Query { query, .. }) => self.submit(query, cx),
             Some(Suggestion::Item(item)) => {
-                self.set_query(String::new(), cx);
+                if matches!(item.as_ref(), Item::Track(_)) {
+                    self.close(cx);
+                } else {
+                    self.set_query(String::new(), cx);
+                }
                 cx.emit(SearchBoxEvent::Open(item));
             }
             None => {}
@@ -627,6 +631,11 @@ impl SearchBox {
             }
             Suggestion::Item(item) => {
                 let title = item.title().to_owned();
+                let explicit = match item.as_ref() {
+                    Item::Track(track) => track.details.explicit,
+                    Item::Collection(collection) => collection.details.explicit,
+                    Item::Navigation(_) => false,
+                };
                 let subtitle = match item.as_ref() {
                     Item::Track(track) => track
                         .details
@@ -703,12 +712,22 @@ impl SearchBox {
                                     .text_color(theme.text)
                                     .child(title),
                             )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_color(gpui::white().opacity(0.7))
-                                    .child(subtitle),
-                            ),
+                            .child({
+                                let muted = gpui::white().opacity(0.7);
+                                div().min_w_0().text_color(muted).map(|line| {
+                                    if explicit {
+                                        line.flex()
+                                            .items_center()
+                                            .gap(px(4.))
+                                            .child(icon("explicit", 16., muted).flex_shrink_0())
+                                            .child(
+                                                div().flex_1().min_w_0().truncate().child(subtitle),
+                                            )
+                                    } else {
+                                        line.truncate().child(subtitle)
+                                    }
+                                })
+                            }),
                     )
                     .when(actions, |row| row.child(self.row_actions(index, item, cx)))
             }

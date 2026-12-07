@@ -359,7 +359,7 @@ impl Music {
                         div()
                             .flex()
                             .gap(px(16.))
-                            .children(more.map(|link| {
+                            .children(more.map(|more| {
                                 div()
                                     .id(("carousel-more", index))
                                     .keyboard_control(self.theme)
@@ -372,9 +372,14 @@ impl Music {
                                     .flex()
                                     .items_center()
                                     .cursor_pointer()
-                                    .child(link.title.clone())
-                                    .on_click(cx.listener(move |view, _, _, cx| {
-                                        view.navigate(Route::Browse(link.clone()), cx)
+                                    .child(more.title().to_owned())
+                                    .on_click(cx.listener(move |view, _, _, cx| match &more {
+                                        ShelfMore::Browse(link) => {
+                                            view.navigate(Route::Browse(link.clone()), cx)
+                                        }
+                                        ShelfMore::Play { watch, .. } => {
+                                            view.play_shelf(index, watch.clone(), cx)
+                                        }
                                     }))
                             }))
                             .when(overflows, |controls| {
@@ -413,6 +418,23 @@ impl Music {
             .iter()
             .map(|shelf| shelf.items.len())
             .sum()
+    }
+
+    /// Play all queues the shelf's songs through the service's own playlist,
+    /// starting from the song it names.
+    fn play_shelf(&mut self, index: usize, watch: Arc<WatchTarget>, cx: &mut Context<Self>) {
+        let first = self.display_shelf(index).and_then(|shelf| {
+            shelf.items.iter().find_map(|item| {
+                item.playable_track()
+                    .filter(|track| watch.video_id() == Some(track.id.as_str()))
+                    .cloned()
+            })
+        });
+        let Some(mut track) = first else {
+            return;
+        };
+        track.details.watch = Some(watch);
+        self.play_track(track, cx);
     }
 
     /// A shelf the web lays out in rows that wrap: Moods & genres' buttons,

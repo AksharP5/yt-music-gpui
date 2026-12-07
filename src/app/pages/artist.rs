@@ -353,6 +353,81 @@ impl Music {
             .child(actions)
             .into_any_element()
     }
+
+    /// Below 936px the web hides the biography in the hero and shows it in an
+    /// About section at the bottom of the artist page instead.
+    pub(super) fn artist_about(
+        &self,
+        inset: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if self.page_layout(window).tier != Tier::Narrow || self.page.description.is_empty() {
+            return div().into_any_element();
+        }
+        let Some(header) = self.page.header.as_ref() else {
+            return div().into_any_element();
+        };
+        let description = if !header.biography_links.is_empty() {
+            let blue: Hsla = rgb(0x3ea6ff).into();
+            let text = StyledText::new(self.page.description.clone()).with_highlights(
+                header.biography_links.iter().map(|(range, _)| {
+                    (
+                        range.clone(),
+                        HighlightStyle {
+                            color: Some(blue),
+                            ..Default::default()
+                        },
+                    )
+                }),
+            );
+            primary_text_links(
+                "artist-about-biography",
+                text,
+                header.biography_links.clone(),
+                |url: &reqwest::Url, cx: &mut App| cx.open_url(url.as_str()),
+                window,
+                cx,
+            )
+            .into_any_element()
+        } else {
+            self.page.description.clone().into_any_element()
+        };
+        div()
+            .w_full()
+            .px(px(inset))
+            .pt(px(16.))
+            .pb(px(48.))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .text_size(px(20.))
+                    .line_height(relative(1.2))
+                    .font_weight(FontWeight::BOLD)
+                    .child("About"),
+            )
+            .when(!header.about_views.is_empty(), |section| {
+                section.child(
+                    div()
+                        .mt(px(8.))
+                        .text_size(px(14.))
+                        .line_height(px(20.))
+                        .text_color(self.theme.muted)
+                        .child(header.about_views.clone()),
+                )
+            })
+            .child(
+                div()
+                    .mt(px(12.))
+                    .max_w(px(640.))
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .text_color(self.theme.muted)
+                    .child(description),
+            )
+            .into_any_element()
+    }
 }
 
 impl Music {

@@ -413,66 +413,96 @@ impl Music {
         cx: &mut Context<Self>,
     ) -> Div {
         if let Route::Search(search) = &self.route {
-            let filters = if self.page.search_filters.is_empty() {
-                search
-                    .scope
-                    .supported_filters()
-                    .iter()
-                    .map(|&filter| FilterChip {
-                        filter,
-                        params: None,
-                    })
-                    .collect()
-            } else {
-                self.page.search_filters.clone()
+            let empty_unfiltered = self.rows.is_empty()
+                && !self.catalog_requests.is_loading(CatalogTarget::Page)
+                && self.page.search_filters.is_empty()
+                && search.filter == SearchFilter::All;
+            if !empty_unfiltered {
+                let filters = if self.page.search_filters.is_empty() {
+                    search
+                        .scope
+                        .supported_filters()
+                        .iter()
+                        .map(|&filter| FilterChip {
+                            filter,
+                            params: None,
+                        })
+                        .collect()
+                } else {
+                    self.page.search_filters.clone()
+                }
+                .into_iter()
+                .filter(|chip| chip.filter != SearchFilter::All)
+                .collect::<Vec<_>>();
+                let clear = Search::new(search.query.clone(), search.scope);
+                content = content.child(
+                    chip_row("search-filters", self.theme)
+                        .mx(px(inset))
+                        .mt(px(6.))
+                        .mb(px(6.))
+                        .flex_shrink_0()
+                        .when(search.filter != SearchFilter::All, |chips| {
+                            let clear = clear.clone();
+                            chips.child(
+                                search_chip("search-filter-clear", None, false, self.theme)
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.navigate(Route::Search(clear.clone()), cx)
+                                    })),
+                            )
+                        })
+                        .children(filters.into_iter().enumerate().map(|(index, chip)| {
+                            let selected = chip.filter == search.filter;
+                            let next = if selected {
+                                clear.clone()
+                            } else {
+                                Search {
+                                    filter: chip.filter,
+                                    params: chip.params,
+                                    ..search.clone()
+                                }
+                            };
+                            search_chip(
+                                ("search-filter", index),
+                                Some(chip.filter.label().into()),
+                                selected,
+                                self.theme,
+                            )
+                            .on_click(cx.listener(
+                                move |view, _, _, cx| {
+                                    view.navigate(Route::Search(next.clone()), cx)
+                                },
+                            ))
+                        })),
+                );
             }
-            .into_iter()
-            .filter(|chip| chip.filter != SearchFilter::All)
-            .collect::<Vec<_>>();
-            let clear = Search::new(search.query.clone(), search.scope);
-            content = content.child(
-                chip_row("search-filters", self.theme)
-                    .mx(px(inset))
-                    .mt(px(6.))
-                    .mb(px(6.))
-                    .flex_shrink_0()
-                    .when(search.filter != SearchFilter::All, |chips| {
-                        let clear = clear.clone();
-                        chips.child(
-                            search_chip("search-filter-clear", None, false, self.theme).on_click(
-                                cx.listener(move |view, _, _, cx| {
-                                    view.navigate(Route::Search(clear.clone()), cx)
-                                }),
-                            ),
-                        )
-                    })
-                    .children(filters.into_iter().enumerate().map(|(index, chip)| {
-                        let selected = chip.filter == search.filter;
-                        let next = if selected {
-                            clear.clone()
-                        } else {
-                            Search {
-                                filter: chip.filter,
-                                params: chip.params,
-                                ..search.clone()
-                            }
-                        };
-                        search_chip(
-                            ("search-filter", index),
-                            Some(chip.filter.label().into()),
-                            selected,
-                            self.theme,
-                        )
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.navigate(Route::Search(next.clone()), cx)
-                        }))
-                    })),
-            );
             if let Some(correction) = self.page.correction.clone() {
                 content = content.child(self.spelling_correction(correction, inset, cx));
             }
         }
         content
+    }
+
+    /// The web's centered empty search message.
+    pub(in crate::app) fn search_empty(&self) -> Option<AnyElement> {
+        let Route::Search(search) = &self.route else {
+            return None;
+        };
+        let (title, detail) = self.page.search_empty.clone().unwrap_or_else(|| {
+            (
+                format!("No results for \"{}\".", search.query.trim()),
+                "Try different keywords".into(),
+            )
+        });
+        let muted: Hsla = rgb(0x717171).into();
+        Some(super::empty_state(
+            "search",
+            96.,
+            24.,
+            title,
+            Some(muted),
+            detail,
+            muted,
+        ))
     }
 
     /// The web's line under the chips: "Showing results for" the corrected

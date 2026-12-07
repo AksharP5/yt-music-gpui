@@ -583,8 +583,18 @@ impl Music {
             }
             let selected = collection.clone();
             let saved = self.is_saved(collection);
+            let filled = podcast && !saved;
+            let (foreground, background, hover) = if filled {
+                (
+                    rgb(0x0f0f0f).into(),
+                    rgb(0xf1f1f1).into(),
+                    rgb(0xd9d9d9).into(),
+                )
+            } else {
+                (self.theme.text, self.theme.panel, self.theme.raised)
+            };
             actions = actions.child(
-                button(
+                tinted_button_with_hover(
                     "save-collection",
                     if saved { "bookmark-filled" } else { "bookmark" },
                     if saved {
@@ -592,15 +602,23 @@ impl Music {
                     } else {
                         "Save to library"
                     },
+                    foreground,
+                    hover,
                     self.theme,
                 )
-                .bg(self.theme.panel)
+                .bg(background)
+                .text_color(foreground)
                 .when(podcast, |button| {
-                    button.w_auto().px(px(16.)).gap(px(8.)).child(if saved {
-                        "Saved to library"
-                    } else {
-                        "Save to library"
-                    })
+                    button
+                        .w_auto()
+                        .px(px(16.))
+                        .gap(px(8.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(if saved {
+                            "Saved to library"
+                        } else {
+                            "Save to library"
+                        })
                 })
                 .on_click(
                     cx.listener(move |view, _, _, cx| view.save_collection(selected.clone(), cx)),
