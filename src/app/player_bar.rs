@@ -485,6 +485,7 @@ impl Music {
                             .child(
                                 div()
                                     .id("play-pause")
+                                    .icon_keyboard_control()
                                     .size(px(52.))
                                     .flex()
                                     .items_center()
