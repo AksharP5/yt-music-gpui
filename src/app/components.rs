@@ -115,6 +115,7 @@ pub(in crate::app) struct ChipRow {
     style: StyleRefinement,
     chips: Vec<Stateful<Div>>,
     handles: Option<Vec<FocusHandle>>,
+    arrows: bool,
     theme: Theme,
 }
 
@@ -124,6 +125,7 @@ pub(in crate::app) fn chip_row(id: impl Into<ElementId>, theme: Theme) -> ChipRo
         style: StyleRefinement::default(),
         chips: Vec::new(),
         handles: None,
+        arrows: true,
         theme,
     }
 }
@@ -145,6 +147,12 @@ impl ChipRow {
         chips: impl IntoIterator<Item = Stateful<Div>>,
     ) -> Self {
         self.chips.extend(chips);
+        self
+    }
+
+    /// Scroll only, without arrows, like the web's filters in Up next.
+    pub(in crate::app) fn without_arrows(mut self) -> Self {
+        self.arrows = false;
         self
     }
 
@@ -228,11 +236,15 @@ impl RenderOnce for ChipRow {
                 })
         };
         let measured = scroll.clone();
+        let show_arrows = self.arrows;
         let container = div()
             .min_w_0()
             .flex()
             .items_center()
             .on_children_prepainted(move |_, window, _| {
+                if !show_arrows {
+                    return;
+                }
                 // The row still overflows without the arrows only if its excess
                 // is wider than the space the shown arrows already take.
                 let shown = arrows.map_or(0, |(back, forward)| {
@@ -831,7 +843,10 @@ pub(in crate::app) fn tinted_button_with_hover(
     hover: Hsla,
     theme: Theme,
 ) -> Stateful<Div> {
-    icon_button(id, name, color, hover, theme).hint(label, theme)
+    let label = label.into();
+    // Like the web's empty title, an empty label shows no tooltip.
+    icon_button(id, name, color, hover, theme)
+        .when(!label.is_empty(), |button| button.hint(label, theme))
 }
 
 /// A round icon button without a tooltip.
@@ -866,15 +881,27 @@ impl Music {
         cx: &Context<Self>,
         open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        let bounds = Rc::new(Cell::new(Bounds::default()));
-        let measured = bounds.clone();
-        let theme = self.theme;
         let menu_open = matches!(
             self.overlay,
             Some(Overlay::Track { .. } | Overlay::Collection(_) | Overlay::Selection)
         );
-        icon_button(id, "more", theme.text, theme.raised, theme)
+        let theme = self.theme;
+        self.menu_trigger(id, theme.raised, cx, open)
             .when(!menu_open, |button| button.hint("More options", theme))
+    }
+
+    /// [`Self::menu_button`] without a tooltip, hovering in `hover`, as the web's player bar draws it.
+    pub(in crate::app) fn menu_trigger(
+        &self,
+        id: impl Into<ElementId>,
+        hover: Hsla,
+        cx: &Context<Self>,
+        open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let bounds = Rc::new(Cell::new(Bounds::default()));
+        let measured = bounds.clone();
+        let theme = self.theme;
+        icon_button(id, "more", theme.text, hover, theme)
             .child(
                 canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
                     .absolute()
@@ -955,9 +982,15 @@ pub(in crate::app) fn menu_chip(
         .child(icon("expand-more", 18., theme.text))
 }
 /// The volume slider, drawn as the web's: a 2 px track inset 16 px on each
-/// side of its 100 px box, grey with a white fill, and a 12 px round knob.
-/// `bounds` receives the track, so drags map onto the painted width.
-pub(in crate::app) fn slider(ratio: f32, bounds: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
+/// side of its 100 px box, grey with a white fill, and a 12 px round knob
+/// that grows by half while `dragging`. `bounds` receives the track, so drags
+/// map onto the painted width.
+pub(in crate::app) fn slider(
+    ratio: f32,
+    dragging: bool,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+) -> impl IntoElement {
+    let knob = if dragging { 18. } else { 12. };
     div().size_full().px(px(16.)).child(
         div()
             .size_full()
@@ -990,10 +1023,10 @@ pub(in crate::app) fn slider(ratio: f32, bounds: Rc<Cell<Bounds<Pixels>>>) -> im
                 div()
                     .absolute()
                     .top(relative(0.5))
-                    .mt(px(-6.))
+                    .mt(px(-knob / 2.))
                     .left(relative(ratio))
-                    .ml(px(-6.))
-                    .size(px(12.))
+                    .ml(px(-knob / 2.))
+                    .size(px(knob))
                     .rounded_full()
                     .bg(gpui::white()),
             ),
