@@ -1,22 +1,67 @@
 //! The Share dialog: a link to copy and, for songs and videos, a Start at time.
 
 use super::{super::*, overlay_surface};
+use crate::input::{InputEvent, SearchInput};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::app) struct Share {
     url: String,
+    /// The link, read-only but selectable, as on the web.
+    link: Entity<SearchInput>,
+    /// Start at's time field, for songs and videos.
+    start: Option<Entity<SearchInput>>,
     /// Whole seconds that Start at adds to a song or video link.
-    start: Option<u64>,
+    seconds: u64,
     start_at: bool,
 }
 
 impl Share {
     fn link(&self) -> String {
-        match self.start.filter(|_| self.start_at) {
-            Some(seconds) => format!("{}&t={seconds}", self.url),
-            None => self.url.clone(),
-        }
+        start_link(&self.url, if self.start_at { self.seconds } else { 0 })
     }
+
+    /// Take the typed time, shown again in the web's format, and put it in the link.
+    fn commit_start(&mut self, cx: &mut App) {
+        if let Some(start) = &self.start {
+            self.seconds = parse_start(start.read(cx).value());
+            let text = clock(self.seconds as f64);
+            start.update(cx, |input, cx| input.set_value(text, cx));
+        }
+        let link = self.link();
+        self.link.update(cx, |input, cx| input.set_value(link, cx));
+    }
+}
+
+/// Like the web, a start of 0:00 leaves the link as it is.
+fn start_link(url: &str, seconds: u64) -> String {
+    if seconds == 0 {
+        return url.to_owned();
+    }
+    format!("{url}&t={seconds}")
+}
+
+/// Read a typed Start at time as music.youtube.com does: each colon multiplies what came
+/// before it by 60, so `1:2:3` is 1:02:03, `0:61` is 1:01 and `5:` is 5:00.
+fn parse_start(text: &str) -> u64 {
+    text.split(':').fold(0, |total: u64, part| {
+        let part = part
+            .chars()
+            .filter_map(|ch| ch.to_digit(10))
+            .fold(0, |number: u64, digit| {
+                number.saturating_mul(10).saturating_add(u64::from(digit))
+            });
+        total.saturating_mul(60).saturating_add(part)
+    })
+}
+
+/// The share link and Start at's time, in the dialog's 14px text.
+fn share_field(color: u32, cx: &mut Context<SearchInput>) -> SearchInput {
+    let mut input = SearchInput::new(cx);
+    input.set_placeholder("", cx);
+    input.set_text_size(px(14.));
+    input.set_line_height(px(20.));
+    input.set_color(rgb(color));
+    input
 }
 
 impl Music {
@@ -32,17 +77,20 @@ impl Music {
             .queue
             .current()
             .is_some_and(|current| current.id == track.id);
-        let start = if playing {
+        let seconds = if playing {
             self.playback_position().max(0.) as u64
         } else {
             0
         };
-        let share = Share {
-            url: format!("https://music.youtube.com/watch?v={}", track.id),
-            start: Some(start),
-            start_at: false,
-        };
-        self.open_overlay(Overlay::Share(share), window, cx);
+        let start = cx.new(|cx| {
+            let mut input = share_field(0xaaaaaa, cx);
+            // Like the web's field, it takes only digits and colons.
+            input.set_allowed(|ch| ch.is_ascii_digit() || ch == ':');
+            input.set_value(clock(seconds as f64), cx);
+            input
+        });
+        let url = format!("https://music.youtube.com/watch?v={}", track.id);
+        self.open_share(url, Some(start), seconds, window, cx);
     }
 
     pub(in crate::app) fn share_collection(
@@ -51,16 +99,69 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_share(collection_share_url(collection), None, 0, window, cx);
+    }
+
+    fn open_share(
+        &mut self,
+        url: String,
+        start: Option<Entity<SearchInput>>,
+        seconds: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let link = cx.new(|cx| {
+            let mut input = share_field(0xf1f1f1, cx);
+            input.set_read_only();
+            input.set_value(url.clone(), cx);
+            input
+        });
+        // Escape in either field closes the dialog, as on the web.
+        let mut subscriptions =
+            vec![
+                cx.subscribe_in(&link, window, |view, _, event, window, cx| {
+                    if let InputEvent::Blur = event {
+                        view.close_overlay(window, cx);
+                    }
+                }),
+            ];
+        if let Some(start) = &start {
+            subscriptions.push(
+                cx.subscribe_in(start, window, |view, _, event, window, cx| match event {
+                    InputEvent::Submit => view.commit_share_start(cx),
+                    InputEvent::Blur => view.close_overlay(window, cx),
+                    InputEvent::Changed => {}
+                }),
+            );
+            subscriptions.push(cx.on_blur(&start.focus_handle(cx), window, |view, _, cx| {
+                view.commit_share_start(cx)
+            }));
+        }
         let share = Share {
-            url: collection_share_url(collection),
-            start: None,
+            url,
+            link,
+            start,
+            seconds,
             start_at: false,
         };
         self.open_overlay(Overlay::Share(share), window, cx);
+        self.overlay_subscription = Some(Subscription::new(move || drop(subscriptions)));
+    }
+
+    fn commit_share_start(&mut self, cx: &mut Context<Self>) {
+        if let Some(Overlay::Share(share)) = &mut self.overlay {
+            share.commit_start(cx);
+            cx.notify();
+        }
     }
 
     /// music.youtube.com's Share dialog, without its row of other apps.
-    pub(in crate::app) fn share_dialog(&self, share: &Share, cx: &Context<Self>) -> AnyElement {
+    pub(in crate::app) fn share_dialog(
+        &self,
+        share: &Share,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let theme = self.theme;
         let divider = gpui::white().opacity(0.2);
         let secondary = rgb(0xaaaaaa);
@@ -76,7 +177,7 @@ impl Music {
             .border_1()
             .border_color(divider)
             .rounded(px(12.))
-            .child(div().flex_1().min_w_0().truncate().child(share.link()))
+            .child(div().flex_1().min_w_0().child(share.link.clone()))
             .child(
                 div()
                     .id("share-copy")
@@ -92,15 +193,21 @@ impl Music {
                     .cursor_pointer()
                     .hover(|button| button.bg(gpui::white().opacity(0.1)))
                     .child("Copy")
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        let Some(Overlay::Share(share)) = &view.overlay else {
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        let Some(Overlay::Share(share)) = &mut view.overlay else {
                             return;
                         };
+                        // Clicking Copy ends any typing in Start at, as the web's blur does.
+                        share.commit_start(cx);
                         cx.write_to_clipboard(ClipboardItem::new_string(share.link()));
+                        // The web then selects the link in its field.
+                        let link = share.link.clone();
+                        link.update(cx, |input, cx| input.select_all_text(cx));
+                        window.focus(&link.focus_handle(cx), cx);
                         view.show_toast("Link copied to clipboard", cx);
                     })),
             );
-        let start_at = share.start.map(|seconds| {
+        let start_at = share.start.as_ref().map(|start| {
             let checkbox = div()
                 .size(px(20.))
                 .flex()
@@ -116,6 +223,28 @@ impl Music {
                         checkbox.border_2().border_color(rgb(0xf1f1f1))
                     }
                 });
+            // The web's field is disabled and faded while Start at is off; a focused
+            // field's line turns white and twice as thick.
+            let field = div().ml(px(8.)).w(px(50.));
+            let field = if !share.start_at {
+                field
+                    .h(px(22.))
+                    .pb(px(2.))
+                    .opacity(0.33)
+                    .child(start.read(cx).value().to_owned())
+            } else if start.focus_handle(cx).is_focused(window) {
+                field
+                    .h(px(22.))
+                    .border_b_2()
+                    .border_color(rgb(0xf1f1f1))
+                    .child(start.clone())
+            } else {
+                field
+                    .h(px(21.))
+                    .border_b_1()
+                    .border_color(secondary)
+                    .child(start.clone())
+            };
             div()
                 .mt(px(24.))
                 .pt(px(24.))
@@ -137,18 +266,12 @@ impl Music {
                         .on_click(cx.listener(|view, _, _, cx| {
                             if let Some(Overlay::Share(share)) = &mut view.overlay {
                                 share.start_at = !share.start_at;
+                                share.commit_start(cx);
                                 cx.notify();
                             }
                         })),
                 )
-                .child(
-                    div()
-                        .ml(px(8.))
-                        .w(px(50.))
-                        .border_b_1()
-                        .border_color(secondary)
-                        .child(clock(seconds as f64)),
-                )
+                .child(field)
         });
         let body = overlay_surface()
             .id("overlay-body")
@@ -200,7 +323,7 @@ fn collection_share_url(collection: &Collection) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Share, collection_share_url};
+    use super::{collection_share_url, parse_start, start_link};
     use crate::catalog::{Collection, CollectionDetails};
 
     fn collection(id: &str, playlist_id: Option<&str>) -> Collection {
@@ -218,20 +341,31 @@ mod tests {
 
     #[test]
     fn start_at_adds_the_time_to_the_copied_link() {
-        let mut share = Share {
-            url: "https://music.youtube.com/watch?v=kTJczUoc26U".into(),
-            start: Some(46),
-            start_at: false,
-        };
-        assert_eq!(
-            share.link(),
-            "https://music.youtube.com/watch?v=kTJczUoc26U"
-        );
-        share.start_at = true;
-        assert_eq!(
-            share.link(),
-            "https://music.youtube.com/watch?v=kTJczUoc26U&t=46"
-        );
+        let url = "https://music.youtube.com/watch?v=kTJczUoc26U";
+        assert_eq!(start_link(url, 46), format!("{url}&t=46"));
+        assert_eq!(start_link(url, 0), url);
+    }
+
+    #[test]
+    fn typed_start_times_read_as_on_youtube_music() {
+        // Typed into music.youtube.com's Start at, with the seconds its link then carried.
+        for (typed, seconds) in [
+            ("1:30", 90),
+            ("90", 90),
+            ("1:5", 65),
+            ("0:61", 61),
+            ("99:99", 6039),
+            ("1:2:3", 3723),
+            ("1:2:3:4", 223_384),
+            ("5:", 300),
+            ("::5", 5),
+            ("1::", 3600),
+            ("00:00:07", 7),
+            (":", 0),
+            ("", 0),
+        ] {
+            assert_eq!(parse_start(typed), seconds, "{typed}");
+        }
     }
 
     #[test]

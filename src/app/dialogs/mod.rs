@@ -720,7 +720,7 @@ impl Music {
             Overlay::SignInPrompt(prompt) => self.sign_in_prompt_popover(*prompt, window, cx),
             Overlay::Settings | Overlay::SettingChoices(..) => self.settings_dialog(window, cx),
             Overlay::PlaylistPicker { .. } => self.playlist_picker_dialog(window, cx),
-            Overlay::Share(share) => self.share_dialog(share, cx),
+            Overlay::Share(share) => self.share_dialog(share, window, cx),
             Overlay::Help => self.shortcuts_dialog(cx),
             Overlay::PageSort(_) | Overlay::CommentSort => return None,
             Overlay::CountryPicker(picker) => {
