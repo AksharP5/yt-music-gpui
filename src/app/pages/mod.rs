@@ -862,7 +862,8 @@ impl Music {
         }
         // Like the web, Explore pages such as Charts and Moods & genres have no
         // back button, and their title scrolls away with the page.
-        let titled = !home && !search && !collection && !library;
+        let guest_empty = self.guest_empty_prompt();
+        let titled = !home && !search && !collection && !library && !guest_empty;
         let title_scrolls = titled && (self.grouped_rows() || self.collection_grid());
         if titled && !title_scrolls {
             content = content.child(self.browse_heading(inset, cx));
@@ -875,7 +876,9 @@ impl Music {
         if self.rows.is_empty() {
             content = self.search_filters(content, inset, cx);
         }
-        content = self.library_filters(content, inset, cx);
+        if !guest_empty {
+            content = self.library_filters(content, inset, cx);
+        }
         if !matches!(self.overlay, Some(Overlay::SignIn { .. }))
             && let Some(error) = self.error.as_ref().or(self.sync.page_error.as_ref())
         {
@@ -1008,7 +1011,10 @@ impl Music {
         let heading = (collection && stacked).then(|| self.page_heading(cover, layout, cx));
         if self.rows.is_empty()
             && !collection
-            && let Some(empty) = self.library_empty().or_else(|| self.search_empty())
+            && let Some(empty) = self
+                .guest_empty_state(layout, cx)
+                .or_else(|| self.library_empty())
+                .or_else(|| self.search_empty())
         {
             return content.child(empty).into_any_element();
         }
