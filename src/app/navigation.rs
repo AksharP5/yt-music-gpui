@@ -1072,9 +1072,7 @@ impl Music {
         let target = result.job.query.target();
         // Like the web, a banner along the bottom says when YouTube Music can't be reached.
         self.network = match (&result.result, self.network) {
-            (Err(error), Network::Online | Network::BackOnline(_))
-                if pages::is_offline(error) =>
-            {
+            (Err(error), Network::Online | Network::BackOnline(_)) if pages::is_offline(error) => {
                 Network::Offline(Instant::now())
             }
             (Ok(_), Network::Offline(_)) => Network::BackOnline(Instant::now()),
