@@ -34,6 +34,9 @@ pub(in crate::app) struct MenuPlace<'a> {
     /// A row of the page, such as an album track or a search result, rather
     /// than the player bar, Up next or a search suggestion.
     pub page_row: bool,
+    /// A card in a carousel shelf (such as a video card), which has no inline
+    /// thumbs-up button and keeps "Add to liked songs" in its menu.
+    pub card: bool,
     /// The song is this entry of the queue: Up next, or the player bar.
     pub queued: bool,
     /// A row of a playlist the account can edit, and which ways it can move.
@@ -54,6 +57,12 @@ pub(in crate::app) fn song_actions(track: &Track, place: MenuPlace<'_>) -> Vec<S
     let episode = details.episode.as_ref();
     let on_episode_page =
         place.current_page.and_then(|id| id.strip_prefix("MPED")) == Some(track.id.as_str());
+    let on_show_page = place.current_page.is_some_and(|id| id.starts_with("MPSP"));
+    let inline_like_row = place.page_row
+        && !place.card
+        && place
+            .current_page
+            .is_some_and(|id| id.starts_with("UC") || id.starts_with("VL"));
     let show = episode
         .and_then(|episode| episode.show_id.as_deref())
         .is_some_and(|id| place.current_page != Some(id));
@@ -73,7 +82,10 @@ pub(in crate::app) fn song_actions(track: &Track, place: MenuPlace<'_>) -> Vec<S
         place.page_row && details.in_library.is_some()
     };
     [
-        playable(episode.is_some() && !on_episode_page, Episode),
+        playable(
+            episode.is_some() && !on_episode_page && !on_show_page,
+            Episode,
+        ),
         playable(
             episode.is_some_and(|episode| !episode.chapters.is_empty()),
             Chapters,
@@ -83,7 +95,9 @@ pub(in crate::app) fn song_actions(track: &Track, place: MenuPlace<'_>) -> Vec<S
         playable(true, AddToQueue),
         playable(library, Library),
         playable(
-            episode.is_none() && (!place.page_row || details.in_library.is_none()),
+            episode.is_none()
+                && !inline_like_row
+                && (!place.page_row || details.in_library.is_none()),
             Like,
         ),
         playable(true, SaveToPlaylist),
@@ -301,11 +315,25 @@ impl Music {
             Route::Browse(link) => Some(link.id.as_str()),
             _ => None,
         };
+        let card = index.is_some_and(|mut remaining| {
+            self.page.shelves.iter().any(|shelf| {
+                if remaining < shelf.items.len() {
+                    matches!(
+                        shelf.layout,
+                        ShelfLayout::Videos | ShelfLayout::Cards | ShelfLayout::SmallCards
+                    )
+                } else {
+                    remaining -= shelf.items.len();
+                    false
+                }
+            })
+        });
         let actions = song_actions(
             &track,
             MenuPlace {
                 signed_in,
                 page_row: index.is_some(),
+                card,
                 queued: queued.is_some(),
                 editable: playlist.is_some(),
                 move_up: playlist.as_ref().is_some_and(|row| row.moves[0].is_some()),
@@ -461,8 +489,7 @@ mod tests {
             editable: true,
             move_up: false,
             move_down: true,
-            queued: false,
-            current_page: None,
+            ..Default::default()
         };
         assert_eq!(song_actions(&track, owner), [RemoveFromPlaylist, MoveDown]);
     }
@@ -480,8 +507,7 @@ mod tests {
             editable: true,
             move_up: true,
             move_down: false,
-            queued: false,
-            current_page: None,
+            ..Default::default()
         };
         assert_eq!(
             song_actions(&track, place),
@@ -518,7 +544,7 @@ mod tests {
             ),
             [PlayNext, AddToQueue, SaveToPlaylist, Show, Share]
         );
-        // Episode row on its own podcast show page: no Like, no Go to podcast.
+        // Episode row on its own podcast show page: no Episode details, no Like, no Go to podcast.
         assert_eq!(
             song_actions(
                 &episode,
@@ -528,9 +554,9 @@ mod tests {
                     ..Default::default()
                 }
             ),
-            [Episode, PlayNext, AddToQueue, SaveToPlaylist, Share]
+            [PlayNext, AddToQueue, SaveToPlaylist, Share]
         );
-        // Song on its own artist page omits Go to artist.
+        // Song on its own artist page omits Like (on row hover) and Go to artist.
         let mut top_song = song("TUVcZfQe-Kw");
         top_song.details.artist_id = Some("UCartist".into());
         top_song.details.album_id = Some("MPREalbum".into());
@@ -547,9 +573,30 @@ mod tests {
                 Mix,
                 PlayNext,
                 AddToQueue,
-                Like,
                 SaveToPlaylist,
                 Album,
+                Credits,
+                Share
+            ]
+        );
+        // Video card on an artist page has no inline thumbs-up, so it keeps Like.
+        let video = song("abcdefghijk");
+        assert_eq!(
+            song_actions(
+                &video,
+                MenuPlace {
+                    page_row: true,
+                    card: true,
+                    current_page: Some("UCartist"),
+                    ..Default::default()
+                }
+            ),
+            [
+                Mix,
+                PlayNext,
+                AddToQueue,
+                Like,
+                SaveToPlaylist,
                 Credits,
                 Share
             ]
