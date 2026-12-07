@@ -6,9 +6,10 @@ native/viewporter.xml and its generated protocol bindings are from
 wayland-protocols. Copyright 2013-2016 Collabora, Ltd. Their MIT license is
 included in LICENSE-VIEWPORTER.
 
-assets/fonts/Roboto.ttf is Roboto, Copyright 2011 The Roboto Project Authors.
-Licensed under the SIL Open Font License 1.1, included in assets/fonts/OFL.txt.
-Source: https://github.com/google/fonts/tree/main/ofl/roboto
+assets/fonts/Roboto-Regular.ttf, Roboto-Medium.ttf and Roboto-Bold.ttf are Roboto,
+Copyright 2011 The Roboto Project Authors. Licensed under the SIL Open Font
+License 1.1, included in assets/fonts/OFL.txt. They are the web/static fonts of
+https://github.com/googlefonts/roboto-3-classic/releases/tag/v3.015.
 
 The YouTube Music wordmark and symbol in assets/icons/brand.svg and
 assets/icons/wordmark.svg are from
@@ -87,6 +88,11 @@ The rounded voting glyphs in assets/icons/thumb-up.svg, thumb-down.svg and
 thumb-up-filled.svg are from the icons rendered by https://music.youtube.com/.
 Copyright Google LLC. thumb-down-filled.svg rotates the filled thumb-up glyph.
 These replace the earlier Material Symbols source listed for those four files.
+The player glyphs in assets/icons/play.svg, pause.svg, previous.svg, next.svg,
+volume.svg, mute.svg, repeat.svg, repeat-one.svg, shuffle.svg, more.svg,
+explicit.svg and collapse.svg are from the icons rendered by
+https://music.youtube.com/. Copyright Google LLC. expand.svg rotates the
+collapse caret. These replace the earlier sources listed above for those files.
 The back.svg and forward.svg chevrons are project-drawn, sized to the web's
 8x12px carousel glyphs.
 

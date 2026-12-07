@@ -629,9 +629,9 @@ pub(crate) fn icon(name: &'static str, edge: f32, color: Hsla) -> Svg {
     svg().path(name).size(px(edge)).text_color(color)
 }
 /// The window bounds of the control a tooltip describes, measured as it paints.
-pub(in crate::app) type HintAnchor = Rc<Cell<Bounds<Pixels>>>;
+pub(crate) type HintAnchor = Rc<Cell<Bounds<Pixels>>>;
 
-pub(in crate::app) trait Hinted: Sized {
+pub(crate) trait Hinted: Sized {
     /// Show `build`'s view as this control's tooltip, placed by [`HintPlacement`].
     fn anchored_tooltip<V: Render>(self, build: impl Fn(HintAnchor) -> V + 'static) -> Self;
 
@@ -909,7 +909,11 @@ pub(in crate::app) fn filter_chip(
         .rounded(px(8.))
         .flex()
         .items_center()
-        .bg(if selected { theme.text } else { theme.raised })
+        .bg(if selected {
+            theme.text
+        } else {
+            gpui::white().opacity(0.1)
+        })
         .text_color(if selected { theme.bg } else { theme.text })
         .text_size(px(14.))
         .cursor_pointer()
@@ -917,7 +921,7 @@ pub(in crate::app) fn filter_chip(
             style.bg(if selected {
                 theme.text
             } else {
-                rgb(0x3f3f3f).into()
+                gpui::white().opacity(0.2)
             })
         })
         .child(label.into())

@@ -921,7 +921,7 @@ impl Music {
         Self::lyrics_pane(id, &scroll, theme)
             .text_size(px(20.))
             .line_height(px(28.))
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(FontWeight::BOLD)
             .children(lines.iter().enumerate().map(|(index, line)| {
                 let start = line.start_seconds;
                 div()

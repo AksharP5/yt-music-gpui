@@ -294,13 +294,27 @@ impl Music {
         let header_height = (heading_size * 1.2).max(36.);
         let arrow = |name, glyph, label, disabled: bool, step: Pixels| {
             let scroll = scroll.clone();
-            button((name, index), glyph, label, self.theme)
-                .size(px(36.))
-                .tab_stop(!disabled)
-                .border_1()
-                .border_color(self.theme.border)
-                .opacity(if disabled { 0.35 } else { 1. })
-                .on_click(cx.listener(move |_, _, _, cx| {
+            let hover = if disabled {
+                gpui::transparent_black()
+            } else {
+                gpui::white().opacity(0.1)
+            };
+            tinted_button_with_hover(
+                (name, index),
+                glyph,
+                label,
+                self.theme.text,
+                hover,
+                self.theme,
+            )
+            .size(px(36.))
+            .tab_stop(!disabled)
+            .border_1()
+            .border_color(gpui::white().opacity(0.2))
+            .opacity(if disabled { 0.4 } else { 1. })
+            .when(disabled, |button| button.cursor_default())
+            .when(!disabled, |button| {
+                button.on_click(cx.listener(move |_, _, _, cx| {
                     let offset = scroll.offset();
                     let x = if step > px(0.) {
                         (offset.x + step).min(px(0.))
@@ -310,6 +324,7 @@ impl Music {
                     scroll.set_offset(point(x, offset.y));
                     cx.notify();
                 }))
+            })
         };
         let element = div()
             .id(("shelf", index))
@@ -368,10 +383,15 @@ impl Music {
                                     .px(px(16.))
                                     .rounded_full()
                                     .border_1()
-                                    .border_color(rgb(0x353535))
+                                    .border_color(gpui::white().opacity(0.2))
                                     .flex()
                                     .items_center()
                                     .cursor_pointer()
+                                    .hover(|button| {
+                                        button
+                                            .bg(gpui::white().opacity(0.2))
+                                            .border_color(gpui::transparent_black())
+                                    })
                                     .child(more.title().to_owned())
                                     .on_click(cx.listener(move |view, _, _, cx| match &more {
                                         ShelfMore::Browse(link) => {
@@ -387,14 +407,14 @@ impl Music {
                                     .child(arrow(
                                         "shelf-previous",
                                         "back",
-                                        "Go back",
+                                        "Previous",
                                         at_start,
                                         page_step,
                                     ))
                                     .child(arrow(
                                         "shelf-next",
                                         "forward",
-                                        "Next items",
+                                        "Next",
                                         at_end,
                                         -page_step,
                                     ))
