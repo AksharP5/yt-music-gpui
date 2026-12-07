@@ -8,7 +8,11 @@ const COLUMN: f32 = 422.;
 const GAP: f32 = 32.;
 
 impl Music {
-    pub(in crate::app) fn shortcuts_dialog(&self, cx: &Context<Self>) -> AnyElement {
+    pub(in crate::app) fn shortcuts_dialog(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let section = |(title, rows): &(&str, &[(&str, &str)])| {
             div()
                 .child(
@@ -32,7 +36,7 @@ impl Music {
                                 .w(px(127.))
                                 .mr(px(16.))
                                 .flex_shrink_0()
-                                .line_height(px(14.4))
+                                .line_height(px(18.))
                                 .text_color(rgb(0xaaaaaa))
                                 .child(action.to_string()),
                         )
@@ -41,6 +45,7 @@ impl Music {
                                 .flex_1()
                                 .min_w_0()
                                 .line_height(px(16.))
+                                .font_family("Roboto Mono")
                                 .font_weight(FontWeight::BOLD)
                                 .child(keys.replace("CTRL/CMD", crate::input::SHORTCUT_MODIFIER)),
                         )
@@ -60,7 +65,7 @@ impl Music {
             .id("overlay-body")
             .w(px(2. * COLUMN + GAP + 48.))
             .max_w(relative(0.95))
-            .max_h(relative(0.9))
+            .max_h(window.viewport_size().height - px(48.))
             .overflow_y_scroll()
             .track_scroll(&self.overlay_scroll)
             .p(px(24.))
