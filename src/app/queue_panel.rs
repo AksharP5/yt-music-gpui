@@ -7,8 +7,10 @@ use crate::catalog::CreditRun;
 const ROW_HEIGHT: f32 = 57.;
 /// The web's grey for Up next's artists, durations and Autoplay description.
 const SECONDARY: u32 = 0xaaaaaa;
-/// The width the web's always-shown scrollbar takes from the rows.
-const SCROLLBAR_GUTTER: f32 = 15.;
+/// The width the web's scrollbar takes from the rows. Its `scrollbar-color` makes
+/// Chrome draw the platform's own scrollbar: always shown and 15 px wide on Linux,
+/// an overlay that takes no width on macOS.
+const SCROLLBAR_GUTTER: f32 = if cfg!(target_os = "macos") { 0. } else { 15. };
 
 /// A queue row being dragged from `from`, previewed at `to` until it is dropped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -354,14 +356,18 @@ impl Music {
             ChipSection::Queue => ("queue-chip", &self.library.queue.chips),
             ChipSection::Autoplay => ("autoplay-chip", &self.autoplay_chips),
         };
-        chip_row(id, self.theme).children(chips.iter().enumerate().map(|(index, chip)| {
-            filter_chip((id, index), chip.label.clone(), chip.selected, self.theme)
-                .h(px(32.))
-                .when(!chip.selected, |chip| chip.bg(gpui::white().opacity(0.1)))
-                .on_click(
-                    cx.listener(move |view, _, _, cx| view.select_queue_chip(section, index, cx)),
-                )
-        }))
+        chip_row(id, self.theme)
+            .without_arrows()
+            .children(chips.iter().enumerate().map(|(index, chip)| {
+                filter_chip((id, index), chip.label.clone(), chip.selected, self.theme)
+                    .h(px(32.))
+                    .when(!chip.selected, |chip| chip.bg(gpui::white().opacity(0.1)))
+                    .on_click(
+                        cx.listener(move |view, _, _, cx| {
+                            view.select_queue_chip(section, index, cx)
+                        }),
+                    )
+            }))
     }
 
     fn autoplay_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
