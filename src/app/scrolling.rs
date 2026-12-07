@@ -2,6 +2,7 @@
 //! most of a screen, Home and End reach either end, and the up and down arrows move a line.
 
 use super::*;
+use std::cell::RefCell;
 
 /// Chrome's arrow-key step.
 const LINE: f32 = 40.;
@@ -168,25 +169,477 @@ fn rows_above(start: ListOffset, distance: Pixels, row: Pixels) -> ListOffset {
     }
 }
 
+/// GPUI's list counts a row it has not laid out as zero pixels tall, so on its own a page
+/// list would report only the rows laid out so far, and its scrollbar would grow and jump as
+/// it scrolled. Rows not laid out yet are sized like the last row that was.
+#[derive(Default)]
+pub(in crate::app) struct RowEstimate {
+    stale: bool,
+    width: Pixels,
+}
+
+impl RowEstimate {
+    /// Rows were added, or the list was reset.
+    pub(in crate::app) fn invalidate(&mut self) {
+        self.stale = true;
+    }
+
+    /// Sizes rows from the last frame's layout. GPUI forgets every size when the list's width
+    /// changes, so this also runs on the frame after a resize.
+    pub(in crate::app) fn apply(&mut self, list: &ListState) {
+        let width = list.viewport_bounds().size.width;
+        if !self.stale && self.width == width {
+            return;
+        }
+        let top = list.logical_scroll_top().item_ix;
+        let Some(last) = (top..list.item_count())
+            .map_while(|row| list.bounds_for_item(row))
+            .last()
+        else {
+            return;
+        };
+        // Keeps the size of every row already laid out, and hints the rest.
+        list.clone().with_uniform_item_height(last.size.height);
+        self.stale = false;
+        self.width = width;
+    }
+}
+
+// Chrome on macOS draws music.youtube.com's scrollbars as overlays: a #aaa thumb 7px wide
+// and 2px in from the edge, with no track, shown while the area scrolls and faded out half
+// a second later. Under the pointer it widens to 11px and stays.
+const THUMB: f32 = 7.;
+const THUMB_HOVERED: f32 = 11.;
+/// The thumb's gap to the track's edge and to each of its ends.
+const THUMB_INSET: f32 = 2.;
+/// Chrome's shortest thumb, insets included.
+const THUMB_MIN: f32 = 26.;
+const THUMB_COLOR: u32 = 0xaaaaaa;
+const HIDE_AFTER: Duration = Duration::from_millis(500);
+const FADE: Duration = Duration::from_millis(250);
+/// A click on the track pages by the visible height less this overlap...
+const PAGE_OVERLAP: f32 = 20.;
+/// ...and, held, pages on toward the pointer after this pause...
+const REPEAT_DELAY: Duration = Duration::from_millis(250);
+/// ...at this many pages a second.
+const REPEAT_PAGES_PER_SECOND: f32 = 20.;
+
+/// Which scroll area a scrollbar belongs to, so each keeps its own fade and drag.
+#[derive(Clone, Copy)]
+pub(in crate::app) enum Surface {
+    Page,
+    Guide,
+    Dialog,
+}
+
+/// A scroll area's scrollbar as Music last drew it.
+pub(in crate::app) struct ScrollbarArea {
+    pub(in crate::app) surface: Surface,
+    pub(in crate::app) scroller: Scroller,
+    /// The web scrolls a browse page with the whole document, so its thumb travels the
+    /// window's full height, over the header and player bar.
+    pub(in crate::app) spans_window: bool,
+}
+
+impl Scroller {
+    /// How far the area has scrolled, and how far it can.
+    fn position(&self) -> (Pixels, Pixels) {
+        match self {
+            Self::List(list) => (
+                -list.scroll_px_offset_for_scrollbar().y,
+                list.max_offset_for_scrollbar().y,
+            ),
+            Self::Div(handle) => (-handle.offset().y, handle.max_offset().y),
+        }
+    }
+
+    fn scroll_to_px(&self, y: Pixels) {
+        match self {
+            Self::List(list) => list.set_offset_from_scrollbar(point(px(0.), -y)),
+            Self::Div(handle) => handle.set_offset(point(handle.offset().x, -y)),
+        }
+    }
+
+    fn scroll_by_px(&self, distance: Pixels) {
+        let (offset, max) = self.position();
+        match self {
+            // The list's estimated rows make pixel moves land where the thumb says.
+            Self::List(list) => list.scroll_by((offset + distance).clamp(px(0.), max) - offset),
+            Self::Div(_) => self.scroll_to_px((offset + distance).clamp(px(0.), max)),
+        }
+    }
+
+    fn set_dragging(&self, dragging: bool) {
+        // Keeps the list's height fixed while rows below are measured, so the thumb stays
+        // under the pointer.
+        if let Self::List(list) = self {
+            if dragging {
+                list.scrollbar_drag_started();
+            } else {
+                list.scrollbar_drag_ended();
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Press {
+    /// The pointer's distance below the thumb's top when it took hold.
+    Thumb(Pixels),
+    Track {
+        pointer: Pixels,
+        since: Instant,
+        last_step: Instant,
+    },
+}
+
+#[derive(Default)]
+struct BarState {
+    offset: Pixels,
+    max: Pixels,
+    /// When the area last scrolled.
+    scrolled: Option<Instant>,
+    hovered: bool,
+    press: Option<Press>,
+    wake: Option<(Instant, Task<()>)>,
+    /// The pointer left the window, so its last position is stale.
+    pointer_out: bool,
+}
+
+impl BarState {
+    fn opacity(&self, now: Instant) -> f32 {
+        if self.hovered || self.press.is_some() {
+            return 1.;
+        }
+        let Some(since) = self
+            .scrolled
+            .map(|scrolled| now.saturating_duration_since(scrolled))
+        else {
+            return 0.;
+        };
+        let fading = since.saturating_sub(HIDE_AFTER).as_secs_f32() / FADE.as_secs_f32();
+        (1. - fading).clamp(0., 1.)
+    }
+
+    /// Starts the fade now, as Chrome does when the pointer leaves a shown scrollbar.
+    fn release(&mut self, now: Instant) {
+        self.hovered = false;
+        self.scrolled = now.checked_sub(HIDE_AFTER);
+    }
+}
+
+/// Where a shown thumb sits this frame.
+struct Thumb {
+    /// The strip the pointer can use: the widest thumb plus its insets.
+    hitbox: Hitbox,
+    track: Bounds<Pixels>,
+    /// The thumb's travel, ends included, before the insets.
+    top: Pixels,
+    length: Pixels,
+    max: Pixels,
+    opacity: f32,
+}
+
+impl Thumb {
+    fn contains_y(&self, y: Pixels) -> bool {
+        (self.top..self.top + self.length).contains(&y)
+    }
+}
+
+/// Where the thumb sits in a track `height` tall, from the track's top, and its length,
+/// both before the insets.
+fn thumb_extent(height: Pixels, offset: Pixels, max: Pixels) -> (Pixels, Pixels) {
+    // The web's document is the visible height plus how far it scrolls.
+    let length = (height * (height / (height + max)))
+        .max(px(THUMB_MIN))
+        .min(height);
+    let top = (height - length) * (offset / max).clamp(0., 1.);
+    (top, length)
+}
+
+/// Draws every scrollbar. A view of its own, so the frames that fade a thumb out redraw only
+/// the thumbs, not the page.
+pub(in crate::app) struct Scrollbars {
+    music: WeakEntity<Music>,
+    bars: [Rc<RefCell<BarState>>; 3],
+}
+
+impl Scrollbars {
+    pub(in crate::app) fn new(music: WeakEntity<Music>) -> Self {
+        Self {
+            music,
+            bars: Default::default(),
+        }
+    }
+}
+
+impl Render for Scrollbars {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let areas = self
+            .music
+            .upgrade()
+            .map(|music| music.read(cx).scrollbar_areas(window))
+            .unwrap_or_default();
+        div()
+            .absolute()
+            .inset_0()
+            .children(areas.into_iter().map(|area| {
+                let state = self.bars[area.surface as usize].clone();
+                scrollbar(area, state, self.music.clone())
+            }))
+    }
+}
+
+fn scrollbar(
+    area: ScrollbarArea,
+    state: Rc<RefCell<BarState>>,
+    music: WeakEntity<Music>,
+) -> impl IntoElement {
+    let ScrollbarArea {
+        scroller,
+        spans_window,
+        ..
+    } = area;
+    let paint_state = state.clone();
+    let paint_scroller = scroller.clone();
+    canvas(
+        move |_, window, _| {
+            let now = Instant::now();
+            let mut bar = state.borrow_mut();
+            let (offset, max) = scroller.position();
+            // A scroll shows the thumb. A new page, or more rows arriving, doesn't.
+            if offset != bar.offset && max == bar.max {
+                bar.scrolled = Some(now);
+            }
+            bar.offset = offset;
+            bar.max = max;
+            let viewport = scroller.bounds();
+            let track = if spans_window {
+                Bounds::new(point(px(0.), px(0.)), window.viewport_size())
+            } else {
+                viewport
+            };
+            let height = track.size.height;
+            let opacity = bar.opacity(now);
+            if max <= px(0.) || viewport.size.height <= px(0.) || opacity == 0. {
+                bar.hovered = false;
+                if bar.press.take().is_some() {
+                    scroller.set_dragging(false);
+                }
+                return None;
+            }
+            let (top, length) = thumb_extent(height, offset, max);
+            let top = track.top() + top;
+            let width = px(THUMB_HOVERED + 2. * THUMB_INSET);
+            let strip = Bounds::new(
+                point(track.right() - width, track.top()),
+                size(width, height),
+            );
+            // A thumb that appears under a resting pointer is hovered at once.
+            bar.hovered |= !bar.pointer_out && strip.contains(&window.mouse_position());
+            Some(Thumb {
+                hitbox: window.insert_hitbox(strip, HitboxBehavior::BlockMouseExceptScroll),
+                track,
+                top,
+                length,
+                max,
+                opacity,
+            })
+        },
+        move |_, thumb, window, cx| {
+            let state = paint_state;
+            let scroller = paint_scroller;
+            let view = window.current_view();
+            let exit_state = state.clone();
+            window.on_mouse_event(move |_: &MouseExitEvent, _, _, cx| {
+                let mut bar = exit_state.borrow_mut();
+                bar.pointer_out = true;
+                if bar.hovered && bar.press.is_none() {
+                    bar.release(Instant::now());
+                    cx.notify(view);
+                }
+            });
+            let Some(thumb) = thumb else {
+                let back_state = state.clone();
+                window.on_mouse_event(move |_: &MouseMoveEvent, _, _, _| {
+                    back_state.borrow_mut().pointer_out = false;
+                });
+                return;
+            };
+            let now = Instant::now();
+            {
+                let mut bar = state.borrow_mut();
+                let width = if bar.hovered || bar.press.is_some() {
+                    THUMB_HOVERED
+                } else {
+                    THUMB
+                };
+                let bounds = Bounds::new(
+                    point(
+                        thumb.track.right() - px(THUMB_INSET + width),
+                        thumb.top + px(THUMB_INSET),
+                    ),
+                    size(px(width), thumb.length - px(2. * THUMB_INSET)),
+                );
+                window.paint_quad(
+                    fill(bounds, Hsla::from(rgb(THUMB_COLOR)).opacity(thumb.opacity))
+                        .corner_radii(px(width / 2.)),
+                );
+
+                if let Some(Press::Track {
+                    pointer,
+                    since,
+                    last_step,
+                }) = bar.press
+                {
+                    // Held on the track, it pages on until the thumb reaches the pointer.
+                    if now.saturating_duration_since(since) >= REPEAT_DELAY
+                        && !thumb.contains_y(pointer)
+                    {
+                        let page = thumb.track.size.height - px(PAGE_OVERLAP);
+                        let step = page
+                            * REPEAT_PAGES_PER_SECOND
+                            * now.saturating_duration_since(last_step).as_secs_f32();
+                        scroller.scroll_by_px(if pointer < thumb.top { -step } else { step });
+                        notify(&music, cx);
+                    }
+                    bar.press = Some(Press::Track {
+                        pointer,
+                        since,
+                        last_step: now,
+                    });
+                    window.request_animation_frame();
+                } else if !bar.hovered && bar.press.is_none() {
+                    let hide = bar.scrolled.map(|scrolled| scrolled + HIDE_AFTER);
+                    match hide {
+                        // Wakes once to start the fade, instead of drawing every frame.
+                        Some(hide) if hide > now => {
+                            if bar.wake.as_ref().is_none_or(|(at, _)| *at != hide) {
+                                let timer = cx.background_executor().timer(hide - now);
+                                let task = cx.spawn(async move |cx| {
+                                    timer.await;
+                                    cx.update(|cx| cx.notify(view));
+                                });
+                                bar.wake = Some((hide, task));
+                            }
+                        }
+                        _ => window.request_animation_frame(),
+                    }
+                }
+            }
+
+            let hitbox = thumb.hitbox.clone();
+            let move_state = state.clone();
+            let move_scroller = scroller.clone();
+            let move_music = music.clone();
+            let track = thumb.track;
+            let length = thumb.length;
+            let max = thumb.max;
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble {
+                    return;
+                }
+                let mut bar = move_state.borrow_mut();
+                bar.pointer_out = false;
+                match bar.press {
+                    Some(Press::Thumb(grab)) => {
+                        // The thumb follows the pointer 1:1, and the page follows the thumb.
+                        let travel = track.size.height - length;
+                        if travel <= px(0.) {
+                            return;
+                        }
+                        let moved = (event.position.y - grab - track.top()) / travel;
+                        move_scroller.scroll_to_px(moved.clamp(0., 1.) * max);
+                        notify(&move_music, cx);
+                    }
+                    Some(Press::Track {
+                        since, last_step, ..
+                    }) => {
+                        bar.press = Some(Press::Track {
+                            pointer: event.position.y,
+                            since,
+                            last_step,
+                        });
+                    }
+                    None => {
+                        let hovered = hitbox.is_hovered(window);
+                        if hovered != bar.hovered {
+                            if hovered {
+                                bar.hovered = true;
+                            } else {
+                                bar.release(Instant::now());
+                            }
+                            cx.notify(view);
+                        }
+                    }
+                }
+            });
+
+            let up_hitbox = thumb.hitbox.clone();
+            let down_state = state.clone();
+            let down_scroller = scroller.clone();
+            let down_music = music.clone();
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble
+                    || event.button != MouseButton::Left
+                    || !thumb.hitbox.is_hovered(window)
+                {
+                    return;
+                }
+                cx.stop_propagation();
+                let y = event.position.y;
+                let now = Instant::now();
+                let mut bar = down_state.borrow_mut();
+                bar.hovered = true;
+                if thumb.contains_y(y) {
+                    bar.press = Some(Press::Thumb(y - thumb.top));
+                    down_scroller.set_dragging(true);
+                } else {
+                    let page = thumb.track.size.height - px(PAGE_OVERLAP);
+                    down_scroller.scroll_by_px(if y < thumb.top { -page } else { page });
+                    bar.press = Some(Press::Track {
+                        pointer: y,
+                        since: now,
+                        last_step: now,
+                    });
+                    notify(&down_music, cx);
+                }
+                cx.notify(view);
+            });
+
+            let up_state = state;
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
+                    return;
+                }
+                let mut bar = up_state.borrow_mut();
+                if bar.press.take().is_none() {
+                    return;
+                }
+                scroller.set_dragging(false);
+                let now = Instant::now();
+                bar.scrolled = Some(now);
+                bar.hovered = up_hitbox.is_hovered(window);
+                cx.notify(view);
+            });
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+/// Redraws the area a scrollbar moved.
+fn notify(music: &WeakEntity<Music>, cx: &mut App) {
+    let _ = music.update(cx, |_, cx| cx.notify());
+}
+
 impl Music {
     /// The area a scroll key moves: an open dialog's body; the guide while one of its
     /// playlists has focus; with no control focused, the guide or a scrolling album header
     /// under the pointer; otherwise the page, or the player page's open tab.
     fn scroll_target(&mut self, window: &Window, cx: &App) -> Option<Scroller> {
-        if let Some(overlay) = &self.overlay {
-            // Menus move between their items, and text fields keep the keys.
-            return match overlay {
-                Overlay::PlaylistPicker { .. } => Some(Scroller::from(&self.picker_scroll)),
-                Overlay::Help
-                | Overlay::Settings
-                | Overlay::SongText { .. }
-                | Overlay::Description { .. }
-                | Overlay::Chapters(_)
-                | Overlay::AlreadyAdded { .. }
-                | Overlay::DeletePlaylist { .. }
-                | Overlay::NoKeyring(_) => Some(Scroller::Div(self.overlay_scroll.clone())),
-                _ => None,
-            };
+        if self.overlay.is_some() {
+            return self.dialog_scroller();
         }
         let guide = Scroller::from(&self.sidebar_scroll);
         let control_focused = window
@@ -201,15 +654,61 @@ impl Music {
         if control_focused {
             return page;
         }
-        let guide_shown = !self.sidebar_compact(f32::from(window.viewport_size().width))
-            && !(self.player_open && self.library.video && window.is_fullscreen());
         let pointer = window.mouse_position();
-        guide_shown
+        self.guide_shown(window)
             .then_some(guide)
             .into_iter()
             .chain(self.scroll_areas.header.clone())
             .find(|area| area.bounds().contains(&pointer))
             .or(page)
+    }
+
+    /// A dialog's scrolling body. Menus move between their items, and text fields keep the keys.
+    fn dialog_scroller(&self) -> Option<Scroller> {
+        match self.overlay.as_ref()? {
+            Overlay::PlaylistPicker { .. } => Some(Scroller::from(&self.picker_scroll)),
+            Overlay::Help
+            | Overlay::Settings
+            | Overlay::SongText { .. }
+            | Overlay::Description { .. }
+            | Overlay::Chapters(_)
+            | Overlay::AlreadyAdded { .. }
+            | Overlay::DeletePlaylist { .. }
+            | Overlay::NoKeyring(_) => Some(Scroller::Div(self.overlay_scroll.clone())),
+            _ => None,
+        }
+    }
+
+    /// Whether the guide stands beside the page, rather than collapsed to its rail.
+    fn guide_shown(&self, window: &Window) -> bool {
+        !self.sidebar_compact(f32::from(window.viewport_size().width))
+            && !(self.player_open && self.library.video && window.is_fullscreen())
+    }
+
+    /// The areas that draw a scrollbar: the page or the player page's open tab, the guide's
+    /// playlists, and a dialog's body.
+    fn scrollbar_areas(&self, window: &Window) -> Vec<ScrollbarArea> {
+        let player_page = self.player_open && self.library.queue.current().is_some();
+        let page = self
+            .scroll_areas
+            .page
+            .clone()
+            .map(|scroller| ScrollbarArea {
+                surface: Surface::Page,
+                scroller,
+                spans_window: !player_page,
+            });
+        let guide = (self.guide_drawer || self.guide_shown(window)).then(|| ScrollbarArea {
+            surface: Surface::Guide,
+            scroller: Scroller::from(&self.sidebar_scroll),
+            spans_window: false,
+        });
+        let dialog = self.dialog_scroller().map(|scroller| ScrollbarArea {
+            surface: Surface::Dialog,
+            scroller,
+            spans_window: false,
+        });
+        page.into_iter().chain(guide).chain(dialog).collect()
     }
 
     /// Scrolls for an unmodified scroll key, returning whether it was one.
@@ -232,7 +731,7 @@ impl Music {
 
 #[cfg(test)]
 mod tests {
-    use super::{ListOffset, Step, px, rows_above};
+    use super::{ListOffset, Step, THUMB_INSET, px, rows_above, thumb_extent};
 
     #[test]
     fn page_up_through_rows_not_yet_laid_out_moves_by_whole_rows_of_the_visible_height() {
@@ -250,6 +749,27 @@ mod tests {
         assert_eq!(up(720.), (27, 28.));
         // Near the top it stops at the first row instead of wrapping.
         assert_eq!(up(5000.), (0, 0.));
+    }
+
+    #[test]
+    fn thumb_matches_chrome_on_a_playlist_page() {
+        // Painted thumb top and length, as measured on music.youtube.com in Chrome on macOS
+        // (to the half pixel a 2x screenshot resolves): a 704px window over a 7,858px
+        // playlist page, then the same page grown to 61,367px.
+        let assert_painted = |document: f32, scrolled: f32, top: f32, length: f32| {
+            let (start, extent) = thumb_extent(px(704.), px(scrolled), px(document - 704.));
+            let painted_top = f32::from(start) + THUMB_INSET;
+            let painted_length = f32::from(extent) - 2. * THUMB_INSET;
+            assert!(
+                (painted_top - top).abs() <= 0.5 && (painted_length - length).abs() <= 0.5,
+                "{document}px page scrolled {scrolled}px: {painted_top}, {painted_length}"
+            );
+        };
+        assert_painted(7858., 400., 37.5, 59.);
+        assert_painted(7858., 5400., 485.5, 59.);
+        // Long pages stop at Chrome's shortest thumb instead of shrinking to a sliver.
+        assert_painted(61367., 1010., 13., 22.);
+        assert_painted(61367., 20010., 225.5, 22.);
     }
 
     #[test]

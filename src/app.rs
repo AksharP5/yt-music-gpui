@@ -75,7 +75,7 @@ use playback::queue::adopt_watch_queue;
 use playback::*;
 use player_bar::PlayerBar;
 use player_page::PlayerPage;
-use scrolling::{ScrollAreas, Scroller};
+use scrolling::{RowEstimate, ScrollAreas, Scrollbars, Scroller};
 use window::{MusicContent, Network, NetworkBanner, PageProgress, PlayerSlide, Slide};
 
 pub(crate) const HEADER_HEIGHT: f32 = 64.;
@@ -103,6 +103,7 @@ pub struct Music {
     player_slide_view: Entity<PlayerSlide>,
     network_banner: Entity<NetworkBanner>,
     page_progress: Entity<PageProgress>,
+    scrollbars: Entity<Scrollbars>,
     theme: Theme,
     session: SharedSession,
     account: Option<Connection>,
