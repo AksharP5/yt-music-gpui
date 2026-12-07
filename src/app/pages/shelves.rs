@@ -1,8 +1,7 @@
 //! Virtualized shelves, carousel navigation, and discovery links.
 
 use super::super::*;
-use super::PageLayout;
-use super::Tier;
+use super::{PageLayout, SCROLLBAR_WIDTH, Tier};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct ShelfSize {
@@ -117,7 +116,6 @@ impl Music {
         &mut self,
         index: usize,
         inset: f32,
-        bleed: f32,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -194,17 +192,19 @@ impl Music {
             self.shelf_scroll.entry(index).or_default().clone()
         };
         // Below 936px the web lets cards scroll under the page margins, out to the
-        // window's edge, so four whole cards fit at 900px.
+        // window's edge, with 56px leading padding on the first card so four whole
+        // cards fit at 900px.
         let lead = if page.tier == Tier::Narrow && !related {
             inset
         } else {
             0.
         };
-        let viewport = available + 2. * lead + bleed;
+        let card_lead = (lead - SCROLLBAR_WIDTH / 2.).max(0.);
+        let viewport = available + 2. * lead;
         let stride = width + gap;
-        let row_width = (count as f32 * stride - gap).max(0.) + 2. * lead;
+        let row_width = (count as f32 * stride - gap).max(0.) + 2. * card_lead;
         let offset = -f32::from(scroll.offset().x);
-        let range = visible_cards(count, offset - lead, viewport, stride);
+        let range = visible_cards(count, offset - card_lead, viewport, stride);
         let overflows = row_width > viewport + 1.;
         let at_start = offset < 1.;
         let at_end = offset + viewport + 1. >= row_width;
@@ -280,7 +280,7 @@ impl Music {
                     .gap(px(gap))
                     .flex_shrink_0()
                     .w(px(row_width))
-                    .px(px(lead))
+                    .px(px(card_lead))
                     .min_h(px(card_height * rows as f32 + row_gap * (rows - 1) as f32))
                     .when(range.start > 0, |row| {
                         row.child(
@@ -330,8 +330,7 @@ impl Music {
             .id(("shelf", index))
             .w_full()
             .min_w_0()
-            .pl(px(inset))
-            .pr(px(inset + bleed))
+            .px(px(inset))
             .pt(px(if page.tier < Tier::Wide { 16. } else { 32. }))
             .pb(px(48.))
             .flex()

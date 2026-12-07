@@ -282,6 +282,10 @@ pub enum PlayerEvent {
         track_id: Option<u64>,
         message: String,
     },
+    /// YouTube asks a guest to sign in to confirm their age.
+    AgeRestricted {
+        track_id: u64,
+    },
     Notice(String),
     #[cfg(test)]
     Prepared {

@@ -1,7 +1,7 @@
 //! Home/Explore filters, discovery links, and feed shelves.
 
 use super::super::*;
-use super::{PageLayout, SCROLLBAR_WIDTH, Tier};
+use super::{PageLayout, Tier};
 
 impl Music {
     pub(in crate::app) fn home_filters(
@@ -130,13 +130,6 @@ impl Music {
         layout: PageLayout,
         cx: &mut Context<Self>,
     ) -> Div {
-        // Narrow feeds let carousels reach the window edge. The list clips every
-        // row to its own bounds, so it needs the scrollbar gutter too.
-        let bleed = if layout.tier == Tier::Narrow {
-            SCROLLBAR_WIDTH
-        } else {
-            0.
-        };
         let count = self.page.shelves.len() + 1;
         let items = self.detail_list.state.item_count();
         match items.cmp(&count) {
@@ -144,28 +137,21 @@ impl Music {
             std::cmp::Ordering::Greater => self.detail_list.reset(count),
             std::cmp::Ordering::Equal => {}
         }
-        content.child(
-            self.page_list(cx, move |view, index: usize, window, cx| {
-                if index == 0 {
-                    return view
-                        .home_filters(div().pr(px(bleed)), layout, cx)
-                        .into_any_element();
-                }
-                view.prefetch_page(index, view.page.shelves.len(), 2, cx);
-                let shelf = &view.page.shelves[index - 1];
-                if shelf.title.is_empty()
-                    && shelf
-                        .items
-                        .iter()
-                        .all(|item| matches!(item, Item::Navigation(_)))
-                {
-                    return view.explore_tiles(index - 1, layout, cx);
-                }
-                view.shelf(index - 1, layout.inset, bleed, window, cx)
-            })
-            .when(bleed > 0., |list| {
-                list.w(px(layout.column + 2. * layout.inset + bleed))
-            }),
-        )
+        content.child(self.page_list(cx, move |view, index: usize, window, cx| {
+            if index == 0 {
+                return view.home_filters(div(), layout, cx).into_any_element();
+            }
+            view.prefetch_page(index, view.page.shelves.len(), 2, cx);
+            let shelf = &view.page.shelves[index - 1];
+            if shelf.title.is_empty()
+                && shelf
+                    .items
+                    .iter()
+                    .all(|item| matches!(item, Item::Navigation(_)))
+            {
+                return view.explore_tiles(index - 1, layout, cx);
+            }
+            view.shelf(index - 1, layout.inset, window, cx)
+        }))
     }
 }

@@ -153,14 +153,14 @@ with contextlib.redirect_stdout(output):
     from yt_dlp.plugins import load_all_plugins
     from yt_dlp.utils import DownloadError, ExtractorError
 
-    def extract(ydl, player_response, request):
+    def extract(ydl, player_response, request, signed_in):
         output.seek(0)
         output.truncate()
         ydl.params['format'] = request['format']
         ydl.format_selector = ydl.build_format_selector(request['format'])
         # A failed download must not poison later requests on this instance.
         ydl._download_retcode = 0
-        connection_failed = False
+        connection_failed = age_restricted = False
         try:
             status = ydl.download([request['url']])
             urls = output.getvalue().splitlines()
@@ -173,13 +173,17 @@ with contextlib.redirect_stdout(output):
             if isinstance(cause, ExtractorError):
                 cause = cause.cause
             connection_failed = isinstance(cause, TransportError)
+            # yt-dlp can't pass a guest through the age check. Only the verdict leaves.
+            age_restricted = not signed_in and 'confirm your age' in str(error).lower()
         except Exception:
             urls = None
         # Always called, so one request's responses never reach the next.
         details = player_response()
         if urls:
             return {'urls': urls, **details}
-        return {'urls': None, 'connection_failed': True} if connection_failed else {'urls': None}
+        if connection_failed:
+            return {'urls': None, 'connection_failed': True}
+        return {'urls': None, 'age_restricted': True} if age_restricted else {'urls': None}
 
     parsed = yt_dlp.parse_options(sys.argv[1:])
     # Each request has one URL. Keep the exception so we can classify its cause.
@@ -190,7 +194,8 @@ with contextlib.redirect_stdout(output):
     with yt_dlp.YoutubeDL(parsed.ydl_opts) as ydl:
         remember_player_scripts(ydl)
         player_response = report_player_response(ydl)
-        if parsed.ydl_opts['allowed_extractors'] == ['^ytmusicaccount$']:
+        signed_in = parsed.ydl_opts['allowed_extractors'] == ['^ytmusicaccount$']
+        if signed_in:
             if (set(ydl._ies) != {'YtMusicAccount'}
                     or ydl.get_info_extractor('YtMusicAccount').IE_NAME != 'ytmusicaccount'):
                 raise RuntimeError('Account extractor is unavailable')
@@ -201,7 +206,7 @@ with contextlib.redirect_stdout(output):
         for line in sys.stdin:
             try:
                 request = json.loads(line)
-                response = extract(ydl, player_response, request)
+                response = extract(ydl, player_response, request, signed_in)
             except Exception:
                 response = {'urls': None}
             protocol.write(json.dumps(response) + '\n')
