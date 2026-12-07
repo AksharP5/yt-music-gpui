@@ -146,7 +146,15 @@ impl Music {
                         .ml(px(8.))
                         .w(px(50.))
                         .border_b_1()
-                        .border_color(secondary)
+                        // Like the web's disabled field, the time is faint and has no
+                        // underline until Start at is checked.
+                        .map(|time| {
+                            if share.start_at {
+                                time.border_color(secondary)
+                            } else {
+                                time.border_color(gpui::transparent_black()).opacity(0.33)
+                            }
+                        })
                         .child(clock(seconds as f64)),
                 )
         });
