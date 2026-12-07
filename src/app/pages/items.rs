@@ -1023,6 +1023,7 @@ impl Music {
         };
         let liked = self.is_liked(&track);
         let like_track = track.clone();
+        let dislike_track = track.clone();
         let menu_track = track.clone();
         let artist_table = style.artist();
         let like = button(
@@ -1040,6 +1041,26 @@ impl Music {
             cx.stop_propagation();
             view.toggle_like(&like_track, cx);
         }));
+        let disliked = is_disliked(&self.ratings, &track);
+        let dislike = button(
+            ("dislike", index),
+            if disliked {
+                "thumb-down-filled"
+            } else {
+                "thumb-down"
+            },
+            if disliked {
+                "Remove dislike"
+            } else {
+                "Dislike song"
+            },
+            self.theme,
+        )
+        .size(px(36.))
+        .on_click(cx.listener(move |view, _, window, cx| {
+            cx.stop_propagation();
+            view.toggle_dislike(&dislike_track, window, cx);
+        }));
         let menu = self
             .menu_button(("track-menu", index), cx, move |view, window, cx| {
                 view.open_track_menu(menu_track.clone(), Some(index), window, cx);
@@ -1051,7 +1072,6 @@ impl Music {
                 .id(("track-controls", index))
                 .flex()
                 .items_center()
-                .gap(px(2.))
                 .pr(px(8.))
                 .bg(if active {
                     self.theme.selection
@@ -1061,7 +1081,8 @@ impl Music {
                 .opacity(if keyboard_controls { 1. } else { 0. })
                 .group_hover("music-row", |style| style.opacity(1.))
                 .child(like)
-                .child(menu);
+                .child(dislike.ml(px(2.5)))
+                .child(menu.ml(px(16.)));
             row = row.child(controls.absolute().right_0().top_0().h_full());
         } else {
             let duration = (style != RowStyle::Search).then(|| {
@@ -1116,26 +1137,6 @@ impl Music {
                     )
                     .children(checkbox)
             });
-            let disliked = is_disliked(&self.ratings, &track);
-            let dislike = button(
-                ("dislike", index),
-                if disliked {
-                    "thumb-down-filled"
-                } else {
-                    "thumb-down"
-                },
-                if disliked {
-                    "Remove dislike"
-                } else {
-                    "Dislike song"
-                },
-                self.theme,
-            )
-            .size(px(36.))
-            .on_click(cx.listener(move |view, _, window, cx| {
-                cx.stop_propagation();
-                view.toggle_dislike(&track, window, cx);
-            }));
             // Like the web, a hovered row shortens its text to make room for
             // the controls and hides the duration, so the page's backdrop
             // shows around them. The slot collapses rather than hiding, since
