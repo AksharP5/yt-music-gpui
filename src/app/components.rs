@@ -843,7 +843,10 @@ pub(in crate::app) fn tinted_button_with_hover(
     hover: Hsla,
     theme: Theme,
 ) -> Stateful<Div> {
-    icon_button(id, name, color, hover, theme).hint(label, theme)
+    let label = label.into();
+    // Like the web's empty title, an empty label shows no tooltip.
+    icon_button(id, name, color, hover, theme)
+        .when(!label.is_empty(), |button| button.hint(label, theme))
 }
 
 /// A round icon button without a tooltip.
@@ -878,15 +881,27 @@ impl Music {
         cx: &Context<Self>,
         open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        let bounds = Rc::new(Cell::new(Bounds::default()));
-        let measured = bounds.clone();
-        let theme = self.theme;
         let menu_open = matches!(
             self.overlay,
             Some(Overlay::Track { .. } | Overlay::Collection(_) | Overlay::Selection)
         );
-        icon_button(id, "more", theme.text, theme.raised, theme)
+        let theme = self.theme;
+        self.menu_trigger(id, theme.raised, cx, open)
             .when(!menu_open, |button| button.hint("More options", theme))
+    }
+
+    /// [`Self::menu_button`] without a tooltip, hovering in `hover`, as the web's player bar draws it.
+    pub(in crate::app) fn menu_trigger(
+        &self,
+        id: impl Into<ElementId>,
+        hover: Hsla,
+        cx: &Context<Self>,
+        open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let bounds = Rc::new(Cell::new(Bounds::default()));
+        let measured = bounds.clone();
+        let theme = self.theme;
+        icon_button(id, "more", theme.text, hover, theme)
             .child(
                 canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
                     .absolute()

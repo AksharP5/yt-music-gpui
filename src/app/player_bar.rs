@@ -86,6 +86,10 @@ fn transport_control(
 
 /// The web draws the volume, repeat and shuffle buttons grey until they are active.
 const INACTIVE: u32 = 0x909090;
+/// Every player bar button, the play button included, hovers with this white circle on the web.
+fn hover_fill() -> Hsla {
+    gpui::white().opacity(0.2)
+}
 /// Below this window width the web folds volume, repeat and shuffle behind one button.
 const COMPACT_BELOW: f32 = 1150.;
 /// Below this window width the web hides time, art and thumbs and shrinks both bar sides.
@@ -110,7 +114,7 @@ fn tinted_control(
     cx: &mut Context<Music>,
     action: impl Fn(&mut Music, &mut Window, &mut Context<Music>) + 'static,
 ) -> Stateful<Div> {
-    tinted_button(id, name, label, color, theme)
+    tinted_button_with_hover(id, name, label, color, hover_fill(), theme)
         .size(px(36.))
         .on_click(cx.listener(move |view, _, window, cx| {
             cx.stop_propagation();
@@ -245,7 +249,7 @@ impl Music {
         let playing = transport.status == media_controls::PlaybackStatus::Playing;
         let previous = transport_control(
             "previous",
-            "Previous song",
+            "Previous",
             transport.can_go_previous,
             theme,
             cx,
@@ -253,7 +257,7 @@ impl Music {
         );
         let next = transport_control(
             "next",
-            "Next song",
+            "Next",
             transport.can_go_next,
             theme,
             cx,
@@ -360,15 +364,12 @@ impl Music {
                         .flex()
                         .items_center()
                         .gap(px(3.))
+                        // The web gives the rating and menu buttons here an empty title: no tooltip.
                         .when(width >= 936., |d| {
                             d.child(control(
                                 "like-current",
                                 if liked { "thumb-up-filled" } else { "thumb-up" },
-                                if liked {
-                                    "Remove from liked music"
-                                } else {
-                                    "Like song"
-                                },
+                                "",
                                 theme,
                                 cx,
                                 move |view, _, cx| view.toggle_like(&like_track, cx),
@@ -380,11 +381,7 @@ impl Music {
                                 } else {
                                     "thumb-down"
                                 },
-                                if disliked {
-                                    "Remove dislike"
-                                } else {
-                                    "Dislike song"
-                                },
+                                "",
                                 theme,
                                 cx,
                                 move |view, window, cx| {
@@ -393,12 +390,17 @@ impl Music {
                             ))
                         })
                         .child(
-                            self.menu_button("current-song-menu", cx, |view, window, cx| {
-                                // As on the web, the playing song can be removed from the queue.
-                                if let Some(playing) = view.library.queue.index {
-                                    view.open_queue_menu(playing, window, cx);
-                                }
-                            })
+                            self.menu_trigger(
+                                "current-song-menu",
+                                hover_fill(),
+                                cx,
+                                |view, window, cx| {
+                                    // As on the web, the playing song can be removed from the queue.
+                                    if let Some(playing) = view.library.queue.index {
+                                        view.open_queue_menu(playing, window, cx);
+                                    }
+                                },
+                            )
                             .size(px(36.))
                             .ml(px(13.))
                             .mr(px(16.)),
@@ -488,7 +490,8 @@ impl Music {
                                     .items_center()
                                     .justify_center()
                                     .rounded_full()
-                                    .hover(|d| d.bg(theme.raised))
+                                    .hover(|d| d.bg(hover_fill()))
+                                    .hint(if playing { "Pause" } else { "Play" }, theme)
                                     .child(icon(
                                         if playing { "pause" } else { "play" },
                                         40.,
@@ -631,6 +634,7 @@ impl Music {
                     .child(
                         div()
                             .id("volume-track")
+                            .hint("Volume", theme)
                             .w(px(100.))
                             .h(px(32.))
                             .when(!expanded && !adjusting_volume, |d| {
@@ -672,7 +676,11 @@ impl Music {
                     } else {
                         "captions"
                     },
-                    "Captions",
+                    if self.library.captions {
+                        "Captions • On"
+                    } else {
+                        "Captions"
+                    },
                     rgb(INACTIVE),
                     theme,
                     cx,
@@ -686,7 +694,11 @@ impl Music {
                 } else {
                     "repeat"
                 },
-                "Cycle repeat: off, all, one",
+                match repeat {
+                    Repeat::Off => "Repeat off",
+                    Repeat::All => "Repeat all",
+                    Repeat::One => "Repeat one",
+                },
                 if repeat == Repeat::Off {
                     rgb(INACTIVE).into()
                 } else {
