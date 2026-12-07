@@ -451,6 +451,17 @@ fn parse_search_page(response: &Value, search: &Search) -> Result<Page> {
         .filter_map(|section| section.pointer("/itemSectionRenderer/contents")?.as_array())
         .flatten()
         .find_map(|item| parse_correction(item, search));
+    page.search_empty = entries(&list["contents"])
+        .filter_map(|section| section.pointer("/itemSectionRenderer/contents")?.as_array())
+        .flatten()
+        .find_map(|item| item.get("messageRenderer"))
+        .map(|message| {
+            (
+                crate::catalog::text(&message["text"]),
+                crate::catalog::text(&message["subtext"]["messageSubtextRenderer"]["text"]),
+            )
+        })
+        .filter(|(title, detail)| !title.is_empty() || !detail.is_empty());
     Ok(page)
 }
 
@@ -1136,6 +1147,41 @@ mod tests {
         )
         .unwrap();
         assert!(empty.shelves.is_empty());
+    }
+
+    #[test]
+    fn empty_search_keeps_the_service_message_and_no_chips() {
+        let response = json!({"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{
+            "tabIdentifier":"music_search_catalog",
+            "selected":true,
+            "content":{"sectionListRenderer":{"contents":[{"itemSectionRenderer":{"contents":[
+                {"didYouMeanRenderer":{
+                    "correctedQuery":{"runs":[{"text":"zxcvbnm","italics":true}]},
+                    "correctedQueryEndpoint":{"searchEndpoint":{"query":"zxcvbnm"}}
+                }},
+                {"messageRenderer":{
+                    "text":{"runs":[{"text":"No results for \"zqxjkvbnm\"."}]},
+                    "subtext":{"messageSubtextRenderer":{"text":{"runs":[{"text":"Try different keywords"}]}}}
+                }}
+            ]}}]}}
+        }}]}}});
+        let page = parse_search_page(
+            &response,
+            "\"zqxjkvbnm\"",
+            SearchFilter::All,
+            SearchScope::Catalog,
+        )
+        .unwrap();
+        assert!(page.shelves.is_empty());
+        assert!(page.search_filters.is_empty());
+        assert_eq!(
+            page.search_empty,
+            Some((
+                "No results for \"zqxjkvbnm\".".into(),
+                "Try different keywords".into()
+            ))
+        );
+        assert_eq!(page.correction.unwrap().label, "zxcvbnm");
     }
 
     #[test]
