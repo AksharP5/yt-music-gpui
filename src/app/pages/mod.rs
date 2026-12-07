@@ -45,8 +45,9 @@ pub(super) fn empty_state(
         .into_any_element()
 }
 
-pub(super) fn error_summary(error: &str) -> String {
-    if [
+/// Whether an error means YouTube Music could not be reached at all.
+pub(super) fn is_offline(error: &str) -> bool {
+    [
         "error sending request",
         "dns error",
         "Connection refused",
@@ -55,7 +56,10 @@ pub(super) fn error_summary(error: &str) -> String {
     ]
     .iter()
     .any(|cause| error.contains(cause))
-    {
+}
+
+pub(super) fn error_summary(error: &str) -> String {
+    if is_offline(error) {
         return "Could not connect to YouTube Music. Check your connection and try again.".into();
     }
     let message = error.lines().next().unwrap_or("Could not load music");
@@ -297,7 +301,8 @@ impl PageLayout {
             width if width < 1578. => Tier::Large,
             _ => Tier::Huge,
         };
-        // The page stops at the scrollbar, and its margins are equal within it.
+        // The web's content width subtracts its 12px scrollbar token, then centers
+        // that column in the full area beside the guide.
         let page = available - SCROLLBAR_WIDTH;
         let column = if tier >= Tier::Wide {
             (page - 200.).min(1478.)
@@ -310,7 +315,7 @@ impl PageLayout {
         Self {
             window,
             tier,
-            inset: (page - column) / 2.,
+            inset: (available - column) / 2.,
             column,
         }
     }
@@ -698,7 +703,7 @@ impl Music {
                 }
                 self.row(track_index, inset, window, cx)
             }
-            ListRow::Shelf(index) => self.shelf(index, inset, 0., window, cx),
+            ListRow::Shelf(index) => self.shelf(index, inset, window, cx),
             ListRow::EmptyPlaylist if self.playlist_find.is_some() => {
                 let query = self
                     .playlist_find
@@ -749,7 +754,7 @@ impl Music {
             ListRow::Suggestion(index) => self.suggestion_row(index, inset, cx),
             ListRow::SuggestionsFooter => self.suggestions_footer(inset, cx),
             ListRow::Related(index) => {
-                self.shelf(self.page.shelves.len() + index, inset, 0., window, cx)
+                self.shelf(self.page.shelves.len() + index, inset, window, cx)
             }
             ListRow::ArtistAbout => self.artist_about(inset, window, cx),
             ListRow::More(index) => {
@@ -810,7 +815,6 @@ impl Music {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .pr(px(SCROLLBAR_WIDTH))
             .relative()
             .flex()
             .flex_col();
@@ -870,6 +874,23 @@ impl Music {
             let message = error_message(error, theme);
             // Retry reloads the page, so it only belongs under the page's own error.
             if self.rows.is_empty() && !collection && self.sync.page_error.as_ref() == Some(error) {
+                // An unreachable YouTube Music gets the web's offline page, without its
+                // artwork and Premium-only "Go to downloads".
+                let message = if is_offline(error) {
+                    div()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child("Connect to the internet"),
+                        )
+                        .child(
+                            div()
+                                .mt(px(16.))
+                                .child("You're offline. Check your connection."),
+                        )
+                } else {
+                    div().child(message)
+                };
                 return content
                     .child(
                         div()
@@ -880,16 +901,29 @@ impl Music {
                             .flex_col()
                             .justify_center()
                             .items_center()
-                            .gap(px(16.))
                             .text_center()
                             .text_size(px(14.))
+                            .line_height(px(20.))
                             .child(message)
-                            .child(filter_chip("retry-page", "Retry", false, theme).on_click(
-                                cx.listener(|view, _, window, cx| {
-                                    window.focus(&view.focus, cx);
-                                    view.reload_current_page(cx);
-                                }),
-                            )),
+                            .child(
+                                div()
+                                    .id("retry-page")
+                                    .keyboard_control(theme)
+                                    .mt(px(24.))
+                                    .h(px(36.))
+                                    .px(px(16.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded_full()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .cursor_pointer()
+                                    .hover(|button| button.bg(gpui::white().opacity(0.1)))
+                                    .child("Retry")
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        window.focus(&view.focus, cx);
+                                        view.reload_current_page(cx);
+                                    })),
+                            ),
                     )
                     .into_any_element();
             }
