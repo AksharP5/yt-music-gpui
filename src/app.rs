@@ -76,7 +76,7 @@ use playback::*;
 use player_bar::PlayerBar;
 use player_page::PlayerPage;
 use scrolling::{ScrollAreas, Scroller};
-use window::{MusicContent, PlayerSlide, Slide};
+use window::{MusicContent, Network, NetworkBanner, PlayerSlide, Slide};
 
 pub(crate) const HEADER_HEIGHT: f32 = 64.;
 /// The web's breakpoint below which the guide shrinks to its mini form and
@@ -101,6 +101,7 @@ pub struct Music {
     content_view: Entity<MusicContent>,
     player_bar: Entity<PlayerBar>,
     player_slide_view: Entity<PlayerSlide>,
+    network_banner: Entity<NetworkBanner>,
     theme: Theme,
     session: SharedSession,
     account: Option<Connection>,
@@ -158,6 +159,7 @@ pub struct Music {
     error: Option<String>,
     notice: Option<String>,
     toast: Option<Toast>,
+    network: Network,
     catalog_requests: CatalogRequests,
     playback_jobs: PlaybackJobs,
     playback_generation: Arc<AtomicU64>,
