@@ -117,6 +117,7 @@ pub(in crate::app) enum ListRow {
     Suggestion(usize),
     SuggestionsFooter,
     Related(usize),
+    ArtistAbout,
 }
 
 impl ListRow {
@@ -750,6 +751,7 @@ impl Music {
             ListRow::Related(index) => {
                 self.shelf(self.page.shelves.len() + index, inset, 0., window, cx)
             }
+            ListRow::ArtistAbout => self.artist_about(inset, window, cx),
             ListRow::More(index) => {
                 let Some(ShelfMore::Browse(link)) = self.page.shelves[index].more.clone() else {
                     return div().into_any_element();
