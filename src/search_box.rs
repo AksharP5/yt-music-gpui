@@ -627,6 +627,11 @@ impl SearchBox {
             }
             Suggestion::Item(item) => {
                 let title = item.title().to_owned();
+                let explicit = match item.as_ref() {
+                    Item::Track(track) => track.details.explicit,
+                    Item::Collection(collection) => collection.details.explicit,
+                    Item::Navigation(_) => false,
+                };
                 let subtitle = match item.as_ref() {
                     Item::Track(track) => track
                         .details
@@ -703,12 +708,27 @@ impl SearchBox {
                                     .text_color(theme.text)
                                     .child(title),
                             )
-                            .child(
+                            .child(if explicit {
+                                div()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .text_color(gpui::white().opacity(0.7))
+                                    .child(
+                                        svg()
+                                            .path("explicit")
+                                            .size(px(16.))
+                                            .flex_shrink_0()
+                                            .text_color(gpui::white().opacity(0.7)),
+                                    )
+                                    .child(div().flex_1().min_w_0().truncate().child(subtitle))
+                            } else {
                                 div()
                                     .truncate()
                                     .text_color(gpui::white().opacity(0.7))
-                                    .child(subtitle),
-                            ),
+                                    .child(subtitle)
+                            }),
                     )
                     .when(actions, |row| row.child(self.row_actions(index, item, cx)))
             }
