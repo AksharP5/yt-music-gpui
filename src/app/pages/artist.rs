@@ -120,7 +120,7 @@ impl Music {
                 .on_click(cx.listener(move |view, _, window, cx| {
                     window.focus(&view.focus, cx);
                     if view.account.is_none() {
-                        view.connect_account(window, cx);
+                        view.open_sign_in_prompt(SignInPrompt::Subscribe, window, cx);
                         return;
                     }
                     let Route::Browse(link) = &view.route else {

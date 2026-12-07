@@ -187,7 +187,11 @@ impl Music {
                             move |view, _, window, cx| {
                                 cx.stop_propagation();
                                 if view.account.is_none() {
-                                    view.open_overlay(Overlay::SignInPrompt, window, cx);
+                                    view.open_sign_in_prompt(
+                                        SignInPrompt::SaveToPlaylist,
+                                        window,
+                                        cx,
+                                    );
                                     return;
                                 }
                                 view.playlist_picker(vec![track.clone()], window, cx);

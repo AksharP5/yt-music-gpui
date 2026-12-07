@@ -206,9 +206,11 @@ impl SongMenu {
                 view.show_toast("Will play next", cx);
             }
             AddToQueue => view.enqueue(track.clone(), cx),
-            Library if view.account.is_none() => view.connect_account(window, cx),
+            Library if view.account.is_none() => {
+                view.open_sign_in_prompt(SignInPrompt::SaveToLibrary, window, cx)
+            }
             SaveToPlaylist if view.account.is_none() => {
-                view.open_overlay(Overlay::SignInPrompt, window, cx)
+                view.open_sign_in_prompt(SignInPrompt::SaveToPlaylist, window, cx)
             }
             Library => {
                 view.mutate(
