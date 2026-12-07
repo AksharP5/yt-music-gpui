@@ -432,6 +432,53 @@ impl Music {
             )
     }
 
+    /// As on the web, a song row plays only from its title and thumbnail. A click
+    /// anywhere else does nothing and keeps the arrow cursor, while Enter on the
+    /// focused row still plays it.
+    pub(super) fn song_row_click(
+        &self,
+        row: Stateful<Div>,
+        index: usize,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        row.cursor_default()
+            .on_click(cx.listener(move |view, click: &ClickEvent, window, cx| {
+                if !click.is_keyboard() {
+                    return;
+                }
+                window.focus(&view.focus, cx);
+                view.play_item(index, cx);
+            }))
+    }
+
+    /// The part of song row `index` that plays it on click: its thumbnail, or
+    /// its title, which like the web's link reaches only as far as its text.
+    pub(super) fn song_play_target(
+        &self,
+        id: &'static str,
+        index: usize,
+        content: impl IntoElement,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        div()
+            .id(id)
+            .cursor_pointer()
+            .child(content)
+            .on_click(cx.listener(move |view, _, window, cx| {
+                cx.stop_propagation();
+                window.focus(&view.focus, cx);
+                view.play_item(index, cx);
+            }))
+    }
+
+    fn song_title(&self, index: usize, title: SharedString, cx: &Context<Self>) -> Div {
+        div().flex().child(
+            self.song_play_target("song-title", index, title, cx)
+                .min_w_0()
+                .truncate(),
+        )
+    }
+
     pub(super) fn item_row_menu(
         &self,
         name: &'static str,
@@ -450,6 +497,7 @@ impl Music {
     pub(super) fn compact_title(
         &self,
         item: &Item,
+        index: usize,
         text_size: f32,
         explicit: bool,
         cx: &Context<Self>,
@@ -458,14 +506,15 @@ impl Music {
             Some(track) => track.visible_runs(),
             None => self.collection_subtitle_runs(item),
         };
-        row_title(
-            item.title().to_owned(),
-            item.title(),
-            text_size,
-            4.,
-            self.theme,
-        )
-        .child(self.byline(explicit, byline, text_size, cx))
+        let title: SharedString = item.title().to_owned().into();
+        let heading = match item.track() {
+            Some(track) if !track.details.unavailable => {
+                self.song_title(index, title, cx).into_any_element()
+            }
+            _ => title.into_any_element(),
+        };
+        row_title(heading, item.title(), text_size, 4., self.theme)
+            .child(self.byline(explicit, byline, text_size, cx))
     }
 
     pub(in crate::app) fn card(
@@ -489,21 +538,32 @@ impl Music {
                 item.track().is_some_and(|t| t.details.wide_thumbnail),
                 "music-row",
             );
-            return self
+            let song = item.track().is_some_and(|track| !track.details.unavailable);
+            let art = if song {
+                self.song_play_target("song-art", id, art, cx)
+                    .into_any_element()
+            } else {
+                art
+            };
+            let row = self
                 .item_row(div().id(("quick-pick", id)), "music-row", id, cx)
                 .w(px(width))
                 .h(px(48.))
                 .pl(px(8.))
                 .rounded(px(4.))
                 .child(self.ranked(art, item.rank()))
-                .child(self.compact_title(&item, text_size, item.explicit(), cx))
+                .child(self.compact_title(&item, id, text_size, item.explicit(), cx))
                 .child(
                     // The web gives titles the menu's room until the row is hovered.
                     self.item_row_menu("quick-menu", id, "music-row", cx)
                         .w_0()
                         .group_hover("music-row", |style| style.opacity(1.).w(px(40.)))
                         .keyboard_focus_style(self.theme, |style| style.opacity(1.).w(px(40.))),
-                )
+                );
+            if song {
+                return self.song_row_click(row, id, cx).into_any_element();
+            }
+            return row
                 .on_click(cx.listener(move |view, _, window, cx| {
                     window.focus(&view.focus, cx);
                     view.play_item(id, cx);
@@ -804,6 +864,7 @@ impl Music {
         // A greyed-out song joins no hover group, so it shows no play button
         // or controls, and clicking it does nothing.
         let unavailable = track.is_some_and(|track| track.details.unavailable);
+        let song = track.is_some() && !unavailable;
         let group = if unavailable {
             "unavailable-row"
         } else {
@@ -850,6 +911,12 @@ impl Music {
                 wide,
                 group,
             );
+            let art = if song {
+                self.song_play_target("song-art", index, art, cx)
+                    .into_any_element()
+            } else {
+                art
+            };
             self.ranked(art, item.rank())
         };
         let title = item.title().to_owned();
@@ -900,11 +967,16 @@ impl Music {
             .when(active, |d| d.bg(self.theme.selection))
             .when(selected, |d| {
                 d.rounded(px(8.)).bg(gpui::white().opacity(0.2))
-            })
-            .on_click(cx.listener(move |view, _, window, cx| {
+            });
+        row = if song {
+            self.song_row_click(row, index, cx)
+        } else {
+            row.on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);
                 view.play_item(index, cx);
             }))
+        };
+        row = row
             .when_some(track, |row, track| {
                 self.playlist_order_controls(row, index, track, cx)
             })
@@ -942,7 +1014,13 @@ impl Music {
                             .flex_shrink_0()
                             .truncate()
                             .font_weight(FontWeight::MEDIUM)
-                            .child(title.clone()),
+                            .map(|column| {
+                                if song {
+                                    column.child(self.song_title(index, title.clone().into(), cx))
+                                } else {
+                                    column.child(title.clone())
+                                }
+                            }),
                         title,
                         self.theme,
                     ))
@@ -979,6 +1057,9 @@ impl Music {
                         cx.stop_propagation();
                         view.navigate(Route::Browse(link.clone()), cx);
                     }))
+                    .into_any_element()
+            } else if song {
+                self.song_title(index, title.clone().into(), cx)
                     .into_any_element()
             } else {
                 title.clone().into_any_element()

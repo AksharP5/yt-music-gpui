@@ -84,6 +84,43 @@ fn searched(window: WindowHandle<Music>, cx: &mut AsyncApp) -> String {
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn a_song_row_plays_from_its_title_not_its_empty_space() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            view.account = None;
+            view.route = Route::Search(Search::new("test", SearchScope::Catalog));
+            view.page = crate::app::sync::tests::page(1, false);
+            view.page.shelves[0].title.clear();
+            view.rebuild_rows();
+            window.focus(&view.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        // Same row geometry as the episode test below: title at y 136, row center 148.
+        let blank = point(px(800.), px(148.));
+        ui.hover(blank).await;
+        ui.click(blank, MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(
+                view.library.queue.current().is_none(),
+                "A click beside the title must not play the song"
+            );
+        });
+        let title = point(px(426.), px(136.));
+        ui.hover(title).await;
+        ui.click(title, MouseButton::Left);
+        ui.update(|view, _, _| {
+            assert!(
+                view.library.queue.current().is_some(),
+                "Clicking the title must play the song"
+            );
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn episode_title_opens_notes_and_its_thumbnail_plays() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         let show_search =
