@@ -680,7 +680,28 @@ pub struct Shelf {
     pub items: Vec<Item>,
     pub layout: ShelfLayout,
     pub rows_per_column: Option<NonZeroUsize>,
-    pub more: Option<BrowseLink>,
+    pub more: Option<ShelfMore>,
+}
+
+/// The button the service puts beside a shelf's title or below its rows.
+#[derive(Clone, Debug)]
+pub enum ShelfMore {
+    /// "More" or "Show all", which opens the whole list.
+    Browse(BrowseLink),
+    /// "Play all", which queues the shelf's songs from its first one.
+    Play {
+        title: String,
+        watch: Arc<WatchTarget>,
+    },
+}
+
+impl ShelfMore {
+    pub fn title(&self) -> &str {
+        match self {
+            Self::Browse(link) => &link.title,
+            Self::Play { title, .. } => title,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2133,12 +2154,25 @@ fn parse_shelf(wrapper: &Value, kind: &str, shelf: &Value) -> Option<Shelf> {
         &shelf["bottomEndpoint"]["browseEndpoint"],
         text(&shelf["bottomText"]),
     )
+    .map(ShelfMore::Browse)
     .or_else(|| {
         let button = carousel.pointer("/moreContentButton/buttonRenderer")?;
-        BrowseLink::from_endpoint(
-            &button["navigationEndpoint"]["browseEndpoint"],
-            text(&button["text"]),
-        )
+        let title = text(&button["text"]);
+        let endpoint = &button["navigationEndpoint"];
+        let Some(watch) = endpoint.get("watchEndpoint") else {
+            return BrowseLink::from_endpoint(&endpoint["browseEndpoint"], title)
+                .map(ShelfMore::Browse);
+        };
+        // Play all starts from one of the shelf's own songs.
+        let watch = WatchTarget::from_endpoint(watch)?;
+        let first = watch.video_id()?;
+        let playable = items
+            .iter()
+            .any(|item| item.playable_track().is_some_and(|track| track.id == first));
+        (playable && !title.is_empty()).then(|| ShelfMore::Play {
+            title,
+            watch: Arc::new(watch),
+        })
     });
     Some(Shelf {
         title,
@@ -3543,11 +3577,15 @@ pub(crate) mod tests {
             }}
         ]});
         let page = parse_page(&response, "Artist").unwrap();
-        let songs = page.shelves[0].more.as_ref().unwrap();
+        let Some(ShelfMore::Browse(songs)) = &page.shelves[0].more else {
+            panic!("Top songs must open Show all");
+        };
         assert_eq!(songs.title, "Show all");
         assert_eq!(songs.id, "VLOLAKartist");
         assert_eq!(songs.params.as_deref(), Some("ggMCCAI%3D"));
-        let albums = page.shelves[1].more.as_ref().unwrap();
+        let Some(ShelfMore::Browse(albums)) = &page.shelves[1].more else {
+            panic!("Albums must open More");
+        };
         assert_eq!(albums.title, "More");
         assert_eq!(albums.id, "MPADartist");
         assert_eq!(albums.params.as_deref(), Some("ggMIegYIARoCAQI%3D"));
@@ -3569,6 +3607,38 @@ pub(crate) mod tests {
             parse_page(&response, "Artist").unwrap().shelves[0]
                 .more
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn song_mixes_play_all_starts_the_issued_queue_from_its_first_song() {
+        let mut response = json!({"contents":[{"musicCarouselShelfRenderer":{
+            "header":{"musicCarouselShelfBasicHeaderRenderer":{
+                "title":{"runs":[{"text":"Song mixes"}]},
+                "moreContentButton":{"buttonRenderer":{"text":{"runs":[{"text":"Play all"}]},
+                    "navigationEndpoint":{"watchEndpoint":{"videoId":"abcdefghijk","params":"KgtzaGVsZg%3D%3D"}}}}
+            }},
+            "contents":[{"musicResponsiveListItemRenderer":{"title":{"simpleText":"Song"},"playlistItemData":{"videoId":"abcdefghijk"}}}]
+        }}]});
+        let page = parse_page(&response, "Home").unwrap();
+        let Some(ShelfMore::Play { title, watch }) = &page.shelves[0].more else {
+            panic!("Song mixes must offer Play all");
+        };
+        assert_eq!(title, "Play all");
+        assert_eq!(
+            watch.request("abcdefghijk").unwrap()["params"],
+            "KgtzaGVsZg%3D%3D",
+            "Play all must keep the service's queue of the shelf's songs"
+        );
+
+        response["contents"][0]["musicCarouselShelfRenderer"]["header"]["musicCarouselShelfBasicHeaderRenderer"]
+            ["moreContentButton"]["buttonRenderer"]["navigationEndpoint"]["watchEndpoint"]["videoId"] =
+            json!("zyxwvutsrqp");
+        assert!(
+            parse_page(&response, "Home").unwrap().shelves[0]
+                .more
+                .is_none(),
+            "Play all must not start from a song the shelf doesn't show"
         );
     }
 

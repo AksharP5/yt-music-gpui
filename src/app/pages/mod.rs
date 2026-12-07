@@ -751,7 +751,7 @@ impl Music {
                 self.shelf(self.page.shelves.len() + index, inset, 0., window, cx)
             }
             ListRow::More(index) => {
-                let Some(link) = self.page.shelves[index].more.clone() else {
+                let Some(ShelfMore::Browse(link)) = self.page.shelves[index].more.clone() else {
                     return div().into_any_element();
                 };
                 div()
