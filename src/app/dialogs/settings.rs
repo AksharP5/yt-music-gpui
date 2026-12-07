@@ -127,7 +127,7 @@ impl Music {
         } else {
             186.
         };
-        let mut categories = div().w(px(234.)).py(px(24.));
+        let mut categories = div().w(px(234.));
         for (section, label) in [
             (SettingsSection::General, "General"),
             (SettingsSection::Playback, "Playback"),
@@ -138,13 +138,13 @@ impl Music {
                     .id(("settings-category", section as usize))
                     .keyboard_control(self.theme)
                     .h(px(48.))
-                    .px(px(24.))
+                    .px(px(16.))
                     .flex()
                     .items_center()
                     .text_size(px(14.))
                     .cursor_pointer()
                     .when(self.settings_section == section, |row| {
-                        row.bg(rgb(0x4e4e4e))
+                        row.bg(rgb(0x4e4e4e)).font_weight(FontWeight::BOLD)
                     })
                     .hover(|row| row.bg(gpui::white().opacity(0.1)))
                     .child(label)
@@ -199,9 +199,9 @@ impl Music {
                                         .h(px(14.))
                                         .rounded_full()
                                         .bg(if self.library.video {
-                                            rgb(0x606060)
+                                            gpui::white().opacity(0.3)
                                         } else {
-                                            rgb(0x7d2436)
+                                            rgba(0x3ea6ff4d).into()
                                         })
                                         .child(
                                             div()
@@ -211,9 +211,9 @@ impl Music {
                                                 .size(px(20.))
                                                 .rounded_full()
                                                 .bg(if self.library.video {
-                                                    rgb(0xaaaaaa)
+                                                    rgb(0x909090)
                                                 } else {
-                                                    rgb(0xff0033)
+                                                    rgb(0x3ea6ff)
                                                 }),
                                         ),
                                 )
@@ -275,19 +275,24 @@ impl Music {
             .flex()
             .flex_col()
             .rounded(px(3.))
-            .bg(self.theme.panel)
+            .bg(rgb(0x333333))
             .border_1()
-            .border_color(gpui::white().opacity(0.2))
+            .border_color(gpui::white().opacity(0.1))
             .child(
                 div()
                     .px(px(24.))
                     .py(px(19.))
                     .border_b_1()
-                    .border_color(gpui::white().opacity(0.2))
+                    .border_color(gpui::white().opacity(0.1))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_size(px(20.)).child("Settings"))
+                    .child(
+                        div()
+                            .text_size(px(20.))
+                            .line_height(px(24.))
+                            .child("Settings"),
+                    )
                     .child(
                         self.overlay_close_button("close-settings", cx)
                             .size(px(24.)),

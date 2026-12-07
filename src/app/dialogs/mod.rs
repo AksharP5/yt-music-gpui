@@ -691,11 +691,12 @@ impl Music {
             .on_click(cx.listener(|view, _, window, cx| view.close_overlay(window, cx)))
     }
 
+    /// Dims the page with music.youtube.com's 30% black dialog backdrop.
     pub(in crate::app) fn backdrop(&self, body: AnyElement, cx: &Context<Self>) -> AnyElement {
         Self::dismiss_layer(Self::close_overlay, cx)
             .on_children_prepainted(self.covers_video())
             .id("dialog-focus")
-            .bg(gpui::black().opacity(0.65))
+            .bg(gpui::black().opacity(0.3))
             .flex()
             .items_center()
             .justify_center()
@@ -720,7 +721,7 @@ impl Music {
             Overlay::Settings | Overlay::SettingChoices(..) => self.settings_dialog(window, cx),
             Overlay::PlaylistPicker { .. } => self.playlist_picker_dialog(window, cx),
             Overlay::Share(share) => self.share_dialog(share, cx),
-            Overlay::Help => self.shortcuts_dialog(cx),
+            Overlay::Help => self.shortcuts_dialog(window, cx),
             Overlay::PageSort(_) | Overlay::CommentSort => return None,
             Overlay::CountryPicker(picker) => {
                 // Like the web, the dropdown opens 8px below its button.
@@ -1042,6 +1043,7 @@ impl Music {
                 artist_header,
                 header,
                 podcast_header,
+                search_row: matches!(self.route, Route::Search(_)),
                 has_artist: artist.is_some(),
                 saved,
             },
@@ -1452,14 +1454,17 @@ pub(in crate::app) struct Toast {
 }
 
 impl Toast {
-    /// YouTube Music's light toast, 12 px from the left and above the player bar, rising
-    /// into place over 300 ms like the web's paper toast.
-    pub(in crate::app) fn render(&self, bottom: f32, width: f32) -> impl IntoElement {
+    /// YouTube Music's light toast, rising into place over 300 ms like the web's paper
+    /// toast. It sits 12 px from the left and above the player bar, or 16 px from the
+    /// window's corner when nothing is playing.
+    pub(in crate::app) fn render(&self, player_height: f32, width: f32) -> impl IntoElement {
+        let margin = if player_height > 0. { 12. } else { 16. };
+        let bottom = player_height + margin;
         div()
             .absolute()
-            .left(px(12.))
+            .left(px(margin))
             .min_w(px(288.))
-            .max_w(px(width - 24.))
+            .max_w(px(width - 2. * margin))
             .min_h(px(48.))
             .p(px(12.))
             .flex()
@@ -1649,6 +1654,9 @@ struct CollectionMenuPlace {
     artist_header: bool,
     header: bool,
     podcast_header: bool,
+    /// A row of search results, where the web leaves Subscribe out of artist and
+    /// profile menus.
+    search_row: bool,
     has_artist: bool,
     saved: bool,
 }
@@ -1691,8 +1699,9 @@ fn collection_actions(
         actions.push(PlayNext);
         actions.push(AddToQueue);
     }
-    if !place.header {
-        let label = if collection.id.starts_with("UC") {
+    let channel = collection.id.starts_with("UC");
+    if !place.header && !(channel && place.search_row) {
+        let label = if channel {
             if place.saved {
                 "Unsubscribe"
             } else {
@@ -1813,6 +1822,21 @@ mod tests {
                 }
             ),
             [Find("Find in show"), SaveLibrary("Save to library"), Share,]
+        );
+        let artist = collection("UCwK2Grm574W1u-sBzLikldQ");
+        assert_eq!(
+            collection_actions(&artist, CollectionMenuPlace::default()),
+            [ShufflePlay, StartMix, SaveLibrary("Subscribe"), Share]
+        );
+        assert_eq!(
+            collection_actions(
+                &artist,
+                CollectionMenuPlace {
+                    search_row: true,
+                    ..Default::default()
+                }
+            ),
+            [ShufflePlay, StartMix, Share]
         );
     }
 
