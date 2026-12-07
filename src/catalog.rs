@@ -1849,7 +1849,7 @@ pub(crate) fn parse_item(value: &Value) -> Option<Item> {
     }))
 }
 
-fn explicit(row: &Value) -> bool {
+pub(crate) fn explicit(row: &Value) -> bool {
     ["badges", "subtitleBadges", "subtitleBadge"]
         .into_iter()
         .filter_map(|key| row[key].as_array())
