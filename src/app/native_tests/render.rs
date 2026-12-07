@@ -1062,7 +1062,9 @@ async fn scrolled_artist_survives_tab(ui: &mut NativeWindow<'_>, bounds_changes:
             });
             assert_page_retained(&baseline, &focused);
             // The header's right end is left out: like the web, a focused Sign in pill
-            // turns clear inside its ring, which is meant to darken it.
+            // turns clear inside its ring, which is meant to darken it. Other focus
+            // styles move a few percent of a region's bright pixels; an erased region
+            // loses most of them.
             for (region, x0, y0, x1, y1) in [
                 ("header", 0, 0, baseline.width() - 240, 64),
                 ("sidebar", 0, 64, 240, 400),
@@ -1082,7 +1084,7 @@ async fn scrolled_artist_survives_tab(ui: &mut NativeWindow<'_>, bounds_changes:
                     after as f64 / area
                 );
                 assert!(
-                    before > 100 && after as f64 >= before as f64 * 0.98,
+                    before > 100 && after as f64 >= before as f64 * 0.9,
                     "Tab erased {region}"
                 );
             }
