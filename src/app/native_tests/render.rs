@@ -1285,6 +1285,8 @@ fn set_responsive_page(music: &mut Music, route: Route, page: crate::catalog::Pa
     music.sidebar_collapsed = compact;
     music.account = None;
     music.catalog_requests = crate::app::CatalogRequests::new();
+    music.pending_navigation = None;
+    music.list_scroll = gpui::UniformListScrollHandle::new();
     music.player_open = false;
     music.library.queue = Default::default();
     music.route = route;

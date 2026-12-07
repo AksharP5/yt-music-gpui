@@ -303,7 +303,7 @@ fn renewed_session_preserves_loaded_rows_and_can_continue_them() -> Result<()> {
                 view.page.continuation.as_ref().unwrap().token(),
                 "old-loaded-tail"
             );
-            view.navigate(Route::Explore, cx);
+            super::navigation::visit_explore(view, cx);
             view.navigate(
                 Route::Browse(BrowseLink::new("VLrenewed", "Renewed playlist")),
                 cx,

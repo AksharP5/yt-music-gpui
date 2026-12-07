@@ -1530,8 +1530,7 @@ fn opening_a_playlist_after_save_keeps_the_confirmed_tail() -> Result<()> {
         let (sender, commands) = async_channel::bounded(1);
         view.account_commands = sender;
         for destination in ["unopened", "interrupted", "back", "reload", "fresh-tail"] {
-            view.navigate(Route::Explore, cx);
-            reply(view, page(1, false), cx);
+            super::navigation::visit_explore(view, cx);
             let route = Route::Browse(BrowseLink::new(format!("VL{destination}"), "Destination"));
             let added =
                 submit_playlist_edit(view, destination, PlaylistEdit::Add(100), &commands, cx);
@@ -1554,15 +1553,13 @@ fn opening_a_playlist_after_save_keeps_the_confirmed_tail() -> Result<()> {
             if let Some(interrupted) = interrupted {
                 // Leaving before the destination arrives drops its read; it never
                 // reached the screen, so it is opened again rather than reached by Back.
-                view.navigate(Route::Explore, cx);
-                reply(view, page(1, false), cx);
+                super::navigation::visit_explore(view, cx);
                 deliver(view, interrupted, Ok(first.clone()), cx);
             }
             view.navigate(route, cx);
             assert!(matches!(reply(view, first.clone(), cx), Query::Browse(_)));
             if destination == "back" {
-                view.navigate(Route::Explore, cx);
-                reply(view, page(1, false), cx);
+                super::navigation::visit_explore(view, cx);
                 view.go_back(cx);
                 assert!(matches!(
                     reply(view, first.clone(), cx),

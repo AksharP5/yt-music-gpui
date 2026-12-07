@@ -163,7 +163,7 @@ fn reply_if_loading(view: &mut Music, title: &str, tail: &str, cx: &mut Context<
     }
 }
 
-fn visit_explore(view: &mut Music, cx: &mut Context<Music>) {
+pub(super) fn visit_explore(view: &mut Music, cx: &mut Context<Music>) {
     view.navigate(Route::Explore, cx);
     reply_if_loading(view, "Explore", "explore-tail", cx);
 }

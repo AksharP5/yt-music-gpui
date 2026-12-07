@@ -626,9 +626,13 @@ impl Music {
             self.close_player_page();
             self.error = None;
             self.notice = None;
+            // The read is for the next page. The page on screen keeps its own error,
+            // so Back still refetches a page that failed.
+            let page_error = self.sync.page_error.clone();
             self.request(query, cx);
             if self.catalog_requests.is_loading(CatalogTarget::Page) {
                 self.pending_navigation = Some(route);
+                self.sync.page_error = page_error;
             }
             return;
         }
