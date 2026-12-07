@@ -76,7 +76,7 @@ use playback::*;
 use player_bar::PlayerBar;
 use player_page::PlayerPage;
 use scrolling::{ScrollAreas, Scroller};
-use window::{MusicContent, PlayerSlide, Slide, cubic_bezier};
+use window::{MusicContent, PlayerSlide, Slide};
 
 pub(crate) const HEADER_HEIGHT: f32 = 64.;
 /// The web's breakpoint below which the guide shrinks to its mini form and

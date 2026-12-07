@@ -377,24 +377,6 @@ impl Slide {
     }
 }
 
-/// CSS's `cubic-bezier(x1, y1, x2, y2)` timing function at progress `x`.
-pub(super) fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
-    let at = |t: f32, a: f32, b: f32| {
-        3. * a * t * (1. - t).powi(2) + 3. * b * t * t * (1. - t) + t.powi(3)
-    };
-    // x(t) rises monotonically from 0 to 1, so bisect for the t that reaches x.
-    let (mut low, mut high) = (0f32, 1f32);
-    for _ in 0..24 {
-        let mid = (low + high) / 2.;
-        if at(mid, x1, x2) < x {
-            low = mid;
-        } else {
-            high = mid;
-        }
-    }
-    at((low + high) / 2., y1, y2)
-}
-
 /// Draws the player page during a slide. It is its own view so each frame of the
 /// slide redraws only the player page, while the page under it stays cached.
 pub(super) struct PlayerSlide {
