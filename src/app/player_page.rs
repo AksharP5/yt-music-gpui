@@ -1042,7 +1042,7 @@ impl Music {
                     .children(items.iter().enumerate().map(|(row, (item, focus))| {
                         let id = (index, column_index * rows + row);
                         if songs {
-                            self.related_song(item, id, focus, cx)
+                            self.related_song(item, id, focus, column, window, cx)
                         } else {
                             self.related_card(item, id, focus, cx)
                         }
@@ -1149,26 +1149,31 @@ impl Music {
         item: &Item,
         id: (usize, usize),
         focus: &FocusHandle,
+        column: f32,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let art = self.art(item.thumbnail(), 48., ArtworkShape::Square);
         let target = item.clone();
-        let (explicit, credits) = match item {
-            Item::Track(track) => (
-                track.details.explicit,
-                CreditRun::join(
-                    track.artist_runs(),
-                    [track.album.as_deref().map(|album| track.album_run(album))],
-                ),
+        let byline = match item {
+            Item::Track(track) => {
+                let album = track.album.as_deref().map(|album| track.album_run(album));
+                self.related_byline(track, album, column - RELATED_ROW_CHROME, window, cx)
+            }
+            _ => self.byline(
+                false,
+                vec![CreditRun::Plain(item.subtitle().to_owned())],
+                14.,
+                cx,
             ),
-            _ => (false, vec![CreditRun::Plain(item.subtitle().to_owned())]),
         };
         div()
             .id(("related-song", id.0 * 1000 + id.1))
             .track_focus(focus)
             .keyboard_control(self.theme)
             .h(px(48.))
-            .px(px(8.))
+            .pl(px(8.))
+            .pr(px(24.))
             .flex()
             .items_center()
             .gap(px(16.))
@@ -1193,13 +1198,76 @@ impl Music {
                         item.title().to_owned(),
                         self.theme,
                     ))
-                    .child(self.byline(explicit, credits, 14., cx)),
+                    .child(byline),
             )
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);
                 view.open_related(&target, cx)
             }))
             .into_any_element()
+    }
+
+    /// The web gives the artist and the album their own ellipsis: each takes half the
+    /// line, and one that needs less hands its spare room to the other.
+    fn related_byline(
+        &self,
+        track: &Track,
+        album: Option<CreditRun>,
+        width: f32,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let explicit = track.details.explicit;
+        let artist = track.artist_runs();
+        let album = match album {
+            Some(album) if artist.iter().any(|run| !run.label().is_empty()) => album,
+            album => return self.byline(explicit, CreditRun::join(artist, [album]), 14., cx),
+        };
+        let album = vec![CreditRun::Plain(" • ".into()), album];
+        let label = |runs: &[CreditRun]| runs.iter().map(CreditRun::label).collect::<String>();
+        let measure = |runs: &[CreditRun]| {
+            let text = SharedString::from(label(runs));
+            let run = TextRun {
+                len: text.len(),
+                font: font("Roboto"),
+                ..Default::default()
+            };
+            f32::from(
+                window
+                    .text_system()
+                    .shape_line(text, px(14.), &[run], None)
+                    .width,
+            )
+        };
+        // The line gaps 4 px between the columns, and after a badge.
+        let width = width - 4. - if explicit { 20. } else { 0. };
+        let first = artist_column(width, measure(&artist), measure(&album));
+        let full = label(&artist) + &label(&album);
+        let line = div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .text_size(px(14.))
+            .line_height(relative(1.2))
+            .text_color(self.theme.muted)
+            .when(explicit, |line| {
+                line.child(icon("explicit", 16., self.theme.muted).flex_shrink_0())
+            })
+            .child(
+                div()
+                    .w(px(first))
+                    .flex_shrink_0()
+                    .truncate()
+                    .child(self.linked_text(artist, cx)),
+            )
+            .child(
+                div()
+                    .w(px(width - first))
+                    .flex_shrink_0()
+                    .truncate()
+                    .child(self.linked_text(album, cx)),
+            );
+        full_text(line, full, self.theme)
     }
 
     fn related_card(
@@ -1272,6 +1340,10 @@ impl Music {
     }
 }
 
+/// A Related song row's width beside its text: padding, artwork, gap, and the 24 px the
+/// web keeps clear after the text for its hover buttons.
+const RELATED_ROW_CHROME: f32 = 8. + 48. + 16. + 24.;
+
 /// Player-page card artwork edge, as on music.youtube.com.
 const RELATED_CARD: f32 = 160.;
 
@@ -1287,6 +1359,17 @@ fn related_columns(songs: bool, width: f32, side: f32) -> (f32, f32) {
         (true, _) => ((width - 452.).min(1478.) - 96.) / 3. + 16.,
     };
     (column, gap)
+}
+
+/// The artist column's width when it shares `width` with the album column, as two
+/// CSS flex items sized `flex: 1 1 0; max-width: max-content` split it.
+fn artist_column(width: f32, artist: f32, album: f32) -> f32 {
+    let half = width / 2.;
+    if artist <= half || album > half {
+        artist.min(half)
+    } else {
+        width - album
+    }
 }
 
 fn same_session(a: Option<&Arc<Session>>, b: Option<&Arc<Session>>) -> bool {
@@ -1336,7 +1419,7 @@ fn paint_around(
 
 #[cfg(test)]
 mod tests {
-    use super::{Details, PlayerPage};
+    use super::{Details, PlayerPage, artist_column};
     use crate::{
         auth::Session,
         song_text::{self, Content, Lyrics},
@@ -1396,5 +1479,15 @@ mod tests {
             Some((true, Ok(Content::Lyrics(_))))
         ));
         assert!(page.lyrics.as_ref().unwrap().result.is_some());
+    }
+
+    #[test]
+    fn related_bylines_give_the_artist_and_album_their_own_room() {
+        // A short album leaves the artist the rest of the line, as "The We… • Starboy".
+        assert_eq!(artist_column(116., 70., 56.), 60.);
+        // A short artist keeps its width and the album gets the remainder.
+        assert_eq!(artist_column(116., 40., 90.), 40.);
+        // Two long names split the line evenly, as "The We… • Dawn …".
+        assert_eq!(artist_column(116., 70., 90.), 58.);
     }
 }

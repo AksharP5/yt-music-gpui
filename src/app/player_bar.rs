@@ -279,6 +279,7 @@ impl Music {
             };
             let liked = self.is_liked(&track);
             let disliked = is_disliked(&self.ratings, &track);
+            let mut explicit = false;
             let runs = match self.playback {
                 Playback::Loading { .. } => {
                     vec![crate::catalog::CreditRun::Plain("Loading track…".into())]
@@ -291,6 +292,7 @@ impl Music {
                     let issued = self
                         .current_watch()
                         .and_then(|watch| watch.current.as_ref());
+                    explicit = track.details.explicit || issued.is_some_and(|t| t.details.explicit);
                     track_byline(&track, issued)
                 }
             };
@@ -320,9 +322,16 @@ impl Music {
                         ))
                         .child(full_text(
                             div()
-                                .truncate()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
                                 .text_color(gpui::white().opacity(0.7))
-                                .child(subtitle),
+                                .when(explicit, |line| {
+                                    line.child(
+                                        icon("explicit", 16., rgb(INACTIVE).into()).flex_shrink_0(),
+                                    )
+                                })
+                                .child(div().min_w_0().truncate().child(subtitle)),
                             byline,
                             self.theme,
                         )),

@@ -1,6 +1,7 @@
 //! Up next: the playing-from header, reorderable queue, and autoplay switch.
 
 use super::*;
+use crate::catalog::CreditRun;
 
 /// A 56 px row plus its 1 px divider, as on music.youtube.com.
 const ROW_HEIGHT: f32 = 57.;
@@ -485,6 +486,7 @@ impl Music {
             dragged,
             handle,
             menu,
+            cx,
         )
         .track_focus(&row_focus)
         .on_mouse_down(
@@ -558,6 +560,7 @@ impl Music {
             false,
             None,
             menu,
+            cx,
         )
         .track_focus(&row_focus)
         .on_mouse_down(
@@ -583,6 +586,7 @@ impl Music {
         dragged: bool,
         handle: Option<Stateful<Div>>,
         menu: AnyElement,
+        cx: &Context<Self>,
     ) -> Stateful<Div> {
         let active = current.is_some();
         let playing = current == Some(true);
@@ -669,13 +673,11 @@ impl Music {
                         track.title.clone(),
                         self.theme,
                     ))
-                    .child(full_text(
-                        div()
-                            .truncate()
-                            .text_color(self.theme.muted)
-                            .child(track.artist.clone()),
-                        track.artist.clone(),
-                        self.theme,
+                    .child(self.byline(
+                        track.details.explicit,
+                        vec![CreditRun::Plain(track.artist.clone())],
+                        text,
+                        cx,
                     )),
             )
             .child(
