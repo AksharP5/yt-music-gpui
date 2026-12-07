@@ -756,6 +756,18 @@ impl Music {
     }
 }
 
+impl Music {
+    /// Half turns of the player page toggle's chevron, which points down while the page is
+    /// open and up while it is closed. It turns with the web's `transform 0.3s ease-in-out`.
+    fn toggle_turn(&self) -> f32 {
+        let Some(slide) = self.player_slide else {
+            return if self.player_page_shown { 0. } else { 1. };
+        };
+        let eased = cubic_bezier(0.42, 0., 0.58, 1., slide.progress());
+        if slide.opening { 1. - eased } else { eased }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::track_byline;
@@ -900,17 +912,5 @@ mod tests {
         assert_eq!(super::side_width(936.), 241.);
         assert_eq!(super::side_width(1149.), 241.);
         assert_eq!(super::side_width(1150.), 280.);
-    }
-}
-
-impl Music {
-    /// Half turns of the player page toggle's chevron, which points down while the page is
-    /// open and up while it is closed. It turns with the web's `transform 0.3s ease-in-out`.
-    fn toggle_turn(&self) -> f32 {
-        let Some(slide) = self.player_slide else {
-            return if self.player_page_shown { 0. } else { 1. };
-        };
-        let eased = cubic_bezier(0.42, 0., 0.58, 1., slide.progress());
-        if slide.opening { 1. - eased } else { eased }
     }
 }
