@@ -88,6 +88,18 @@ fn transport_control(
 const INACTIVE: u32 = 0x909090;
 /// Below this window width the web folds volume, repeat and shuffle behind one button.
 const COMPACT_BELOW: f32 = 1150.;
+/// Below this window width the web hides time, art and thumbs and shrinks both bar sides.
+const NARROW_BELOW: f32 = 936.;
+
+fn side_width(width: f32) -> f32 {
+    if width < NARROW_BELOW {
+        148.
+    } else if width < COMPACT_BELOW {
+        241.
+    } else {
+        280.
+    }
+}
 
 fn tinted_control(
     id: impl Into<ElementId>,
@@ -202,6 +214,8 @@ impl Music {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let compact = width < COMPACT_BELOW;
+        let narrow = width < NARROW_BELOW;
+        let side = side_width(width);
         let theme = self.theme;
         let captions_width = if self.has_captions() { 48. } else { 0. };
         let current = self.library.queue.current().cloned();
@@ -455,13 +469,13 @@ impl Music {
                         // An hour-long track's time needs more than the web's
                         // width, so it widens the controls instead of covering the artwork.
                         let controls = div()
-                            .min_w(px(if compact { 241. } else { 280. }))
+                            .min_w(px(side))
                             .pl(px(8.))
-                            .pr(px(16.))
+                            .pr(px(if narrow { 8. } else { 16. }))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap(px(12.));
+                            .gap(px(if narrow { 4. } else { 12. }));
                         #[cfg(all(test, unix))]
                         let controls = native_tests::layout::observe_bar_time(controls);
                         controls
@@ -503,7 +517,7 @@ impl Music {
                     }))
                     .child(
                         div()
-                            .w(px(if compact { 241. } else { 280. + captions_width }))
+                            .w(px(if compact { side } else { side + captions_width }))
                             .relative()
                             .flex_shrink_0()
                             .flex()
@@ -836,5 +850,14 @@ mod tests {
                 .collect();
             assert_eq!(targets, expected);
         }
+    }
+
+    #[test]
+    fn side_width_matches_youtube_music_breakpoints() {
+        assert_eq!(super::side_width(850.), 148.);
+        assert_eq!(super::side_width(935.), 148.);
+        assert_eq!(super::side_width(936.), 241.);
+        assert_eq!(super::side_width(1149.), 241.);
+        assert_eq!(super::side_width(1150.), 280.);
     }
 }

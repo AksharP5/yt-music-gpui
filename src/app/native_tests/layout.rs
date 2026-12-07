@@ -261,7 +261,12 @@ fn home_carousel_shows_the_expected_whole_covers_at_each_width() -> anyhow::Resu
                 let list = view.detail_list.state.viewport_bounds();
                 let carousel = &view.shelf_scroll[&0];
                 let clip = list.right().min(carousel.bounds().right());
-                let first = list.left() + px(page.inset);
+                let card_lead = if page.tier == crate::app::pages::Tier::Narrow {
+                    (page.inset - crate::app::pages::SCROLLBAR_WIDTH / 2.).max(0.)
+                } else {
+                    page.inset
+                };
+                let first = list.left() + px(card_lead);
                 let edge = px(page.card_width());
                 let stride = edge + px(page.card_gap());
                 let whole = (0..12)
