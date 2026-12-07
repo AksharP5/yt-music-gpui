@@ -179,6 +179,22 @@ impl Render for Music {
             });
             self.video_transparent = native_video;
         }
+        // music.youtube.com titles its tab after the song only while it plays, not
+        // while it loads, buffers or pauses.
+        let title = match (self.playback, self.library.queue.current()) {
+            (
+                Playback::Loaded {
+                    paused: false,
+                    buffering: false,
+                },
+                Some(track),
+            ) => format!("{} | YouTube Music", track.title),
+            _ => "YouTube Music".into(),
+        };
+        if self.window_title != title {
+            window.set_window_title(&title);
+            self.window_title = title;
+        }
         let width: f32 = window.viewport_size().width.into();
         let height: f32 = window.viewport_size().height.into();
         let has_player = self.library.queue.current().is_some();
