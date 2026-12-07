@@ -793,6 +793,13 @@ impl Music {
                 div()
                     .id(("show-episode", index))
                     .group(group)
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |view, _, window, cx| {
+                            cx.stop_propagation();
+                            view.open_item_menu(index, window, cx);
+                        }),
+                    )
                     .border_b_1()
                     .border_color(self.theme.border)
                     .px(px(8.))
