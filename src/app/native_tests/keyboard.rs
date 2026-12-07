@@ -1082,9 +1082,9 @@ fn queue_menu_actions_show_the_first_song_without_starting_playback() -> anyhow:
                 }
                 ui.key("enter").await;
                 let confirmation = if steps == 1 {
-                    "Will play next"
+                    "Song will play next"
                 } else {
-                    "Added to queue"
+                    "Song added to queue"
                 };
                 ui.update(|view, _, _| {
                     assert_eq!(
