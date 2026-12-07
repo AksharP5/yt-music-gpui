@@ -221,6 +221,50 @@ fn carousel_buttons_move_a_whole_page_of_cards() {
 }
 
 #[test]
+fn page_layout_centers_columns_in_the_full_area_beside_the_guide() {
+    use super::pages::PageLayout;
+
+    // 850px with 72px rail: 654px browse column at x=134, 560px search at x=181,
+    // 666px collection track list at x=128.
+    let narrow = PageLayout::new(850., 850. - 72.);
+    assert_eq!(narrow.column, 654.);
+    assert_eq!(72. + narrow.inset, 134.);
+    assert_eq!(72. + narrow.search_inset(), 181.);
+    assert_eq!(72. + narrow.collection_inset(), 128.);
+    assert_eq!(850. - 72. - 2. * narrow.collection_inset(), 666.);
+
+    // 935px with 72px rail: 751px collection track list at x=128.
+    let narrow_max = PageLayout::new(935., 935. - 72.);
+    assert_eq!(72. + narrow_max.collection_inset(), 128.);
+    assert_eq!(935. - 72. - 2. * narrow_max.collection_inset(), 751.);
+
+    // 600px without rail: 555px collection track list at x=22.5.
+    let phone = PageLayout::new(600., 600.);
+    assert_eq!(phone.collection_inset(), 22.5);
+    assert_eq!(600. - 2. * phone.collection_inset(), 555.);
+
+    // 936px with 240px guide: 572px browse column at x=302.
+    let medium = PageLayout::new(936., 936. - 240.);
+    assert_eq!(medium.column, 572.);
+    assert_eq!(240. + medium.inset, 302.);
+
+    // 1150px with 240px guide: 698px browse column at x=346.
+    let wide = PageLayout::new(1150., 1150. - 240.);
+    assert_eq!(wide.column, 698.);
+    assert_eq!(240. + wide.inset, 346.);
+
+    // 1440px with 240px guide: 988px browse at x=346, 860px search at x=410,
+    // stacked album/playlist header at x=308 and tracks at x=609.
+    let large = PageLayout::new(1440., 1440. - 240.);
+    assert_eq!(large.column, 988.);
+    assert_eq!(240. + large.inset, 346.);
+    assert_eq!(240. + large.search_inset(), 410.);
+    let (header_left, rows_left) = large.stacked_columns();
+    assert_eq!(240. + header_left, 308.);
+    assert_eq!(240. + rows_left, 609.);
+}
+
+#[test]
 fn page_refresh_keeps_the_pending_sidebar_and_rejects_older_pages() {
     let mut requests = CatalogRequests::new();
     requests.request(Query::Home, 0, 0, 0, None).unwrap();
