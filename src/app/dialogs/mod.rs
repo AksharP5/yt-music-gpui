@@ -691,11 +691,12 @@ impl Music {
             .on_click(cx.listener(|view, _, window, cx| view.close_overlay(window, cx)))
     }
 
+    /// Dims the page with music.youtube.com's 30% black dialog backdrop.
     pub(in crate::app) fn backdrop(&self, body: AnyElement, cx: &Context<Self>) -> AnyElement {
         Self::dismiss_layer(Self::close_overlay, cx)
             .on_children_prepainted(self.covers_video())
             .id("dialog-focus")
-            .bg(gpui::black().opacity(0.65))
+            .bg(gpui::black().opacity(0.3))
             .flex()
             .items_center()
             .justify_center()
