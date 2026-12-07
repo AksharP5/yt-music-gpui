@@ -1042,6 +1042,7 @@ impl Music {
                 artist_header,
                 header,
                 podcast_header,
+                search_row: matches!(self.route, Route::Search(_)),
                 has_artist: artist.is_some(),
                 saved,
             },
@@ -1610,6 +1611,9 @@ struct CollectionMenuPlace {
     artist_header: bool,
     header: bool,
     podcast_header: bool,
+    /// A row of search results, where the web leaves Subscribe out of artist and
+    /// profile menus.
+    search_row: bool,
     has_artist: bool,
     saved: bool,
 }
@@ -1652,8 +1656,9 @@ fn collection_actions(
         actions.push(PlayNext);
         actions.push(AddToQueue);
     }
-    if !place.header {
-        let label = if collection.id.starts_with("UC") {
+    let channel = collection.id.starts_with("UC");
+    if !place.header && !(channel && place.search_row) {
+        let label = if channel {
             if place.saved {
                 "Unsubscribe"
             } else {
@@ -1774,6 +1779,21 @@ mod tests {
                 }
             ),
             [Find("Find in show"), SaveLibrary("Save to library"), Share,]
+        );
+        let artist = collection("UCwK2Grm574W1u-sBzLikldQ");
+        assert_eq!(
+            collection_actions(&artist, CollectionMenuPlace::default()),
+            [ShufflePlay, StartMix, SaveLibrary("Subscribe"), Share]
+        );
+        assert_eq!(
+            collection_actions(
+                &artist,
+                CollectionMenuPlace {
+                    search_row: true,
+                    ..Default::default()
+                }
+            ),
+            [ShufflePlay, StartMix, Share]
         );
     }
 
