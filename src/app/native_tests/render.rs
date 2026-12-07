@@ -929,6 +929,7 @@ async fn scrolled_artist_survives_tab(ui: &mut NativeWindow<'_>, bounds_changes:
             subscribed: None,
             subscription_label: String::new(),
             subscriber_count: String::new(),
+            about_views: String::new(),
             biography_links: Vec::new(),
         });
         for title in ["Albums", "Singles & EPs", "Videos"] {

@@ -821,6 +821,9 @@ impl Music {
         {
             self.list_rows.push(ListRow::EmptyPodcast);
         }
+        if self.route.is_artist() && !self.page.description.is_empty() {
+            self.list_rows.push(ListRow::ArtistAbout);
+        }
         if self.history_groups() {
             self.list_rows.clear();
             let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();

@@ -723,6 +723,7 @@ pub struct PageHeader {
     pub subscribed: Option<bool>,
     pub subscription_label: String,
     pub subscriber_count: String,
+    pub about_views: String,
     pub(crate) biography_links: Vec<(std::ops::Range<usize>, reqwest::Url)>,
 }
 
@@ -2485,6 +2486,10 @@ pub fn parse_page(data: &Value, fallback_title: &str) -> Result<Page> {
                     .find(|text| !text.trim().is_empty())
                 })
                 .unwrap_or_default(),
+            about_views: artist_header
+                .and_then(|_| find(data, "musicDescriptionShelfRenderer"))
+                .map(|shelf| text(&shelf["subheader"]))
+                .unwrap_or_default(),
             biography_links: artist_header
                 .and(description_value)
                 .map(description_links)
@@ -4155,6 +4160,41 @@ pub(crate) mod tests {
             header.biography_links[0].1.as_str(),
             "http://creativecommons.org/licenses/by-sa/3.0/legalcode"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn artist_page_parses_about_views_from_description_shelf() -> Result<()> {
+        let response = json!({
+            "header": {
+                "musicImmersiveHeaderRenderer": {
+                    "title": {"runs": [{"text": "Dua Lipa"}]},
+                    "description": {"runs": [{"text": "English singer."}]}
+                }
+            },
+            "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [{
+                                        "musicDescriptionShelfRenderer": {
+                                            "header": {"runs": [{"text": "About"}]},
+                                            "subheader": {"runs": [{"text": "16,978,076,061 views"}]},
+                                            "description": {"runs": [{"text": "English singer."}]}
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let page = parse_page(&response, "Artist")?;
+        let header = page.header.context("missing artist header")?;
+        assert_eq!(header.about_views, "16,978,076,061 views");
         Ok(())
     }
 
