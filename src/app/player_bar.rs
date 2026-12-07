@@ -33,10 +33,10 @@ impl Render for PlayerBar {
             self.renders += 1;
         }
         let width = window.viewport_size().width.into();
-        if width >= 1120. {
+        if width >= COMPACT_BELOW {
             self.controls_expanded = false;
         }
-        let expanded = self.controls_expanded && width < 1120.;
+        let expanded = self.controls_expanded && width < COMPACT_BELOW;
         let focus = self.controls_focus.clone();
         let hover = self.seek_hover;
         self.music
@@ -86,6 +86,8 @@ fn transport_control(
 
 /// The web draws the volume, repeat and shuffle buttons grey until they are active.
 const INACTIVE: u32 = 0x909090;
+/// Below this window width the web folds volume, repeat and shuffle behind one button.
+const COMPACT_BELOW: f32 = 1150.;
 
 fn tinted_control(
     id: impl Into<ElementId>,
@@ -199,7 +201,7 @@ impl Music {
         seek_hover: Option<f32>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let compact = width < 1120.;
+        let compact = width < COMPACT_BELOW;
         let theme = self.theme;
         let captions_width = if self.has_captions() { 48. } else { 0. };
         let current = self.library.queue.current().cloned();
@@ -302,8 +304,9 @@ impl Music {
             let text_size = if width >= 1364. { 16. } else { 14. };
             let like_track = track.clone();
             let dislike_track = track.clone();
+            // The web hides the art below its 936 px breakpoint, as it does the time and thumbs.
             details = details
-                .child(art)
+                .when(width >= 936., |details| details.child(art))
                 .child(
                     div()
                         .ml(px(16.))
