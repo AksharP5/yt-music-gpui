@@ -1465,7 +1465,10 @@ mod tests {
             .shelves
             .iter()
             .find(|shelf| shelf.title == "Top songs")
-            .and_then(|shelf| shelf.more.as_ref())
+            .and_then(|shelf| match &shelf.more {
+                Some(crate::catalog::ShelfMore::Browse(link)) => Some(link),
+                _ => None,
+            })
             .expect("Artist Top songs must provide an issued Show all destination");
         let expanded = catalog.browse(top_songs).unwrap();
         assert!(!expanded.tracks().is_empty());
