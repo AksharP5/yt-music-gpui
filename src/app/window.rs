@@ -230,7 +230,7 @@ impl Render for Music {
         let toast = self
             .toast
             .as_ref()
-            .map(|toast| toast.render(player_height + 12., width));
+            .map(|toast| toast.render(player_height, width));
         div()
             .size_full()
             .relative()

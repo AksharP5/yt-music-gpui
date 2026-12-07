@@ -86,8 +86,24 @@ fn transport_control(
 
 /// The web draws the volume, repeat and shuffle buttons grey until they are active.
 const INACTIVE: u32 = 0x909090;
+/// Every player bar button, the play button included, hovers with this white circle on the web.
+fn hover_fill() -> Hsla {
+    gpui::white().opacity(0.2)
+}
 /// Below this window width the web folds volume, repeat and shuffle behind one button.
 const COMPACT_BELOW: f32 = 1150.;
+/// Below this window width the web hides time, art and thumbs and shrinks both bar sides.
+const NARROW_BELOW: f32 = 936.;
+
+fn side_width(width: f32) -> f32 {
+    if width < NARROW_BELOW {
+        148.
+    } else if width < COMPACT_BELOW {
+        241.
+    } else {
+        280.
+    }
+}
 
 fn tinted_control(
     id: impl Into<ElementId>,
@@ -98,7 +114,7 @@ fn tinted_control(
     cx: &mut Context<Music>,
     action: impl Fn(&mut Music, &mut Window, &mut Context<Music>) + 'static,
 ) -> Stateful<Div> {
-    tinted_button(id, name, label, color, theme)
+    tinted_button_with_hover(id, name, label, color, hover_fill(), theme)
         .size(px(36.))
         .on_click(cx.listener(move |view, _, window, cx| {
             cx.stop_propagation();
@@ -202,6 +218,8 @@ impl Music {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let compact = width < COMPACT_BELOW;
+        let narrow = width < NARROW_BELOW;
+        let side = side_width(width);
         let theme = self.theme;
         let captions_width = if self.has_captions() { 48. } else { 0. };
         let current = self.library.queue.current().cloned();
@@ -223,15 +241,14 @@ impl Music {
                 .filter(|(id, _)| Some(*id) == self.active_id)
                 .map_or(0., |(_, seconds)| seconds),
         );
-        let preview = seek_position
-            .map(fraction)
-            .or(seek_hover)
+        // As on the web, the time shows only while the pointer is on the bar, even mid-drag.
+        let preview = seek_hover
             .filter(|_| transport.duration > 0.)
             .map(|at| (at, seek_label(at, transport.duration)));
         let playing = transport.status == media_controls::PlaybackStatus::Playing;
         let previous = transport_control(
             "previous",
-            "Previous song",
+            "Previous",
             transport.can_go_previous,
             theme,
             cx,
@@ -239,7 +256,7 @@ impl Music {
         );
         let next = transport_control(
             "next",
-            "Next song",
+            "Next",
             transport.can_go_next,
             theme,
             cx,
@@ -346,15 +363,12 @@ impl Music {
                         .flex()
                         .items_center()
                         .gap(px(3.))
+                        // The web gives the rating and menu buttons here an empty title: no tooltip.
                         .when(width >= 936., |d| {
                             d.child(control(
                                 "like-current",
                                 if liked { "thumb-up-filled" } else { "thumb-up" },
-                                if liked {
-                                    "Remove from liked music"
-                                } else {
-                                    "Like song"
-                                },
+                                "",
                                 theme,
                                 cx,
                                 move |view, _, cx| view.toggle_like(&like_track, cx),
@@ -366,11 +380,7 @@ impl Music {
                                 } else {
                                     "thumb-down"
                                 },
-                                if disliked {
-                                    "Remove dislike"
-                                } else {
-                                    "Dislike song"
-                                },
+                                "",
                                 theme,
                                 cx,
                                 move |view, window, cx| {
@@ -379,12 +389,17 @@ impl Music {
                             ))
                         })
                         .child(
-                            self.menu_button("current-song-menu", cx, |view, window, cx| {
-                                // As on the web, the playing song can be removed from the queue.
-                                if let Some(playing) = view.library.queue.index {
-                                    view.open_queue_menu(playing, window, cx);
-                                }
-                            })
+                            self.menu_trigger(
+                                "current-song-menu",
+                                hover_fill(),
+                                cx,
+                                |view, window, cx| {
+                                    // As on the web, the playing song can be removed from the queue.
+                                    if let Some(playing) = view.library.queue.index {
+                                        view.open_queue_menu(playing, window, cx);
+                                    }
+                                },
+                            )
                             .size(px(36.))
                             .ml(px(13.))
                             .mr(px(16.)),
@@ -394,6 +409,7 @@ impl Music {
         let seek_bounds = self.seek_bounds.clone();
         div()
             .id("player-bar")
+            .group("player-bar")
             .h(px(if width < 936. { 64. } else { 72. }))
             .flex_shrink_0()
             .relative()
@@ -407,10 +423,12 @@ impl Music {
                 div()
                     .id("seek-track")
                     .absolute()
-                    .top(px(-8.))
+                    .top(px(-15.))
                     .left_0()
                     .right_0()
-                    .h(px(16.))
+                    .h(px(32.))
+                    // Like the web's slider, the strip above the bar takes hover from the page under it.
+                    .occlude()
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|view, event: &MouseDownEvent, _, cx| {
@@ -455,13 +473,13 @@ impl Music {
                         // An hour-long track's time needs more than the web's
                         // width, so it widens the controls instead of covering the artwork.
                         let controls = div()
-                            .min_w(px(if compact { 241. } else { 280. }))
+                            .min_w(px(side))
                             .pl(px(8.))
-                            .pr(px(16.))
+                            .pr(px(if narrow { 8. } else { 16. }))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap(px(12.));
+                            .gap(px(if narrow { 4. } else { 12. }));
                         #[cfg(all(test, unix))]
                         let controls = native_tests::layout::observe_bar_time(controls);
                         controls
@@ -474,7 +492,8 @@ impl Music {
                                     .items_center()
                                     .justify_center()
                                     .rounded_full()
-                                    .hover(|d| d.bg(theme.raised))
+                                    .hover(|d| d.bg(hover_fill()))
+                                    .hint(if playing { "Pause" } else { "Play" }, theme)
                                     .child(icon(
                                         if playing { "pause" } else { "play" },
                                         40.,
@@ -487,7 +506,7 @@ impl Music {
                             )
                             .child(next)
                             .when(width >= 936., |d| {
-                                d.child(div().text_size(px(12.)).text_color(theme.muted).child(
+                                d.child(div().text_size(px(12.)).text_color(rgb(0xaaaaaa)).child(
                                     format!(
                                         "{} / {}",
                                         clock(position.floor()),
@@ -503,7 +522,7 @@ impl Music {
                     }))
                     .child(
                         div()
-                            .w(px(if compact { 241. } else { 280. + captions_width }))
+                            .w(px(if compact { side } else { side + captions_width }))
                             .relative()
                             .flex_shrink_0()
                             .flex()
@@ -617,6 +636,7 @@ impl Music {
                     .child(
                         div()
                             .id("volume-track")
+                            .hint("Volume", theme)
                             .w(px(100.))
                             .h(px(32.))
                             .when(!expanded && !adjusting_volume, |d| {
@@ -630,7 +650,29 @@ impl Music {
                                     view.drag_to(event.position, cx);
                                 }),
                             )
-                            .child(slider((self.library.volume / 100.) as f32, volume_bounds)),
+                            .on_scroll_wheel(cx.listener(
+                                |view, event: &ScrollWheelEvent, _, cx| {
+                                    // Like the web, each wheel event steps the volume by 10, whatever its size.
+                                    let delta = event.delta.pixel_delta(px(1.));
+                                    let step = if delta.y != px(0.) { delta.y } else { delta.x };
+                                    if step != px(0.) {
+                                        cx.stop_propagation();
+                                        // A muted slider steps from the volume it will unmute to.
+                                        if view.set_volume(
+                                            view.library.volume + 10. * f64::from(step.signum()),
+                                            cx,
+                                        ) {
+                                            view.save_preferences();
+                                        }
+                                    }
+                                },
+                            ))
+                            // A muted slider sits at zero, as on the web.
+                            .child(slider(
+                                (self.library.effective_volume() / 100.) as f32,
+                                adjusting_volume,
+                                volume_bounds,
+                            )),
                     )
                     .child(tinted_control(
                         "mute-toggle",
@@ -658,7 +700,11 @@ impl Music {
                     } else {
                         "captions"
                     },
-                    "Captions",
+                    if self.library.captions {
+                        "Captions • On"
+                    } else {
+                        "Captions"
+                    },
                     rgb(INACTIVE),
                     theme,
                     cx,
@@ -672,7 +718,11 @@ impl Music {
                 } else {
                     "repeat"
                 },
-                "Cycle repeat: off, all, one",
+                match repeat {
+                    Repeat::Off => "Repeat off",
+                    Repeat::All => "Repeat all",
+                    Repeat::One => "Repeat one",
+                },
                 if repeat == Repeat::Off {
                     rgb(INACTIVE).into()
                 } else {
@@ -836,5 +886,14 @@ mod tests {
                 .collect();
             assert_eq!(targets, expected);
         }
+    }
+
+    #[test]
+    fn side_width_matches_youtube_music_breakpoints() {
+        assert_eq!(super::side_width(850.), 148.);
+        assert_eq!(super::side_width(935.), 148.);
+        assert_eq!(super::side_width(936.), 241.);
+        assert_eq!(super::side_width(1149.), 241.);
+        assert_eq!(super::side_width(1150.), 280.);
     }
 }
