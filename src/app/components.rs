@@ -955,9 +955,15 @@ pub(in crate::app) fn menu_chip(
         .child(icon("expand-more", 18., theme.text))
 }
 /// The volume slider, drawn as the web's: a 2 px track inset 16 px on each
-/// side of its 100 px box, grey with a white fill, and a 12 px round knob.
-/// `bounds` receives the track, so drags map onto the painted width.
-pub(in crate::app) fn slider(ratio: f32, bounds: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
+/// side of its 100 px box, grey with a white fill, and a 12 px round knob
+/// that grows by half while `dragging`. `bounds` receives the track, so drags
+/// map onto the painted width.
+pub(in crate::app) fn slider(
+    ratio: f32,
+    dragging: bool,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+) -> impl IntoElement {
+    let knob = if dragging { 18. } else { 12. };
     div().size_full().px(px(16.)).child(
         div()
             .size_full()
@@ -990,10 +996,10 @@ pub(in crate::app) fn slider(ratio: f32, bounds: Rc<Cell<Bounds<Pixels>>>) -> im
                 div()
                     .absolute()
                     .top(relative(0.5))
-                    .mt(px(-6.))
+                    .mt(px(-knob / 2.))
                     .left(relative(ratio))
-                    .ml(px(-6.))
-                    .size(px(12.))
+                    .ml(px(-knob / 2.))
+                    .size(px(knob))
                     .rounded_full()
                     .bg(gpui::white()),
             ),
