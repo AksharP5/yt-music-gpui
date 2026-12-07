@@ -115,6 +115,7 @@ pub(in crate::app) struct ChipRow {
     style: StyleRefinement,
     chips: Vec<Stateful<Div>>,
     handles: Option<Vec<FocusHandle>>,
+    arrows: bool,
     theme: Theme,
 }
 
@@ -124,6 +125,7 @@ pub(in crate::app) fn chip_row(id: impl Into<ElementId>, theme: Theme) -> ChipRo
         style: StyleRefinement::default(),
         chips: Vec::new(),
         handles: None,
+        arrows: true,
         theme,
     }
 }
@@ -145,6 +147,12 @@ impl ChipRow {
         chips: impl IntoIterator<Item = Stateful<Div>>,
     ) -> Self {
         self.chips.extend(chips);
+        self
+    }
+
+    /// Scroll only, without arrows, like the web's filters in Up next.
+    pub(in crate::app) fn without_arrows(mut self) -> Self {
+        self.arrows = false;
         self
     }
 
@@ -228,11 +236,15 @@ impl RenderOnce for ChipRow {
                 })
         };
         let measured = scroll.clone();
+        let show_arrows = self.arrows;
         let container = div()
             .min_w_0()
             .flex()
             .items_center()
             .on_children_prepainted(move |_, window, _| {
+                if !show_arrows {
+                    return;
+                }
                 // The row still overflows without the arrows only if its excess
                 // is wider than the space the shown arrows already take.
                 let shown = arrows.map_or(0, |(back, forward)| {

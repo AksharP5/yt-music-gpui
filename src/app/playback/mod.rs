@@ -823,8 +823,8 @@ impl Music {
         self.notify_playback(cx);
     }
 
-    fn playback_failed(&mut self, message: String) {
-        self.error = Some(message);
+    fn playback_failed(&mut self, message: Option<String>) {
+        self.error = message;
         self.autoplay_waiting = None;
         self.queue_waiting = None;
         self.active_id = None;
@@ -890,7 +890,13 @@ impl Music {
                         Err(error) => message = format!("{message} Retry failed: {error}"),
                     }
                 }
-                self.playback_failed(message);
+                self.playback_failed(Some(message));
+            }
+            // Like the web player, stay on the song and ask the guest to sign in. A retry
+            // gets the same answer.
+            PlayerEvent::AgeRestricted { track_id } if Some(track_id) == self.active_id => {
+                self.age_restricted = self.library.queue.current().map(|track| track.id.clone());
+                self.playback_failed(None);
             }
             PlayerEvent::Started {
                 track_id,
@@ -898,6 +904,7 @@ impl Music {
                 captions,
             } if Some(track_id) == self.active_id => {
                 self.captions_track = captions.then_some(track_id);
+                self.age_restricted = None;
                 self.playback = Playback::Loaded {
                     paused,
                     buffering: false,
@@ -1030,9 +1037,9 @@ impl Music {
                 if stalled {
                     // mpv may already have started the appended entry.
                     self.player_command(Player::stop);
-                    self.playback_failed(
+                    self.playback_failed(Some(
                         "The stream stopped early. Press Play to try again.".into(),
-                    );
+                    ));
                 } else {
                     self.playback = Playback::Loading {
                         paused: self.playback.is_paused(),
@@ -1043,7 +1050,7 @@ impl Music {
                         Ok(()) => {
                             self.interruption_retry = self.active_id.map(|id| (id, seconds));
                         }
-                        Err(error) => self.playback_failed(error.to_string()),
+                        Err(error) => self.playback_failed(Some(error.to_string())),
                     }
                 }
             }

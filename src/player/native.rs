@@ -1,5 +1,5 @@
 //! Cookie-free VISIONOS player lookup, reviewed against yt-dlp 2026.11.23.
-use super::stream::normalization_gain;
+use super::stream::{AgeRestricted, normalization_gain};
 use super::{AudioQuality, VideoQuality};
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::blocking::{Client, RequestBuilder};
@@ -614,12 +614,36 @@ fn caption_url(url: &str) -> Option<String> {
     Some(url.into())
 }
 
+/// The age check yt-dlp recognises (`_is_agegated`): a guest sees "Sign in to
+/// confirm your age", and only a signed-in adult can play the video.
+fn age_gated(status: &Value) -> bool {
+    status["status"] != "OK"
+        && (!status["desktopLegacyAgeGateReason"].is_null()
+            || ["status", "reason"].into_iter().any(|field| {
+                status[field].as_str().is_some_and(|text| {
+                    let text = text.to_lowercase();
+                    [
+                        "confirm your age",
+                        "age-restricted",
+                        "inappropriate",
+                        "age_verification_required",
+                        "age_check_required",
+                    ]
+                    .iter()
+                    .any(|reason| text.contains(reason))
+                })
+            }))
+}
+
 pub(super) fn select(
     player: &Value,
     audio: AudioQuality,
     video: Option<VideoQuality>,
     prefer_h264: bool,
 ) -> Result<Selection> {
+    if age_gated(&player["playabilityStatus"]) {
+        return Err(AgeRestricted.into());
+    }
     ensure!(
         player["playabilityStatus"]["status"] == "OK",
         "Native player is unplayable"
