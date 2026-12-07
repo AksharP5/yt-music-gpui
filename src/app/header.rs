@@ -109,7 +109,7 @@ impl Music {
                     .items_center()
                     .gap(px(12.))
                     .child(
-                        button("guide-toggle", "menu", "Toggle sidebar", self.theme)
+                        button("guide-toggle", "menu", "Guide", self.theme)
                             .track_focus(&self.guide_toggle)
                             .size(px(40.))
                             .on_click(cx.listener(move |view, _, window, cx| {
@@ -154,6 +154,7 @@ impl Music {
                                         .items_center()
                                         .justify_center()
                                         .cursor_pointer()
+                                        .hint("Initiate search", self.theme)
                                         .child(
                                             div()
                                                 .size(px(32.))
@@ -209,14 +210,8 @@ impl Music {
                                 .items_center()
                                 .gap(px(8.))
                                 .child(
-                                    button(
-                                        "guest-account-menu",
-                                        "more",
-                                        "More options",
-                                        self.theme,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |view, _, window, cx| {
+                                    button("guest-account-menu", "more", "Settings", self.theme)
+                                        .on_click(cx.listener(move |view, _, window, cx| {
                                             view.open_overlay(Overlay::Account, window, cx);
                                             // Like the web, the menu hangs from the button's bottom
                                             // edge, its right edge level with the icon's.
@@ -225,8 +220,7 @@ impl Music {
                                                     - px(account_inset + 391.),
                                                 px(52.),
                                             ));
-                                        },
-                                    )),
+                                        })),
                                 )
                                 .child(
                                     div()

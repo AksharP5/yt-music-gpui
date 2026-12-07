@@ -986,9 +986,14 @@ impl Music {
     }
 
     pub(in crate::app) fn enqueue(&mut self, track: Track, cx: &mut Context<Self>) {
+        let kind = if track.details.episode.is_some() {
+            "Episode"
+        } else {
+            "Song"
+        };
         self.library.queue.tracks_mut().push(track);
         self.queue_changed(cx);
-        self.show_toast("Added to queue", cx);
+        self.show_toast(format!("{kind} added to queue"), cx);
     }
 
     /// Insert songs after the current one, as Play next does.

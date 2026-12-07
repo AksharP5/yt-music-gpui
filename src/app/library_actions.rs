@@ -103,7 +103,7 @@ impl Music {
     ) {
         // Guests are asked to sign in, as on the web.
         if self.account.is_none() {
-            self.connect_account(window, cx);
+            self.open_sign_in_prompt(SignInPrompt::Dislike, window, cx);
             return;
         }
         let rating = if is_disliked(&self.ratings, track) {
