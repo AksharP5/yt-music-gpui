@@ -41,7 +41,7 @@ impl Transport {
                 || position > PREVIOUS_RESTART_SECONDS,
             can_go_next: queue.next_index(library.repeat, false, skip).is_some()
                 || more_songs
-                || (library.music_autoplay() && recommendations),
+                || (library.music_autoplay() && library.repeat != Repeat::All && recommendations),
             duration: queue
                 .current()
                 .map_or(0., |track| track_duration(track, measured)),
@@ -223,8 +223,8 @@ mod tests {
             ("empty queue", Case { queue: "", ..stopped }, (Stopped, false, false, 0.)),
             ("empty queue with autoplay", Case { queue: "", autoplay: true, recommendations: true, ..stopped }, (Stopped, false, false, 0.)),
             ("single song", Case { queue: "a", ..playing }, (Playing, false, false, 232.)),
-            ("single song, repeat all", Case { queue: "a", repeat: Repeat::All, ..playing }, (Playing, false, true, 232.)),
-            ("single song, repeat one", Case { queue: "a", repeat: Repeat::One, ..playing }, (Playing, false, true, 232.)),
+            ("single song, repeat all", Case { queue: "a", repeat: Repeat::All, ..playing }, (Playing, false, false, 232.)),
+            ("single song, repeat one", Case { queue: "a", repeat: Repeat::One, ..playing }, (Playing, false, false, 232.)),
             ("single song, autoplay on", Case { queue: "a", autoplay: true, recommendations: true, ..playing }, (Playing, false, true, 232.)),
             ("single song, autoplay on, nothing recommended yet", Case { queue: "a", autoplay: true, ..playing }, (Playing, false, false, 232.)),
             ("single song, autoplay off", Case { queue: "a", recommendations: true, ..playing }, (Playing, false, false, 232.)),
@@ -233,6 +233,9 @@ mod tests {
             ("first song, stopped at a restored position", Case { position: 20., ..stopped }, (Stopped, true, true, 232.)),
             ("last song", Case { selected: 2, ..playing }, (Playing, true, false, 0.)),
             ("last song, repeat all", Case { selected: 2, repeat: Repeat::All, ..playing }, (Playing, true, true, 0.)),
+            ("last song, repeat one", Case { selected: 2, repeat: Repeat::One, ..playing }, (Playing, true, false, 0.)),
+            ("last song, repeat one, autoplay on", Case { selected: 2, repeat: Repeat::One, autoplay: true, recommendations: true, ..playing }, (Playing, true, true, 0.)),
+            ("single song, repeat all, autoplay on", Case { queue: "a", repeat: Repeat::All, autoplay: true, recommendations: true, ..playing }, (Playing, false, false, 232.)),
             ("last loaded song, more pages coming", Case { queue: "ab", selected: 1, incomplete: true, more_songs: true, ..playing }, (Playing, true, true, 83.)),
             ("last loaded song, no autoplay before the rest loads", Case { queue: "ab", selected: 1, incomplete: true, autoplay: true, recommendations: true, ..playing }, (Playing, true, false, 83.)),
             ("paused", Case { playback: paused, ..playing }, (Paused, false, true, 232.)),
