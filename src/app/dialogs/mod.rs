@@ -723,7 +723,7 @@ impl Music {
                     .child(
                         div()
                             .text_size(px(18.))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::BOLD)
                             .child(title.clone()),
                     )
                     .child(div().mt(px(18.)).text_size(px(14.)).child(text.clone()))
@@ -784,7 +784,7 @@ impl Music {
                     .min_w_0()
                     .truncate()
                     .text_size(px(23.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::BOLD)
                     .child(title.to_owned()),
             )
             .child(
@@ -848,7 +848,7 @@ impl Music {
             div()
                 .mb(px(18.))
                 .text_size(px(18.))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::BOLD)
                 .child(track.title.clone()),
         );
         let Some(episode) = &track.details.episode else {

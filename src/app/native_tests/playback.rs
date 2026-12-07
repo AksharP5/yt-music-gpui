@@ -2119,7 +2119,7 @@ fn fallback_notice_survives_playback_and_shuffle_loads_the_whole_playlist() -> R
 
     let (completed, result) = async_channel::bounded::<Result<()>>(1);
     gpui_platform::application().with_assets(crate::assets::Assets).run(move |cx| {
-        cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/Roboto.ttf").as_slice())]).unwrap();
+        crate::assets::load_fonts(cx).unwrap();
         crate::input::init(cx);
         let window = cx.open_window(WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(40.), px(40.)), size(px(1320.), px(860.))))),

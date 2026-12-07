@@ -235,3 +235,16 @@ impl Asset for HeaderLogo {
         }
     }
 }
+
+/// Roboto's weights as separate faces: GPUI draws a variable font only at its
+/// default weight. These are the weights the interface asks for.
+pub const FONTS: [&[u8]; 3] = [
+    include_bytes!("../assets/fonts/Roboto-Regular.ttf"),
+    include_bytes!("../assets/fonts/Roboto-Medium.ttf"),
+    include_bytes!("../assets/fonts/Roboto-Bold.ttf"),
+];
+
+pub fn load_fonts(cx: &App) -> anyhow::Result<()> {
+    cx.text_system()
+        .add_fonts(FONTS.iter().map(|font| Cow::Borrowed(*font)).collect())
+}
