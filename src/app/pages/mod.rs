@@ -931,7 +931,7 @@ impl Music {
         let heading = (collection && stacked).then(|| self.page_heading(cover, layout, cx));
         if self.rows.is_empty()
             && !collection
-            && let Some(empty) = self.library_empty()
+            && let Some(empty) = self.library_empty().or_else(|| self.search_empty())
         {
             return content.child(empty).into_any_element();
         }
