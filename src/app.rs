@@ -59,6 +59,7 @@ mod video;
 mod window;
 
 use account_state::*;
+pub(crate) use components::icon;
 use components::*;
 use dialogs::settings::{SettingMenu, SettingsSection};
 use dialogs::*;
