@@ -5,8 +5,12 @@ use crate::catalog::CreditRun;
 
 /// A 56 px row plus its 1 px divider, as on music.youtube.com.
 const ROW_HEIGHT: f32 = 57.;
-/// The width the web's always-shown scrollbar takes from the rows.
-const SCROLLBAR_GUTTER: f32 = 15.;
+/// The web's grey for Up next's artists, durations and Autoplay description.
+const SECONDARY: u32 = 0xaaaaaa;
+/// The width the web's scrollbar takes from the rows. Its `scrollbar-color` makes
+/// Chrome draw the platform's own scrollbar: always shown and 15 px wide on Linux,
+/// an overlay that takes no width on macOS.
+const SCROLLBAR_GUTTER: f32 = if cfg!(target_os = "macos") { 0. } else { 15. };
 
 /// A queue row being dragged from `from`, previewed at `to` until it is dropped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,7 +243,8 @@ impl Music {
                 .pt(px(22.))
                 .text_size(px(text))
                 .line_height(px(20.))
-                .text_color(self.theme.muted)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(gpui::white().opacity(0.5))
                 .child("Autoplay is on")
                 .into_any_element(),
             UpNextRow::AutoplayChips => {
@@ -351,14 +356,18 @@ impl Music {
             ChipSection::Queue => ("queue-chip", &self.library.queue.chips),
             ChipSection::Autoplay => ("autoplay-chip", &self.autoplay_chips),
         };
-        chip_row(id, self.theme).children(chips.iter().enumerate().map(|(index, chip)| {
-            filter_chip((id, index), chip.label.clone(), chip.selected, self.theme)
-                .h(px(32.))
-                .when(!chip.selected, |chip| chip.bg(gpui::white().opacity(0.1)))
-                .on_click(
-                    cx.listener(move |view, _, _, cx| view.select_queue_chip(section, index, cx)),
-                )
-        }))
+        chip_row(id, self.theme)
+            .without_arrows()
+            .children(chips.iter().enumerate().map(|(index, chip)| {
+                filter_chip((id, index), chip.label.clone(), chip.selected, self.theme)
+                    .h(px(32.))
+                    .when(!chip.selected, |chip| chip.bg(gpui::white().opacity(0.1)))
+                    .on_click(
+                        cx.listener(move |view, _, _, cx| {
+                            view.select_queue_chip(section, index, cx)
+                        }),
+                    )
+            }))
     }
 
     fn autoplay_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -395,7 +404,7 @@ impl Music {
                         div()
                             .text_size(px(12.))
                             .line_height(px(18.))
-                            .text_color(self.theme.muted)
+                            .text_color(rgb(SECONDARY))
                             .child("Add similar content to the end of the queue"),
                     ),
             )
@@ -673,12 +682,15 @@ impl Music {
                         track.title.clone(),
                         self.theme,
                     ))
-                    .child(self.byline(
-                        track.details.explicit,
-                        vec![CreditRun::Plain(track.artist.clone())],
-                        text,
-                        cx,
-                    )),
+                    .child(
+                        self.byline(
+                            track.details.explicit,
+                            vec![CreditRun::Plain(track.artist.clone())],
+                            text,
+                            cx,
+                        )
+                        .text_color(rgb(SECONDARY)),
+                    ),
             )
             .child(
                 div()
@@ -694,7 +706,7 @@ impl Music {
                             .flex()
                             .items_center()
                             .justify_end()
-                            .text_color(self.theme.muted)
+                            .text_color(rgb(SECONDARY))
                             .group_hover("up-next-row", |duration| duration.invisible())
                             .child(duration),
                     )
