@@ -203,8 +203,10 @@ impl Queue {
         let next = self.next_index(repeat, natural_end, |_| false);
         next.is_some_and(|index| self.select(index))
     }
-    /// The track an automatic advance selects, passing over tracks `skip` rejects.
-    /// Repeat One replays the current track at its natural end, even a skipped one.
+    /// The track an automatic advance or Next selects, passing over tracks `skip` rejects.
+    /// Repeat One replays the current track at its natural end, even a skipped one,
+    /// and Next moves on as with Repeat off. As on music.youtube.com, only Repeat All
+    /// wraps to the start, and Next never restarts a lone song.
     pub fn next_index(
         &self,
         repeat: Repeat,
@@ -217,9 +219,10 @@ impl Queue {
         if natural_end && repeat == Repeat::One {
             return Some(current);
         }
-        let wrap = !self.incomplete && repeat != Repeat::Off;
+        let wrap = !self.incomplete && repeat == Repeat::All;
+        let wrap_end = if natural_end { current + 1 } else { current };
         (current + 1..self.tracks.len())
-            .chain((0..=current).filter(|_| wrap))
+            .chain((0..wrap_end).filter(|_| wrap))
             .find(|&i| !skip(&self.tracks[i]))
     }
     pub fn advance_with_autoplay(
@@ -233,7 +236,8 @@ impl Queue {
         if let Some(index) = self.next_index(repeat, natural_end, &skip) {
             return self.select(index);
         }
-        if self.incomplete || !autoplay {
+        // Repeat All keeps to the queue, even with Autoplay on.
+        if self.incomplete || !autoplay || repeat == Repeat::All {
             return false;
         }
         let Some(track) =
@@ -1013,14 +1017,19 @@ mod tests {
         let mut queue = Queue::default();
         queue.replace(vec![track("duplicate")], 0);
         let mut recommendations = VecDeque::from([track("duplicate"), track("later")]);
-        for (repeat, natural_end) in [(Repeat::One, true), (Repeat::All, false)] {
-            assert!(queue.advance_with_autoplay(
-                repeat,
-                natural_end,
-                true,
-                &mut recommendations,
-                |_| false
-            ));
+        // Repeat One replays at the end; Repeat All's Next stays on a lone song.
+        for (repeat, natural_end, moved) in [(Repeat::One, true, true), (Repeat::All, false, false)]
+        {
+            assert_eq!(
+                queue.advance_with_autoplay(
+                    repeat,
+                    natural_end,
+                    true,
+                    &mut recommendations,
+                    |_| false
+                ),
+                moved
+            );
             assert_eq!(queue.index, Some(0));
             assert_eq!(queue.tracks.len(), 1);
             assert_eq!(recommendations.len(), 2);
@@ -1245,7 +1254,7 @@ mod tests {
         queue.replace(vec![track("disliked 1"), track("disliked 2")], 0);
         let mut recommendations = VecDeque::from([track("disliked 3")]);
         assert!(!queue.advance_with_autoplay(
-            Repeat::All,
+            Repeat::Off,
             false,
             true,
             &mut recommendations,
@@ -1275,8 +1284,42 @@ mod tests {
         assert!(q.advance(Repeat::One, false));
         assert_eq!(q.index, Some(1));
         assert!(!q.advance(Repeat::Off, true));
+        // Next on the last song wraps only with Repeat All, as on music.youtube.com.
+        assert!(!q.advance(Repeat::One, false));
+        assert_eq!(q.index, Some(1));
+        assert!(q.advance(Repeat::All, false));
+        assert_eq!(q.index, Some(0));
+        q.select(1);
         assert!(q.advance(Repeat::All, true));
         assert_eq!(q.index, Some(0));
+    }
+
+    #[test]
+    fn next_on_the_last_song_with_repeat_one_reaches_autoplay() {
+        let mut queue = Queue::default();
+        queue.replace(vec![track("a"), track("b")], 1);
+        let mut recommendations = VecDeque::from([track("recommended")]);
+        assert!(queue.advance_with_autoplay(
+            Repeat::One,
+            false,
+            true,
+            &mut recommendations,
+            |_| false
+        ));
+        assert_eq!(queue.current().unwrap().id, "recommended");
+
+        // Repeat All wraps instead, leaving the recommendation for later.
+        queue.replace(vec![track("a"), track("b")], 1);
+        let mut recommendations = VecDeque::from([track("recommended")]);
+        assert!(queue.advance_with_autoplay(
+            Repeat::All,
+            false,
+            true,
+            &mut recommendations,
+            |_| false
+        ));
+        assert_eq!(queue.current().unwrap().id, "a");
+        assert_eq!(recommendations.len(), 1);
     }
 
     #[test]
