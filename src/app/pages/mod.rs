@@ -45,8 +45,9 @@ pub(super) fn empty_state(
         .into_any_element()
 }
 
-pub(super) fn error_summary(error: &str) -> String {
-    if [
+/// Whether an error means YouTube Music could not be reached at all.
+pub(super) fn is_offline(error: &str) -> bool {
+    [
         "error sending request",
         "dns error",
         "Connection refused",
@@ -55,7 +56,10 @@ pub(super) fn error_summary(error: &str) -> String {
     ]
     .iter()
     .any(|cause| error.contains(cause))
-    {
+}
+
+pub(super) fn error_summary(error: &str) -> String {
+    if is_offline(error) {
         return "Could not connect to YouTube Music. Check your connection and try again.".into();
     }
     let message = error.lines().next().unwrap_or("Could not load music");
@@ -870,6 +874,23 @@ impl Music {
             let message = error_message(error, theme);
             // Retry reloads the page, so it only belongs under the page's own error.
             if self.rows.is_empty() && !collection && self.sync.page_error.as_ref() == Some(error) {
+                // An unreachable YouTube Music gets the web's offline page, without its
+                // artwork and Premium-only "Go to downloads".
+                let message = if is_offline(error) {
+                    div()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child("Connect to the internet"),
+                        )
+                        .child(
+                            div()
+                                .mt(px(16.))
+                                .child("You're offline. Check your connection."),
+                        )
+                } else {
+                    div().child(message)
+                };
                 return content
                     .child(
                         div()
@@ -880,16 +901,29 @@ impl Music {
                             .flex_col()
                             .justify_center()
                             .items_center()
-                            .gap(px(16.))
                             .text_center()
                             .text_size(px(14.))
+                            .line_height(px(20.))
                             .child(message)
-                            .child(filter_chip("retry-page", "Retry", false, theme).on_click(
-                                cx.listener(|view, _, window, cx| {
-                                    window.focus(&view.focus, cx);
-                                    view.reload_current_page(cx);
-                                }),
-                            )),
+                            .child(
+                                div()
+                                    .id("retry-page")
+                                    .keyboard_control(theme)
+                                    .mt(px(24.))
+                                    .h(px(36.))
+                                    .px(px(16.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded_full()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .cursor_pointer()
+                                    .hover(|button| button.bg(gpui::white().opacity(0.1)))
+                                    .child("Retry")
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        window.focus(&view.focus, cx);
+                                        view.reload_current_page(cx);
+                                    })),
+                            ),
                     )
                     .into_any_element();
             }
