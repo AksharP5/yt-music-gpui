@@ -1453,14 +1453,17 @@ pub(in crate::app) struct Toast {
 }
 
 impl Toast {
-    /// YouTube Music's light toast, 12 px from the left and above the player bar, rising
-    /// into place over 300 ms like the web's paper toast.
-    pub(in crate::app) fn render(&self, bottom: f32, width: f32) -> impl IntoElement {
+    /// YouTube Music's light toast, rising into place over 300 ms like the web's paper
+    /// toast. It sits 12 px from the left and above the player bar, or 16 px from the
+    /// window's corner when nothing is playing.
+    pub(in crate::app) fn render(&self, player_height: f32, width: f32) -> impl IntoElement {
+        let margin = if player_height > 0. { 12. } else { 16. };
+        let bottom = player_height + margin;
         div()
             .absolute()
-            .left(px(12.))
+            .left(px(margin))
             .min_w(px(288.))
-            .max_w(px(width - 24.))
+            .max_w(px(width - 2. * margin))
             .min_h(px(48.))
             .p(px(12.))
             .flex()
