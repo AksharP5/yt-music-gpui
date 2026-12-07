@@ -76,7 +76,7 @@ use playback::*;
 use player_bar::PlayerBar;
 use player_page::PlayerPage;
 use scrolling::{ScrollAreas, Scroller};
-use window::{MusicContent, Network, NetworkBanner, PlayerSlide, Slide};
+use window::{MusicContent, Network, NetworkBanner, PageProgress, PlayerSlide, Slide};
 
 pub(crate) const HEADER_HEIGHT: f32 = 64.;
 /// The web's breakpoint below which the guide shrinks to its mini form and
@@ -102,6 +102,7 @@ pub struct Music {
     player_bar: Entity<PlayerBar>,
     player_slide_view: Entity<PlayerSlide>,
     network_banner: Entity<NetworkBanner>,
+    page_progress: Entity<PageProgress>,
     theme: Theme,
     session: SharedSession,
     account: Option<Connection>,
@@ -155,6 +156,8 @@ pub struct Music {
     forward: Vec<NavigationState>,
     page_cache: VecDeque<CachedPage>,
     forward_page: Option<ForwardPage>,
+    /// A route waiting for its first read while the previous page stays on screen.
+    pending_navigation: Option<Route>,
     list_id: usize,
     error: Option<String>,
     notice: Option<String>,
