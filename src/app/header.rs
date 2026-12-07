@@ -150,7 +150,7 @@ impl Music {
                                 header.child(
                                     div()
                                         .id("search-open")
-                                        .keyboard_control(self.theme)
+                                        .icon_keyboard_control()
                                         .rounded_full()
                                         .w(px(52.))
                                         .h(px(40.))
@@ -233,7 +233,13 @@ impl Music {
                                 .child(
                                     div()
                                         .id("sign-in")
-                                        .keyboard_control(self.theme)
+                                        .tab_index(0)
+                                        // The web's pill turns clear inside its focus ring.
+                                        .keyboard_focus_style(self.theme, |style| {
+                                            style
+                                                .bg(gpui::transparent_black())
+                                                .text_color(rgb(0xf1f1f1))
+                                        })
                                         .h(px(32.))
                                         .px(px(16.))
                                         .flex_shrink_0()
