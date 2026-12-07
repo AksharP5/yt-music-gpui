@@ -11,7 +11,8 @@ fn result_action(
     glyph: &'static str,
     label: &'static str,
     filled: bool,
-    size: Size<Pixels>,
+    width: Option<Pixels>,
+    height: Pixels,
     theme: Theme,
 ) -> Stateful<Div> {
     let ink: Hsla = if filled {
@@ -22,14 +23,17 @@ fn result_action(
     div()
         .id(id)
         .keyboard_control(theme)
-        .w(size.width)
-        .h(size.height)
+        .when_some(width, |action, width| action.w(width))
+        .when(width.is_none(), |action| {
+            action.px(px(if filled { 16. } else { 15. }))
+        })
+        .h(height)
         .flex_shrink_0()
         .rounded_full()
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(8.))
+        .gap(px(6.))
         .text_size(px(14.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(ink)
@@ -119,17 +123,21 @@ impl Music {
         // art, text, then the actions and the end control.
         let compact = related.is_empty();
         // The web shows each card's own buttons and sizes them per layout.
-        // In one row: a radio's lone Play 180px, songs and videos 101 by
-        // 40px, and others 137px. Beside related songs: artists 125px, songs
-        // and videos 119px, and others 137px.
-        let button = match (&item, compact) {
-            (Item::Track(_), true) => size(px(101.), px(40.)),
-            (Item::Track(_), false) => size(px(119.), px(36.)),
-            (Item::Collection(collection), true) if collection.details.card.actions.len() == 1 => {
-                size(px(180.), px(36.))
+        // In one wide row: a radio's lone Play is 180px, songs and videos 101 by
+        // 40px, and multi-action collections (Play / Shuffle) size to their
+        // labels so long titles keep room. Beside related songs: artists 125px,
+        // songs and videos 119px. Stacked below 800px: 137px.
+        let (button_width, button_height) = match (&item, compact, stacked) {
+            (Item::Track(_), true, false) => (Some(px(101.)), px(40.)),
+            (Item::Track(_), false, false) => (Some(px(119.)), px(36.)),
+            (Item::Collection(collection), true, false)
+                if collection.details.card.actions.len() == 1 =>
+            {
+                (Some(px(180.)), px(36.))
             }
-            (_, false) if artist => size(px(125.), px(36.)),
-            _ => size(px(137.), px(36.)),
+            (Item::Collection(_), true, false) => (None, px(36.)),
+            (_, false, false) if artist => (Some(px(125.)), px(36.)),
+            _ => (Some(px(137.)), px(36.)),
         };
         let mut actions = div().flex().items_center().gap(px(16.));
         match &item {
@@ -154,12 +162,22 @@ impl Music {
                     };
                     let Some(query) = query else { continue };
                     actions = actions.child(
-                        result_action(id, glyph, label, position == 0, button, self.theme)
-                            .on_click(cx.listener(move |view, _, window, cx| {
+                        result_action(
+                            id,
+                            glyph,
+                            label,
+                            position == 0,
+                            button_width,
+                            button_height,
+                            self.theme,
+                        )
+                        .on_click(cx.listener(
+                            move |view, _, window, cx| {
                                 cx.stop_propagation();
                                 window.focus(&view.focus, cx);
                                 view.start_queue(query.clone(), cx);
-                            })),
+                            },
+                        )),
                     );
                 }
             }
@@ -167,12 +185,22 @@ impl Music {
                 let track = track.clone();
                 actions = actions
                     .child(
-                        result_action("featured-play", "play", "Play", true, button, self.theme)
-                            .on_click(cx.listener(move |view, _, window, cx| {
+                        result_action(
+                            "featured-play",
+                            "play",
+                            "Play",
+                            true,
+                            button_width,
+                            button_height,
+                            self.theme,
+                        )
+                        .on_click(cx.listener(
+                            move |view, _, window, cx| {
                                 cx.stop_propagation();
                                 window.focus(&view.focus, cx);
                                 view.play_item(index, cx);
-                            })),
+                            },
+                        )),
                     )
                     .child(
                         result_action(
@@ -180,7 +208,8 @@ impl Music {
                             "playlist-add",
                             "Save",
                             false,
-                            button,
+                            button_width,
+                            button_height,
                             self.theme,
                         )
                         .on_click(cx.listener(
@@ -249,13 +278,19 @@ impl Music {
             .pl(px(15.))
             .child(art)
             .on_click(cx.listener(move |view, _, _, cx| view.play_item(index, cx)));
-        let card = if compact {
+        let card = if compact && !stacked {
             // The menu matches the buttons' height, 8px past the last one.
             card.h(px(132.))
                 .pr(px(7.))
                 .child(text)
                 .child(actions)
-                .child(end.max_w(button.height).max_h(button.height).ml(px(-8.)))
+                .child(end.max_w(button_height).max_h(button_height).ml(px(-8.)))
+        } else if compact {
+            card.min_h(px(132.))
+                .py(px(16.))
+                .pr(px(7.))
+                .child(text.child(actions.mt(px(4.))))
+                .child(end.max_w(button_height).max_h(button_height).ml(px(-8.)))
         } else {
             // Beside related songs the card grows with them, as it does when
             // the web heads them "More from YouTube".
