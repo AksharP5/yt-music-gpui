@@ -1045,7 +1045,7 @@ impl Music {
                         let header = div()
                             .w_full()
                             .px(px(inset))
-                            .pb(px(32.))
+                            .pb(px(36.))
                             .flex()
                             .justify_center()
                             .child(div().w_full().max_w(px(500.)).child(heading).when(
