@@ -691,11 +691,12 @@ impl Music {
             .on_click(cx.listener(|view, _, window, cx| view.close_overlay(window, cx)))
     }
 
+    /// Dims the page with music.youtube.com's 30% black dialog backdrop.
     pub(in crate::app) fn backdrop(&self, body: AnyElement, cx: &Context<Self>) -> AnyElement {
         Self::dismiss_layer(Self::close_overlay, cx)
             .on_children_prepainted(self.covers_video())
             .id("dialog-focus")
-            .bg(gpui::black().opacity(0.65))
+            .bg(gpui::black().opacity(0.3))
             .flex()
             .items_center()
             .justify_center()
@@ -851,17 +852,17 @@ impl Music {
             px(MENU_WIDTH),
             px(34. + 48. * actions.len() as f32 + if subtitle.is_some() { 36. } else { 0. }),
         );
-        let position = match (self.overlay_button, self.overlay_anchor) {
-            (Some(button), _) => menu_origin(button, menu, viewport),
-            (None, Some(pointer)) => pointer,
-            (None, None) => point(viewport.width / 2., viewport.height / 3.),
+        let place = match (self.overlay_button, self.overlay_anchor) {
+            (Some(button), _) => menu_bounds(MenuTarget::Button(button), menu, viewport),
+            (None, Some(pointer)) => menu_bounds(MenuTarget::Pointer(pointer), menu, viewport),
+            (None, None) => Bounds::new(point(viewport.width / 2., viewport.height / 3.), menu),
         };
         let body = self
             .overlay_frame()
             .w(px(MENU_WIDTH))
             .py(px(16.))
             .rounded(px(2.))
-            .max_h(viewport.height - px(16.))
+            .max_h(place.size.height)
             .track_scroll(&self.menu_scroll)
             .child(self.overlay_header(title, true, cx))
             .children(subtitle.map(|subtitle| {
@@ -872,7 +873,7 @@ impl Music {
                     .child(subtitle.to_owned())
             }))
             .children(actions);
-        self.anchored_menu(position, px(8.), body, Self::close_overlay, cx)
+        self.anchored_menu(place.origin, px(0.), body, Self::close_overlay, cx)
             .id("menu-focus")
             .into_any_element()
     }
@@ -1514,28 +1515,67 @@ pub(in crate::app) fn return_focus(
     window.focus(opener.as_ref().unwrap_or(scope), cx);
 }
 
-/// Place a menu against the button that opened it, as music.youtube.com does: below and
-/// left-aligned, aligned to the button's right edge when that would overflow, and above
-/// when it does not fit below.
-fn menu_origin(
-    button: Bounds<Pixels>,
-    menu: Size<Pixels>,
-    viewport: Size<Pixels>,
-) -> Point<Pixels> {
-    let margin = px(8.);
-    let x = if button.left() + menu.width <= viewport.width - margin {
-        button.left()
-    } else {
-        button.right() - menu.width
+#[derive(Clone, Copy)]
+enum MenuTarget {
+    /// The More button that opened the menu.
+    Button(Bounds<Pixels>),
+    /// Where a right-click opened it.
+    Pointer(Point<Pixels>),
+}
+
+/// Place a menu the way music.youtube.com's dropdown does. It tries each spot in turn
+/// and takes the first that fits the window: below a button, then above it, then beside
+/// it; beside a right-click's pointer, then above it. When none fits, it takes the spot
+/// that hides the least of the menu and shortens the menu to the window, which then
+/// scrolls, so the menu never covers its button or the pointer.
+fn menu_bounds(target: MenuTarget, menu: Size<Pixels>, viewport: Size<Pixels>) -> Bounds<Pixels> {
+    let gap = px(8.);
+    let (w, h) = (menu.width, menu.height);
+    // Each spot is where the web weighs the menu, then where it draws it.
+    let same = |origin: Point<Pixels>| (origin, origin);
+    let spots = match target {
+        MenuTarget::Button(b) => vec![
+            same(point(b.left(), b.bottom() + gap)),
+            same(point(b.right() - w, b.bottom() + gap)),
+            same(point(b.left(), b.top() - gap - h)),
+            same(point(b.right() - w, b.top() - gap - h)),
+            same(point(b.right() + gap, b.top())),
+            same(point(b.left() - gap - w, b.top())),
+            same(point(b.right() + gap, b.bottom() - h)),
+            same(point(b.left() - gap - w, b.bottom() - h)),
+        ],
+        MenuTarget::Pointer(p) => vec![
+            same(point(p.x + gap, p.y)),
+            same(point(p.x - gap - w, p.y)),
+            // Above and to the right, the web draws the menu 8 px further up and left.
+            (point(p.x + gap, p.y - h), point(p.x, p.y - gap - h)),
+            same(point(p.x - gap - w, p.y - h)),
+        ],
     };
-    let below = button.bottom() + margin;
-    let above = button.top() - margin - menu.height;
-    let y = if below + menu.height <= viewport.height - margin || above < margin {
-        below
-    } else {
-        above
+    let window = Bounds::new(Point::default(), viewport);
+    let hidden = |origin: Point<Pixels>| {
+        let shown = window.intersect(&Bounds::new(origin, menu)).size;
+        f32::from(w) * f32::from(h) - f32::from(shown.width) * f32::from(shown.height)
     };
-    point(x, y)
+    let (_, origin) = spots
+        .into_iter()
+        .reduce(|best, spot| {
+            if hidden(spot.0) < hidden(best.0) {
+                spot
+            } else {
+                best
+            }
+        })
+        .unwrap_or_default();
+    let top = origin.y.max(px(0.));
+    let bottom = (origin.y + h).min(viewport.height);
+    Bounds::new(
+        point(
+            origin.x.clamp(px(0.), (viewport.width - w).max(px(0.))),
+            top,
+        ),
+        size(w, (bottom - top).max(px(0.))),
+    )
 }
 
 pub(in crate::app) fn playlist_move_targets(
@@ -1691,8 +1731,8 @@ fn collection_actions(
 #[cfg(test)]
 mod tests {
     use super::{
-        CollectionAction::*, CollectionMenuPlace, MENU_WIDTH, already_added_text,
-        collection_actions, menu_origin,
+        CollectionAction::*, CollectionMenuPlace, MENU_WIDTH, MenuTarget, already_added_text,
+        collection_actions, menu_bounds,
     };
     use crate::catalog::{Collection, CollectionDetails, PlaylistTarget};
     use std::sync::Arc;
@@ -1790,25 +1830,39 @@ mod tests {
     }
     use gpui::{Bounds, point, px, size};
 
+    /// Each case is a placement measured on music.youtube.com in a 1320x692 window.
     #[test]
-    fn menus_open_against_their_button_like_the_web() {
-        let viewport = size(px(1280.), px(800.));
-        let menu = size(px(MENU_WIDTH), px(514.));
-        let button = |x: f32, y: f32| Bounds::new(point(px(x), px(y)), size(px(36.), px(36.)));
-        // Room below and to the right: below, left edges aligned.
-        assert_eq!(
-            menu_origin(button(400., 100.), menu, viewport),
-            point(px(400.), px(144.))
-        );
-        // A row button near the right edge: right edges aligned, as on album pages.
-        assert_eq!(
-            menu_origin(button(1091., 220.), menu, viewport),
-            point(px(1127. - MENU_WIDTH), px(264.))
-        );
-        // The player bar's button: above, ending 8 px over it.
-        assert_eq!(
-            menu_origin(button(825., 746.), menu, viewport),
-            point(px(825.), px(746. - 8. - 514.))
-        );
+    fn menus_open_where_the_web_opens_them() {
+        let viewport = size(px(1320.), px(692.));
+        let place = |target, items: f32| {
+            let menu = size(px(MENU_WIDTH), px(34. + 48. * items));
+            let placed = menu_bounds(target, menu, viewport);
+            let [x, y, h] = [placed.origin.x, placed.origin.y, placed.size.height].map(f32::from);
+            (x, y, h)
+        };
+        let button = |x: f32, y: f32| {
+            MenuTarget::Button(Bounds::new(point(px(x), px(y)), size(px(40.), px(40.))))
+        };
+        let pointer = |x: f32, y: f32| MenuTarget::Pointer(point(px(x), px(y)));
+
+        // Room below: below the button, left edges aligned.
+        assert_eq!(place(button(400., 100.), 10.), (400., 148., 514.));
+        // An album header button low on the page: above it.
+        assert_eq!(place(button(559., 520.), 7.), (559., 142., 370.));
+        // A search row's button at the right edge, low on the page: above, right edges aligned.
+        assert_eq!(place(button(1178., 540.), 8.), (976., 114., 418.));
+        // Too tall for above or below: beside the button, from its top.
+        assert_eq!(place(button(1178., 140.), 10.), (928., 140., 514.));
+        // Too tall for any spot: the one hiding least, cut to the window.
+        assert_eq!(place(button(1178., 300.), 10.), (928., 300., 392.));
+        assert_eq!(place(button(1178., 460.), 10.), (928., 0., 500.));
+
+        // A right-click: beside the pointer, else above it, else to its left.
+        assert_eq!(place(pointer(650., 120.), 10.), (658., 120., 514.));
+        assert_eq!(place(pointer(650., 680.), 8.), (650., 254., 418.));
+        assert_eq!(place(pointer(1150., 680.), 8.), (900., 262., 418.));
+        assert_eq!(place(pointer(650., 330.), 10.), (658., 330., 362.));
+        assert_eq!(place(pointer(650., 360.), 10.), (650., 0., 352.));
+        assert_eq!(place(pointer(1150., 300.), 10.), (900., 300., 392.));
     }
 }
