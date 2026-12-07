@@ -2,7 +2,7 @@ use crate::{
     auth::Session,
     catalog::{
         Catalog, PODCAST_EPISODE, PlaybackActions, PlaylistTarget, Track, WatchTarget, duration,
-        entries, episode_context, episode_header, text, thumbnail, track_details,
+        entries, episode_context, episode_header, explicit, text, thumbnail, track_details,
         valid_service_params, valid_video_id, wide_thumbnail,
     },
 };
@@ -583,6 +583,7 @@ fn parse_track(row: &Value, current_id: &str) -> Option<Track> {
     };
     let mut details = track_details(row, &runs, id, Some(credits));
     details.episode = episode_context(row, id, &runs).ok()?;
+    details.explicit = explicit(row);
     details.wide_thumbnail = wide_thumbnail(row);
     if id != current_id {
         details.clear_account_state();
@@ -1159,6 +1160,25 @@ mod tests {
         let selected = parse_counterpart_watch(&response, "abcdefghijk");
         assert_eq!(selected.current_index, Some(0));
         assert!(selected.alternatives.is_none());
+    }
+
+    #[test]
+    fn queue_rows_keep_the_explicit_badge() {
+        let mut explicit = row("lmnopqrstuv", false);
+        explicit["playlistPanelVideoRenderer"]["badges"] = json!([{"musicInlineBadgeRenderer":{
+            "icon":{"iconType":"MUSIC_EXPLICIT_BADGE"}
+        }}]);
+        let response = watch_response(json!([row("abcdefghijk", true), explicit]));
+        let watch =
+            parse_requested_watch(&response, &track("abcdefghijk"), WatchMode::Details).unwrap();
+        assert_eq!(
+            watch
+                .queue
+                .iter()
+                .map(|track| track.details.explicit)
+                .collect::<Vec<_>>(),
+            [false, true]
+        );
     }
 
     #[test]
