@@ -136,11 +136,7 @@ fn run_window_test(
     gpui_platform::application()
         .with_assets(crate::assets::Assets)
         .run(move |cx| {
-            cx.text_system()
-                .add_fonts(vec![std::borrow::Cow::Borrowed(
-                    include_bytes!("../../../assets/fonts/Roboto.ttf").as_slice(),
-                )])
-                .unwrap();
+            crate::assets::load_fonts(cx).unwrap();
             crate::input::init(cx);
             let check = start(cx);
             cx.spawn(async move |cx| {

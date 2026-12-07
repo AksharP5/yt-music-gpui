@@ -631,7 +631,7 @@ fn an_hour_long_track_time_stays_clear_of_the_artwork() -> anyhow::Result<()> {
             view.position = 717.;
             cx.notify();
         });
-        // The bar shows the time from 936 px, and folds its right controls below 1120 px.
+        // The bar shows the time from 936 px, and folds its right controls below 1150 px.
         for width in [940., 1060., 1280.] {
             ui.update(|_, win, _| win.resize(size(px(width), px(700.))));
             ui.frame().await;
@@ -701,7 +701,7 @@ fn hovering_a_cut_short_song_title_shows_all_of_it() -> anyhow::Result<()> {
     })
 }
 
-/// Below 1120 wide the bar folds volume, repeat and shuffle behind one button, named as on the web.
+/// Below 1150 wide the bar folds volume, repeat and shuffle behind one button, named as on the web.
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn the_narrow_player_bars_controls_button_names_itself() -> anyhow::Result<()> {
