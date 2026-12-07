@@ -1,6 +1,7 @@
 use super::native;
 use super::stream::{
-    AVAILABLE_AT_PRINT, ConnectionFailed, PreparedTarget, ResolvedStream, normalization_gain,
+    AVAILABLE_AT_PRINT, AgeRestricted, ConnectionFailed, PreparedTarget, ResolvedStream,
+    normalization_gain,
 };
 use crate::auth::PlaybackCredentials;
 use crate::os::{
@@ -236,6 +237,8 @@ enum ResolverResponse {
         urls: Option<Vec<String>>,
         #[serde(default)]
         connection_failed: bool,
+        #[serde(default)]
+        age_restricted: bool,
         // The selected audio format's loudness fields, see ytdlp_resolver.py.
         #[serde(default)]
         loudness: Value,
@@ -332,6 +335,7 @@ impl WarmResolver {
                     ResolverResponse::Stream {
                         urls,
                         connection_failed,
+                        age_restricted,
                         loudness,
                         captions,
                     } if self.ready => {
@@ -344,6 +348,7 @@ impl WarmResolver {
                                 captions: native::captions(&captions),
                             }),
                             None if connection_failed => Err(ConnectionFailed.into()),
+                            None if age_restricted => Err(AgeRestricted.into()),
                             None => Err(anyhow::anyhow!("Could not resolve the stream")),
                         }));
                     }

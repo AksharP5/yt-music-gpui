@@ -1,8 +1,8 @@
 use super::mpv::{MpvConnection, MpvCore, PlaybackState, load_command};
 use super::native;
 use super::stream::{
-    ConnectionFailed, NativeResolver, PreparedTarget, ResolvedStream, ResolverLane, StreamKey,
-    StreamResolver, stream_refresh_time,
+    AgeRestricted, ConnectionFailed, NativeResolver, PreparedTarget, ResolvedStream, ResolverLane,
+    StreamKey, StreamResolver, stream_refresh_time,
 };
 use super::ytdlp::{
     ExtractorCredentials, account_credentials, account_playback_supported, write_account_extractor,
@@ -767,6 +767,10 @@ impl Actor<'_> {
 }
 
 fn stream_error(track_id: u64, error: &anyhow::Error, events: &async_channel::Sender<PlayerEvent>) {
+    if error.is::<AgeRestricted>() {
+        let _ = events.send_blocking(PlayerEvent::AgeRestricted { track_id });
+        return;
+    }
     let message = match error.downcast_ref::<ConnectionFailed>() {
         Some(connection) => connection.to_string(),
         None => "YouTube could not provide this stream. Try another track or update yt-dlp.".into(),

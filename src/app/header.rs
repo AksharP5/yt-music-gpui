@@ -66,15 +66,17 @@ impl Music {
         } else {
             guide_width
         };
+        // The web's header stops at the scrollbar, so its search field sits
+        // half a scrollbar width left of the centered page column.
         let search_left = if search {
-            guide_width + layout.search_inset() + 1.
+            guide_width + layout.search_inset() - pages::SCROLLBAR_WIDTH / 2. + 1.
         } else if narrow {
             brand_width
         } else if compact && width < 1150. {
             // Below the wide breakpoint, center between the brand and account controls.
             brand_width + ((width - brand_width - 194. - crate::search_box::WIDTH) / 2.).max(0.)
         } else {
-            guide_width + layout.inset
+            guide_width + layout.inset - pages::SCROLLBAR_WIDTH / 2.
         };
         // Only an expanded, unscrolled guide has its own header background.
         div()
