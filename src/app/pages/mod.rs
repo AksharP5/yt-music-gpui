@@ -975,22 +975,10 @@ impl Music {
                     .child(notice.clone()),
             );
         }
-        if self.rows.is_empty()
-            && (self.catalog_requests.is_loading(CatalogTarget::Page)
-                || matches!(
-                    self.account_operation,
-                    Some(AccountOperation::Restoring(_) | AccountOperation::Activating { .. })
-                ))
-        {
-            return content
-                .child(
-                    div()
-                        .px(px(inset))
-                        .py(px(24.))
-                        .text_color(self.theme.muted)
-                        .child("Loading music…"),
-                )
-                .into_any_element();
+        // Like the web, a page with nothing to show yet stays empty under the
+        // loading bar.
+        if self.page_blank() {
+            return content.into_any_element();
         }
         let (header_width, list_width, cover) = layout.collection_columns();
         // Stacked pages scroll from anywhere in the page, like the web's document: the
@@ -1258,7 +1246,9 @@ impl Music {
                     .child(list)
             };
         }
-        if self.page.continuation.is_some() && self.catalog_requests.is_loading(CatalogTarget::Page)
+        if self.page.continuation.is_some()
+            && self.pending_navigation.is_none()
+            && self.catalog_requests.is_loading(CatalogTarget::Page)
         {
             content = content.child(
                 div()
