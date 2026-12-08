@@ -395,7 +395,7 @@ impl Music {
                         .id("collection-artist")
                         .keyboard_control(self.theme)
                         .cursor_pointer()
-                        .child(link.title.clone())
+                        .child(left_to_right(link.title.clone()))
                         .page_link(Route::Browse(link.clone()), cx)
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.navigate(Route::Browse(link.clone()), cx)
@@ -442,7 +442,7 @@ impl Music {
                     div()
                         .text_size(px(text_size))
                         .text_color(self.theme.muted)
-                        .child(stats),
+                        .child(left_to_right(stats)),
                 );
             }
             // Roboto sets about 8% wider than the web's YouTube Sans, so the
@@ -468,7 +468,7 @@ impl Music {
                     .font_weight(FontWeight::BOLD)
                     .line_clamp(title_lines)
                     .text_ellipsis()
-                    .child(title),
+                    .child(left_to_right(title)),
             );
             if !header.owner.is_empty() {
                 let avatar = header.owner_thumbnail.as_deref().map(|url| {
@@ -494,7 +494,7 @@ impl Music {
                         .text_size(px(12.))
                         .line_height(px(18.))
                         .children(avatar)
-                        .child(header.owner),
+                        .child(left_to_right(header.owner)),
                 );
             }
             if episode.is_none() && (!header.subtitle.is_empty() || !header.stats.is_empty()) {
@@ -514,7 +514,9 @@ impl Music {
                                 cx,
                             ))
                         })
-                        .when(!header.stats.is_empty(), |d| d.child(header.stats)),
+                        .when(!header.stats.is_empty(), |d| {
+                            d.child(left_to_right(header.stats))
+                        }),
                 );
             }
         }
@@ -809,7 +811,7 @@ impl Music {
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
             .hover(|title| title.underline())
-            .child(track.title.clone())
+            .child(left_to_right(track.title.clone()))
             .page_link(Route::Browse(link.clone()), cx)
             .on_click(cx.listener(move |view, _, _, cx| {
                 view.navigate(Route::Browse(link.clone()), cx);
@@ -865,7 +867,7 @@ impl Music {
                                 .line_clamp(2)
                                 .text_ellipsis()
                                 .text_color(self.theme.muted)
-                                .child(episode.description.clone()),
+                                .child(left_to_right(episode.description.clone())),
                         )
                     })
                     .when(!byline.is_empty(), |row| {
@@ -875,7 +877,7 @@ impl Music {
                                 .text_size(px(14.))
                                 .line_height(px(20.))
                                 .text_color(self.theme.muted)
-                                .child(byline),
+                                .child(left_to_right(byline)),
                         )
                     }),
             )
@@ -1021,7 +1023,7 @@ impl Music {
                     .text_size(px(28.))
                     .line_height(px(38.))
                     .font_weight(FontWeight::BOLD)
-                    .child(self.page.title.clone()),
+                    .child(left_to_right(self.page.title.clone())),
             )
             .when(play, |heading| {
                 heading.child(self.play_all_button(false, cx))

@@ -1448,11 +1448,7 @@ mod tests {
         let width = f32::from(window.viewport_size().width);
         let image = capture(window, &format!("comments-{label}-{width:.0}"));
         let spacing = super::super::Spacing::for_width(width);
-        let sidebar = if music.sidebar_compact(width) {
-            72.
-        } else {
-            240.
-        };
+        let sidebar = music.sidebar_width(width);
         let panel = (width - sidebar - spacing.horizontal * 2.) * spacing.side;
         let x = (width - spacing.horizontal - panel).round() as u32;
         let y = (64. + spacing.vertical) as u32;

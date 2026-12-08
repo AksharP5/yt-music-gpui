@@ -61,7 +61,7 @@ mod window;
 
 use account_state::*;
 use components::*;
-pub(crate) use components::{Hinted, icon};
+pub(crate) use components::{Hinted, icon, left_to_right};
 use dialogs::settings::{SettingMenu, SettingsSection};
 use dialogs::*;
 use interaction::Drag;
@@ -89,6 +89,10 @@ pub(crate) const HEADER_HEIGHT: f32 = 64.;
 /// The web's breakpoint below which the guide shrinks to its mini form and
 /// opens in full only as a drawer.
 const GUIDE_DRAWER_BELOW: f32 = 936.;
+/// Below this width the web hides even the mini guide, and pages span the window.
+const MINI_GUIDE_FROM: f32 = 616.;
+/// Below this width the web swaps in its mobile player bar and full-window player page.
+const MOBILE_BELOW: f32 = 616.;
 const CARD_GAP: f32 = 24.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -171,6 +175,8 @@ pub struct Music {
     notice: Option<String>,
     toast: Option<Toast>,
     network: Network,
+    /// While offline, the check that clears the banner once YouTube Music answers again.
+    network_recheck: Option<Task<()>>,
     catalog_requests: CatalogRequests,
     playback_jobs: PlaybackJobs,
     playback_generation: Arc<AtomicU64>,
@@ -206,6 +212,9 @@ pub struct Music {
     /// Whether the player page was open at the last frame, to see when it opens or closes.
     player_page_shown: bool,
     player_slide: Option<Slide>,
+    /// Whether the last frame was narrower than [`MOBILE_BELOW`], where the player page
+    /// covers the window and shows the song's progress itself.
+    mobile_layout: bool,
     sort_focus: FocusHandle,
     /// A playlist's Find in playlist bar, which filters its loaded rows.
     playlist_find: Option<pages::PlaylistFind>,
@@ -235,6 +244,8 @@ pub struct Music {
     player_page: PlayerPage,
     overlay: Option<Overlay>,
     settings_section: SettingsSection,
+    /// Below 616px Settings opens on its list of sections, as on the web, until one is picked.
+    settings_listed: bool,
     overlay_anchor: Option<Point<Pixels>>,
     /// The "More options" button whose menu is open, so the menu can align to it.
     overlay_button: Option<Bounds<Pixels>>,

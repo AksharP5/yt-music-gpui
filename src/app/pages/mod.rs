@@ -142,6 +142,9 @@ impl ListRow {
 const STACKED_TOP: f32 = 64.;
 const DETAIL_OVERDRAW: f32 = 128.;
 const EPISODE_CONTROLS: usize = 3;
+/// Like the web, a list asks for its next page while about 3,000 px (39 rows) of
+/// loaded rows remain below the view, so a quick scroll doesn't stall.
+const LIST_ROWS_AHEAD: usize = 39;
 
 pub(in crate::app) struct DetailList {
     pub(in crate::app) state: ListState,
@@ -306,12 +309,13 @@ impl PageLayout {
             _ => Tier::Huge,
         };
         // The web's content width subtracts its 12px scrollbar token, then centers
-        // that column in the full area beside the guide.
+        // that column in the full area beside the guide. Below 616px it keeps
+        // just 16px each side and no scrollbar token.
         let page = available - SCROLLBAR_WIDTH;
         let column = if tier >= Tier::Wide {
             (page - 200.).min(1478.)
         } else if window < 616. {
-            page - 32.
+            available - 32.
         } else {
             page - 112.
         }
@@ -345,6 +349,7 @@ impl PageLayout {
     pub(in crate::app) fn card_width(self) -> f32 {
         let gap = self.card_gap();
         match self.tier {
+            Tier::Narrow if self.window < 616. => 160.,
             Tier::Narrow | Tier::Medium => 180.,
             Tier::Wide => (self.column - 4. * gap) / 5.,
             Tier::Large | Tier::Huge => (self.column - 5. * gap) / 6.,
@@ -396,10 +401,15 @@ impl PageLayout {
     }
 
     /// Side margin of a narrow album, playlist or podcast show track list
-    /// (`#secondary` uses `margin: 0 56px`, or `0 22.5px` below 616px,
-    /// instead of centering the browse column).
-    pub(in crate::app) fn collection_inset(self) -> f32 {
-        if self.window < 616. { 22.5 } else { 56. }
+    /// (`#secondary` uses `margin: 0 56px` instead of centering the browse
+    /// column). Below 616px the web keeps albums 16px and other lists 22px
+    /// from the edges, centering them at most 555 or 549px wide.
+    pub(in crate::app) fn collection_inset(self, album: bool) -> f32 {
+        if self.window >= 616. {
+            return 56.;
+        }
+        let (edge, widest) = if album { (16., 555.) } else { (22., 549.) };
+        ((self.window - widest) / 2.).max(edge)
     }
 
     /// Left margin of the centered search column.
@@ -412,7 +422,8 @@ impl PageLayout {
     pub(in crate::app) fn search_width(self) -> f32 {
         let page = self.column + 2. * self.inset - SCROLLBAR_WIDTH;
         let width: f32 = match self.tier {
-            Tier::Narrow if self.window < 616. => return self.column,
+            // Below 616px the web keeps results 22px from each edge.
+            Tier::Narrow if self.window < 616. => return self.window - 44.,
             Tier::Narrow => 560.,
             Tier::Medium => 720.,
             _ => 860.,
@@ -424,9 +435,11 @@ impl PageLayout {
     /// grid of albums or playlists: columns, gap, card edge, and the layout
     /// its cards use. The web keeps these cards' text at 14px.
     pub(in crate::app) fn small_grid(self) -> (usize, f32, f32, Self) {
-        // The web's library column count and small-card margin, for windows
-        // at least as wide as the app's 850px minimum.
+        // The web's library column count and small-card margin.
         let (columns, gap) = match self.tier {
+            Tier::Narrow if self.window < 440. => (2, 16.),
+            Tier::Narrow if self.window < 616. => (3, 16.),
+            Tier::Narrow if self.window < 760. => (4, 16.),
             Tier::Narrow | Tier::Medium => (5, 16.),
             Tier::Wide => (6, 16.),
             Tier::Large => (7, 24.),
@@ -442,9 +455,10 @@ impl PageLayout {
     }
 
     pub(in crate::app) fn video_grid(self) -> (usize, f32, f32, Self) {
-        // Measured on music.youtube.com/new_releases/videos: 2 columns when
-        // narrow, 4 on medium/wide/large, 5 on huge, all with a 24px gap.
+        // Measured on music.youtube.com/new_releases/videos: 1 column below 616px,
+        // 2 when narrow, 4 on medium/wide/large, 5 on huge, all with a 24px gap.
         let (columns, gap) = match self.tier {
+            Tier::Narrow if self.window < 616. => (1, 24.),
             Tier::Narrow => (2, 24.),
             Tier::Medium | Tier::Wide | Tier::Large => (4, 24.),
             Tier::Huge => (5, 24.),
@@ -456,6 +470,7 @@ impl PageLayout {
     /// Mood and genre buttons per row in the web's Moods & genres grid.
     pub(in crate::app) fn mood_columns(self) -> usize {
         match self.tier {
+            Tier::Narrow if self.window < 616. => 2,
             Tier::Narrow => 3,
             Tier::Medium | Tier::Wide | Tier::Large => 4,
             Tier::Huge => 5,
@@ -613,12 +628,7 @@ impl Music {
 
     pub(in crate::app) fn page_layout(&self, window: &Window) -> PageLayout {
         let width = f32::from(window.viewport_size().width);
-        let sidebar = if self.sidebar_compact(width) {
-            72.
-        } else {
-            240.
-        };
-        PageLayout::new(width, width - sidebar)
+        PageLayout::new(width, width - self.sidebar_width(width))
     }
 
     pub(in crate::app) fn history_groups(&self) -> bool {
@@ -702,7 +712,7 @@ impl Music {
         // Like the web, Find in playlist searches only the songs already loaded.
         if self.playlist_find.is_none() {
             let playlist_end = self.playlist_rows_end();
-            self.prefetch_page(index.min(playlist_end), playlist_end, 8, cx);
+            self.prefetch_page(index.min(playlist_end), playlist_end, LIST_ROWS_AHEAD, cx);
             if index + 1 == playlist_end && !self.catalog_requests.is_loading(CatalogTarget::Page) {
                 self.prefetch_related(cx);
             }
@@ -846,7 +856,9 @@ impl Music {
         let inset = if search {
             layout.search_inset()
         } else if collection && !artist && !stacked {
-            layout.collection_inset()
+            layout.collection_inset(
+                matches!(&self.route, Route::Browse(link) if link.id.starts_with("MPRE")),
+            )
         } else {
             layout.inset
         };
@@ -1251,7 +1263,7 @@ impl Music {
                     ("music-results", self.list_id),
                     self.rows.len(),
                     cx.processor(move |view, range: std::ops::Range<usize>, window, cx| {
-                        view.prefetch_page(range.end, view.rows.len(), 12, cx);
+                        view.prefetch_page(range.end, view.rows.len(), LIST_ROWS_AHEAD, cx);
                         range
                             .map(|i| view.row(i, row_inset, window, cx))
                             .collect::<Vec<_>>()

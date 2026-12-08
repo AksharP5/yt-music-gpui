@@ -843,6 +843,30 @@ impl Element for HintPlacement {
         self.child.paint(window, cx);
     }
 }
+
+/// Text for display, led by a left-to-right mark when its first strong letter reads
+/// right to left, as Arabic and Hebrew do. The web lays every title and byline out
+/// left to right, but CoreText and cosmic-text take a line's direction from that
+/// letter, which moves the trailing "Lyrics" of "מילים - Lyrics" to the left end.
+/// Never store the result: the mark must not reach a saved name, Now Playing or the
+/// window title.
+pub(crate) fn left_to_right(text: impl Into<SharedString>) -> SharedString {
+    let text = text.into();
+    match ltr_mark(&text) {
+        "" => text,
+        mark => format!("{mark}{text}").into(),
+    }
+}
+
+/// The left-to-right mark that text needs in front, if any. See [`left_to_right`].
+pub(in crate::app) fn ltr_mark(text: &str) -> &'static str {
+    if unicode_bidi::get_base_direction(text) == unicode_bidi::Direction::Rtl {
+        "\u{200E}"
+    } else {
+        ""
+    }
+}
+
 /// Like the web's title attribute: hovering a line that may be cut short shows all of it.
 /// Lines with the same text share an ID, which only shares the same tooltip.
 pub(in crate::app) fn full_text(
@@ -1334,6 +1358,21 @@ pub(in crate::app) fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -
 mod tests {
     use super::HintPlacement;
     use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn titles_led_by_arabic_or_hebrew_read_left_to_right_like_the_web() {
+        use super::left_to_right;
+        assert_eq!(
+            left_to_right("מילים - Lyrics").as_ref(),
+            "\u{200E}מילים - Lyrics"
+        );
+        assert_eq!(
+            left_to_right("2024 حفلة").as_ref(),
+            "\u{200E}2024 حفلة",
+            "Digits don't set a direction, so the Arabic after them does"
+        );
+        assert_eq!(left_to_right("Mazzika - مزيكا").as_ref(), "Mazzika - مزيكا");
+    }
 
     #[test]
     fn hints_sit_under_their_control_and_stay_inside_the_window() {

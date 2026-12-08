@@ -127,7 +127,7 @@ fn transport_control(
 /// The web draws the volume, repeat and shuffle buttons grey until they are active.
 const INACTIVE: u32 = 0x909090;
 /// Every player bar button, the play button included, hovers with this white circle on the web.
-fn hover_fill() -> Hsla {
+pub(super) fn hover_fill() -> Hsla {
     gpui::white().opacity(0.2)
 }
 /// Below this window width the web folds volume, repeat and shuffle behind one button.
@@ -185,6 +185,22 @@ fn track_byline(track: &Track, issued: Option<&Track>) -> Vec<crate::catalog::Cr
 }
 
 impl Music {
+    /// The playing song's artists: the mobile bar and page keep only that part of the
+    /// byline, dropping the album and year, as the web does.
+    pub(in crate::app) fn current_artists(&self) -> String {
+        let Some(track) = self.library.queue.current() else {
+            return String::new();
+        };
+        let issued = self
+            .current_watch()
+            .and_then(|watch| watch.current.as_ref());
+        let byline: String = track_byline(track, issued)
+            .iter()
+            .map(crate::catalog::CreditRun::label)
+            .collect();
+        byline.split(" • ").next().unwrap_or_default().to_owned()
+    }
+
     pub(in crate::app) fn collection_playback(&self) -> Option<&queue_source::CollectionPlayback> {
         match self.pending_playback_query() {
             Some(PlaybackQuery::Collection(collection)) => Some(collection),
@@ -258,6 +274,9 @@ impl Music {
         volume_opacity: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if width < MOBILE_BELOW {
+            return self.mobile_player_bar(false, cx);
+        }
         let compact = width < COMPACT_BELOW;
         let narrow = width < NARROW_BELOW;
         let side = side_width(width);
@@ -377,7 +396,7 @@ impl Music {
                             div()
                                 .truncate()
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(track.title.clone()),
+                                .child(left_to_right(track.title.clone())),
                             track.title,
                             self.theme,
                         ))
@@ -655,6 +674,177 @@ impl Music {
                                 }))
                                 .ml(px(-4.)),
                             ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// The web's bar below 616px: the art, the title over the artist, Play and Next, and a
+    /// 1px progress line along the top. The whole bar opens the player page.
+    ///
+    /// With `sheet` it is the bar over the player page's tabs sheet instead: on the page's
+    /// color, without the line or art (the page's own art shrinks into that spot), and a
+    /// click lowers the sheet.
+    pub(in crate::app) fn mobile_player_bar(
+        &mut self,
+        sheet: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let transport = self.transport();
+        let playing = transport.status == media_controls::PlaybackStatus::Playing;
+        let fraction = |seconds: f64| {
+            if transport.duration > 0. {
+                (seconds / transport.duration).clamp(0., 1.) as f32
+            } else {
+                0.
+            }
+        };
+        let progress = fraction(self.playback_position());
+        let buffered = fraction(
+            self.buffered
+                .filter(|(id, _)| Some(*id) == self.active_id)
+                .map_or(0., |(_, seconds)| seconds),
+        );
+        let track = self.library.queue.current().cloned();
+        let wide = track
+            .as_ref()
+            .is_some_and(|track| track.details.wide_thumbnail)
+            || self
+                .current_watch()
+                .and_then(|watch| watch.current.as_ref())
+                .is_some_and(|issued| issued.details.wide_thumbnail);
+        let edge = size(px(48.), px(48.));
+        let art = match self
+            .current_thumbnail()
+            .and_then(|url| self.artwork.get(&url, edge))
+        {
+            // A video's frame keeps its shape inside the square, as the web's video does.
+            Some(image) => img(image)
+                .size_full()
+                .object_fit(if wide {
+                    ObjectFit::Contain
+                } else {
+                    ObjectFit::Cover
+                })
+                .into_any_element(),
+            None => div().into_any_element(),
+        };
+        let byline = match self.playback {
+            Playback::Loading { .. } => "Loading track…".to_owned(),
+            Playback::Loaded {
+                paused: false,
+                buffering: true,
+            } => "Buffering…".to_owned(),
+            _ => self.current_artists(),
+        };
+        let title = track.map(|track| track.title).unwrap_or_default();
+        let line = |fill: Hsla, width: f32| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .h_full()
+                .w(relative(width))
+                .bg(fill)
+        };
+        div()
+            .id("player-bar")
+            .h(px(64.))
+            .flex_shrink_0()
+            .relative()
+            .when(!sheet, |bar| bar.bg(theme.panel))
+            .cursor_pointer()
+            .on_click(cx.listener(move |view, _, window, cx| {
+                window.focus(&view.focus, cx);
+                if sheet {
+                    view.set_sheet(false, cx);
+                } else {
+                    view.toggle_player_page(cx);
+                }
+            }))
+            .when(!sheet, |bar| {
+                bar.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(1.))
+                        .bg(gpui::white().opacity(0.2))
+                        .child(line(gpui::white().opacity(0.5), buffered))
+                        .child(line(gpui::white(), progress)),
+                )
+            })
+            .child(
+                div()
+                    .size_full()
+                    .pl(px(16.))
+                    .pr(px(4.))
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .size(px(48.))
+                            .flex_shrink_0()
+                            .overflow_hidden()
+                            .when(!sheet, |slot| slot.bg(gpui::black()).child(art)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .ml(px(16.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .text_size(px(14.))
+                            .line_height(px(16.8))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_color(gpui::white().opacity(0.7))
+                                    .child(byline),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("play-pause")
+                            .icon_keyboard_control()
+                            .size(px(56.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .hint(if playing { "Pause" } else { "Play" }, theme)
+                            .child(icon(
+                                if playing { "pause" } else { "play" },
+                                24.,
+                                theme.text,
+                            ))
+                            .child(PressFeedback)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                cx.stop_propagation();
+                                view.toggle_play(cx);
+                            })),
+                    )
+                    .child(
+                        transport_control(
+                            "next",
+                            "Next",
+                            transport.can_go_next,
+                            theme,
+                            cx,
+                            Music::skip_next,
+                        )
+                        .size(px(48.)),
                     ),
             )
             .into_any_element()

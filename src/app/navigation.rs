@@ -1264,13 +1264,17 @@ impl Music {
             return;
         }
         // Like the web, a banner along the bottom says when YouTube Music can't be reached.
-        self.network = match (&result.result, self.network) {
+        match (&result.result, self.network) {
             (Err(error), Network::Online | Network::BackOnline(_)) if pages::is_offline(error) => {
-                Network::Offline(Instant::now())
+                self.network = Network::Offline(Instant::now());
+                self.network_recheck = Some(self.recheck_network(cx));
             }
-            (Ok(_), Network::Offline(_)) => Network::BackOnline(Instant::now()),
-            (_, network) => network,
-        };
+            (Ok(_), Network::Offline(_)) => {
+                self.network = Network::BackOnline(Instant::now());
+                self.network_recheck = None;
+            }
+            _ => {}
+        }
         // Quarantine early responses before finish(), refresh, ratings, page/cache,
         // or sidebar state can observe them. Activation consumes each held request.
         if let Some(restoring) = &mut self.catalog_requests.restoring

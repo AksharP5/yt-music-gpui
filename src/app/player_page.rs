@@ -7,6 +7,7 @@ use pages::shelves::visible_cards;
 use queue_panel::Reorder;
 
 mod comments;
+mod mobile;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum PlayerTab {
@@ -25,6 +26,16 @@ impl PlayerTab {
             Self::Lyrics => "LYRICS",
             Self::Comments => "COMMENTS",
             Self::Related => "RELATED",
+        }
+    }
+
+    /// The web's mobile page sets its tabs in sentence case.
+    fn mobile_label(self) -> &'static str {
+        match self {
+            Self::UpNext => "Up next",
+            Self::Lyrics => "Lyrics",
+            Self::Comments => "Comments",
+            Self::Related => "Related",
         }
     }
 }
@@ -96,6 +107,10 @@ pub(in crate::app) struct PlayerPage {
     pub(in crate::app) video_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The dialogs and menus drawn over the page this frame, collected by `covers_video`.
     pub(in crate::app) video_covers: Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>,
+    /// Below 616px the tabs sit at the bottom of the page until one is chosen, then
+    /// slide up as a sheet over the controls.
+    pub(in crate::app) sheet_open: bool,
+    sheet_slide: Option<Slide>,
 }
 
 impl PlayerPage {
@@ -157,6 +172,8 @@ impl PlayerPage {
             autoscrolling: false,
             video_bounds: Rc::new(Cell::new(None)),
             video_covers: Rc::default(),
+            sheet_open: false,
+            sheet_slide: None,
         }
     }
 
@@ -232,6 +249,15 @@ impl Spacing {
 
 const TOGGLE_HEIGHT: f32 = 56.;
 
+/// What the page shows for the song: the age check in place of the media, the video
+/// rather than the art, and whether the Song/Video switch shows.
+#[derive(Clone, Copy)]
+struct PageMedia {
+    age_check: bool,
+    video: bool,
+    toggle: bool,
+}
+
 impl Music {
     pub(super) fn visible_queue_error(&self) -> Option<&str> {
         self.queue_source.error().filter(|_| {
@@ -256,6 +282,8 @@ impl Music {
     pub(in crate::app) fn close_player_page(&mut self) {
         self.cancel_queue_drag();
         self.player_open = false;
+        self.player_page.sheet_open = false;
+        self.player_page.sheet_slide = None;
     }
 
     pub(in crate::app) fn toggle_player_page(&mut self, cx: &mut Context<Self>) {
@@ -325,27 +353,12 @@ impl Music {
         cx.notify();
     }
 
-    pub(in crate::app) fn player_page(
-        &mut self,
-        width: f32,
-        sidebar: f32,
-        height: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let age_check = self
-            .library
-            .queue
-            .current()
-            .is_some_and(|track| self.age_restricted.as_ref() == Some(&track.id));
+    fn page_media(&self) -> PageMedia {
+        let current = self.library.queue.current();
+        let age_check =
+            current.is_some_and(|track| self.age_restricted.as_ref() == Some(&track.id));
         let video = self.library.video && !age_check;
-        if video && window.is_fullscreen() {
-            return self
-                .video_viewport(window, cx)
-                .size_full()
-                .into_any_element();
-        }
-        let show_toggle = self.library.queue.current().is_some_and(|track| {
+        let toggle = current.is_some_and(|track| {
             track.details.wide_thumbnail
                 || track.details.episode.is_some()
                 || self
@@ -355,6 +368,36 @@ impl Music {
                 // The video error tells the listener they can switch back to audio.
                 || (video && self.video_error.is_some())
         });
+        PageMedia {
+            age_check,
+            video,
+            toggle,
+        }
+    }
+
+    pub(in crate::app) fn player_page(
+        &mut self,
+        width: f32,
+        sidebar: f32,
+        height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let media = self.page_media();
+        let PageMedia {
+            age_check,
+            video,
+            toggle: show_toggle,
+        } = media;
+        if video && window.is_fullscreen() {
+            return self
+                .video_viewport(window, cx)
+                .size_full()
+                .into_any_element();
+        }
+        if width < MOBILE_BELOW {
+            return self.mobile_player_page(width, height, media, window, cx);
+        }
         let toggle_height = if show_toggle { TOGGLE_HEIGHT } else { 0. };
         let spacing = Spacing::for_width(width);
         let inner = width - sidebar - spacing.horizontal * 2.;
@@ -451,7 +494,7 @@ impl Music {
                     .justify_center()
                     .child(media),
             );
-        let tabs = self.player_tabs(side, window, cx);
+        let tabs = self.player_tabs(side, None, window, cx);
         let body = self.tab_body(width, side, window, cx);
         let side_panel = div()
             .w(px(side))
@@ -637,7 +680,20 @@ impl Music {
             .into_any_element()
     }
 
-    fn player_tabs(&mut self, width: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The tab strip. `sheet` is set below 616px, where it says whether the sheet is up:
+    /// there the tabs open the sheet, and their underline and divider show only on it.
+    fn player_tabs(
+        &mut self,
+        width: f32,
+        sheet: Option<bool>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let label = |tab: PlayerTab| match sheet {
+            Some(_) => tab.mobile_label(),
+            None => tab.label(),
+        };
+        let underlined = sheet != Some(false);
         let focus = self
             .player_page
             .tab_focus
@@ -709,13 +765,14 @@ impl Music {
                     .text_color(if active {
                         self.theme.text
                     } else if enabled {
-                        gpui::white().opacity(0.7)
+                        // The mobile tabs dim their 70% labels by another 80%.
+                        gpui::white().opacity(if sheet.is_some() { 0.56 } else { 0.7 })
                     } else {
                         gpui::white().opacity(0.3)
                     })
                     .when(enabled, |tab| tab.cursor_pointer())
-                    .child(tab.label())
-                    .when(active, |tab| {
+                    .child(label(tab))
+                    .when(active && underlined, |tab| {
                         tab.child(
                             div()
                                 .absolute()
@@ -729,13 +786,16 @@ impl Music {
                     .on_click(cx.listener(move |view, _, _, cx| {
                         if enabled {
                             view.select_player_tab(tab, cx);
+                            if sheet.is_some() {
+                                view.set_sheet(true, cx);
+                            }
                         }
                     }))
             }));
         let minimum = PlayerTab::ALL
             .into_iter()
             .map(|tab| {
-                let label: SharedString = tab.label().into();
+                let label: SharedString = label(tab).into();
                 let run = TextRun {
                     len: label.len(),
                     font: Font {
@@ -772,11 +832,12 @@ impl Music {
             }))
         });
         div()
-            .h(px(49.))
+            .h(px(if underlined { 49. } else { 48. }))
             .flex_shrink_0()
             .flex()
-            .border_b_1()
-            .border_color(gpui::white().opacity(0.1))
+            .when(underlined, |strip| {
+                strip.border_b_1().border_color(gpui::white().opacity(0.1))
+            })
             .children(if back { control.take() } else { None })
             .child(tabs)
             .children(control)
@@ -1195,7 +1256,7 @@ impl Music {
                                     .line_height(px(heading_size * 1.2))
                                     .font_weight(FontWeight::BOLD)
                                     .line_clamp(2)
-                                    .child(title),
+                                    .child(left_to_right(title)),
                             ),
                     )
                     .child(
@@ -1327,7 +1388,7 @@ impl Music {
                         div()
                             .truncate()
                             .font_weight(FontWeight::MEDIUM)
-                            .child(item.title().to_owned()),
+                            .child(left_to_right(item.title().to_owned())),
                         item.title().to_owned(),
                         self.theme,
                     ))
@@ -1560,13 +1621,13 @@ impl Music {
                         div()
                             .font_weight(FontWeight::MEDIUM)
                             .line_clamp(2)
-                            .child(item.title().to_owned()),
+                            .child(left_to_right(item.title().to_owned())),
                     )
                     .child(
                         div()
                             .text_color(gpui::white().opacity(0.7))
                             .line_clamp(2)
-                            .child(item.subtitle().to_owned()),
+                            .child(left_to_right(item.subtitle().to_owned())),
                     ),
             )
             .on_mouse_down(
@@ -1607,7 +1668,7 @@ impl Music {
                         .text_size(px(heading_size))
                         .line_height(px(heading_size * 1.2))
                         .font_weight(FontWeight::BOLD)
-                        .child(about.title.clone()),
+                        .child(left_to_right(about.title.clone())),
                 )
             })
             .when_some(about.subheader.clone(), |section, subheader| {

@@ -11,11 +11,12 @@ impl Music {
         cx: &mut Context<Self>,
     ) -> Div {
         let home = self.route.is_home() || matches!(self.route, Route::Explore);
-        // The web pads its chip cloud 40px above and 8px below, 48/16 from 1800px.
-        let (above, below) = if layout.window >= 1800. {
-            (54., 22.)
-        } else {
-            (46., 14.)
+        // The web pads its chips 32px above and 16px below, 40/8 from 936px and
+        // 48/16 from 1800px, plus the chips' own 6px margins.
+        let (above, below) = match layout.window {
+            width if width >= 1800. => (54., 22.),
+            width if width >= 936. => (46., 14.),
+            _ => (38., 22.),
         };
         if !self.page.chips.is_empty() {
             content = content.child(
