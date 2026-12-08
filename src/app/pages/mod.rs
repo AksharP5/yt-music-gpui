@@ -407,19 +407,17 @@ impl PageLayout {
         (self.column + 2. * self.inset - self.search_width()) / 2.
     }
 
-    /// The web narrows search results to a centered column.
+    /// The web narrows search results, and the header's field above them, to a centered
+    /// column at most 112px narrower than the page.
     pub(in crate::app) fn search_width(self) -> f32 {
-        match self.tier {
-            Tier::Narrow if self.window < 616. => self.column,
+        let page = self.column + 2. * self.inset - SCROLLBAR_WIDTH;
+        let width: f32 = match self.tier {
+            Tier::Narrow if self.window < 616. => return self.column,
             Tier::Narrow => 560.,
             Tier::Medium => 720.,
             _ => 860.,
-        }
-        .min(if self.tier < Tier::Wide {
-            self.column
-        } else {
-            self.column + 2. * self.inset - 32.
-        })
+        };
+        width.min(page - 112.)
     }
 
     /// The small-card grid of the library and of pages that are a single
