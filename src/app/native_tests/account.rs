@@ -121,7 +121,7 @@ fn renew(
             result: Ok(Some(connection(replacement))),
             save_session: true,
         },
-        window,
+        Some(window),
         cx,
     );
     assert!(Arc::ptr_eq(&view.account.as_ref().unwrap().session, &old));
@@ -413,7 +413,7 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                 })).unwrap();
                 let cancelled = Operation::default();
                 view.account_operation = Some(AccountOperation::Connecting(cancelled.clone(), BrowserConnection::Opening { left_app: false }));
-                view.account_event(account::Event::BrowserReady { operation: cancelled.clone(), result: Ok(profile.clone()) }, window, cx);
+                view.account_event(account::Event::BrowserReady { operation: cancelled.clone(), result: Ok(profile.clone()) }, Some(window), cx);
                 assert!(commands.is_empty(), "Opening the browser must not import its existing account before a return");
                 assert!(matches!(view.account_operation, Some(AccountOperation::Connecting(_, BrowserConnection::Ready(_)))));
                 view.read_browser_account(cx);
@@ -426,18 +426,18 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                 view.close_overlay(window, cx);
                 assert!(view.overlay.is_none());
                 assert!(cancelled.is_cancelled());
-                view.account_event(account::Event::AccountPreview { operation: cancelled, result: Ok(connection(session("cancelled-browser"))) }, window, cx);
+                view.account_event(account::Event::AccountPreview { operation: cancelled, result: Ok(connection(session("cancelled-browser"))) }, Some(window), cx);
                 assert!(view.account_operation.is_none() && commands.is_empty());
                 assert!(Arc::ptr_eq(&view.account.as_ref().unwrap().session, &previous));
 
                 let operation = Operation::default();
                 view.account_operation = Some(AccountOperation::Connecting(operation.clone(), BrowserConnection::Opening { left_app: false }));
-                view.account_event(account::Event::BrowserReady { operation: operation.clone(), result: Ok(profile.clone()) }, window, cx);
+                view.account_event(account::Event::BrowserReady { operation: operation.clone(), result: Ok(profile.clone()) }, Some(window), cx);
                 view.read_browser_account(cx);
                 assert!(matches!(commands.try_recv().unwrap(), account::Command::ReadBrowser { .. }));
-                view.account_event(account::Event::AccountPreview { operation: Operation::default(), result: Err("Superseded account read".into()) }, window, cx);
+                view.account_event(account::Event::AccountPreview { operation: Operation::default(), result: Err("Superseded account read".into()) }, Some(window), cx);
                 assert!(matches!(view.account_operation, Some(AccountOperation::Connecting(_, BrowserConnection::Reading(_)))));
-                view.account_event(account::Event::AccountPreview { operation: operation.clone(), result: Err("Finish signing in".into()) }, window, cx);
+                view.account_event(account::Event::AccountPreview { operation: operation.clone(), result: Err("Finish signing in".into()) }, Some(window), cx);
                 assert!(matches!(view.account_operation, Some(AccountOperation::Connecting(_, BrowserConnection::Ready(_)))));
                 assert!(Arc::ptr_eq(&view.account.as_ref().unwrap().session, &previous));
                 view.read_browser_account(cx);
@@ -446,7 +446,7 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                 assert_eq!(serde_json::to_value(requested).unwrap(), serde_json::to_value(&profile).unwrap());
                 let mut candidate = session("browser-sign-in");
                 Arc::get_mut(&mut candidate).unwrap().source_profile = Some(profile);
-                view.account_event(account::Event::AccountPreview { operation, result: Ok(connection(candidate.clone())) }, window, cx);
+                view.account_event(account::Event::AccountPreview { operation, result: Ok(connection(candidate.clone())) }, Some(window), cx);
                 assert!(matches!(view.account_operation, Some(AccountOperation::Activating { .. })), "A verified sign-in must activate without another confirmation button");
                 assert!(Arc::ptr_eq(&view.account.as_ref().unwrap().session, &previous));
                 assert!(commands.is_empty(), "Saving must wait for the actual player acknowledgment");
@@ -478,12 +478,12 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                 assert!(view.mutate(Mutation::SongLibrary { track: song.clone(), save: true }, cx));
                 assert!(view.mutate(Mutation::RateSong { track: song, rating: Rating::Indifferent }, cx));
                 assert!(commands.is_empty(), "Both later edits wait for the first");
-                view.account_event(account::Event::Applied { session: current.clone(), mutation, result: Err("Synthetic rejected edit".into()), session_rejected: true }, window, cx);
+                view.account_event(account::Event::Applied { session: current.clone(), mutation, result: Err("Synthetic rejected edit".into()), session_rejected: true }, Some(window), cx);
                 let account::Command::Refresh { operation, expected } = commands.try_recv().unwrap() else { panic!("Rejected edits must refresh without replay"); };
                 assert!(Arc::ptr_eq(&expected, &current));
                 assert!(view.pending_mutations.is_empty());
                 assert!(!view.refresh_session(false, cx));
-                view.account_event(verified_session(operation, current.clone()), window, cx);
+                view.account_event(verified_session(operation, current.clone()), Some(window), cx);
                 assert_eq!(view.active_id, Some(900));
                 assert_eq!(view.position, 17.);
                 assert!(view.error.is_some(), "The failed edit must remain visible for explicit retry");
@@ -494,11 +494,11 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                 assert!(view.error.is_none(), "An accepted explicit retry clears the reconnect message");
                 let account::Command::Apply { session, mutation } = commands.try_recv().unwrap() else { panic!("Retry must submit one edit"); };
                 assert!(Arc::ptr_eq(&session, &current));
-                view.account_event(account::Event::Applied { session, mutation, result: Ok(account::Effect::Changed), session_rejected: false }, window, cx);
+                view.account_event(account::Event::Applied { session, mutation, result: Ok(account::Effect::Changed), session_rejected: false }, Some(window), cx);
                 assert!(commands.is_empty(), "A completed retry must not send the interrupted edits");
                 view.next_session_refresh = Some(Instant::now().checked_sub(Duration::from_secs(1)).unwrap());
                 let operation = refreshing(view, &commands, cx);
-                view.account_event(verified_session(operation, current.clone()), window, cx);
+                view.account_event(verified_session(operation, current.clone()), Some(window), cx);
                 current
             }).unwrap();
             window.update(cx, |view, window, cx| {
@@ -508,7 +508,7 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                 view.playback_result(job.watch_result(Err(anyhow::Error::new(RejectedSession).context("Synthetic rejected Radio read"))), cx);
                 let account::Command::Refresh { operation, .. } = commands.try_recv().unwrap() else { panic!("Radio rejection must refresh"); };
                 assert!(view.playback_jobs.captured().is_empty());
-                view.account_event(verified_session(operation, original.clone()), window, cx);
+                view.account_event(verified_session(operation, original.clone()), Some(window), cx);
                 let retried = view.playback_jobs.captured().try_recv().unwrap();
                 assert!(matches!(retried.query, PlaybackQuery::Watch { track, mode: WatchMode::Radio } if track.id == "invalid-radio"));
                 assert!(retried.session.is_some_and(|session| Arc::ptr_eq(&session, &original)));
@@ -520,7 +520,7 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                 view.start_queue(PlaybackQuery::Watch { track: Box::new(track("invalid-radio")), mode: WatchMode::Radio }, cx);
                 let superseded = view.playback_jobs.captured().try_recv().unwrap();
                 let operation = refreshing(view, &commands, cx);
-                view.account_event(verified_session(operation, original.clone()), window, cx);
+                view.account_event(verified_session(operation, original.clone()), Some(window), cx);
                 let job = view.playback_jobs.captured().try_recv().unwrap();
                 assert!(matches!(job.query, PlaybackQuery::Watch { track, mode: WatchMode::Radio } if track.id == "invalid-radio"));
                 assert!(job.session.is_some_and(|session| Arc::ptr_eq(&session, &original)));
@@ -548,7 +548,7 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                     let (jobs, receiver) = async_channel::bounded(1);
                     receiver.close();
                     let previous_jobs = std::mem::replace(&mut view.playback_jobs, crate::app::PlaybackJobs::capture(jobs, receiver));
-                    view.account_event(verified_session(operation, original.clone()), window, cx);
+                    view.account_event(verified_session(operation, original.clone()), Some(window), cx);
                     view.playback_jobs = previous_jobs;
 
                     assert_eq!(view.library.queue.index, Some(0), "A deferred Next belongs to the new queue");
@@ -567,7 +567,7 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                 view.seek_current(23., cx);
                 view.toggle_play(cx);
                 assert!(view.playback_jobs.captured().is_empty());
-                view.account_event(verified_session(operation, original.clone()), window, cx);
+                view.account_event(verified_session(operation, original.clone()), Some(window), cx);
                 assert_eq!(view.library.queue.index, Some(1));
                 assert_eq!(view.position, 23.);
                 assert!(view.error.as_deref().is_some_and(|error| error.contains("invalid YouTube video ID")));
@@ -582,12 +582,12 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                 assert!(view.queue_waiting.is_some_and(|intent| !intent.playback.is_paused()), "Next from pause plays the song it reaches");
                 view.playback_result(job.watch_result(Err(anyhow::Error::new(RejectedSession).context("Synthetic rejected playlist read"))), cx);
                 let account::Command::Refresh { operation, .. } = commands.try_recv().unwrap() else { panic!("Issued rejection must retain the advance while refreshing"); };
-                view.account_event(account::Event::Connected { operation, result: Err("Synthetic unavailable refresh".into()), save_session: false }, window, cx);
+                view.account_event(account::Event::Connected { operation, result: Err("Synthetic unavailable refresh".into()), save_session: false }, Some(window), cx);
                 assert!(matches!(view.account_operation, Some(AccountOperation::RefreshFailed { .. })));
                 assert!(view.playback_jobs.captured().is_empty());
                 view.toggle_play(cx);
                 let account::Command::Refresh { operation, .. } = commands.try_recv().unwrap() else { panic!("Pause during failed recovery must retry the pending read"); };
-                view.account_event(verified_session(operation, original.clone()), window, cx);
+                view.account_event(verified_session(operation, original.clone()), Some(window), cx);
                 let job = view.playback_jobs.captured().try_recv().unwrap();
                 assert!(matches!(&job.query, PlaybackQuery::Watch { track, mode: WatchMode::Issued } if track.id == "invalid-first"));
                 assert!(job.session.as_ref().is_some_and(|session| Arc::ptr_eq(session, &original)));
@@ -606,7 +606,7 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                 let operation = refreshing(view, &commands, cx);
                 view.next(true, cx);
                 assert_eq!(view.library.queue.index, Some(0));
-                view.account_event(verified_session(operation, original.clone()), window, cx);
+                view.account_event(verified_session(operation, original.clone()), Some(window), cx);
                 assert_eq!(view.library.queue.index, Some(0), "Natural advance must preserve Repeat one through recovery");
                 assert!(view.error.as_deref().is_some_and(|error| error.contains("invalid YouTube video ID")));
                 view.library.repeat = Repeat::Off;
@@ -614,7 +614,7 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                 view.stop_playback(cx);
                 prepare(view, original.clone());
                 let operation = refreshing(view, &commands, cx);
-                view.account_event(account::Event::Connected { operation, result: Err("Synthetic unavailable library refresh".into()), save_session: false }, window, cx);
+                view.account_event(account::Event::Connected { operation, result: Err("Synthetic unavailable library refresh".into()), save_session: false }, Some(window), cx);
                 view.toggle_play(cx);
                 assert_eq!(view.active_id, Some(900));
                 assert_eq!(view.position, 17.);
@@ -738,7 +738,7 @@ fn startup_window(
                                 drop(unused_commands);
                                 (sender, events, worker)
                             },
-                            |_, _| CatalogRequests::new(),
+                            |_| CatalogRequests::new(),
                         );
                         view.account_worker.take().unwrap().finish().unwrap();
                         super::isolate_playback(&mut view);
@@ -852,7 +852,7 @@ fn account_handoff_discards_earlier_pages_and_playback_lookups() -> Result<()> {
                     view.account_event(account::Event::BrowserReady {
                         operation: operation.clone(),
                         result: Ok(profile),
-                    }, window, cx);
+                    }, Some(window), cx);
                     view.read_browser_account(cx);
                     assert!(matches!(commands.try_recv().unwrap(), account::Command::ReadBrowser { operation: pending, .. } if pending.matches(&operation)));
                     (Some(old_page), Some(watch_reply(old_watch)), operation)
@@ -870,7 +870,7 @@ fn account_handoff_discards_earlier_pages_and_playback_lookups() -> Result<()> {
                         view.account_event(account::Event::AccountPreview {
                             operation: operation.clone(),
                             result: Ok(replacement),
-                        }, window, cx);
+                        }, Some(window), cx);
                         assert!(matches!(view.account_operation, Some(AccountOperation::Activating { .. })), "{:?}", view.error);
                         assert_eq!(view.account.as_ref().unwrap().account.name, "Account A");
                         assert!(Arc::ptr_eq(view.session.read().unwrap().as_ref().unwrap(), &a));
@@ -955,7 +955,7 @@ fn account_handoff_discards_earlier_pages_and_playback_lookups() -> Result<()> {
                                     operation,
                                     result: Ok(()),
                                 },
-                                window,
+                                Some(window),
                                 cx,
                             );
                         })
@@ -990,7 +990,7 @@ fn restored_requests(
             operation: operation.clone(),
             session: saved.clone(),
         },
-        window,
+        Some(window),
         cx,
     );
     let jobs = std::array::from_fn(|_| {
@@ -1096,7 +1096,7 @@ fn restored_home_is_hidden_until_verification_and_playback_activation() -> Resul
             .update(cx, |view, window, cx| {
                 assert_startup_hidden(view);
                 super::render::capture(window, "restored-startup-pending");
-                view.account_event(verified_session(operation, saved.clone()), window, cx);
+                view.account_event(verified_session(operation, saved.clone()), Some(window), cx);
                 assert!(matches!(
                     view.account_operation,
                     Some(AccountOperation::Activating { .. })
@@ -1140,7 +1140,7 @@ fn restored_home_can_finish_after_activation_without_a_duplicate_request() -> Re
         let jobs = window
             .update(cx, |view, window, cx| {
                 let (operation, saved, jobs) = restored_requests(view, &commands, window, cx);
-                view.account_event(verified_session(operation, saved), window, cx);
+                view.account_event(verified_session(operation, saved), Some(window), cx);
                 assert_startup_hidden(view);
                 jobs
             })
@@ -1180,7 +1180,7 @@ fn failed_restore_discards_early_home_and_sidebar() -> Result<()> {
                         result: Err("Synthetic verification failed".into()),
                         save_session: false,
                     },
-                    window,
+                    Some(window),
                     cx,
                 );
                 deliver_startup_reads(view, &jobs, cx);
@@ -1213,7 +1213,7 @@ fn browser_refreshed_session_discards_saved_cookie_responses() -> Result<()> {
                         result: Ok(Some(connection(refreshed.clone()))),
                         save_session: true,
                     },
-                    window,
+                    Some(window),
                     cx,
                 );
                 assert_startup_hidden(view);
@@ -1264,10 +1264,10 @@ fn cancelled_restore_discards_early_and_late_account_responses() -> Result<()> {
                         operation: operation.clone(),
                         session: saved.clone(),
                     },
-                    window,
+                    Some(window),
                     cx,
                 );
-                view.account_event(verified_session(operation, saved), window, cx);
+                view.account_event(verified_session(operation, saved), Some(window), cx);
                 deliver_startup_reads(view, &jobs, cx);
                 assert_startup_hidden(view);
                 only_guest_home(view);
@@ -1296,7 +1296,7 @@ fn guest_after_restore(error: Option<&'static str>) -> Result<()> {
                         result: error.map_or(Ok(None), |message| Err(message.to_owned())),
                         save_session: false,
                     },
-                    window,
+                    Some(window),
                     cx,
                 );
                 let guest = only_guest_home(view);
@@ -1329,7 +1329,7 @@ fn guest_startup(startup: Startup) -> Result<()> {
                         operation,
                         session: session("ignored-startup"),
                     },
-                    window,
+                    Some(window),
                     cx,
                 );
                 let guest = only_guest_home(view);
@@ -1362,7 +1362,7 @@ fn cancelled_startup_activation_discards_early_home() -> Result<()> {
             .update(cx, |view, window, cx| {
                 let (operation, saved, jobs) = restored_requests(view, &commands, window, cx);
                 deliver_startup_reads(view, &jobs, cx);
-                view.account_event(verified_session(operation.clone(), saved), window, cx);
+                view.account_event(verified_session(operation.clone(), saved), Some(window), cx);
                 assert_startup_hidden(view);
                 view.disconnect_account(cx);
                 assert!(operation.is_cancelled());
@@ -1387,7 +1387,7 @@ fn cancelled_startup_activation_discards_early_home() -> Result<()> {
                         operation,
                         result: Ok(()),
                     },
-                    window,
+                    Some(window),
                     cx,
                 );
                 deliver_startup_reads(view, &jobs, cx);
@@ -1409,7 +1409,7 @@ fn failed_startup_playback_activation_discards_early_home() -> Result<()> {
                 let (operation, saved, jobs) = restored_requests(view, &commands, window, cx);
                 deliver_startup_reads(view, &jobs, cx);
                 view.player = None;
-                view.account_event(verified_session(operation, saved), window, cx);
+                view.account_event(verified_session(operation, saved), Some(window), cx);
                 deliver_startup_reads(view, &jobs, cx);
                 assert!(view.account.is_none());
                 assert!(view.session.read().unwrap().is_none());
@@ -1452,7 +1452,7 @@ fn offline_restore_tries_again_but_never_after_youtube_refuses_the_session() -> 
                         operation,
                         error: OFFLINE.into(),
                     },
-                    window,
+                    Some(window),
                     cx,
                 );
                 assert!(matches!(
@@ -1482,7 +1482,7 @@ fn offline_restore_tries_again_but_never_after_youtube_refuses_the_session() -> 
                         result: Err("Synthetic refused session".into()),
                         save_session: false,
                     },
-                    window,
+                    Some(window),
                     cx,
                 );
             })
@@ -1521,7 +1521,7 @@ fn rejected_early_read_discards_both_results_before_verification() -> Result<()>
                     commands.is_empty(),
                     "Early rejection must not start recovery before verification"
                 );
-                view.account_event(verified_session(operation, saved.clone()), window, cx);
+                view.account_event(verified_session(operation, saved.clone()), Some(window), cx);
                 assert_startup_hidden(view);
                 (saved, jobs)
             })
@@ -1578,7 +1578,7 @@ fn missing_keyring_offers_to_save_the_session_in_a_file() -> Result<()> {
                             result: Err("No desktop keyring is running".into()),
                             keyring_unavailable: true,
                         },
-                        window,
+                        Some(window),
                         cx,
                     );
                     assert!(
@@ -1654,7 +1654,7 @@ fn browser_open_failure_stays_in_its_sign_in_dialog() -> Result<()> {
                             operation,
                             result: Err(SIGN_IN_ERROR.into()),
                         },
-                        window,
+                        Some(window),
                         cx,
                     );
                     assert!(view.account_operation.is_none());
@@ -1708,7 +1708,7 @@ fn browser_sign_in_can_be_checked_without_refocusing_the_app() -> Result<()> {
                         operation: operation.clone(),
                         result: Ok(profile),
                     },
-                    window,
+                    Some(window),
                     cx,
                 );
             })
@@ -1754,15 +1754,18 @@ fn browser_sign_in_can_be_checked_without_refocusing_the_app() -> Result<()> {
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn signing_out_discards_a_pending_save_to_playlist_collection() -> Result<()> {
     super::navigation::check_cache_window(async |mut ui| {
-        let load = ui.update(|view, window, cx| {
+        let load = ui.update(|view, _, cx| {
             let (sender, _commands) = async_channel::unbounded();
             view.account_commands = sender;
             let song = track("00000000000");
             let load = view.apply_collection_tracks(
                 gpui::Task::ready(Ok(vec![song])),
-                window,
                 cx,
-                |view, tracks, window, cx| view.playlist_picker(tracks, window, cx),
+                |view, tracks, window, cx| {
+                    if let Some(window) = window {
+                        view.playlist_picker(tracks, window, cx);
+                    }
+                },
             );
             view.disconnect_account(cx);
             load
@@ -1806,7 +1809,7 @@ fn playlist_picker_keeps_its_selection_when_the_account_reconnects() -> Result<(
                 result: Err("Synthetic expired session".into()),
                 session_rejected: true,
             };
-            view.playlist_choices_result(response, window, cx);
+            view.playlist_choices_result(response, Some(window), cx);
             let account::Command::Refresh {
                 operation,
                 expected,
@@ -1815,7 +1818,11 @@ fn playlist_picker_keeps_its_selection_when_the_account_reconnects() -> Result<(
                 panic!("Expected the picker read to trigger a refresh");
             };
             assert!(Arc::ptr_eq(&expected, rejected.session.as_ref().unwrap()));
-            view.account_event(verified_session(operation, renewed.clone()), window, cx);
+            view.account_event(
+                verified_session(operation, renewed.clone()),
+                Some(window),
+                cx,
+            );
         });
         wait_for_startup_activation(window, ui.cx).await;
         ui.update(|view, window, cx| {
@@ -1835,7 +1842,7 @@ fn playlist_picker_keeps_its_selection_when_the_account_reconnects() -> Result<(
             assert!(matches!(&fresh.query, Query::PlaylistChoices(ids) if ids == &["00000000000"]));
             view.playlist_choices_result(
                 CatalogResult::fixture(rejected, Err("Late result from the old session".into())),
-                window,
+                Some(window),
                 cx,
             );
             assert!(view.catalog_requests.playlist_choices_error.is_none());
@@ -1854,7 +1861,7 @@ fn playlist_picker_keeps_its_selection_when_the_account_reconnects() -> Result<(
                         empty: None,
                     }),
                 ),
-                window,
+                Some(window),
                 cx,
             );
             assert!(commands.is_empty(), "Reconnect must not submit an edit");
@@ -1894,7 +1901,7 @@ fn restoring_an_account_dismisses_the_open_settings_dropdown() -> Result<()> {
         window
             .update(cx, |view, window, cx| {
                 assert!(view.settings_focus.contains_focused(window, cx));
-                view.account_event(verified_session(operation, saved), window, cx);
+                view.account_event(verified_session(operation, saved), Some(window), cx);
             })
             .unwrap();
         wait_for_startup_activation(window, cx).await;

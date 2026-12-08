@@ -98,7 +98,7 @@ fn deliver(
     cx: &mut Context<Music>,
 ) {
     assert!(matches!(job.query, Query::PlaylistSuggestions { .. }));
-    view.suggestions_result(CatalogResult::fixture(job, result), window, cx);
+    view.suggestions_result(CatalogResult::fixture(job, result), Some(window), cx);
 }
 
 fn load_suggestions_for_add(
@@ -531,7 +531,7 @@ fn suggestions_add_keeps_clicked_metadata_after_refresh_and_navigation() -> Resu
                 mutation,
                 result: Ok(Effect::PlaylistAdded { additions: vec![super::sync::with_occurrence(selected.clone(), "added-occurrence")], toast: None }),
                 session_rejected: false,
-            }, window, cx);
+            }, Some(window), cx);
             let saved = view.back.iter().find_map(|state| {
                 matches!(&state.route, Route::Browse(link) if link.id == "VLsuggestions").then_some(state.page.as_ref()).flatten()
             }).unwrap();
@@ -589,7 +589,7 @@ fn confirming_suggestion_add_does_not_focus_a_different_song() -> Result<()> {
                     }),
                     session_rejected: false,
                 },
-                window,
+                Some(window),
                 cx,
             );
             assert_ne!(
@@ -650,7 +650,7 @@ fn duplicate_dialog_keeps_enter_off_the_background_suggestion() -> Result<()> {
                         result: Ok(Effect::AlreadyAdded),
                         session_rejected: false,
                     },
-                    window,
+                    Some(window),
                     cx,
                 );
             });

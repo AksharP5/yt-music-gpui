@@ -812,7 +812,7 @@ fn account_edits_confirm_with_a_toast_without_moving_a_stacked_header() -> anyho
                         result: Ok(Effect::Changed),
                         session_rejected: false,
                     },
-                    win,
+                    Some(win),
                     cx,
                 );
             });
