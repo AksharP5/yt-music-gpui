@@ -113,20 +113,24 @@ impl Music {
                 track.is_some_and(|track| track.details.explicit),
                 cx,
             );
-            // The menu floats past the end padding so the title can use the full row.
+            // Like the web, a hovered row gains its menu at the row's end and its title
+            // makes room, with no highlight.
             let menu = self
                 .item_row_menu("featured-menu", id, "featured-row", cx)
                 .absolute()
                 .top(px(18.))
-                .right(px(-18.));
+                .right_0()
+                .size(px(36.));
             let row = self
                 .item_row(div().id(("featured-related", id)), "featured-row", id, cx)
                 .relative()
                 .w_full()
                 .h(px(72.))
-                .hover(|style| style.bg(gpui::white().opacity(0.1)))
                 .child(art)
-                .child(text.mr(px(14.)))
+                .child(
+                    text.mr(px(14.))
+                        .group_hover("featured-row", |style| style.mr(px(36.))),
+                )
                 .child(menu);
             related.push(if song {
                 self.song_row_click(row, id, cx)
@@ -383,8 +387,7 @@ impl Music {
                         .flex_1()
                         .when(stacked, |songs| songs.flex_none().w_full())
                         .when(!stacked, |songs| songs.min_w(px(280.)))
-                        .pl(px(15.))
-                        .pr(px(17.))
+                        .px(px(16.))
                         .py(px(8.))
                         .rounded_r(px(8.))
                         .bg(gpui::white().opacity(0.05))
