@@ -1131,7 +1131,9 @@ async fn scrolled_artist_survives_tab(ui: &mut NativeWindow<'_>, bounds_changes:
     ui.frame().await;
     let shelf_height = ui.update(|music, window, _| {
             let height = f32::from(music.detail_list.state.bounds_for_item(albums_row).unwrap().size.height);
-            assert!((height - 347.8).abs() < 1., "A two-line title and one-line subtitle shelf must match the web's 347.8px pitch, got {height}");
+            // The shelf follows the top songs directly (five, so no Show all), so it
+            // also carries the web's 32px margin under a list of songs.
+            assert!((height - 32. - 347.8).abs() < 1., "A two-line title and one-line subtitle shelf must match the web's 347.8px pitch below the songs' 32px margin, got {height}");
             println!("SHELF_GEOMETRY width=1280 pitch={height:.2} web=347.8");
             capture(window, "shelf-geometry-1280");
             let scroll = &music.shelf_scroll[&1];
