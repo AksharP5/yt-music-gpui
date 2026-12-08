@@ -849,7 +849,8 @@ impl Render for SearchBox {
             .id("search-box")
             .group("search-box")
             .relative()
-            .w(px(WIDTH))
+            // Below 524px the web narrows the field to leave 44px of the window.
+            .w(px(WIDTH.min(f32::from(viewport) - 44.)))
             .min_w_0()
             .h(px(HEIGHT))
             .pl(px(16.))
