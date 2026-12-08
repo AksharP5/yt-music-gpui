@@ -389,8 +389,11 @@ impl Music {
                     .gap(px(4.))
                     .text_size(px(text_size))
                     .line_height(relative(1.2))
-                    // A show's host is grey on the web; an album's artist stays white.
-                    .when(podcast, |strapline| strapline.text_color(rgb(0xaaaaaa)))
+                    // A show's host and an episode's show are grey on the web; an
+                    // album's artist stays white.
+                    .when(podcast || episode.is_some(), |strapline| {
+                        strapline.text_color(rgb(0xaaaaaa))
+                    })
                     .children(avatar);
                 match artist {
                     HeaderArtist::Link(link) => strapline
