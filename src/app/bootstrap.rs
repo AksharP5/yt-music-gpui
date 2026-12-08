@@ -327,6 +327,7 @@ impl Music {
             notice: None,
             toast: None,
             network: Network::Online,
+            network_recheck: None,
             catalog_requests,
             playback_jobs,
             playback_generation,
