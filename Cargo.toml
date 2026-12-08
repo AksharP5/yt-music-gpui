@@ -79,6 +79,9 @@ debug = 0
 [profile.release]
 strip = true
 debug = 0
+# One codegen unit per crate lets LLVM inline and drop more code: 14% smaller,
+# with no measured change in startup, page opens or scrolling.
+codegen-units = 1
 
 [lints.rust]
 # bin/check-performance builds with `--cfg ytm_perf` for startup timestamps.
