@@ -877,8 +877,8 @@ impl Music {
         if self.rows.is_empty() {
             content = self.search_filters(content, inset, cx);
         }
-        if !guest_empty {
-            content = self.library_filters(content, inset, cx);
+        if !guest_empty && !title_scrolls {
+            content = self.library_filters(content, inset, false, cx);
         }
         if !matches!(self.overlay, Some(Overlay::SignIn { .. }))
             && let Some(error) = self.error.as_ref().or(self.sync.page_error.as_ref())
@@ -1135,7 +1135,14 @@ impl Music {
                             .into_any_element();
                     }
                     if title_scrolls && index == 0 {
-                        return view.browse_heading(inset, cx).into_any_element();
+                        let header = div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .child(view.browse_heading(inset, cx));
+                        return view
+                            .library_filters(header, inset, true, cx)
+                            .into_any_element();
                     }
                     view.list_row(index - usize::from(inline), inset, window, cx)
                 })
@@ -1172,7 +1179,14 @@ impl Music {
                 self.detail_list.set_rows(rows);
                 self.page_list(cx, move |view, index: usize, _, cx| {
                     let Some(row) = index.checked_sub(1) else {
-                        return view.browse_heading(inset, cx).into_any_element();
+                        let header = div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .child(view.browse_heading(inset, cx));
+                        return view
+                            .library_filters(header, inset, true, cx)
+                            .into_any_element();
                     };
                     view.prefetch_page(row + 1, rows, 2, cx);
                     // The web's library grid leaves 40px between rows.
