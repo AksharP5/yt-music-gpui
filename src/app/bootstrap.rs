@@ -381,6 +381,7 @@ impl Music {
             player_page: PlayerPage::start(cx),
             overlay: (startup == Startup::Connect).then_some(Overlay::SignIn { error: None }),
             settings_section: SettingsSection::General,
+            settings_listed: true,
             overlay_anchor: None,
             overlay_button: None,
             overlay_focus: cx.focus_handle(),

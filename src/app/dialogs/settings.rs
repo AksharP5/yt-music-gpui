@@ -15,6 +15,12 @@ pub(in crate::app) enum SettingMenu {
     VideoQuality,
 }
 
+const SECTIONS: [(SettingsSection, &str); 3] = [
+    (SettingsSection::General, "General"),
+    (SettingsSection::Playback, "Playback"),
+    (SettingsSection::About, "About"),
+];
+
 impl SettingMenu {
     fn selected_index(self, library: &Library) -> Option<usize> {
         match self {
@@ -127,12 +133,13 @@ impl Music {
         } else {
             186.
         };
-        let mut categories = div().w(px(234.));
-        for (section, label) in [
-            (SettingsSection::General, "General"),
-            (SettingsSection::Playback, "Playback"),
-            (SettingsSection::About, "About"),
-        ] {
+        // Below 616px the web shows either the list of sections or one section.
+        let phone = window.viewport_size().width < px(616.);
+        let listed = phone && self.settings_listed;
+        let mut categories = div()
+            .when(phone, |list| list.flex_1())
+            .when(!phone, |list| list.w(px(234.)));
+        for (section, label) in SECTIONS {
             categories = categories.child(
                 div()
                     .id(("settings-category", section as usize))
@@ -143,13 +150,18 @@ impl Music {
                     .items_center()
                     .text_size(px(14.))
                     .cursor_pointer()
-                    .when(self.settings_section == section, |row| {
+                    .when(!phone && self.settings_section == section, |row| {
                         row.bg(rgb(0x4e4e4e)).font_weight(FontWeight::BOLD)
                     })
                     .hover(|row| row.bg(gpui::white().opacity(0.1)))
                     .child(label)
+                    .when(phone, |row| {
+                        row.justify_between()
+                            .child(icon("forward", 24., self.theme.text))
+                    })
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.settings_section = section;
+                        view.settings_listed = false;
                         view.overlay = Some(Overlay::Settings);
                         cx.notify();
                     })),
@@ -161,11 +173,15 @@ impl Music {
             .h_full()
             .overflow_y_scroll()
             .track_scroll(&self.overlay_scroll)
-            .border_l_1()
-            .border_color(rgb(0x4e4e4e))
-            .pl(px(48.))
-            .pr(px(24.))
-            .py(px(24.));
+            .when(phone, |content| content.p(px(16.)))
+            .when(!phone, |content| {
+                content
+                    .border_l_1()
+                    .border_color(rgb(0x4e4e4e))
+                    .pl(px(48.))
+                    .pr(px(24.))
+                    .py(px(24.))
+            });
         match self.settings_section {
             SettingsSection::General => {
                 content = content.child(
@@ -269,7 +285,7 @@ impl Music {
             } else {
                 568.
             }))
-            .max_w(window.viewport_size().width - px(48.))
+            .max_w(window.viewport_size().width - px(46.))
             .h(px(583.))
             .max_h(window.viewport_size().height - px(48.))
             .flex()
@@ -289,9 +305,29 @@ impl Music {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(20.))
-                            .line_height(px(24.))
-                            .child("Settings"),
+                            .flex()
+                            .items_center()
+                            .gap(px(16.))
+                            .when(phone && !listed, |heading| {
+                                heading.child(
+                                    button("settings-back", "back", "Back", self.theme)
+                                        .size(px(24.))
+                                        .on_click(cx.listener(|view, _, _, cx| {
+                                            view.settings_listed = true;
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .child(div().text_size(px(20.)).line_height(px(24.)).child(
+                                if phone && !listed {
+                                    SECTIONS
+                                        .iter()
+                                        .find(|(section, _)| *section == self.settings_section)
+                                        .map_or("Settings", |(_, label)| label)
+                                } else {
+                                    "Settings"
+                                },
+                            )),
                     )
                     .child(
                         self.overlay_close_button("close-settings", cx)
@@ -303,8 +339,8 @@ impl Music {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(categories)
-                    .child(content),
+                    .when(!phone || listed, |body| body.child(categories))
+                    .when(!listed, |body| body.child(content)),
             );
         let mut overlay = div()
             .absolute()
