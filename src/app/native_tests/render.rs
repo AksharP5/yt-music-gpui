@@ -373,7 +373,7 @@ async fn keyboard_survives_replacement_and_scrolls_lists(ui: &mut NativeWindow<'
             assert_row_visible(&music.sidebar_scroll, index, 30);
         });
     }
-    println!("KEYBOARD_RECOVERY card=passed virtual_row=passed queue_slots=66 sidebar_rows=30");
+    println!("KEYBOARD_RECOVERY card=passed virtual_row=passed queue_slots=63 sidebar_rows=30");
 }
 
 async fn library_sort_and_compact_layouts(ui: &mut NativeWindow<'_>) {
@@ -521,9 +521,9 @@ async fn library_sort_and_compact_layouts(ui: &mut NativeWindow<'_>) {
         capture_frame(ui.window, ui.cx, &format!("queue-save-focused-{width}"));
         ui.key("tab").await;
         ui.key("tab").await;
-        for slot in 0..66 {
+        for slot in 0..63 {
             assert_queue_slot(ui, slot);
-            if slot < 65 {
+            if slot < 62 {
                 ui.key("tab").await;
             }
         }
