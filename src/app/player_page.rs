@@ -1251,7 +1251,7 @@ impl Music {
         let title = shelf.title.clone();
         let large = width >= 1364.;
         let text_size = if large { 16. } else { 14. };
-        let heading_size = if large { 24. } else { 20. };
+        let heading_size = related_heading_size(width);
         let visible = shelf
             .items
             .iter()
@@ -1327,6 +1327,8 @@ impl Music {
                         div()
                             .flex_1()
                             .min_w_0()
+                            // Like the web, a one-line title sits centered beside the arrows.
+                            .self_center()
                             .when(!strapline.is_empty(), |heading| {
                                 heading.child(
                                     div()
@@ -1742,7 +1744,7 @@ impl Music {
     }
 
     fn related_about(about: &crate::catalog::DescriptionSection, width: f32) -> AnyElement {
-        let heading_size = if width >= 1364. { 24. } else { 20. };
+        let heading_size = related_heading_size(width);
         div()
             .w_full()
             .pt(px(32.))
@@ -1802,6 +1804,12 @@ const RELATED_ROW_CHROME: f32 = 8. + 48. + 16. + 24.;
 
 /// Player-page card artwork edge, as on music.youtube.com.
 const RELATED_CARD: f32 = 160.;
+
+/// The web grows the Related tab's shelf titles to 24px from 1150px, well before
+/// its 16px item text at 1364px.
+fn related_heading_size(width: f32) -> f32 {
+    if width >= 1150. { 24. } else { 20. }
+}
 
 /// Column width and gap for a Related carousel. Song lists follow the web's responsive
 /// list item width, capped at 200 px below its large breakpoint, plus 8 px row padding.
