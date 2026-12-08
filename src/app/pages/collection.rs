@@ -389,6 +389,11 @@ impl Music {
                     .gap(px(4.))
                     .text_size(px(text_size))
                     .line_height(relative(1.2))
+                    // A show's host and an episode's show are grey on the web; an
+                    // album's artist stays white.
+                    .when(podcast || episode.is_some(), |strapline| {
+                        strapline.text_color(rgb(0xaaaaaa))
+                    })
                     .children(avatar);
                 match artist {
                     HeaderArtist::Link(link) => strapline
@@ -533,6 +538,11 @@ impl Music {
                 .line_clamp(2)
                 .text_ellipsis()
                 .overflow_hidden()
+                .when(podcast, |description| {
+                    description
+                        .text_color(self.theme.text)
+                        .line_height(px(19.6))
+                })
                 .cursor_pointer()
                 .child(self.page.description.clone())
                 .on_click(cx.listener(|view, _, window, cx| {
@@ -611,6 +621,7 @@ impl Music {
                 let shared = collection.clone();
                 actions = actions.child(
                     button("share-podcast", "menu-share", "Share", self.theme)
+                        .size(px(36.))
                         .bg(self.theme.panel)
                         .on_click(cx.listener(move |view, _, window, cx| {
                             view.share_collection(&shared, window, cx);
@@ -647,7 +658,8 @@ impl Music {
                 .when(podcast, |button| {
                     button
                         .w_auto()
-                        .px(px(16.))
+                        .h(px(36.))
+                        .px(px(22.5))
                         .gap(px(8.))
                         .font_weight(FontWeight::MEDIUM)
                         .child(if saved {
@@ -669,6 +681,7 @@ impl Music {
                 self.menu_button("collection-header-menu", cx, move |view, window, cx| {
                     view.open_collection_menu(collection.clone(), window, cx);
                 })
+                .when(podcast, |menu| menu.size(px(36.)))
                 .bg(self.theme.panel),
             );
         }
@@ -1097,8 +1110,12 @@ impl Music {
         let button = if let Some(sort_name) = sort_name {
             menu_chip("playlist-sort", sort_name.label.clone(), theme)
                 .h(px(32.))
-                .px(px(12.))
+                .pl(px(12.))
+                .pr(px(6.))
+                .gap(px(6.))
+                .border_0()
                 .rounded(px(8.))
+                .font_weight(FontWeight::NORMAL)
         } else {
             div()
                 .id("playlist-sort")
@@ -1121,7 +1138,7 @@ impl Music {
                     .flex()
                     .flex_wrap()
                     .gap(px(12.))
-                    .pb(px(16.))
+                    .py(px(6.))
                     .child(anchor)
                     .children(podcast.chips.iter().enumerate().map(|(index, chip)| {
                         let reload = chip.reload.clone();
