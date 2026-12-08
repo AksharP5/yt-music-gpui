@@ -341,6 +341,44 @@ fn mouse_reaches_the_last_home_mood() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn home_chips_sit_where_the_web_puts_them_at_each_width() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        // Measured on music.youtube.com: the chips' top below the 64px header.
+        for (width, gap) in [
+            (500., 38.),
+            (700., 38.),
+            (900., 38.),
+            (1200., 46.),
+            (1800., 54.),
+        ] {
+            ui.update(|view, win, cx| {
+                win.resize(size(px(width), px(800.)));
+                view.route = Route::Home;
+                view.page = page(1, false);
+                view.page.chips = ["Podcasts", "Relax"]
+                    .iter()
+                    .map(|label| BrowseChoice {
+                        target: BrowseLink::new(format!("VLtest{label}"), *label),
+                        label: (*label).into(),
+                        selected: false,
+                    })
+                    .collect();
+                view.rebuild_rows();
+                cx.set_global(HomeChips::default());
+                cx.notify();
+            });
+            ui.frame().await;
+            ui.frame().await;
+            ui.update(|_, _, cx| {
+                let chip = cx.global::<HomeChips>().scroll.bounds_for_item(0).unwrap();
+                assert_eq!(chip.top(), px(64. + gap), "chip top at {width} px");
+            });
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn tab_reveals_the_entire_chip_and_its_ring_without_spending_layout_space_on_it()
 -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
