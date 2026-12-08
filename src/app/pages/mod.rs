@@ -398,10 +398,15 @@ impl PageLayout {
     }
 
     /// Side margin of a narrow album, playlist or podcast show track list
-    /// (`#secondary` uses `margin: 0 56px`, or `0 22.5px` below 616px,
-    /// instead of centering the browse column).
-    pub(in crate::app) fn collection_inset(self) -> f32 {
-        if self.window < 616. { 22.5 } else { 56. }
+    /// (`#secondary` uses `margin: 0 56px` instead of centering the browse
+    /// column). Below 616px the web keeps albums 16px and other lists 22px
+    /// from the edges, centering them at most 555 or 549px wide.
+    pub(in crate::app) fn collection_inset(self, album: bool) -> f32 {
+        if self.window >= 616. {
+            return 56.;
+        }
+        let (edge, widest) = if album { (16., 555.) } else { (22., 549.) };
+        ((self.window - widest) / 2.).max(edge)
     }
 
     /// Left margin of the centered search column.
@@ -704,7 +709,9 @@ impl Music {
         // Like the web, Find in playlist searches only the songs already loaded.
         if self.playlist_find.is_none() {
             let playlist_end = self.playlist_rows_end();
-            self.prefetch_page(index.min(playlist_end), playlist_end, 8, cx);
+            // Like the web, ask for the next page while about 3,000 px (39 rows) of
+            // loaded songs remain below the view, so a quick scroll doesn't stall.
+            self.prefetch_page(index.min(playlist_end), playlist_end, 39, cx);
             if index + 1 == playlist_end && !self.catalog_requests.is_loading(CatalogTarget::Page) {
                 self.prefetch_related(cx);
             }
@@ -847,7 +854,9 @@ impl Music {
         let inset = if search {
             layout.search_inset()
         } else if collection && !artist && !stacked {
-            layout.collection_inset()
+            layout.collection_inset(
+                matches!(&self.route, Route::Browse(link) if link.id.starts_with("MPRE")),
+            )
         } else {
             layout.inset
         };
