@@ -239,6 +239,22 @@ impl Render for Music {
             });
             self.video_transparent = native_video;
         }
+        // music.youtube.com titles its tab after the song only while it plays, not
+        // while it loads, buffers or pauses.
+        let title = match (self.playback, self.library.queue.current()) {
+            (
+                Playback::Loaded {
+                    paused: false,
+                    buffering: false,
+                },
+                Some(track),
+            ) => format!("{} | YouTube Music", track.title),
+            _ => "YouTube Music".into(),
+        };
+        if self.window_title != title {
+            window.set_window_title(&title);
+            self.window_title = title;
+        }
         let width: f32 = window.viewport_size().width.into();
         let height: f32 = window.viewport_size().height.into();
         let has_player = self.library.queue.current().is_some();
@@ -268,7 +284,14 @@ impl Render for Music {
                 .overflow_hidden()
                 .child(self.player_slide_view.clone())
         });
-        let player = has_player.then(|| self.player_bar.clone());
+        // Like the web, the network banner lifts the player bar as it slides in.
+        let (banner, _) = self.network.shown(Instant::now());
+        let player = has_player.then(|| {
+            div()
+                .relative()
+                .top(px(-Network::HEIGHT * banner))
+                .child(self.player_bar.clone())
+        });
         self.guide_drawer &= width < GUIDE_DRAWER_BELOW;
         let drawer = self.guide_drawer.then(|| self.guide_drawer(cx));
         let overlay = self.render_overlay(window, cx);
@@ -346,10 +369,112 @@ impl Render for Music {
             .child(content)
             .children(slide)
             .children(player)
+            .child(self.network_banner.clone())
             .children(drawer)
             .children(selection)
             .children(overlay)
             .children(toast)
+    }
+}
+
+/// Whether YouTube Music could be reached at the last read, for the web's banner along
+/// the bottom of the window.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Network {
+    Online,
+    Offline(Instant),
+    BackOnline(Instant),
+}
+
+impl Network {
+    /// The web moves the banner and the player bar with `max-height 0.5s` and `bottom 0.5s`.
+    const SLIDE: Duration = Duration::from_millis(500);
+    /// "Back Online" stays this long before it slides away.
+    const BACK_ONLINE: Duration = Duration::from_millis(2500);
+    pub(super) const HEIGHT: f32 = 28.;
+
+    /// How much of the banner shows, from 0 to 1, and whether it is still moving.
+    pub(super) fn shown(self, now: Instant) -> (f32, bool) {
+        let slid = |from: Instant| {
+            let progress =
+                now.saturating_duration_since(from).as_secs_f32() / Self::SLIDE.as_secs_f32();
+            // CSS's default `ease`.
+            (
+                components::cubic_bezier(0.25, 0.1, 0.25, 1., progress.min(1.)),
+                progress < 1.,
+            )
+        };
+        match self {
+            Self::Online => (0., false),
+            Self::Offline(since) => slid(since),
+            Self::BackOnline(at) => {
+                let (eased, moving) = slid(at + Self::BACK_ONLINE);
+                (1. - eased, moving)
+            }
+        }
+    }
+}
+
+/// Draws the network banner. It is its own view, so its frames redraw only the
+/// banner and the player bar it lifts, not the page.
+pub(super) struct NetworkBanner {
+    music: WeakEntity<Music>,
+    wake: Option<Task<()>>,
+    _subscription: Subscription,
+}
+
+impl NetworkBanner {
+    pub(super) fn new(music: Entity<Music>, cx: &mut Context<Self>) -> Self {
+        let subscription = cx.observe(&music, |_, _, cx| cx.notify());
+        Self {
+            music: music.downgrade(),
+            wake: None,
+            _subscription: subscription,
+        }
+    }
+}
+
+impl Render for NetworkBanner {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(music) = self.music.upgrade() else {
+            return div();
+        };
+        let network = music.read(cx).network;
+        let now = Instant::now();
+        let (shown, moving) = network.shown(now);
+        if moving {
+            window.request_animation_frame();
+        } else if let Network::BackOnline(at) = network
+            && shown > 0.
+        {
+            // Wake for the slide away without drawing every frame of the wait.
+            let wait = (at + Network::BACK_ONLINE).saturating_duration_since(now);
+            self.wake = Some(cx.spawn(async move |banner, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = banner.update(cx, |_, cx| cx.notify());
+            }));
+        }
+        if shown == 0. {
+            return div();
+        }
+        let (label, background) = match network {
+            Network::BackOnline(_) => ("Back Online", rgb(0x2ba640)),
+            _ => ("No internet connection", rgb(0x0f0f0f)),
+        };
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(px(Network::HEIGHT * (shown - 1.)))
+            .h(px(Network::HEIGHT))
+            .py(px(4.))
+            .bg(background)
+            .text_color(gpui::white())
+            .text_size(px(14.))
+            .line_height(px(20.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_center()
+            .child(label)
     }
 }
 

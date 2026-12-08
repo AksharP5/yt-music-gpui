@@ -704,9 +704,10 @@ impl Music {
             ListRow::Item(track_index) => {
                 if self.route.is_podcast_show()
                     && let Some(track) = self.rows[track_index].track().cloned()
-                    && let Some(episode) = track.details.episode.as_deref()
+                    && track.details.episode.is_some()
                 {
-                    return self.show_episode_row(index, track_index, inset, &track, episode, cx);
+                    let text_size = self.page_layout(window).text_size();
+                    return self.show_episode_row(index, track_index, inset, text_size, &track, cx);
                 }
                 self.row(track_index, inset, window, cx)
             }

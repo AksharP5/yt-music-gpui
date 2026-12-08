@@ -362,6 +362,7 @@ impl Music {
         let content_view = cx.new(|cx| MusicContent::new(music.clone(), cx));
         let player_bar = cx.new(|cx| PlayerBar::new(music.downgrade(), cx));
         let player_slide_view = cx.new(|_| PlayerSlide::new(music.downgrade()));
+        let network_banner = cx.new(|cx| NetworkBanner::new(music.clone(), cx));
         let mut view = Self {
             #[cfg(test)]
             renders: 0,
@@ -370,6 +371,7 @@ impl Music {
             content_view,
             player_bar,
             player_slide_view,
+            network_banner,
             theme: Theme::load(),
             session,
             account: None,
@@ -424,6 +426,7 @@ impl Music {
             error,
             notice: None,
             toast: None,
+            network: Network::Online,
             catalog_requests,
             playback_jobs,
             playback_generation,
@@ -458,6 +461,7 @@ impl Music {
             selected_songs: Vec::new(),
             video_fullscreen: false,
             video_transparent: false,
+            window_title: "YouTube Music".into(),
             video_error: None,
             video_click: None,
             active_id: None,
