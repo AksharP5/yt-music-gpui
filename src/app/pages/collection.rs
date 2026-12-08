@@ -1,7 +1,7 @@
 //! Shared album/playlist headers, metadata, and collection actions.
 
 use super::super::*;
-use super::{EPISODE_CONTROLS, PageLayout};
+use super::{EPISODE_CONTROLS, PageLayout, Tier};
 use crate::{
     catalog::CreditRun,
     input::{InputEvent, SearchInput},
@@ -223,13 +223,21 @@ impl Music {
         let Some(episode) = &track.details.episode else {
             return div().into_any_element();
         };
+        let layout = self.page_layout(window);
         let body = div()
             .w_full()
             .px(px(inset))
+            // The web's notes start 17px into their shelf, which a stacked page
+            // lowers by the header's lift.
+            .pt(px(if layout.tier >= Tier::Wide {
+                33. - layout.episode_lift()
+            } else {
+                17.
+            }))
             .pb(px(40.))
             .whitespace_normal()
             .text_size(px(14.))
-            .line_height(px(20.))
+            .line_height(px(19.6))
             .text_color(self.theme.muted);
         let mut links: Vec<_> = episode
             .description_links
@@ -389,6 +397,11 @@ impl Music {
                     .gap(px(4.))
                     .text_size(px(text_size))
                     .line_height(relative(1.2))
+                    // A show's host and an episode's show are grey on the web; an
+                    // album's artist stays white.
+                    .when(podcast || episode.is_some(), |strapline| {
+                        strapline.text_color(rgb(0xaaaaaa))
+                    })
                     .children(avatar);
                 match artist {
                     HeaderArtist::Link(link) => strapline
@@ -405,7 +418,14 @@ impl Music {
                 }
             });
             if let Some(url) = header.thumbnail {
-                let width = if episode.is_some() { edge + 24. } else { edge };
+                // The web sizes an episode's 16:9 art by tier, not by the cover column.
+                let width = match (episode.is_some(), layout.tier) {
+                    (false, _) => edge,
+                    (true, Tier::Huge) => 317.,
+                    (true, Tier::Large) => 245.,
+                    (true, Tier::Wide) => 264.,
+                    (true, _) => 128. * 16. / 9.,
+                };
                 let height = if episode.is_some() {
                     width * 9. / 16.
                 } else {
@@ -441,6 +461,7 @@ impl Music {
                 heading = heading.child(
                     div()
                         .text_size(px(text_size))
+                        .line_height(relative(1.2))
                         .text_color(self.theme.muted)
                         .child(left_to_right(stats)),
                 );
@@ -533,6 +554,11 @@ impl Music {
                 .line_clamp(2)
                 .text_ellipsis()
                 .overflow_hidden()
+                .when(podcast, |description| {
+                    description
+                        .text_color(self.theme.text)
+                        .line_height(px(19.6))
+                })
                 .cursor_pointer()
                 .child(self.page.description.clone())
                 .on_click(cx.listener(|view, _, window, cx| {
@@ -569,11 +595,13 @@ impl Music {
             .flex()
             .items_center()
             .when(!podcast, |actions| actions.flex_wrap())
-            .gap(px(if playlist_shuffle.is_some() || podcast {
-                16.
-            } else {
-                32.
-            }))
+            .gap(px(
+                if playlist_shuffle.is_some() || podcast || episode.is_some() {
+                    16.
+                } else {
+                    32.
+                },
+            ))
             .mt(px(8.))
             .justify_center();
         if let Some(shuffled) = playlist_shuffle {
@@ -611,6 +639,7 @@ impl Music {
                 let shared = collection.clone();
                 actions = actions.child(
                     button("share-podcast", "menu-share", "Share", self.theme)
+                        .size(px(36.))
                         .bg(self.theme.panel)
                         .on_click(cx.listener(move |view, _, window, cx| {
                             view.share_collection(&shared, window, cx);
@@ -647,7 +676,8 @@ impl Music {
                 .when(podcast, |button| {
                     button
                         .w_auto()
-                        .px(px(16.))
+                        .h(px(36.))
+                        .px(px(22.5))
                         .gap(px(8.))
                         .font_weight(FontWeight::MEDIUM)
                         .child(if saved {
@@ -669,6 +699,7 @@ impl Music {
                 self.menu_button("collection-header-menu", cx, move |view, window, cx| {
                     view.open_collection_menu(collection.clone(), window, cx);
                 })
+                .when(podcast, |menu| menu.size(px(36.)))
                 .bg(self.theme.panel),
             );
         }
@@ -677,6 +708,7 @@ impl Music {
                 self.menu_button("episode-menu", cx, move |view, window, cx| {
                     view.open_track_menu(track.clone(), None, window, cx);
                 })
+                .size(px(36.))
                 .bg(self.theme.panel),
             );
         } else if let [Item::Track(track)] = self.rows.as_slice()
@@ -788,28 +820,27 @@ impl Music {
             .as_deref()
             .and_then(|url| self.artwork.get(url, size(px(48.), px(27.))));
         let art = div()
-            .relative()
             .w(px(48.))
             .h(px(27.))
-            .flex_shrink_0()
             .rounded(px(4.))
             .overflow_hidden()
             .bg(self.theme.raised)
             .when_some(image, |frame, image| {
-                frame.child(
-                    img(image)
-                        .size_full()
-                        .rounded(px(4.))
-                        .object_fit(ObjectFit::Cover),
-                )
-            })
-            .child(self.play_scrim(group, 4.));
+                frame.child(img(image).size_full().object_fit(ObjectFit::Cover))
+            });
+        // The web darkens the whole 48px square around the 16:9 thumbnail on hover.
         let play = div()
             .id(("show-episode-play", index))
             .keyboard_control(self.theme)
             .track_focus(&play_focus)
+            .relative()
+            .size(px(48.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
             .cursor_pointer()
             .child(art)
+            .child(self.play_scrim(group, 2.))
             .on_click(cx.listener(move |view, _, _, cx| {
                 cx.stop_propagation();
                 view.play_item(index, cx);
@@ -821,6 +852,7 @@ impl Music {
             .track_focus(&title_focus)
             .flex_1()
             .min_w_0()
+            .pb(px(2.))
             .line_clamp(2)
             .text_ellipsis()
             .text_size(px(text_size))
@@ -849,6 +881,7 @@ impl Music {
                 div()
                     .id(("show-episode", index))
                     .group(group)
+                    .relative()
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |view, _, window, cx| {
@@ -859,26 +892,22 @@ impl Music {
                     .border_b_1()
                     .border_color(self.theme.border)
                     .px(px(8.))
-                    .pt(px(12.))
-                    .pb(px(24.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
+                    .pt(px(16.))
+                    .pb(px(24.8))
                     .child(
                         div()
+                            .h(px(48.))
+                            .mb(px(8.))
                             .flex()
                             .items_center()
                             .gap(px(16.))
                             .child(play)
-                            .child(title)
-                            .child(
-                                self.item_row_menu("show-episode-menu", index, group, cx)
-                                    .track_focus(&menu_focus),
-                            ),
+                            .child(title),
                     )
                     .when(!episode.description.is_empty(), |row| {
                         row.child(
                             div()
+                                .mb(px(16.))
                                 .text_size(px(text_size))
                                 .line_height(relative(1.2))
                                 .line_clamp(2)
@@ -890,13 +919,27 @@ impl Music {
                     .when(!byline.is_empty(), |row| {
                         row.child(
                             div()
-                                .mt(px(8.))
                                 .text_size(px(14.))
-                                .line_height(px(20.))
+                                .line_height(px(19.6))
                                 .text_color(self.theme.muted)
                                 .child(left_to_right(byline)),
                         )
-                    }),
+                    })
+                    // Like the web, the menu floats over the title's end rather
+                    // than taking width from it.
+                    .child(
+                        self.item_row_menu("show-episode-menu", index, group, cx)
+                            .track_focus(&menu_focus)
+                            .absolute()
+                            .top(px(16.))
+                            .right(px(16.))
+                            .size(px(36.))
+                            .bg(linear_gradient(
+                                90.,
+                                linear_color_stop(gpui::black().opacity(0.6), 0.),
+                                linear_color_stop(rgb(0x030303), 1.),
+                            )),
+                    ),
             )
             .into_any_element()
     }
@@ -1086,8 +1129,12 @@ impl Music {
         let button = if let Some(sort_name) = sort_name {
             menu_chip("playlist-sort", sort_name.label.clone(), theme)
                 .h(px(32.))
-                .px(px(12.))
+                .pl(px(12.))
+                .pr(px(6.))
+                .gap(px(6.))
+                .border_0()
                 .rounded(px(8.))
+                .font_weight(FontWeight::NORMAL)
         } else {
             div()
                 .id("playlist-sort")
@@ -1110,7 +1157,7 @@ impl Music {
                     .flex()
                     .flex_wrap()
                     .gap(px(12.))
-                    .pb(px(16.))
+                    .py(px(6.))
                     .child(anchor)
                     .children(podcast.chips.iter().enumerate().map(|(index, chip)| {
                         let reload = chip.reload.clone();
