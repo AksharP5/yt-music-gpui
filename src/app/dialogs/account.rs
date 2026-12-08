@@ -323,11 +323,21 @@ impl Music {
                         ),
                 ),
             );
-        let position = self.overlay_anchor.unwrap_or_else(|| {
-            let viewport = window.viewport_size();
-            point((viewport.width - px(320.)) / 2., viewport.height / 3.)
-        });
-        self.anchored_menu(position, px(8.), body, Self::close_overlay, cx)
+        let ratings = self.rating_bounds.get();
+        let (position, anchor) = match (self.overlay_button, self.overlay_anchor) {
+            // The web hangs the prompt from the menu button's bottom-right corner.
+            (Some(button), _) => (point(button.right(), button.bottom()), Anchor::TopRight),
+            (None, Some(pointer)) => (pointer, Anchor::TopLeft),
+            // Only the player bar's Dislike opens without a pointer anchor. The web shows
+            // its prompt just above the bar's Like and Dislike.
+            (None, None) if !ratings.is_empty() => (ratings.origin, Anchor::BottomLeft),
+            (None, None) => {
+                let viewport = window.viewport_size();
+                let centered = point((viewport.width - px(320.)) / 2., viewport.height / 3.);
+                (centered, Anchor::TopLeft)
+            }
+        };
+        self.anchored_menu_from(position, anchor, px(8.), body, Self::close_overlay, cx)
             .id("dialog-focus")
             .into_any_element()
     }
