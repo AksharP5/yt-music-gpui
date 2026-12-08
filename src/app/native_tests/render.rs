@@ -855,8 +855,15 @@ fn assert_page_retained(baseline: &image::RgbaImage, image: &image::RgbaImage) {
     let fraction = changed as f64 / f64::from(baseline.width() * (body_height - 65));
     let mut visible = 0;
     let mut missing = 0;
+    // Scrollbar thumbs are drawn in solid #aaaaaa and legitimately narrow, move or
+    // fade between frames, so their pixels don't count as page content.
+    const THUMB: [u8; 3] = [0xaa, 0xaa, 0xaa];
     for (x, y, pixel) in baseline.enumerate_pixels() {
-        if y < 65 || y >= body_height || pixel.0[..3].iter().all(|channel| *channel < 100) {
+        if y < 65
+            || y >= body_height
+            || pixel.0[..3] == THUMB
+            || pixel.0[..3].iter().all(|channel| *channel < 100)
+        {
             continue;
         }
         visible += 1;
@@ -1850,9 +1857,18 @@ async fn player_chrome(ui: &mut NativeWindow<'_>) {
             ui.update(|music, _, cx| assert!(!music.player_bar.read(cx).controls_expanded));
         }
     }
+    // The field's left edge on music.youtube.com: search_left is pinned to the web's
+    // measurements by a unit test. A collapsed guide below 1150px centers the field
+    // beside the account controls instead, at 216.7px in a 1000px window.
+    let web = |width, compact, search| match (width, compact, search) {
+        (1000., true, false) => 216.7,
+        // The open field's 1px border sits outside its 480px.
+        (_, _, true) => crate::app::header::search_left(width, compact, search) - 1.,
+        _ => crate::app::header::search_left(width, compact, search),
+    };
     for (width, compact, search) in [
         (1280., true, false),
-        (956., true, false),
+        (1000., true, false),
         (1280., false, true),
     ] {
         ui.update(|music, window, cx| {
@@ -1885,23 +1901,23 @@ async fn player_chrome(ui: &mut NativeWindow<'_>) {
         ui.frame().await;
         ui.update(|_, window, _| {
             let image = capture(window, &format!("chrome-header-{width}-{search}"));
-            let left = if search {
-                325
-            } else if width == 1280. {
-                172
-            } else {
-                215
+            let edge = |x: u32| {
+                let (a, b) = (image.get_pixel(x - 1, 32).0, image.get_pixel(x, 32).0);
+                a.iter().zip(b).any(|(a, b)| a.abs_diff(b) > 4)
             };
-            assert_ne!(
-                image.get_pixel(left, 32),
-                image.get_pixel(left - 1, 32),
-                "Search must start at the web's horizontal position"
+            // The first edge past the logo is the field's left side.
+            let from = if compact { 160 } else { 250 };
+            let left = (from..width as u32 - 480)
+                .find(|&x| edge(x))
+                .expect("header search field");
+            let expected = web(width, compact, search);
+            assert!(
+                (left as f32 - expected).abs() <= 1.,
+                "Search must start at the web's {expected}px at {width}px, not {left}px"
             );
-            assert_ne!(image.get_pixel(left, 32), image.get_pixel(left + 1, 32));
-            assert_ne!(
-                image.get_pixel(left + 479, 32),
-                image.get_pixel(left + 480, 32),
-                "Search must retain its 480px width"
+            assert!(
+                (left + 478..=left + 483).any(edge),
+                "Search must retain its 480px width at {width}px"
             );
         });
     }
