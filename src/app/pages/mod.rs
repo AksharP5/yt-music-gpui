@@ -153,6 +153,7 @@ pub(in crate::app) struct DetailList {
     /// frame are `None` until `attach_focus` gives them one.
     focus: Vec<Option<FocusHandle>>,
     needs_focus_handles: bool,
+    estimate: RowEstimate,
 }
 impl DetailList {
     pub(in crate::app) fn new() -> Self {
@@ -162,6 +163,7 @@ impl DetailList {
             episode_focus: VirtualListFocus::default(),
             focus: Vec::new(),
             needs_focus_handles: false,
+            estimate: RowEstimate::default(),
         }
     }
 
@@ -169,12 +171,14 @@ impl DetailList {
         self.state.reset(items);
         self.focus = vec![None; items];
         self.needs_focus_handles = items != 0;
+        self.estimate.invalidate();
     }
 
     pub(in crate::app) fn splice(&mut self, range: std::ops::Range<usize>, items: usize) {
         self.state.splice(range.clone(), items);
         self.focus.splice(range, std::iter::repeat_n(None, items));
         self.needs_focus_handles |= items != 0;
+        self.estimate.invalidate();
     }
 
     /// Gives the items added since the last frame their focus handles, keeping the scroll
@@ -674,6 +678,7 @@ impl Music {
         render: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) -> AnyElement + 'static,
     ) -> List {
         self.detail_list.attach_focus(cx);
+        self.detail_list.estimate.apply(&self.detail_list.state);
         self.scroll_areas.page = Some(Scroller::List(self.detail_list.state.clone()));
         list(
             self.detail_list.state.clone(),
@@ -726,9 +731,10 @@ impl Music {
             ListRow::Item(track_index) => {
                 if self.route.is_podcast_show()
                     && let Some(track) = self.rows[track_index].track().cloned()
-                    && let Some(episode) = track.details.episode.as_deref()
+                    && track.details.episode.is_some()
                 {
-                    return self.show_episode_row(index, track_index, inset, &track, episode, cx);
+                    let text_size = self.page_layout(window).text_size();
+                    return self.show_episode_row(index, track_index, inset, text_size, &track, cx);
                 }
                 self.row(track_index, inset, window, cx)
             }
@@ -884,7 +890,8 @@ impl Music {
         }
         // Like the web, Explore pages such as Charts and Moods & genres have no
         // back button, and their title scrolls away with the page.
-        let titled = !home && !search && !collection && !library;
+        let guest_empty = self.guest_empty_prompt();
+        let titled = !home && !search && !collection && !library && !guest_empty;
         let title_scrolls =
             titled && (self.grouped_rows() || self.collection_grid() || self.video_grid());
         if titled && !title_scrolls {
@@ -898,7 +905,9 @@ impl Music {
         if self.rows.is_empty() {
             content = self.search_filters(content, inset, cx);
         }
-        content = self.library_filters(content, inset, cx);
+        if !guest_empty && !title_scrolls {
+            content = self.library_filters(content, inset, false, cx);
+        }
         if !matches!(self.overlay, Some(Overlay::SignIn { .. }))
             && let Some(error) = self.error.as_ref().or(self.sync.page_error.as_ref())
         {
@@ -994,22 +1003,10 @@ impl Music {
                     .child(notice.clone()),
             );
         }
-        if self.rows.is_empty()
-            && (self.catalog_requests.is_loading(CatalogTarget::Page)
-                || matches!(
-                    self.account_operation,
-                    Some(AccountOperation::Restoring(_) | AccountOperation::Activating { .. })
-                ))
-        {
-            return content
-                .child(
-                    div()
-                        .px(px(inset))
-                        .py(px(24.))
-                        .text_color(self.theme.muted)
-                        .child("Loading music…"),
-                )
-                .into_any_element();
+        // Like the web, a page with nothing to show yet stays empty under the
+        // loading bar.
+        if self.page_blank() {
+            return content.into_any_element();
         }
         let (header_width, list_width, cover) = layout.collection_columns();
         // Stacked pages scroll from anywhere in the page, like the web's document: the
@@ -1031,7 +1028,10 @@ impl Music {
         let heading = (collection && stacked).then(|| self.page_heading(cover, layout, cx));
         if self.rows.is_empty()
             && !collection
-            && let Some(empty) = self.library_empty().or_else(|| self.search_empty())
+            && let Some(empty) = self
+                .guest_empty_state(layout, cx)
+                .or_else(|| self.library_empty())
+                .or_else(|| self.search_empty())
         {
             return content.child(empty).into_any_element();
         }
@@ -1111,7 +1111,7 @@ impl Music {
                         let header = div()
                             .w_full()
                             .px(px(inset))
-                            .pb(px(32.))
+                            .pb(px(36.))
                             .flex()
                             .justify_center()
                             .child(div().w_full().max_w(px(500.)).child(heading).when(
@@ -1151,7 +1151,14 @@ impl Music {
                             .into_any_element();
                     }
                     if title_scrolls && index == 0 {
-                        return view.browse_heading(inset, cx).into_any_element();
+                        let header = div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .child(view.browse_heading(inset, cx));
+                        return view
+                            .library_filters(header, inset, true, cx)
+                            .into_any_element();
                     }
                     view.list_row(index - usize::from(inline), inset, window, cx)
                 })
@@ -1212,7 +1219,14 @@ impl Music {
                 self.detail_list.set_rows(rows);
                 self.page_list(cx, move |view, index: usize, _, cx| {
                     let Some(row) = index.checked_sub(1) else {
-                        return view.browse_heading(inset, cx).into_any_element();
+                        let header = div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .child(view.browse_heading(inset, cx));
+                        return view
+                            .library_filters(header, inset, true, cx)
+                            .into_any_element();
                     };
                     view.prefetch_page(row + 1, rows, 2, cx);
                     // The web's grid pages leave 40px between rows.
@@ -1284,7 +1298,9 @@ impl Music {
                     .child(list)
             };
         }
-        if self.page.continuation.is_some() && self.catalog_requests.is_loading(CatalogTarget::Page)
+        if self.page.continuation.is_some()
+            && self.pending_navigation.is_none()
+            && self.catalog_requests.is_loading(CatalogTarget::Page)
         {
             content = content.child(
                 div()
