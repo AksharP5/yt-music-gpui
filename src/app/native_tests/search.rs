@@ -213,11 +213,17 @@ fn mouse_reaches_the_last_filter_in_a_clipped_search_row() -> anyhow::Result<()>
             let layout = view.page_layout(win);
             px(72. + layout.search_inset() + layout.search_width())
         });
-        let next = point(right - px(16.), px(86.));
-        ui.hover(next).await;
-        ui.click(next, MouseButton::Left);
+        let row = point(right - px(120.), px(86.));
+        ui.hover(row).await;
+        ui.dispatch([PlatformInput::ScrollWheel(ScrollWheelEvent {
+            position: row,
+            delta: ScrollDelta::Pixels(point(px(-2000.), px(0.))),
+            touch_phase: TouchPhase::Moved,
+            ..Default::default()
+        })]);
         ui.frame().await;
-        let podcasts = point(right - px(62.), px(86.));
+        // Scrolled to its end, the row's last filter ends at its right edge.
+        let podcasts = point(right - px(40.), px(86.));
         ui.hover(podcasts).await;
         ui.click(podcasts, MouseButton::Left);
         ui.update(|view, _, _| {
