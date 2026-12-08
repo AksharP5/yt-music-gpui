@@ -526,6 +526,7 @@ impl Music {
         }
         self.prepare_upcoming();
         self.publish_desktop();
+        self.schedule_idle_quit(cx);
         cx.notify();
     }
 
