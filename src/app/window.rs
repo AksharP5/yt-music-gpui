@@ -365,6 +365,13 @@ impl Render for Music {
             .capture_any_mouse_down(cx.listener(|view, _, _, _| {
                 view.clicked_since_tab = true;
                 view.guide_takes_scroll_keys = false;
+                // A press whose release never reached the window ends here.
+                view.drop_press();
+            }))
+            // A link's click opens the page its press started reading. A release that
+            // opened nothing drops that read once every handler has seen it.
+            .capture_any_mouse_up(cx.listener(|_, _, window, cx| {
+                cx.defer_in(window, |view, _, _| view.drop_press());
             }))
             .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
                 view.guide_takes_scroll_keys = false;
@@ -386,7 +393,10 @@ impl Render for Music {
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|view, _, _, cx| view.end_drag(cx)),
+                cx.listener(|view, _, _, cx| {
+                    view.end_drag(cx);
+                    view.drop_press();
+                }),
             )
             .child(content)
             .child(self.page_progress.clone())

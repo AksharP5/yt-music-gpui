@@ -3,7 +3,9 @@ use super::navigation::{check_cache_window, confirm, deliver_page as deliver, re
 use crate::app::sync::tests::{page, response};
 use crate::{
     account::{self, Connection, Effect, Mutation},
-    app::{CatalogResult, CatalogTarget, Job, Music, Overlay, Query, Route, Startup},
+    app::{
+        CatalogResult, CatalogTarget, Job, Music, Overlay, PendingNavigation, Query, Route, Startup,
+    },
     auth::{self, Session},
     catalog::{Account, BrowseLink, Page, Rating, Track},
 };
@@ -187,7 +189,9 @@ fn confirmed_playlist_deletion_survives_stale_library_and_guide_replies() -> Res
         // The deleted playlist stays on screen until the library arrives.
         assert!(matches!(
             view.pending_navigation,
-            Some(Route::Library(Section::Playlists))
+            Some(PendingNavigation::Opening(Route::Library(
+                Section::Playlists
+            )))
         ));
         let guide = view.catalog_requests.pending.try_recv().unwrap();
         assert!(guide.query.target() == CatalogTarget::Sidebar);
@@ -457,7 +461,7 @@ fn playlist_reopen_keeps_edits_acknowledged_away_from_loaded_rows() -> Result<()
                     // Reselecting the open playlist requests it again.
                     view.navigate(route.clone(), cx);
                     assert!(
-                        view.pending_navigation.as_ref() == Some(&route)
+                        matches!(&view.pending_navigation, Some(PendingNavigation::Opening(pending)) if *pending == route)
                             && view.catalog_requests.is_loading(CatalogTarget::Page),
                         "{id} must be a loading visit"
                     );
