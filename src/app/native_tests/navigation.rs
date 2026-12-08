@@ -806,6 +806,11 @@ fn pressing_a_link_reads_its_page_but_only_a_click_opens_it() -> Result<()> {
         ui.update(|view, _, cx| {
             view.route = shown.clone();
             view.page.shelves[0].items[0] = crate::catalog::Item::Navigation(link.clone());
+            // A settled page: no next page to read, and nothing loading, so the
+            // press is free to start its own read.
+            view.page.continuation = None;
+            while view.catalog_requests.pending.try_recv().is_ok() {}
+            view.catalog_requests.cancel(CatalogTarget::Page);
             view.rebuild_rows();
             view.error = Some("An earlier warning".into());
             cx.notify();
