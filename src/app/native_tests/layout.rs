@@ -341,6 +341,44 @@ fn mouse_reaches_the_last_home_mood() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn home_chips_sit_where_the_web_puts_them_at_each_width() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        // Measured on music.youtube.com: the chips' top below the 64px header.
+        for (width, gap) in [
+            (500., 38.),
+            (700., 38.),
+            (900., 38.),
+            (1200., 46.),
+            (1800., 54.),
+        ] {
+            ui.update(|view, win, cx| {
+                win.resize(size(px(width), px(800.)));
+                view.route = Route::Home;
+                view.page = page(1, false);
+                view.page.chips = ["Podcasts", "Relax"]
+                    .iter()
+                    .map(|label| BrowseChoice {
+                        target: BrowseLink::new(format!("VLtest{label}"), *label),
+                        label: (*label).into(),
+                        selected: false,
+                    })
+                    .collect();
+                view.rebuild_rows();
+                cx.set_global(HomeChips::default());
+                cx.notify();
+            });
+            ui.frame().await;
+            ui.frame().await;
+            ui.update(|_, _, cx| {
+                let chip = cx.global::<HomeChips>().scroll.bounds_for_item(0).unwrap();
+                assert_eq!(chip.top(), px(64. + gap), "chip top at {width} px");
+            });
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn tab_reveals_the_entire_chip_and_its_ring_without_spending_layout_space_on_it()
 -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
@@ -906,6 +944,45 @@ fn player_error_does_not_paint_over_the_side_panel() -> anyhow::Result<()> {
             );
             assert!(message.all(|(x, _, _)| (x as f32) < edge));
         });
+    })
+}
+
+/// Below 616 wide the player page fills the window like the web's phone layout. Its tabs
+/// wait 68px above the bottom and raise a sheet of 64px Up next rows; the bar that replaces
+/// the controls lowers it.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn the_mobile_player_page_raises_and_lowers_its_sheet() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let (width, height) = (400., 800.);
+        ui.update(|view, win, cx| {
+            win.resize(size(px(width), px(height)));
+            view.library.queue.replace(page(1, false).tracks(), 0);
+            view.player_open = true;
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.click(point(px(40.), px(height - 44.)), MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| assert!(view.player_page.sheet_open, "Up next raises the sheet"));
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            let list = view.player_page.queue_scroll.0.borrow().last_item_size;
+            let rows = view.up_next_layout().rows() as f32;
+            assert_eq!(list.map(|size| size.contents.height / rows), Some(px(64.)));
+        });
+        ui.click(point(px(width / 2.), px(32.)), MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(
+                !view.player_page.sheet_open,
+                "the bar above the sheet lowers it"
+            );
+            assert!(view.player_open);
+        });
+        ui.click(point(px(44.), px(32.)), MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| assert!(!view.player_open, "the chevron closes the page"));
     })
 }
 

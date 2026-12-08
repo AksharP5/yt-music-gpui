@@ -41,7 +41,9 @@ impl RenderOnce for CardSubtitle {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let hover = window.use_keyed_state("card-subtitle-hover", cx, |_, _| None::<usize>);
         let hovered = *hover.read(cx);
-        let mut text = String::new();
+        let full: String = self.runs.iter().map(CreditRun::label).collect();
+        // The mark goes in first, so the link ranges count it.
+        let mut text = ltr_mark(&full).to_owned();
         let mut ranges = Vec::new();
         let mut links = Vec::new();
         for run in self.runs {
@@ -180,6 +182,7 @@ impl Music {
         let radius = match shape {
             ArtworkShape::Square => 4.,
             ArtworkShape::Circle => edge / 2.,
+            ArtworkShape::Rounded(radius) => radius,
         };
         let frame = div()
             .size(px(edge))
@@ -305,17 +308,17 @@ impl Music {
         cx: &Context<Self>,
     ) -> AnyElement {
         if runs.iter().all(|r| r.link().is_none()) {
-            return runs
-                .iter()
-                .map(CreditRun::label)
-                .collect::<String>()
+            return left_to_right(runs.iter().map(CreditRun::label).collect::<String>())
                 .into_any_element();
         }
         let mut spans: Vec<_> = runs
             .into_iter()
             .enumerate()
             .map(|(index, run)| {
-                let span = div().min_w_0().truncate().child(run.label().to_owned());
+                let span = div()
+                    .min_w_0()
+                    .truncate()
+                    .child(left_to_right(run.label().to_owned()));
                 let CreditRun::Link(link) = run else {
                     return span.into_any_element();
                 };
@@ -326,6 +329,7 @@ impl Music {
                     .focus_visible(|style| style.underline())
                     .cursor_pointer()
                     .hover(|style| style.underline())
+                    .page_link(Route::Browse(link.clone()), cx)
                     .on_click(cx.listener(move |view, _, window, cx| {
                         cx.stop_propagation();
                         window.focus(&view.focus, cx);
@@ -403,6 +407,7 @@ impl Music {
                     .text_ellipsis()
                     .child(link.title.clone()),
             )
+            .page_link(Route::Browse(link.clone()), cx)
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);
                 view.navigate(Route::Browse(link.clone()), cx);
@@ -464,6 +469,7 @@ impl Music {
             .id(id)
             .cursor_pointer()
             .child(content)
+            .page_link(self.row_route(index), cx)
             .on_click(cx.listener(move |view, _, window, cx| {
                 cx.stop_propagation();
                 window.focus(&view.focus, cx);
@@ -506,7 +512,7 @@ impl Music {
             Some(track) => track.visible_runs(),
             None => self.collection_subtitle_runs(item),
         };
-        let title: SharedString = item.title().to_owned().into();
+        let title = left_to_right(item.title().to_owned());
         let heading = match item.track() {
             Some(track) if !track.details.unavailable => {
                 self.song_title(index, title, cx).into_any_element()
@@ -564,6 +570,7 @@ impl Music {
                 return self.song_row_click(row, id, cx).into_any_element();
             }
             return row
+                .page_link(self.row_route(id), cx)
                 .on_click(cx.listener(move |view, _, window, cx| {
                     window.focus(&view.focus, cx);
                     view.play_item(id, cx);
@@ -580,7 +587,7 @@ impl Music {
                 }
                 .into_any_element()
             }
-            _ => item.card_subtitle().to_owned().into_any_element(),
+            _ => left_to_right(item.card_subtitle().to_owned()).into_any_element(),
         };
         // Video cards keep a play glyph in the middle, as on the web, rather
         // than revealing the hover play button.
@@ -598,6 +605,7 @@ impl Music {
             _ => None,
         };
         let playable = play.is_some() || matches!(&item, Item::Track(_));
+        let link_route = Route::of_item(&item);
         let collection = match item {
             Item::Collection(collection) => Some(Arc::new(collection)),
             _ => None,
@@ -717,6 +725,7 @@ impl Music {
                             .rounded_full()
                             .object_fit(ObjectFit::Cover),
                     )
+                    .page_link(Route::Browse(owner.clone()), cx)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         cx.stop_propagation();
                         view.navigate(Route::Browse(owner.clone()), cx);
@@ -755,7 +764,7 @@ impl Music {
                     .line_clamp(2)
                     .text_ellipsis()
                     .when(artist, |title| title.text_center())
-                    .child(title),
+                    .child(left_to_right(title)),
             )
             .child({
                 let line = div()
@@ -798,6 +807,7 @@ impl Music {
                     open_menu(view, window, cx);
                 }),
             )
+            .page_link(link_route, cx)
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);
                 if let Some(collection) = &collection {
@@ -874,7 +884,8 @@ impl Music {
         };
         let art = if style == RowStyle::Album {
             div()
-                .size(px(48.))
+                // Below 616px the web narrows the track number column to 32px.
+                .size(px(if page.window < 616. { 32. } else { 48. }))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
@@ -922,6 +933,7 @@ impl Music {
             self.ranked(art, item.rank(), text_size)
         };
         let title = item.title().to_owned();
+        let shown = left_to_right(title.clone());
         let plays = track.and_then(|track| track.details.plays.clone());
         let subtitle = match (style, track) {
             (RowStyle::Search | RowStyle::Album, Some(t)) if t.details.byline.is_some() => {
@@ -973,10 +985,11 @@ impl Music {
         row = if song {
             self.song_row_click(row, index, cx)
         } else {
-            row.on_click(cx.listener(move |view, _, window, cx| {
-                window.focus(&view.focus, cx);
-                view.play_item(index, cx);
-            }))
+            row.page_link(self.row_route(index), cx)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    window.focus(&view.focus, cx);
+                    view.play_item(index, cx);
+                }))
         };
         row = row
             .when_some(track, |row, track| {
@@ -1018,9 +1031,9 @@ impl Music {
                             .font_weight(FontWeight::MEDIUM)
                             .map(|column| {
                                 if song {
-                                    column.child(self.song_title(index, title.clone().into(), cx))
+                                    column.child(self.song_title(index, shown.clone(), cx))
                                 } else {
-                                    column.child(title.clone())
+                                    column.child(shown.clone())
                                 }
                             }),
                         title,
@@ -1054,17 +1067,17 @@ impl Music {
                     .truncate()
                     .cursor_pointer()
                     .hover(|title| title.underline())
-                    .child(title.clone())
+                    .child(shown.clone())
+                    .page_link(Route::Browse(link.clone()), cx)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         cx.stop_propagation();
                         view.navigate(Route::Browse(link.clone()), cx);
                     }))
                     .into_any_element()
             } else if song {
-                self.song_title(index, title.clone().into(), cx)
-                    .into_any_element()
+                self.song_title(index, shown.clone(), cx).into_any_element()
             } else {
-                title.clone().into_any_element()
+                shown.clone().into_any_element()
             };
             row.child(
                 row_title(

@@ -142,6 +142,9 @@ impl ListRow {
 const STACKED_TOP: f32 = 64.;
 const DETAIL_OVERDRAW: f32 = 128.;
 const EPISODE_CONTROLS: usize = 3;
+/// Like the web, a list asks for its next page while about 3,000 px (39 rows) of
+/// loaded rows remain below the view, so a quick scroll doesn't stall.
+const LIST_ROWS_AHEAD: usize = 39;
 
 pub(in crate::app) struct DetailList {
     pub(in crate::app) state: ListState,
@@ -398,10 +401,15 @@ impl PageLayout {
     }
 
     /// Side margin of a narrow album, playlist or podcast show track list
-    /// (`#secondary` uses `margin: 0 56px`, or `0 22.5px` below 616px,
-    /// instead of centering the browse column).
-    pub(in crate::app) fn collection_inset(self) -> f32 {
-        if self.window < 616. { 22.5 } else { 56. }
+    /// (`#secondary` uses `margin: 0 56px` instead of centering the browse
+    /// column). Below 616px the web keeps albums 16px and other lists 22px
+    /// from the edges, centering them at most 555 or 549px wide.
+    pub(in crate::app) fn collection_inset(self, album: bool) -> f32 {
+        if self.window >= 616. {
+            return 56.;
+        }
+        let (edge, widest) = if album { (16., 555.) } else { (22., 549.) };
+        ((self.window - widest) / 2.).max(edge)
     }
 
     /// Left margin of the centered search column.
@@ -414,7 +422,8 @@ impl PageLayout {
     pub(in crate::app) fn search_width(self) -> f32 {
         let page = self.column + 2. * self.inset - SCROLLBAR_WIDTH;
         let width: f32 = match self.tier {
-            Tier::Narrow if self.window < 616. => return self.column,
+            // Below 616px the web keeps results 22px from each edge.
+            Tier::Narrow if self.window < 616. => return self.window - 44.,
             Tier::Narrow => 560.,
             Tier::Medium => 720.,
             _ => 860.,
@@ -703,7 +712,7 @@ impl Music {
         // Like the web, Find in playlist searches only the songs already loaded.
         if self.playlist_find.is_none() {
             let playlist_end = self.playlist_rows_end();
-            self.prefetch_page(index.min(playlist_end), playlist_end, 8, cx);
+            self.prefetch_page(index.min(playlist_end), playlist_end, LIST_ROWS_AHEAD, cx);
             if index + 1 == playlist_end && !self.catalog_requests.is_loading(CatalogTarget::Page) {
                 self.prefetch_related(cx);
             }
@@ -821,6 +830,7 @@ impl Music {
                                     .border_color(gpui::transparent_black())
                             })
                             .child(link.title.clone())
+                            .page_link(Route::Browse(link.clone()), cx)
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.navigate(Route::Browse(link.clone()), cx);
                             })),
@@ -846,7 +856,9 @@ impl Music {
         let inset = if search {
             layout.search_inset()
         } else if collection && !artist && !stacked {
-            layout.collection_inset()
+            layout.collection_inset(
+                matches!(&self.route, Route::Browse(link) if link.id.starts_with("MPRE")),
+            )
         } else {
             layout.inset
         };
@@ -1251,7 +1263,7 @@ impl Music {
                     ("music-results", self.list_id),
                     self.rows.len(),
                     cx.processor(move |view, range: std::ops::Range<usize>, window, cx| {
-                        view.prefetch_page(range.end, view.rows.len(), 12, cx);
+                        view.prefetch_page(range.end, view.rows.len(), LIST_ROWS_AHEAD, cx);
                         range
                             .map(|i| view.row(i, row_inset, window, cx))
                             .collect::<Vec<_>>()
