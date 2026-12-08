@@ -6918,6 +6918,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "tempfile",
+ "unicode-bidi",
  "unicode-segmentation",
  "windows-sys 0.61.2",
  "zbus",

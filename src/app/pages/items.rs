@@ -874,7 +874,8 @@ impl Music {
         };
         let art = if style == RowStyle::Album {
             div()
-                .size(px(48.))
+                // Below 616px the web narrows the track number column to 32px.
+                .size(px(if page.window < 616. { 32. } else { 48. }))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
