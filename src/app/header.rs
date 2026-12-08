@@ -154,8 +154,9 @@ impl Music {
                                         .rounded_full()
                                         .w(px(52.))
                                         .h(px(40.))
-                                        // The web leaves 40px before the account controls.
-                                        .mr(px(16.))
+                                        // The web's button meets the account controls, so
+                                        // this cancels the row's 24px gap.
+                                        .mr(px(-24.))
                                         .flex_shrink_0()
                                         .flex()
                                         .items_center()
