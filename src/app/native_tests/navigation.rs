@@ -3068,11 +3068,12 @@ fn clicking_a_queued_row_plays_it_and_dragging_reorders() -> Result<()> {
                 assert_eq!(order(view), ids, "A click must not reorder the queue");
             });
         }
-        let (start, end) = (row(1, 24.), row(3, 24.));
+        // A row drags from anywhere on it, such as its title, not only from the handle.
+        let (start, end) = (row(1, 120.), row(3, 120.));
 
         ui.hover(start).await;
         ui.press(start).await;
-        ui.drag_to(row(2, 24.)).await;
+        ui.drag_to(row(2, 120.)).await;
         ui.drag_to(end).await;
         ui.release(end);
         ui.frame().await;
