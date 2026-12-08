@@ -853,8 +853,8 @@ impl Music {
                     .text_color(if active {
                         self.theme.text
                     } else if enabled {
-                        // The mobile tabs dim their 70% labels by another 80%.
-                        gpui::white().opacity(if sheet.is_some() { 0.56 } else { 0.7 })
+                        // The web dims its 70% labels by another 80%.
+                        gpui::white().opacity(0.56)
                     } else {
                         gpui::white().opacity(0.3)
                     })
