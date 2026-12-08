@@ -494,7 +494,7 @@ impl Music {
                     ),
             );
         }
-        let left = if compact { 72. } else { 240. };
+        let left = self.sidebar_width(width);
         if let Some(url) = self.wash_url() {
             // The web covers the window's top 49vh with the art, blurred by
             // 80px, under a black gradient from 60% to the page color over

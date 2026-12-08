@@ -2,6 +2,26 @@
 
 use super::*;
 
+/// Where the header's search field starts, wherever the web places it rather than centering
+/// it between the logo and the account controls.
+pub(in crate::app) fn search_left(width: f32, compact: bool, search: bool) -> f32 {
+    let guide = if compact { 72. } else { 240. };
+    let layout = pages::PageLayout::new(width, width - guide);
+    // The web's header stops at the scrollbar, so its search field sits half a scrollbar
+    // width left of the centered page column.
+    let half_scrollbar = pages::SCROLLBAR_WIDTH / 2.;
+    if search && compact && width < 1150. {
+        // Here the web's collapsed-guide rule outranks its search page rule: the field
+        // centers across the whole header, shifted right by half the rail.
+        return guide / 2. + (width - pages::SCROLLBAR_WIDTH - crate::search_box::WIDTH) / 2.;
+    }
+    if search {
+        // The web's open field draws its 1px border outside its 480px.
+        return guide + layout.search_inset() - half_scrollbar + 1.;
+    }
+    guide + layout.inset - half_scrollbar
+}
+
 impl Music {
     pub(in crate::app) fn account_avatar(&mut self, edge: f32) -> AnyElement {
         let thumbnail = self
@@ -52,7 +72,9 @@ impl Music {
         // The web's account controls keep this padding inside a header that,
         // like the page, stops at the scrollbar.
         let account_inset = pages::SCROLLBAR_WIDTH
-            + if width < 936. {
+            + if width < MINI_GUIDE_FROM {
+                20.
+            } else if width < 936. {
                 50.
             } else if search {
                 68.
@@ -60,25 +82,14 @@ impl Music {
                 100.
             };
         let scrolled = self.page_scrolled();
-        let guide_width = if compact { 72. } else { 240. };
-        let layout = pages::PageLayout::new(width, width - guide_width);
-        let brand_width = if compact && width < 1150. {
-            148.
-        } else {
-            guide_width
+        let brand_width = match (compact, width < 1150.) {
+            (true, true) => 148.,
+            (true, false) => 72.,
+            (false, _) => 240.,
         };
-        // The web's header stops at the scrollbar, so its search field sits
-        // half a scrollbar width left of the centered page column.
-        let search_left = if search {
-            guide_width + layout.search_inset() - pages::SCROLLBAR_WIDTH / 2. + 1.
-        } else if narrow {
-            brand_width
-        } else if compact && width < 1150. {
-            // Below the wide breakpoint, center between the brand and account controls.
-            brand_width + ((width - brand_width - 194. - crate::search_box::WIDTH) / 2.).max(0.)
-        } else {
-            guide_width + layout.inset - pages::SCROLLBAR_WIDTH / 2.
-        };
+        // Below the wide breakpoint, a collapsed guide's search field centers in the
+        // room between the logo and the account controls.
+        let centered = !narrow && !search && compact && width < 1150.;
         // Only an expanded, unscrolled guide has its own header background.
         div()
             .h(px(HEADER_HEIGHT))
@@ -131,23 +142,30 @@ impl Music {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .pl(px(if narrow {
+                    .pl(px(if narrow || centered {
                         0.
                     } else {
-                        (search_left - brand_width).max(0.)
+                        (search_left(width, compact, search) - brand_width).max(0.)
                     }))
                     .pr(px(account_inset))
                     .flex()
                     .items_center()
-                    .gap(px(24.))
+                    // The web's search area runs right up to the account controls.
                     .when(!narrow, |header| {
-                        header.child(div().flex_1().min_w_0().flex().child(self.search.clone()))
+                        header.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .when(centered, |search| search.justify_center())
+                                .child(self.search.clone()),
+                        )
                     })
                     .when(narrow, |header| {
                         header
-                            // Once space runs out, the web's search button meets the logo, so the
-                            // spacer cancels the row's 24px gap.
-                            .child(div().flex_1().mr(px(-24.)))
+                            // The web's search button meets the account controls, and the
+                            // logo once space runs out.
+                            .child(div().flex_1())
                             .when(!search_overlay, |header| {
                                 header.child(
                                     div()
@@ -156,9 +174,6 @@ impl Music {
                                         .rounded_full()
                                         .w(px(52.))
                                         .h(px(40.))
-                                        // The web's button meets the account controls, so
-                                        // this cancels the row's 24px gap.
-                                        .mr(px(-24.))
                                         .flex_shrink_0()
                                         .flex()
                                         .items_center()
@@ -182,91 +197,105 @@ impl Music {
                                 )
                             })
                     })
-                    // Signed in, the web keeps History here rather than in the library.
-                    .when(avatar.is_some() && !search, |header| {
-                        header.child(
-                            button("history-nav", "history", "History", self.theme).on_click(
-                                cx.listener(|view, _, window, cx| {
-                                    window.focus(&view.focus, cx);
-                                    view.navigate(Route::Recent, cx);
-                                }),
-                            ),
-                        )
-                    })
-                    .when_some(avatar, |header, avatar| {
-                        header.child(
-                            div()
-                                .id("account-menu")
-                                .keyboard_control(self.theme)
-                                .size(px(40.))
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .child(avatar)
-                                .on_click(cx.listener(move |view, _, window, cx| {
-                                    view.open_overlay(Overlay::Account, window, cx);
-                                    view.overlay_anchor = Some(point(
-                                        window.viewport_size().width - px(account_inset + 300.),
-                                        px(56.),
-                                    ));
-                                })),
-                        )
-                    })
-                    .when(self.account.is_none(), |header| {
-                        header.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .child(
-                                    button("guest-account-menu", "more", "Settings", self.theme)
-                                        // The web's button is only as big as its 24px icon,
-                                        // so its focus fill is too. The margin keeps its place.
-                                        .size(px(24.))
-                                        .m(px(8.))
-                                        .on_click(cx.listener(move |view, _, window, cx| {
-                                            view.open_overlay(Overlay::Account, window, cx);
-                                            // Like the web, the menu hangs from the button's bottom
-                                            // edge, its right edge level with the icon's.
-                                            view.overlay_anchor = Some(point(
-                                                window.viewport_size().width
-                                                    - px(account_inset + 391.),
-                                                px(52.),
-                                            ));
+                    .child(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(24.))
+                            // Signed in, the web keeps History here rather than in the library.
+                            .when(avatar.is_some() && !search, |header| {
+                                header.child(
+                                    button("history-nav", "history", "History", self.theme)
+                                        .on_click(cx.listener(|view, _, window, cx| {
+                                            window.focus(&view.focus, cx);
+                                            view.navigate(Route::Recent, cx);
                                         })),
                                 )
-                                .child(
+                            })
+                            .when_some(avatar, |header, avatar| {
+                                header.child(
                                     div()
-                                        .id("sign-in")
-                                        .tab_index(0)
-                                        // The web's pill turns clear inside its focus ring.
-                                        .keyboard_focus_style(self.theme, |style| {
-                                            style
-                                                .bg(gpui::transparent_black())
-                                                .text_color(rgb(0xf1f1f1))
-                                        })
-                                        .h(px(32.))
-                                        .px(px(16.))
+                                        .id("account-menu")
+                                        .keyboard_control(self.theme)
+                                        .size(px(40.))
                                         .flex_shrink_0()
-                                        .rounded_full()
-                                        .bg(rgb(0xf1f1f1))
-                                        .text_color(rgb(0x0f0f0f))
-                                        .text_size(px(14.))
-                                        .font_weight(FontWeight::MEDIUM)
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .cursor_pointer()
-                                        .hover(|button| button.bg(rgb(0xd9d9d9)))
-                                        .child("Sign in")
-                                        .on_click(cx.listener(|view, _, window, cx| {
-                                            view.connect_account(window, cx)
+                                        .child(avatar)
+                                        .on_click(cx.listener(move |view, _, window, cx| {
+                                            view.open_overlay(Overlay::Account, window, cx);
+                                            view.overlay_anchor = Some(point(
+                                                window.viewport_size().width
+                                                    - px(account_inset + 300.),
+                                                px(56.),
+                                            ));
                                         })),
-                                ),
-                        )
-                    }),
+                                )
+                            })
+                            .when(self.account.is_none(), |header| {
+                                header.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            button(
+                                                "guest-account-menu",
+                                                "more",
+                                                "Settings",
+                                                self.theme,
+                                            )
+                                            // The web's button is only as big as its 24px icon,
+                                            // so its focus fill is too. The margin keeps its place.
+                                            .size(px(24.))
+                                            .m(px(8.))
+                                            .on_click(
+                                                cx.listener(move |view, _, window, cx| {
+                                                    view.open_overlay(Overlay::Account, window, cx);
+                                                    // Like the web, the menu hangs from the button's bottom
+                                                    // edge, its right edge level with the icon's.
+                                                    view.overlay_anchor = Some(point(
+                                                        window.viewport_size().width
+                                                            - px(account_inset + 391.),
+                                                        px(52.),
+                                                    ));
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("sign-in")
+                                                .tab_index(0)
+                                                // The web's pill turns clear inside its focus ring.
+                                                .keyboard_focus_style(self.theme, |style| {
+                                                    style
+                                                        .bg(gpui::transparent_black())
+                                                        .text_color(rgb(0xf1f1f1))
+                                                })
+                                                .h(px(32.))
+                                                .px(px(16.))
+                                                .flex_shrink_0()
+                                                .rounded_full()
+                                                .bg(rgb(0xf1f1f1))
+                                                .text_color(rgb(0x0f0f0f))
+                                                .text_size(px(14.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .hover(|button| button.bg(rgb(0xd9d9d9)))
+                                                .child("Sign in")
+                                                .on_click(cx.listener(|view, _, window, cx| {
+                                                    view.connect_account(window, cx)
+                                                })),
+                                        ),
+                                )
+                            }),
+                    ),
             )
             .when(search_overlay, |header| {
                 header.child(
