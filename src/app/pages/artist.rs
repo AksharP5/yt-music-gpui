@@ -21,8 +21,12 @@ impl Music {
         let (Some(header), Route::Browse(link)) = (self.page.header.clone(), &self.route) else {
             return div().into_any_element();
         };
-        let tier = self.page_layout(window).tier;
+        let layout = self.page_layout(window);
+        let tier = layout.tier;
         let (_, top) = hero_lines(tier);
+        // Below 616px the web shrinks the title, Subscribe and the buttons' group to 204px,
+        // and sizes Shuffle and Mix to their labels.
+        let phone = layout.window < 616.;
         // Below 936px the web hides the description and stacks a wide
         // Subscribe above Shuffle and Mix.
         let narrow = tier == Tier::Narrow;
@@ -63,7 +67,13 @@ impl Music {
                     div()
                         .id(id)
                         .keyboard_control(self.theme)
-                        .w(px(136.))
+                        .map(|button| {
+                            if phone {
+                                button.min_w(px(88.)).pl(px(10.)).pr(px(16.)).gap(px(6.))
+                            } else {
+                                button.w(px(136.)).gap(px(8.))
+                            }
+                        })
                         .h(px(36.))
                         .rounded_full()
                         .bg(rgb(0xf1f1f1))
@@ -72,7 +82,6 @@ impl Music {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .gap(px(8.))
                         .font_weight(FontWeight::MEDIUM)
                         .cursor_pointer()
                         .child(icon(glyph, 24., rgb(0x0f0f0f).into()))
@@ -155,7 +164,7 @@ impl Music {
                 .mt(px(16.))
                 .flex()
                 .flex_col()
-                .child(subscribe.w(px(288.)).mb(px(18.)))
+                .child(subscribe.w(px(if phone { 204. } else { 288. })).mb(px(18.)))
                 .child(actions.child(menu)),
             Some(subscribe) => div()
                 .mt(px(24.))
@@ -299,15 +308,15 @@ impl Music {
             .child(measure)
             .w_full()
             .px(px(inset))
-            .pt(px(top))
-            .pb(px(32.))
+            .pt(px(if phone { 26. } else { top }))
+            .pb(px(if phone { 37. } else { 32. }))
             .flex()
             .flex_col()
             .child(
-                // Unlike Home and album pages, the web keeps this title at 28px.
+                // Unlike Home and album pages, the web keeps this title at 28px, 24px on phones.
                 div()
-                    .text_size(px(28.))
-                    .line_height(px(38.))
+                    .text_size(px(if phone { 24. } else { 28. }))
+                    .line_height(px(if phone { 32. } else { 38. }))
                     .font_weight(FontWeight::BOLD)
                     .child(self.page.title.clone()),
             )
@@ -315,7 +324,13 @@ impl Music {
                 d.child(
                     div()
                         .text_size(px(14.))
-                        .line_height(relative(1.2))
+                        .map(|line| {
+                            if phone {
+                                line.line_height(px(20.))
+                            } else {
+                                line.line_height(relative(1.2))
+                            }
+                        })
                         .text_color(self.theme.muted)
                         .child(header.subtitle),
                 )
