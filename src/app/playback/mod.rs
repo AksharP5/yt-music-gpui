@@ -952,6 +952,9 @@ impl Music {
                 if changed || transport != self.transport() {
                     self.publish_desktop();
                     self.player_bar.update(cx, |_, cx| cx.notify());
+                    if self.mobile_page_shows_progress() {
+                        cx.notify();
+                    }
                 }
                 if self.player_open && self.player_page.lyrics_line_changed(seconds) {
                     cx.notify();

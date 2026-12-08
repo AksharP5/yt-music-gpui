@@ -248,22 +248,33 @@ fn page_layout_centers_columns_in_the_full_area_beside_the_guide() {
     assert_eq!(narrow.column, 654.);
     assert_eq!(72. + narrow.inset, 134.);
     assert_eq!(72. + narrow.search_inset(), 181.);
-    assert_eq!(72. + narrow.collection_inset(), 128.);
-    assert_eq!(850. - 72. - 2. * narrow.collection_inset(), 666.);
+    assert_eq!(72. + narrow.collection_inset(true), 128.);
+    assert_eq!(850. - 72. - 2. * narrow.collection_inset(true), 666.);
 
     // 935px with 72px rail: 751px collection track list at x=128.
     let narrow_max = PageLayout::new(935., 935. - 72.);
-    assert_eq!(72. + narrow_max.collection_inset(), 128.);
-    assert_eq!(935. - 72. - 2. * narrow_max.collection_inset(), 751.);
+    assert_eq!(72. + narrow_max.collection_inset(true), 128.);
+    assert_eq!(935. - 72. - 2. * narrow_max.collection_inset(true), 751.);
 
-    // 600px without rail: 555px collection track list at x=22.5.
-    let phone = PageLayout::new(600., 600.);
-    assert_eq!(phone.collection_inset(), 22.5);
-    assert_eq!(600. - 2. * phone.collection_inset(), 555.);
-    // Measured at 400px: a 368px browse column at x=16 and 160px cards.
+    // Without a rail, album track lists keep 16px and playlists 22px from the
+    // edges, centered at most 555 and 549px wide.
     let phone = PageLayout::new(400., 400.);
+    assert_eq!(
+        (phone.collection_inset(true), phone.collection_inset(false)),
+        (16., 22.)
+    );
+    // Measured at 400px: a 368px browse column at x=16 and 160px cards.
     assert_eq!((phone.inset, phone.column), (16., 368.));
     assert_eq!(phone.card_width(), 160.);
+    assert_eq!((phone.search_inset(), phone.search_width()), (22., 356.));
+    let wide_phone = PageLayout::new(600., 600.);
+    assert_eq!(
+        (
+            wide_phone.collection_inset(true),
+            wide_phone.collection_inset(false)
+        ),
+        (22.5, 25.5)
+    );
 
     // 936px with 240px guide: 572px browse column at x=302.
     let medium = PageLayout::new(936., 936. - 240.);
