@@ -62,7 +62,11 @@ impl Music {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let stacked = self.page_layout(window).search_width() < 800.;
+        let layout = self.page_layout(window);
+        let stacked = layout.search_width() < 800.;
+        // Below 480px the web shrinks the art to 56px and runs the actions full width under it.
+        let phone = layout.window < 480.;
+        let art_size = if phone { 56. } else { 100. };
         let item = self.rows[index].clone();
         let artist =
             matches!(&item, Item::Collection(collection) if collection.id.starts_with("UC"));
@@ -70,12 +74,12 @@ impl Music {
         let art = match &item {
             Item::Track(track) if track.details.wide_thumbnail => self.row_thumbnail(
                 item.thumbnail(),
-                100.,
+                art_size,
                 ArtworkShape::Square,
                 true,
                 "featured-result",
             ),
-            _ => self.art(item.thumbnail(), 100., item.artwork_shape()),
+            _ => self.art(item.thumbnail(), art_size, item.artwork_shape()),
         };
         let title = item.title().to_owned();
         let subtitle = match &item {
@@ -148,6 +152,7 @@ impl Music {
             }
             (Item::Collection(_), true, false) => (None, px(36.)),
             (_, false, false) if artist => (Some(px(125.)), px(36.)),
+            _ if phone => (None, px(36.)),
             _ => (Some(px(137.)), px(36.)),
         };
         let mut actions = div().flex().items_center().gap(px(16.));
@@ -182,6 +187,7 @@ impl Music {
                             button_height,
                             self.theme,
                         )
+                        .when(phone, |action| action.flex_1())
                         .on_click(cx.listener(
                             move |view, _, window, cx| {
                                 cx.stop_propagation();
@@ -205,6 +211,7 @@ impl Music {
                             button_height,
                             self.theme,
                         )
+                        .when(phone, |action| action.flex_1())
                         .on_click(cx.listener(
                             move |view, _, window, cx| {
                                 cx.stop_propagation();
@@ -223,6 +230,7 @@ impl Music {
                             button_height,
                             self.theme,
                         )
+                        .when(phone, |action| action.flex_1())
                         .on_click(cx.listener(
                             move |view, _, window, cx| {
                                 cx.stop_propagation();
@@ -286,19 +294,34 @@ impl Music {
             .inset_keyboard_control(self.theme)
             .relative()
             .flex_1()
-            .min_w(px(280.))
-            .pl(px(15.))
-            .child(art)
+            .when(!stacked, |card| card.min_w(px(280.)))
             .on_click(cx.listener(move |view, _, _, cx| view.play_item(index, cx)));
-        let card = if compact && !stacked {
+        let card = if phone {
+            card.flex_col()
+                .items_stretch()
+                .p(px(16.))
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .child(art)
+                        .child(text.ml(px(16.)).mt(px(4.)))
+                        .child(end.mt(px(18.)).mr(px(-8.))),
+                )
+                .child(actions)
+        } else if compact && !stacked {
             // The menu matches the buttons' height, 8px past the last one.
-            card.h(px(132.))
+            card.pl(px(15.))
+                .child(art)
+                .h(px(132.))
                 .pr(px(7.))
                 .child(text)
                 .child(actions)
                 .child(end.max_w(button_height).max_h(button_height).ml(px(-8.)))
         } else if compact {
-            card.min_h(px(132.))
+            card.pl(px(15.))
+                .child(art)
+                .min_h(px(132.))
                 .py(px(16.))
                 .pr(px(7.))
                 .child(text.child(actions.mt(px(4.))))
@@ -306,7 +329,9 @@ impl Music {
         } else {
             // Beside related songs the card grows with them, as it does when
             // the web heads them "More from YouTube".
-            card.when(stacked, |card| card.h(px(164.)))
+            card.pl(px(15.))
+                .child(art)
+                .when(stacked, |card| card.h(px(164.)))
                 .when(!stacked, |card| card.min_h(px(232.)))
                 .pr(px(15.))
                 .child(text.child(actions.mt(px(4.))))
@@ -354,7 +379,7 @@ impl Music {
                     div()
                         .flex_1()
                         .when(stacked, |songs| songs.flex_none().w_full())
-                        .min_w(px(280.))
+                        .when(!stacked, |songs| songs.min_w(px(280.)))
                         .pl(px(15.))
                         .pr(px(17.))
                         .py(px(8.))
