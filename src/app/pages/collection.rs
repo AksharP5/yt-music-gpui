@@ -1,7 +1,7 @@
 //! Shared album/playlist headers, metadata, and collection actions.
 
 use super::super::*;
-use super::{EPISODE_CONTROLS, PageLayout};
+use super::{EPISODE_CONTROLS, PageLayout, Tier};
 use crate::{
     catalog::CreditRun,
     input::{InputEvent, SearchInput},
@@ -223,13 +223,21 @@ impl Music {
         let Some(episode) = &track.details.episode else {
             return div().into_any_element();
         };
+        let layout = self.page_layout(window);
         let body = div()
             .w_full()
             .px(px(inset))
+            // The web's notes start 17px into their shelf, which a stacked page
+            // lowers by the header's lift.
+            .pt(px(if layout.tier >= Tier::Wide {
+                33. - layout.episode_lift()
+            } else {
+                17.
+            }))
             .pb(px(40.))
             .whitespace_normal()
             .text_size(px(14.))
-            .line_height(px(20.))
+            .line_height(px(19.6))
             .text_color(self.theme.muted);
         let mut links: Vec<_> = episode
             .description_links
@@ -410,7 +418,14 @@ impl Music {
                 }
             });
             if let Some(url) = header.thumbnail {
-                let width = if episode.is_some() { edge + 24. } else { edge };
+                // The web sizes an episode's 16:9 art by tier, not by the cover column.
+                let width = match (episode.is_some(), layout.tier) {
+                    (false, _) => edge,
+                    (true, Tier::Huge) => 317.,
+                    (true, Tier::Large) => 245.,
+                    (true, Tier::Wide) => 264.,
+                    (true, _) => 128. * 16. / 9.,
+                };
                 let height = if episode.is_some() {
                     width * 9. / 16.
                 } else {
@@ -446,6 +461,7 @@ impl Music {
                 heading = heading.child(
                     div()
                         .text_size(px(text_size))
+                        .line_height(relative(1.2))
                         .text_color(self.theme.muted)
                         .child(left_to_right(stats)),
                 );
@@ -579,11 +595,13 @@ impl Music {
             .flex()
             .items_center()
             .when(!podcast, |actions| actions.flex_wrap())
-            .gap(px(if playlist_shuffle.is_some() || podcast {
-                16.
-            } else {
-                32.
-            }))
+            .gap(px(
+                if playlist_shuffle.is_some() || podcast || episode.is_some() {
+                    16.
+                } else {
+                    32.
+                },
+            ))
             .mt(px(8.))
             .justify_center();
         if let Some(shuffled) = playlist_shuffle {
@@ -690,6 +708,7 @@ impl Music {
                 self.menu_button("episode-menu", cx, move |view, window, cx| {
                     view.open_track_menu(track.clone(), None, window, cx);
                 })
+                .size(px(36.))
                 .bg(self.theme.panel),
             );
         } else if let [Item::Track(track)] = self.rows.as_slice()
