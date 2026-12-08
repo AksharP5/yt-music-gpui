@@ -414,7 +414,8 @@ impl PageLayout {
     pub(in crate::app) fn search_width(self) -> f32 {
         let page = self.column + 2. * self.inset - SCROLLBAR_WIDTH;
         let width: f32 = match self.tier {
-            Tier::Narrow if self.window < 616. => return self.column,
+            // Below 616px the web keeps results 22px from each edge.
+            Tier::Narrow if self.window < 616. => return self.window - 44.,
             Tier::Narrow => 560.,
             Tier::Medium => 720.,
             _ => 860.,
