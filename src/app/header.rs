@@ -150,7 +150,7 @@ impl Music {
                                 header.child(
                                     div()
                                         .id("search-open")
-                                        .keyboard_control(self.theme)
+                                        .icon_keyboard_control()
                                         .rounded_full()
                                         .w(px(52.))
                                         .h(px(40.))
@@ -170,7 +170,8 @@ impl Music {
                                                 .items_center()
                                                 .justify_center()
                                                 .hover(|button| button.bg(self.theme.raised))
-                                                .child(icon("search", 18., self.theme.text)),
+                                                .child(icon("search", 18., self.theme.text))
+                                                .child(PressFeedback),
                                         )
                                         .on_click(cx.listener(|view, _, window, cx| {
                                             view.open_search(window, cx)
@@ -218,6 +219,10 @@ impl Music {
                                 .gap(px(8.))
                                 .child(
                                     button("guest-account-menu", "more", "Settings", self.theme)
+                                        // The web's button is only as big as its 24px icon,
+                                        // so its focus fill is too. The margin keeps its place.
+                                        .size(px(24.))
+                                        .m(px(8.))
                                         .on_click(cx.listener(move |view, _, window, cx| {
                                             view.open_overlay(Overlay::Account, window, cx);
                                             // Like the web, the menu hangs from the button's bottom
@@ -232,7 +237,13 @@ impl Music {
                                 .child(
                                     div()
                                         .id("sign-in")
-                                        .keyboard_control(self.theme)
+                                        .tab_index(0)
+                                        // The web's pill turns clear inside its focus ring.
+                                        .keyboard_focus_style(self.theme, |style| {
+                                            style
+                                                .bg(gpui::transparent_black())
+                                                .text_color(rgb(0xf1f1f1))
+                                        })
                                         .h(px(32.))
                                         .px(px(16.))
                                         .flex_shrink_0()

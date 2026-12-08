@@ -210,10 +210,22 @@ impl Music {
         let at_end = offset + viewport + 1. >= row_width;
         let page_step = px(carousel_page(viewport, width, gap));
         let end = px((row_width - viewport).max(0.));
-        // The web scales shelf titles with the window on Home, Explore and
-        // album pages; artist titles stay small and playlists stop at 28px.
+        // The web scales shelf titles with the window on Home, Explore,
+        // Podcasts and album pages; artist, Charts, New releases and genre
+        // pages keep them at 24px (20px when narrow), and playlists stop at 28px.
+        let compact_shelf_heading = self.route.is_artist()
+            || matches!(
+                &self.route,
+                Route::Browse(link)
+                    if matches!(
+                        link.id.as_str(),
+                        "FEmusic_charts"
+                            | "FEmusic_new_releases"
+                            | "FEmusic_moods_and_genres_category"
+                    )
+            );
         let heading_size = match &self.route {
-            route if route.is_artist() => {
+            _ if compact_shelf_heading => {
                 if page.tier >= Tier::Wide {
                     24.
                 } else {
