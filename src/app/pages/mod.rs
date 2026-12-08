@@ -730,7 +730,14 @@ impl Music {
         if let Some(episode) = self.page_episode() {
             return self.episode_notes(episode, inset, window, cx);
         }
-        match self.list_rows[index] {
+        // Like the web, a list of songs keeps 32px below it before a carousel.
+        let after_list = matches!(
+            self.list_rows[index],
+            ListRow::Shelf(_) | ListRow::Related(_)
+        ) && index
+            .checked_sub(1)
+            .is_some_and(|previous| matches!(self.list_rows[previous], ListRow::Item(_)));
+        let row = match self.list_rows[index] {
             ListRow::Featured { shelf, first } => {
                 self.featured_result(shelf, first, inset, window, cx)
             }
@@ -754,7 +761,16 @@ impl Music {
                     let text_size = self.page_layout(window).text_size();
                     return self.show_episode_row(index, track_index, inset, text_size, &track, cx);
                 }
-                self.row(track_index, inset, window, cx)
+                // The web keeps 32px below search's top result before the other results.
+                let below_top_result = matches!(&self.route, Route::Search(search) if search.filter == SearchFilter::All)
+                    && self.page.shelves.first().is_some_and(|top| {
+                        top.layout != ShelfLayout::Featured && top.items.len() == track_index
+                    });
+                let row = self.row(track_index, inset, window, cx);
+                if below_top_result {
+                    return div().pt(px(32.)).child(row).into_any_element();
+                }
+                row
             }
             ListRow::Shelf(index) => self.shelf(index, inset, window, cx),
             ListRow::EmptyPlaylist if self.playlist_find.is_some() => {
@@ -815,10 +831,9 @@ impl Music {
                     return div().into_any_element();
                 };
                 div()
-                    .h(px(64.))
                     .px(px(inset))
+                    .pb(px(32.))
                     .flex()
-                    .items_start()
                     .child(
                         div()
                             .id(("shelf-more", index))
@@ -847,6 +862,11 @@ impl Music {
                     )
                     .into_any_element()
             }
+        };
+        if after_list {
+            div().pt(px(32.)).child(row).into_any_element()
+        } else {
+            row
         }
     }
 
