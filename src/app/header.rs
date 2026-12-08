@@ -219,6 +219,10 @@ impl Music {
                                 .gap(px(8.))
                                 .child(
                                     button("guest-account-menu", "more", "Settings", self.theme)
+                                        // The web's button is only as big as its 24px icon,
+                                        // so its focus fill is too. The margin keeps its place.
+                                        .size(px(24.))
+                                        .m(px(8.))
                                         .on_click(cx.listener(move |view, _, window, cx| {
                                             view.open_overlay(Overlay::Account, window, cx);
                                             // Like the web, the menu hangs from the button's bottom
