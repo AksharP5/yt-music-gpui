@@ -10,14 +10,9 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new_with_workers(
-            startup,
-            window,
-            cx,
-            Player::new,
-            account::start,
-            |window, cx| CatalogRequests::start(window, cx, home),
-        )
+        Self::new_with_workers(startup, window, cx, Player::new, account::start, |cx| {
+            CatalogRequests::start(cx, home)
+        })
     }
 
     pub(in crate::app) fn new_with_workers(
@@ -32,9 +27,9 @@ impl Music {
             async_channel::Receiver<account::Event>,
             account::Worker,
         ),
-        start_catalog: impl FnOnce(&mut Window, &mut Context<Self>) -> CatalogRequests,
+        start_catalog: impl FnOnce(&mut Context<Self>) -> CatalogRequests,
     ) -> Self {
-        let search = cx.new(|cx| SearchBox::new(window, cx));
+        let search = Self::search_box(None, window, cx);
         let (store, library, error) = match Store::load() {
             Ok((s, l)) => (Some(s), l, None),
             Err(e) => (None, Library::new(), Some(format!("{e:#}"))),
@@ -46,10 +41,10 @@ impl Music {
         let position = restored.as_ref().map_or(0., |last| last.seconds);
         let store = store.map(|store| {
             let (writer, errors) = LibraryWriter::new(store);
-            cx.spawn_in(window, async move |view, cx| {
+            cx.spawn(async move |view, cx| {
                 while let Ok(error) = errors.recv().await {
                     if view
-                        .update_in(cx, |view, _, cx| {
+                        .update(cx, |view, cx| {
                             view.error = Some(error);
                             cx.notify();
                         })
@@ -82,11 +77,12 @@ impl Music {
                     AccountOperation::Restoring(operation)
                 }
             });
-        cx.spawn_in(window, async move |view, cx| {
+        cx.spawn(async move |view, cx| {
             while let Ok(event) = account_events.recv().await {
-                if view
-                    .update_in(cx, |view, window, cx| view.account_event(event, window, cx))
-                    .is_err()
+                if Self::update_with_window(&view, cx, |view, window, cx| {
+                    view.account_event(event, window, cx)
+                })
+                .is_err()
                 {
                     break;
                 }
@@ -112,22 +108,18 @@ impl Music {
             Ok(p) => (Some(p), error),
             Err(e) => (None, Some(format!("{e:#}"))),
         };
-        let video = player
-            .as_ref()
-            .map(|player| player.video_attachment(window, cx));
-        let (mut artwork, loaded) = Artwork::new();
-        artwork.set_scale(window.scale_factor());
-        let catalog_requests = start_catalog(window, cx);
+        let (artwork, loaded) = Artwork::new();
+        let catalog_requests = start_catalog(cx);
         let PlaybackChannels {
             playback_jobs,
             playback_generation,
             radio_generation,
-        } = PlaybackChannels::start(window, cx);
+        } = PlaybackChannels::start(cx);
         let (queue_source, queue_events) = queue_source::Worker::start();
-        cx.spawn_in(window, async move |view, cx| {
+        cx.spawn(async move |view, cx| {
             while let Ok(event) = queue_events.recv().await {
                 if view
-                    .update_in(cx, |view, _, cx| view.queue_source_result(event, cx))
+                    .update(cx, |view, cx| view.queue_source_result(event, cx))
                     .is_err()
                 {
                     break;
@@ -136,10 +128,10 @@ impl Music {
         })
         .detach();
         let (track_state, track_events) = track_state::Worker::start();
-        cx.spawn_in(window, async move |view, cx| {
+        cx.spawn(async move |view, cx| {
             while let Ok(event) = track_events.recv().await {
                 if view
-                    .update_in(cx, |view, _, cx| {
+                    .update(cx, |view, cx| {
                         let Some(pending) = view
                             .track_state_pending
                             .take_if(|pending| pending.request == event.id)
@@ -182,10 +174,10 @@ impl Music {
         })
         .detach();
         let (song_text, text_events) = song_text::Worker::start();
-        cx.spawn_in(window, async move |view, cx| {
+        cx.spawn(async move |view, cx| {
             while let Ok(event) = text_events.recv().await {
                 if view
-                    .update_in(cx, |view, _, cx| {
+                    .update(cx, |view, cx| {
                         if matches!(&view.overlay, Some(Overlay::SongText { id, .. }) if *id == event.id) {
                             if event.session_rejected { view.refresh_session(false, cx); }
                             if let Some(Overlay::SongText { content, .. }) = &mut view.overlay {
@@ -201,12 +193,12 @@ impl Music {
             }
         })
         .detach();
-        cx.spawn_in(window, async move |view, cx| {
+        cx.spawn(async move |view, cx| {
             while let Ok(loaded) = loaded.recv().await {
                 if view
-                    .update_in(cx, |view, window, cx| {
+                    .update(cx, |view, cx| {
                         for old in view.artwork.insert(loaded) {
-                            cx.drop_image(old, Some(window));
+                            cx.drop_image(old, None);
                         }
                         cx.notify();
                     })
@@ -219,10 +211,10 @@ impl Music {
         .detach();
         if let Some(player) = &player {
             let events = player.events();
-            cx.spawn_in(window, async move |view, cx| {
+            cx.spawn(async move |view, cx| {
                 while let Ok(event) = events.recv().await {
                     if view
-                        .update_in(cx, |view, _, cx| view.player_event(event, cx))
+                        .update(cx, |view, cx| view.player_event(event, cx))
                         .is_err()
                     {
                         break;
@@ -240,125 +232,28 @@ impl Music {
         };
         if let Some(service) = &media_controls {
             let events = service.events();
-            cx.spawn_in(window, async move |view, cx| {
+            cx.spawn(async move |view, cx| {
                 while let Ok(event) = events.recv().await {
-                    if view
-                        .update_in(cx, |view, window, cx| match event {
-                            media_controls::Event::Raise => window.activate_window(),
-                            event => view.desktop_event(event, cx),
-                        })
-                        .is_err()
-                    {
-                        break;
+                    match event {
+                        media_controls::Event::Raise => {
+                            let Some(music) = view.upgrade() else { break };
+                            cx.update(|cx| show_window(music, cx));
+                        }
+                        media_controls::Event::Quit => cx.update(|cx| cx.quit()),
+                        event => {
+                            if view
+                                .update(cx, |view, cx| view.desktop_event(event, cx))
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
                     }
                 }
             })
             .detach();
         }
-        let subscription =
-            cx.subscribe_in(&search, window, |view, _, event, window, cx| match event {
-                SearchBoxEvent::Submit(query) => {
-                    if !query.is_empty() {
-                        // Like the web, a new query shows every category again.
-                        let scope = match &view.route {
-                            Route::Search(search) => search.scope,
-                            _ => SearchScope::Catalog,
-                        };
-                        view.navigate(Route::Search(Search::new(query.clone(), scope)), cx);
-                        window.focus(&view.focus, cx);
-                    }
-                }
-                SearchBoxEvent::Open(item) => {
-                    window.focus(&view.focus, cx);
-                    match item.as_ref().clone() {
-                        Item::Track(track) => view.play_track(track, cx),
-                        Item::Collection(collection) => view.navigate(
-                            Route::Browse(BrowseLink::new(collection.id, collection.title)),
-                            cx,
-                        ),
-                        Item::Navigation(link) => view.navigate(Route::Browse(link), cx),
-                    }
-                }
-                SearchBoxEvent::SessionRejected(session) => {
-                    if view
-                        .account
-                        .as_ref()
-                        .is_some_and(|account| Arc::ptr_eq(&account.session, session))
-                    {
-                        view.refresh_session(false, cx);
-                    }
-                }
-                SearchBoxEvent::RemoveHistory(token) => {
-                    if !view.mutate(
-                        Mutation::RemoveSearchHistory {
-                            token: token.clone(),
-                        },
-                        cx,
-                    ) {
-                        view.search_history_kept(token, cx);
-                    }
-                }
-                SearchBoxEvent::Like(track) => view.toggle_like(track, cx),
-                SearchBoxEvent::Dislike(track) => {
-                    // The web answers a guest with a sign-in prompt rather than opening sign-in.
-                    if view.account.is_none() {
-                        view.notice = Some("Sign in to dislike songs".into());
-                        cx.notify();
-                        return;
-                    }
-                    view.toggle_dislike(track, window, cx);
-                }
-                SearchBoxEvent::Menu(item) => match item.as_ref().clone() {
-                    Item::Track(track) => view.open_track_menu(track, None, window, cx),
-                    Item::Collection(collection) => {
-                        view.open_collection_menu(collection, window, cx)
-                    }
-                    Item::Navigation(_) => {}
-                },
-                SearchBoxEvent::Blur => {
-                    window.focus(&view.focus, cx);
-                    view.close_narrow_search(cx);
-                }
-                SearchBoxEvent::Collapse => view.close_narrow_search(cx),
-            });
-        let activation = cx.observe_window_activation(window, Self::window_activated);
-        #[cfg(not(windows))]
-        let visibility = cx.observe_window_visibility(window, |view, visibility, _, cx| {
-            if let Some(video) = &view.video {
-                video.set_hidden(!visibility.is_visible());
-            }
-            if visibility.is_visible() && view.player_open && view.library.video {
-                cx.notify();
-            }
-        });
-        let focus_lost = cx.on_focus_lost(window, Self::restore_keyboard_focus);
-        // A display change rescales the window and redraws every view.
-        let rescale = cx.observe_window_bounds(window, |view, window, _| {
-            view.artwork.set_scale(window.scale_factor())
-        });
         let music = cx.entity();
-        let weak = music.downgrade();
-        let ratings = weak.clone();
-        search.update(cx, |search, _| {
-            search.set_artwork(Box::new(move |url, size, cx| {
-                weak.update(cx, |music, _| music.artwork.get(url, size))
-                    .ok()
-                    .flatten()
-            }));
-            search.set_rating(Box::new(move |track, cx| {
-                let Some(music) = ratings.upgrade() else {
-                    return Rating::Indifferent;
-                };
-                let music = music.read(cx);
-                if music.is_liked(track) {
-                    Rating::Like
-                } else if is_disliked(&music.ratings, track) {
-                    Rating::Dislike
-                } else {
-                    Rating::Indifferent
-                }
-            }));
-        });
         let content_view = cx.new(|cx| MusicContent::new(music.clone(), cx));
         let player_bar = cx.new(|cx| PlayerBar::new(music.downgrade(), cx));
         let player_slide_view = cx.new(|_| PlayerSlide::new(music.downgrade()));
@@ -432,6 +327,7 @@ impl Music {
             notice: None,
             toast: None,
             network: Network::Online,
+            network_recheck: None,
             catalog_requests,
             playback_jobs,
             playback_generation,
@@ -457,7 +353,7 @@ impl Music {
             media_controls,
             seekable: false,
             captions_track: None,
-            video,
+            video: None,
             player_open: false,
             player_page_shown: false,
             player_slide: None,
@@ -482,7 +378,7 @@ impl Music {
                 .and_then(|last| Some((last.track_id.clone(), last.duration?))),
             age_restricted: None,
             buffered: None,
-            player_page: PlayerPage::start(window, cx),
+            player_page: PlayerPage::start(cx),
             overlay: (startup == Startup::Connect).then_some(Overlay::SignIn { error: None }),
             settings_section: SettingsSection::General,
             overlay_anchor: None,
@@ -500,23 +396,189 @@ impl Music {
             drag: None,
             seek_bounds: Rc::new(Cell::new(Bounds::default())),
             volume_bounds: Rc::new(Cell::new(Bounds::default())),
-            _subscriptions: vec![
-                subscription,
-                activation,
-                #[cfg(not(windows))]
-                visibility,
-                focus_lost,
-                rescale,
-            ],
+            window_handle: None,
+            window_bounds: None,
+            idle_quit: None,
+            _subscriptions: Vec::new(),
         };
         view.listening.restored = restored;
+        view.bind_window(window, cx);
         view.load_current_details(cx);
         view.notify_playback(cx);
-        window.focus(&view.focus, cx);
         if startup != Startup::Restore || !auth::ACCOUNT_LOGIN_ENABLED {
             view.request(Query::Home, cx);
         }
         view
+    }
+
+    /// Opens Music in a new window after the last one closed, as it was left.
+    pub(in crate::app) fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.account.as_ref().map(|account| account.session.clone());
+        self.search = Self::search_box(session, window, cx);
+        self.search_open = false;
+        self.bind_window(window, cx);
+    }
+
+    /// The search box listens to its window, so each window gets its own.
+    fn search_box(
+        session: Option<Arc<Session>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SearchBox> {
+        let search = cx.new(|cx| SearchBox::new(window, cx));
+        let weak = cx.weak_entity();
+        let ratings = weak.clone();
+        search.update(cx, |search, cx| {
+            search.set_artwork(Box::new(move |url, size, cx| {
+                weak.update(cx, |music, _| music.artwork.get(url, size))
+                    .ok()
+                    .flatten()
+            }));
+            search.set_rating(Box::new(move |track, cx| {
+                let Some(music) = ratings.upgrade() else {
+                    return Rating::Indifferent;
+                };
+                let music = music.read(cx);
+                if music.is_liked(track) {
+                    Rating::Like
+                } else if is_disliked(&music.ratings, track) {
+                    Rating::Dislike
+                } else {
+                    Rating::Indifferent
+                }
+            }));
+            search.set_session(session, cx);
+        });
+        search
+    }
+
+    /// What Music keeps per window: its listeners, video surface, close handler and focus.
+    fn bind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.window_handle = Some(window.window_handle());
+        self.window_title = "YouTube Music".into();
+        self.video_transparent = false;
+        self.player_slide = None;
+        self.idle_quit = None;
+        self.artwork.set_scale(window.scale_factor());
+        self.video = self
+            .player
+            .as_ref()
+            .map(|player| player.video_attachment(window, cx));
+        window.on_window_should_close(cx, window_should_close);
+        let subscription =
+            cx.subscribe_in(
+                &self.search,
+                window,
+                |view, _, event, window, cx| match event {
+                    SearchBoxEvent::Submit(query) => {
+                        if !query.is_empty() {
+                            // Like the web, a new query shows every category again.
+                            let scope = match &view.route {
+                                Route::Search(search) => search.scope,
+                                _ => SearchScope::Catalog,
+                            };
+                            view.navigate(Route::Search(Search::new(query.clone(), scope)), cx);
+                            window.focus(&view.focus, cx);
+                        }
+                    }
+                    SearchBoxEvent::Open(item) => {
+                        window.focus(&view.focus, cx);
+                        match item.as_ref().clone() {
+                            Item::Track(track) => view.play_track(track, cx),
+                            Item::Collection(collection) => view.navigate(
+                                Route::Browse(BrowseLink::new(collection.id, collection.title)),
+                                cx,
+                            ),
+                            Item::Navigation(link) => view.navigate(Route::Browse(link), cx),
+                        }
+                    }
+                    SearchBoxEvent::SessionRejected(session) => {
+                        if view
+                            .account
+                            .as_ref()
+                            .is_some_and(|account| Arc::ptr_eq(&account.session, session))
+                        {
+                            view.refresh_session(false, cx);
+                        }
+                    }
+                    SearchBoxEvent::RemoveHistory(token) => {
+                        if !view.mutate(
+                            Mutation::RemoveSearchHistory {
+                                token: token.clone(),
+                            },
+                            cx,
+                        ) {
+                            view.search_history_kept(token, cx);
+                        }
+                    }
+                    SearchBoxEvent::Like(track) => view.toggle_like(track, cx),
+                    SearchBoxEvent::Dislike(track) => {
+                        // The web answers a guest with a sign-in prompt rather than opening sign-in.
+                        if view.account.is_none() {
+                            view.notice = Some("Sign in to dislike songs".into());
+                            cx.notify();
+                            return;
+                        }
+                        view.toggle_dislike(track, window, cx);
+                    }
+                    SearchBoxEvent::Menu(item) => match item.as_ref().clone() {
+                        Item::Track(track) => view.open_track_menu(track, None, window, cx),
+                        Item::Collection(collection) => {
+                            view.open_collection_menu(collection, window, cx)
+                        }
+                        Item::Navigation(_) => {}
+                    },
+                    SearchBoxEvent::Blur => {
+                        window.focus(&view.focus, cx);
+                        view.close_narrow_search(cx);
+                    }
+                    SearchBoxEvent::Collapse => view.close_narrow_search(cx),
+                },
+            );
+        let activation = cx.observe_window_activation(window, Self::window_activated);
+        #[cfg(not(windows))]
+        let visibility = cx.observe_window_visibility(window, |view, visibility, _, cx| {
+            if let Some(video) = &view.video {
+                video.set_hidden(!visibility.is_visible());
+            }
+            if visibility.is_visible() && view.player_open && view.library.video {
+                cx.notify();
+            }
+        });
+        let focus_lost = cx.on_focus_lost(window, Self::restore_keyboard_focus);
+        // A display change rescales the window and redraws every view.
+        let rescale = cx.observe_window_bounds(window, |view, window, _| {
+            view.artwork.set_scale(window.scale_factor())
+        });
+        self._subscriptions = vec![
+            subscription,
+            activation,
+            #[cfg(not(windows))]
+            visibility,
+            focus_lost,
+            rescale,
+        ];
+        window.focus(&self.focus, cx);
+    }
+
+    /// Applies a worker reply, with the window while it is open. The worker loops run on
+    /// the app rather than the window, so a reply that needs no window never waits for one.
+    pub(in crate::app) fn update_with_window<R>(
+        view: &WeakEntity<Self>,
+        cx: &mut AsyncApp,
+        update: impl FnOnce(&mut Self, Option<&mut Window>, &mut Context<Self>) -> R,
+    ) -> anyhow::Result<R> {
+        let handle = view.read_with(cx, |music, cx| {
+            music
+                .window_handle
+                .filter(|handle| cx.windows().contains(handle))
+        })?;
+        match handle {
+            Some(handle) => handle.update(cx, |_, window, cx| {
+                view.update(cx, |music, cx| update(music, Some(window), cx))
+            })?,
+            None => view.update(cx, |music, cx| update(music, None, cx)),
+        }
     }
 }
 
