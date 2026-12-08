@@ -317,10 +317,11 @@ impl Render for Music {
         self.guide_drawer &= width < GUIDE_DRAWER_BELOW;
         let drawer = self.guide_drawer.then(|| self.guide_drawer(cx));
         let overlay = self.render_overlay(window, cx);
+        // A cached page keeps the video where it was, so its clip from then still holds.
         if overlay.is_none()
             && let Some(video) = &self.video
         {
-            video.set_cutouts(&[], window);
+            video.set_cutouts(&self.player_page.video_clip.borrow(), window);
         }
         let covers = self.player_page.video_covers.clone();
         let view = cx.weak_entity();
@@ -328,8 +329,9 @@ impl Render for Music {
             div()
                 // Runs once the dialog or menu inside has reported where it covers the video.
                 .on_children_prepainted(move |_, window, cx| {
-                    let covers = covers.take();
+                    let mut covers = covers.take();
                     let _ = view.update(cx, |view, _| {
+                        covers.extend(view.player_page.video_clip.borrow().iter().copied());
                         if let Some(video) = &view.video {
                             video.set_cutouts(&covers, window);
                         }
