@@ -62,7 +62,7 @@ impl Music {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let stacked = self.page_layout(window).search_width() < 800.;
+        let stacked = self.page_layout(window).tier < pages::Tier::Wide;
         let item = self.rows[index].clone();
         let artist =
             matches!(&item, Item::Collection(collection) if collection.id.starts_with("UC"));
