@@ -1,4 +1,6 @@
 //! Search box input with the real window event path.
+use super::account::{connection, session};
+use super::keyboard::destination;
 use super::navigation::check_cache_window;
 use super::render::{capture, wait_for_presented_frame};
 use crate::app::{Music, Route};
@@ -73,13 +75,51 @@ async fn open_search(window: WindowHandle<Music>, cx: &mut AsyncApp) {
     wait_for_presented_frame(window, cx).await;
 }
 
+/// The query of the search the page shows or is about to show.
 fn searched(window: WindowHandle<Music>, cx: &mut AsyncApp) -> String {
     window
-        .update(cx, |music, _, _| match &music.route {
+        .update(cx, |music, _, _| match destination(music) {
             Route::Search(search) => search.query.clone(),
             _ => String::new(),
         })
         .unwrap()
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
+fn a_song_row_plays_from_its_title_not_its_empty_space() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            view.account = None;
+            view.route = Route::Search(Search::new("test", SearchScope::Catalog));
+            view.page = crate::app::sync::tests::page(1, false);
+            view.page.shelves[0].title.clear();
+            view.rebuild_rows();
+            window.focus(&view.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        // Same row geometry as the episode test below: title at y 136, row center 148.
+        let blank = point(px(800.), px(148.));
+        ui.hover(blank).await;
+        ui.click(blank, MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(
+                view.library.queue.current().is_none(),
+                "A click beside the title must not play the song"
+            );
+        });
+        let title = point(px(426.), px(136.));
+        ui.hover(title).await;
+        ui.click(title, MouseButton::Left);
+        ui.update(|view, _, _| {
+            assert!(
+                view.library.queue.current().is_some(),
+                "Clicking the title must play the song"
+            );
+        });
+    })
 }
 
 #[test]
@@ -103,7 +143,9 @@ fn episode_title_opens_notes_and_its_thumbnail_plays() -> anyhow::Result<()> {
         ui.hover(title).await;
         ui.click(title, MouseButton::Left);
         ui.update(|view, _, _| {
-            assert!(matches!(&view.route, Route::Browse(link) if link.id == "MPEDabcdefghijk"));
+            assert!(
+                matches!(destination(view), Route::Browse(link) if link.id == "MPEDabcdefghijk")
+            );
             assert!(view.library.queue.current().is_none());
         });
 
@@ -123,7 +165,8 @@ fn episode_title_opens_notes_and_its_thumbnail_plays() -> anyhow::Result<()> {
 fn a_disliked_song_row_fills_its_dislike_button() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         ui.update(|view, _, cx| {
-            view.account = None;
+            // Like the web, only signed-in search rows show Like and Dislike.
+            view.account = Some(connection(session("dislike")));
             view.route = Route::Search(Search::new("test", SearchScope::Catalog));
             view.page = crate::app::sync::tests::page(1, false);
             // Without a shelf title the first row starts at the top, under the hover point.
@@ -132,8 +175,9 @@ fn a_disliked_song_row_fills_its_dislike_button() -> anyhow::Result<()> {
             cx.notify();
         });
         ui.frame().await;
-        // Hovering the row shows its Like and Dislike buttons.
-        ui.hover(point(px(426.), px(136.))).await;
+        // Hovering the row shows its Like and Dislike buttons (shifted down by
+        // the signed-in YT Music / Library scope tabs above the filter chips).
+        ui.hover(point(px(426.), px(198.))).await;
         ui.frame().await;
         let neutral = ui.update(|_, window, _| capture(window, "row-not-disliked"));
         ui.update(|view, _, cx| {
@@ -178,7 +222,7 @@ fn mouse_reaches_the_last_filter_in_a_clipped_search_row() -> anyhow::Result<()>
         ui.click(podcasts, MouseButton::Left);
         ui.update(|view, _, _| {
             assert!(matches!(
-                &view.route,
+                destination(view),
                 Route::Search(search) if search.filter == SearchFilter::Podcasts
             ));
         });
@@ -343,6 +387,8 @@ fn a_playlist_rename_is_applied_after_the_form_closes() -> anyhow::Result<()> {
             check_playlist(view, NEW_TITLE);
 
             view.navigate(Route::Explore, cx);
+            // The playlist stays up until Explore arrives, and only then is Back's to return to.
+            reply(view, page(0, false), cx);
         });
         ui.key("alt-left").await;
         ui.update(|view, _, _| check_playlist(view, NEW_TITLE));
@@ -681,15 +727,20 @@ fn focusing_the_empty_field_shows_only_an_accounts_recent_searches() -> anyhow::
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
-fn tab_reaches_the_search_field_after_the_logo() -> anyhow::Result<()> {
+fn tab_reaches_the_search_button_then_the_field_after_the_logo() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         let window = ui.window;
         ui.update(|music, window, cx| window.focus(&music.focus, cx));
         ui.frame().await;
-        // The guide button, the logo, then the field, as on the web.
+        // The guide button, the logo, the search button, then the field, as on the web.
         for _ in 0..3 {
             ui.key("tab").await;
         }
+        assert!(
+            !search_focused(window, ui.cx),
+            "the search button comes first"
+        );
+        ui.key("tab").await;
         assert!(search_focused(window, ui.cx));
     })
 }
@@ -1015,8 +1066,8 @@ fn back_to_search_after_deleting_the_featured_playlist() -> anyhow::Result<()> {
                 );
                 reply(music, results, cx);
                 music.play_item(usize::from(!card_first), cx);
-                assert!(matches!(&music.route, Route::Browse(link) if link.id == browse_id));
                 reply(music, crate::app::sync::tests::page(1, false), cx);
+                assert!(matches!(&music.route, Route::Browse(link) if link.id == browse_id));
 
                 let (sender, commands) = async_channel::bounded(1);
                 music.account_commands = sender;
@@ -1025,6 +1076,8 @@ fn back_to_search_after_deleting_the_featured_playlist() -> anyhow::Result<()> {
                     panic!("Expected playlist deletion");
                 };
                 confirm(music, window, *mutation, cx);
+                // The playlist stays up until Library arrives.
+                reply(music, crate::app::sync::tests::page(0, false), cx);
                 // Deleting sends us to Library. Back twice returns through the playlist to search.
                 music.go_back(cx);
                 music.go_back(cx);

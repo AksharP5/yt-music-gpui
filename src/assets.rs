@@ -238,11 +238,13 @@ impl Asset for HeaderLogo {
 }
 
 /// Roboto's weights as separate faces: GPUI draws a variable font only at its
-/// default weight. These are the weights the interface asks for.
-pub const FONTS: [&[u8]; 3] = [
+/// default weight. These are the weights the interface asks for, plus the bold
+/// Roboto Mono the keyboard shortcut sheet draws its keys in.
+pub const FONTS: [&[u8]; 4] = [
     include_bytes!("../assets/fonts/Roboto-Regular.ttf"),
     include_bytes!("../assets/fonts/Roboto-Medium.ttf"),
     include_bytes!("../assets/fonts/Roboto-Bold.ttf"),
+    include_bytes!("../assets/fonts/RobotoMono-Bold.ttf"),
 ];
 
 pub fn load_fonts(cx: &App) -> anyhow::Result<()> {
