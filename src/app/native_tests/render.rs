@@ -1892,13 +1892,9 @@ async fn player_chrome(ui: &mut NativeWindow<'_>) {
         ui.frame().await;
         ui.update(|_, window, _| {
             let image = capture(window, &format!("chrome-header-{width}-{search}"));
-            let left = if search {
-                325
-            } else if width == 1280. {
-                172
-            } else {
-                215
-            };
+            // search_left is pinned to the web's measured positions by a unit test.
+            // A half-pixel edge blends its first pixel, so start from the floor.
+            let left = crate::app::header::search_left(width, compact, search).floor() as u32;
             assert_ne!(
                 image.get_pixel(left, 32),
                 image.get_pixel(left - 1, 32),
