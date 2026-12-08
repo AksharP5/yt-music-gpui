@@ -9,6 +9,9 @@ publish = false
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
+# Already built for GPUI; the catalog sends the local time zone, as the web does.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+iana-time-zone = "0.1"
 async-channel = "2"
 getrandom = "0.4"
 libc = "0.2"

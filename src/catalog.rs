@@ -1268,9 +1268,15 @@ impl Catalog {
         }
         // Parsers read English text, so hl stays fixed. Without gl, YouTube
         // picks the country from the IP address, as the website does for guests.
+        // Like the web, send the local time zone: Home picks some shelves for the
+        // listener's time of day.
         body["context"] = json!({"client": {
-            "clientName": "WEB_REMIX", "clientVersion": CLIENT_VERSION, "hl": "en"
+            "clientName": "WEB_REMIX", "clientVersion": CLIENT_VERSION, "hl": "en",
+            "utcOffsetMinutes": chrono::Local::now().offset().local_minus_utc() / 60,
         }});
+        if let Ok(zone) = iana_time_zone::get_timezone() {
+            body["context"]["client"]["timeZone"] = json!(zone);
+        }
         let session = &self.session;
         if let Some(session) = session.as_ref() {
             body["context"]["client"]["clientVersion"] = json!(session.client_version);
@@ -4115,6 +4121,7 @@ pub(crate) mod tests {
                 serde_json::from_slice(guest.body().unwrap().as_bytes().unwrap()).unwrap();
             assert_eq!(body["context"]["client"]["clientVersion"], CLIENT_VERSION);
             assert_eq!(body["context"]["client"]["hl"], "en");
+            assert!(body["context"]["client"]["utcOffsetMinutes"].is_i64());
             assert!(body["context"]["client"].get("gl").is_none());
             assert!(body["context"].get("user").is_none());
         }
