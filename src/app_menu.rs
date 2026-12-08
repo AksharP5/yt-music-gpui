@@ -12,10 +12,10 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &Quit, cx| cx.quit());
-    cx.on_action(|_: &Minimize, cx| with_window(cx, |window| window.minimize_window()));
-    cx.on_action(|_: &Zoom, cx| with_window(cx, |window| window.zoom_window()));
-    // Closing the only window quits, as its close button does.
-    cx.on_action(|_: &CloseWindow, cx| with_window(cx, |window| window.remove_window()));
+    cx.on_action(|_: &Minimize, cx| with_window(cx, |window, _| window.minimize_window()));
+    cx.on_action(|_: &Zoom, cx| with_window(cx, |window, _| window.zoom_window()));
+    // As its close button does: the app keeps playing, and the Dock opens it again.
+    cx.on_action(|_: &CloseWindow, cx| with_window(cx, crate::app::close_window));
     cx.bind_keys(bindings());
     cx.set_menus([
         // macOS titles the first menu with the app's name.
@@ -48,9 +48,9 @@ fn bindings() -> Vec<KeyBinding> {
 }
 
 /// The app has one window; it is the one to act on even before the app becomes active.
-fn with_window(cx: &mut App, action: impl FnOnce(&mut gpui::Window)) {
+fn with_window(cx: &mut App, action: impl FnOnce(&mut gpui::Window, &mut App)) {
     if let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) {
-        let _ = window.update(cx, |_, window, _| action(window));
+        let _ = window.update(cx, |_, window, cx| action(window, cx));
     }
 }
 

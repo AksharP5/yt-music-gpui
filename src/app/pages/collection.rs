@@ -353,6 +353,7 @@ impl Music {
         &mut self,
         edge: f32,
         layout: PageLayout,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let text_size = layout.text_size();
@@ -444,7 +445,9 @@ impl Music {
                 );
             }
             // Roboto sets about 8% wider than the web's YouTube Sans, so the
-            // title gets that much more room to wrap at the same words.
+            // title gets that much more room for the part Roboto draws, to wrap
+            // at the same words. Both draw CJK and other scripts in the same
+            // system fallback fonts, so those get none.
             // Albums and playlists cap titles at 28px and two lines; podcast
             // shows and episodes scale with the viewport and allow four lines.
             let podcast_page = podcast || episode.is_some();
@@ -456,7 +459,9 @@ impl Music {
             let title_lines = if podcast_page { 4 } else { 2 };
             heading = heading.child(
                 div()
-                    .w(relative(1.08))
+                    .w(relative(
+                        1. + 0.08 * roboto_share(&title, title_size, window),
+                    ))
                     .text_size(px(title_size))
                     .line_height(relative(1.2))
                     .font_weight(FontWeight::BOLD)
@@ -1104,6 +1109,45 @@ impl Music {
         }
         // The web lines the button up with the songs' thumbnails, 18px above them.
         Some(div().pl(px(16.)).pb(px(18.)).child(anchor))
+    }
+}
+
+/// How much of a bold `title`'s width Roboto draws, rather than the system
+/// fonts it falls back to for scripts it doesn't cover.
+fn roboto_share(title: &str, size: f32, window: &Window) -> f32 {
+    let font = Font {
+        weight: FontWeight::BOLD,
+        ..font("Roboto")
+    };
+    let roboto = window.text_system().resolve_font(&font);
+    let run = TextRun {
+        len: title.len(),
+        font,
+        ..Default::default()
+    };
+    let line = window
+        .text_system()
+        .shape_line(title.to_owned().into(), px(size), &[run], None);
+    let glyphs: Vec<_> = line
+        .runs
+        .iter()
+        .flat_map(|run| {
+            run.glyphs
+                .iter()
+                .map(|glyph| (run.font_id, glyph.position.x))
+        })
+        .collect();
+    let ends = glyphs.iter().skip(1).map(|&(_, x)| x).chain([line.width]);
+    let roboto_width: f32 = glyphs
+        .iter()
+        .zip(ends)
+        .filter(|((font_id, _), _)| *font_id == roboto)
+        .map(|(&(_, start), end)| f32::from(end - start))
+        .sum();
+    if line.width > px(0.) {
+        roboto_width / f32::from(line.width)
+    } else {
+        1.
     }
 }
 

@@ -63,7 +63,7 @@ impl Music {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let layout = self.page_layout(window);
-        let stacked = layout.search_width() < 800.;
+        let stacked = layout.tier < pages::Tier::Wide;
         // Below 480px the web shrinks the art to 56px and runs the actions full width under it.
         let phone = layout.window < 480.;
         let art_size = if phone { 56. } else { 100. };

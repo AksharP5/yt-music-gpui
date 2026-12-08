@@ -41,7 +41,7 @@ fn prepares_and_plays_the_next_song_without_rendering() -> Result<()> {
                             cx,
                             start_player,
                             crate::account::start,
-                            |_, _| CatalogRequests::new(),
+                            |_| CatalogRequests::new(),
                         );
                         super::isolate_playback(&mut view);
                         view.library.autoplay = false;
@@ -176,7 +176,7 @@ fi
                     cx,
                     |_| anyhow::bail!("The test supplies the player and subscribes to its events"),
                     crate::account::start,
-                    |_, _| CatalogRequests::new(),
+                    |_| CatalogRequests::new(),
                 );
                 super::isolate_playback(&mut view);
                 view.player = Some(player);

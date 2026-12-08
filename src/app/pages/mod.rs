@@ -409,29 +409,29 @@ impl PageLayout {
         (self.column + 2. * self.inset - self.search_width()) / 2.
     }
 
-    /// The web narrows search results to a centered column.
+    /// The web narrows search results, and the header's field above them, to a centered
+    /// column at most 112px narrower than the page.
     pub(in crate::app) fn search_width(self) -> f32 {
-        match self.tier {
+        let page = self.column + 2. * self.inset - SCROLLBAR_WIDTH;
+        let width: f32 = match self.tier {
             // Below 616px the web keeps results 22px from each edge.
-            Tier::Narrow if self.window < 616. => self.window - 44.,
+            Tier::Narrow if self.window < 616. => return self.window - 44.,
             Tier::Narrow => 560.,
             Tier::Medium => 720.,
             _ => 860.,
-        }
-        .min(if self.tier < Tier::Wide {
-            self.column
-        } else {
-            self.column + 2. * self.inset - 32.
-        })
+        };
+        width.min(page - 112.)
     }
 
     /// The small-card grid of the library and of pages that are a single
     /// grid of albums or playlists: columns, gap, card edge, and the layout
     /// its cards use. The web keeps these cards' text at 14px.
     pub(in crate::app) fn small_grid(self) -> (usize, f32, f32, Self) {
-        // The web's library column count and small-card margin, for windows
-        // at least as wide as the app's 850px minimum.
+        // The web's library column count and small-card margin.
         let (columns, gap) = match self.tier {
+            Tier::Narrow if self.window < 440. => (2, 16.),
+            Tier::Narrow if self.window < 616. => (3, 16.),
+            Tier::Narrow if self.window < 760. => (4, 16.),
             Tier::Narrow | Tier::Medium => (5, 16.),
             Tier::Wide => (6, 16.),
             Tier::Large => (7, 24.),
@@ -447,9 +447,10 @@ impl PageLayout {
     }
 
     pub(in crate::app) fn video_grid(self) -> (usize, f32, f32, Self) {
-        // Measured on music.youtube.com/new_releases/videos: 2 columns when
-        // narrow, 4 on medium/wide/large, 5 on huge, all with a 24px gap.
+        // Measured on music.youtube.com/new_releases/videos: 1 column below 616px,
+        // 2 when narrow, 4 on medium/wide/large, 5 on huge, all with a 24px gap.
         let (columns, gap) = match self.tier {
+            Tier::Narrow if self.window < 616. => (1, 24.),
             Tier::Narrow => (2, 24.),
             Tier::Medium | Tier::Wide | Tier::Large => (4, 24.),
             Tier::Huge => (5, 24.),
@@ -461,6 +462,7 @@ impl PageLayout {
     /// Mood and genre buttons per row in the web's Moods & genres grid.
     pub(in crate::app) fn mood_columns(self) -> usize {
         match self.tier {
+            Tier::Narrow if self.window < 616. => 2,
             Tier::Narrow => 3,
             Tier::Medium | Tier::Wide | Tier::Large => 4,
             Tier::Huge => 5,
@@ -831,11 +833,12 @@ impl Music {
 
     pub(in crate::app) fn content(
         &mut self,
-        window: f32,
+        width: f32,
         available: f32,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let layout = PageLayout::new(window, available);
+        let layout = PageLayout::new(width, available);
         let search = matches!(self.route, Route::Search(_));
         let home = self.route.is_home() || matches!(self.route, Route::Explore);
         let collection = !home && self.page.header.is_some();
@@ -1031,7 +1034,7 @@ impl Music {
                 .child(div().w(px(list_width)).child(row))
                 .into_any_element()
         };
-        let heading = (collection && stacked).then(|| self.page_heading(cover, layout, cx));
+        let heading = (collection && stacked).then(|| self.page_heading(cover, layout, window, cx));
         if self.rows.is_empty()
             && !collection
             && let Some(empty) = self
@@ -1113,7 +1116,7 @@ impl Music {
                         } else {
                             200.
                         };
-                        let heading = view.page_heading(cover, layout, cx);
+                        let heading = view.page_heading(cover, layout, window, cx);
                         let header = div()
                             .w_full()
                             .px(px(inset))
