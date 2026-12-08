@@ -193,9 +193,9 @@ impl Music {
         )
         .absolute()
         .inset_0();
-        let description = if open && !header.biography_links.is_empty() {
+        let description = if open && !header.description_links.is_empty() {
             let focus_first_link = biography.update(cx, |state, cx| {
-                state.links.resize_with(header.biography_links.len(), || {
+                state.links.resize_with(header.description_links.len(), || {
                     cx.focus_handle().tab_index(0).tab_stop(true)
                 });
                 std::mem::take(&mut state.focus_first_link)
@@ -204,7 +204,7 @@ impl Music {
             let blue = rgb(0x3ea6ff).into();
             let text = StyledText::new(self.page.description.clone()).with_highlights(
                 header
-                    .biography_links
+                    .description_links
                     .iter()
                     .zip(handles)
                     .map(|((range, _), focus)| {
@@ -223,7 +223,7 @@ impl Music {
             let reveal = if focus_first_link {
                 handles
                     .first()
-                    .zip(header.biography_links.first())
+                    .zip(header.description_links.first())
                     .map(|(focus, (range, _))| (focus.clone(), range.start))
             } else {
                 None
@@ -236,7 +236,7 @@ impl Music {
                 cx.open_url(url.as_str());
             };
             let controls = header
-                .biography_links
+                .description_links
                 .iter()
                 .zip(handles)
                 .enumerate()
@@ -270,7 +270,7 @@ impl Music {
                 .child(primary_text_links(
                     "artist-biography",
                     text,
-                    header.biography_links,
+                    header.description_links,
                     follow,
                     window,
                     cx,
@@ -383,10 +383,10 @@ impl Music {
         let Some(header) = self.page.header.as_ref() else {
             return div().into_any_element();
         };
-        let description = if !header.biography_links.is_empty() {
+        let description = if !header.description_links.is_empty() {
             let blue: Hsla = rgb(0x3ea6ff).into();
             let text = StyledText::new(self.page.description.clone()).with_highlights(
-                header.biography_links.iter().map(|(range, _)| {
+                header.description_links.iter().map(|(range, _)| {
                     (
                         range.clone(),
                         HighlightStyle {
@@ -399,7 +399,7 @@ impl Music {
             primary_text_links(
                 "artist-about-biography",
                 text,
-                header.biography_links.clone(),
+                header.description_links.clone(),
                 |url: &reqwest::Url, cx: &mut App| cx.open_url(url.as_str()),
                 window,
                 cx,

@@ -51,6 +51,9 @@ struct Entry {
 
 #[derive(Clone, Copy)]
 enum Row {
+    /// The count, sort button and sign-in field, which scroll away with the comments as
+    /// they do on the web.
+    Header,
     Comment(usize),
     Replies(usize),
     Toggle(usize),
@@ -123,6 +126,7 @@ impl State {
 
     fn rebuild(&mut self, reset: bool) {
         self.rows.clear();
+        self.rows.push(Row::Header);
         let mut pending = self
             .roots
             .iter()
@@ -148,6 +152,14 @@ impl State {
         self.controls.clear();
         for (row, item) in self.rows.iter().enumerate() {
             match *item {
+                Row::Header => {
+                    if !self.sorts.is_empty() {
+                        self.controls.push((row, Control::Sort));
+                    }
+                    if self.sign_in.is_some() {
+                        self.controls.push((row, Control::SignIn));
+                    }
+                }
                 Row::Comment(index) => {
                     let entry = &self.entries[index];
                     if entry.long {
@@ -571,8 +583,6 @@ impl Music {
             };
             return related_message(message.into(), self.theme);
         }
-        let count = state.count.clone();
-        let sign_in = state.sign_in.clone();
         let sorts = state
             .sorts
             .iter()
@@ -592,15 +602,8 @@ impl Music {
             .collect::<Vec<_>>();
         let menu = matches!(self.overlay, Some(Overlay::CommentSort));
         let sort_bounds = state.sort_bounds.clone();
-        let measured_sort = sort_bounds.clone();
-        let loading = state.pending.is_some();
-        let message = state
-            .message
-            .clone()
-            .or_else(|| (state.entries.is_empty() && !loading).then(|| "No comments yet".into()));
         let rows = state.list.clone();
         self.scroll_areas.page = Some(Scroller::List(rows.clone()));
-        let sort_focus = self.player_page.comments.handle(Control::Sort, cx);
         let option_focus = sorts
             .iter()
             .map(|(index, _, _, _)| {
@@ -609,34 +612,6 @@ impl Music {
                     .handle(Control::SortOption(*index), cx)
             })
             .collect::<Vec<_>>();
-        // Like the web, a guest's comment field asks them to sign in.
-        let sign_in = sign_in.map(|prompt| {
-            let focus = self.player_page.comments.handle(Control::SignIn, cx);
-            div()
-                .id("comment-sign-in")
-                .track_focus(&focus)
-                .keyboard_control(self.theme)
-                // The web's field stops 16px short of a list that keeps 12px for its scrollbar.
-                .mr(px(28.))
-                .mb(px(32.))
-                .flex()
-                .gap(px(12.))
-                .cursor_text()
-                .child(self.art(prompt.avatar.as_deref(), 24., ArtworkShape::Circle))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .pb(px(4.))
-                        .border_b_1()
-                        .border_color(gpui::white().opacity(0.2))
-                        .text_size(px(14.))
-                        .line_height(px(20.))
-                        .text_color(rgb(0xaaaaaa))
-                        .child(prompt.placeholder),
-                )
-                .on_click(cx.listener(|view, _, window, cx| view.connect_account(window, cx)))
-        });
         div()
             .relative()
             .id("comments-tab")
@@ -644,53 +619,6 @@ impl Music {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .pt(px(24.))
-                    .pb(px(if sign_in.is_some() { 24. } else { 32. }))
-                    .flex()
-                    .items_center()
-                    .gap(px(32.))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0xf1f1f1))
-                            .text_size(px(20.))
-                            .line_height(px(28.))
-                            .child(count),
-                    )
-                    .when(!sorts.is_empty(), |header| {
-                        header.child(
-                            div()
-                                .id("comment-sort")
-                                .track_focus(&sort_focus)
-                                .keyboard_control(self.theme)
-                                .cursor_pointer()
-                                .relative()
-                                .child(
-                                    canvas(
-                                        move |bounds, _, _| measured_sort.set(bounds),
-                                        |_, _, _, _| {},
-                                    )
-                                    .absolute()
-                                    .inset_0(),
-                                )
-                                .size(px(24.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icon("sort", 24., rgb(0xf1f1f1).into()).flex_shrink_0())
-                                .on_click(cx.listener(|view, _, window, cx| {
-                                    if matches!(view.overlay, Some(Overlay::CommentSort)) {
-                                        view.close_overlay(window, cx);
-                                    } else {
-                                        view.open_overlay(Overlay::CommentSort, window, cx);
-                                    }
-                                })),
-                        )
-                    }),
-            )
-            .children(sign_in)
             .when(menu, |body| {
                 body.child(
                     deferred(
@@ -784,15 +712,6 @@ impl Music {
                     .with_priority(1),
                 )
             })
-            .when_some(message, |body, message| {
-                body.child(
-                    div()
-                        .py(px(16.))
-                        .text_size(px(14.))
-                        .text_color(self.theme.muted)
-                        .child(message),
-                )
-            })
             .child(
                 list(
                     rows,
@@ -803,6 +722,106 @@ impl Music {
                 .flex_1()
                 .min_h_0(),
             )
+            .into_any_element()
+    }
+
+    /// The count, sort button, the guest's sign-in field and any message in place of
+    /// comments: the list's first row.
+    fn comments_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let state = &self.player_page.comments;
+        let count = state.count.clone();
+        let sign_in = state.sign_in.clone();
+        let sortable = !state.sorts.is_empty();
+        let measured_sort = state.sort_bounds.clone();
+        let message = state.message.clone().or_else(|| {
+            (state.entries.is_empty() && state.pending.is_none()).then(|| "No comments yet".into())
+        });
+        let sort_focus = self.player_page.comments.handle(Control::Sort, cx);
+        // Like the web, a guest's comment field asks them to sign in.
+        let sign_in = sign_in.map(|prompt| {
+            let focus = self.player_page.comments.handle(Control::SignIn, cx);
+            div()
+                .id("comment-sign-in")
+                .track_focus(&focus)
+                .keyboard_control(self.theme)
+                // The web's field stops 16px short of a list that keeps 12px for its scrollbar.
+                .mr(px(28.))
+                .mb(px(32.))
+                .flex()
+                .gap(px(12.))
+                .cursor_text()
+                .child(self.art(prompt.avatar.as_deref(), 24., ArtworkShape::Circle))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .pb(px(4.))
+                        .border_b_1()
+                        .border_color(gpui::white().opacity(0.2))
+                        .text_size(px(14.))
+                        .line_height(px(20.))
+                        .text_color(rgb(0xaaaaaa))
+                        .child(prompt.placeholder),
+                )
+                .on_click(cx.listener(|view, _, window, cx| view.connect_account(window, cx)))
+        });
+        div()
+            .child(
+                div()
+                    .pt(px(24.))
+                    .pb(px(if sign_in.is_some() { 24. } else { 32. }))
+                    .flex()
+                    .items_center()
+                    .gap(px(32.))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0xf1f1f1))
+                            .text_size(px(20.))
+                            .line_height(px(28.))
+                            .child(count),
+                    )
+                    .when(sortable, |header| {
+                        header.child(
+                            div()
+                                .id("comment-sort")
+                                .track_focus(&sort_focus)
+                                .keyboard_control(self.theme)
+                                .cursor_pointer()
+                                .relative()
+                                .child(
+                                    canvas(
+                                        move |bounds, _, _| measured_sort.set(bounds),
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                )
+                                .size(px(24.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon("sort", 24., rgb(0xf1f1f1).into()).flex_shrink_0())
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    if matches!(view.overlay, Some(Overlay::CommentSort)) {
+                                        view.close_overlay(window, cx);
+                                    } else {
+                                        view.open_overlay(Overlay::CommentSort, window, cx);
+                                    }
+                                })),
+                        )
+                    }),
+            )
+            .children(sign_in)
+            .when_some(message, |header, message| {
+                header.child(
+                    div()
+                        .py(px(16.))
+                        .text_size(px(14.))
+                        .text_color(self.theme.muted)
+                        .child(message),
+                )
+            })
             .into_any_element()
     }
 
@@ -818,6 +837,7 @@ impl Music {
             return div().into_any_element();
         };
         match row {
+            Row::Header => self.comments_header(cx),
             Row::Comment(index) => self.comment_row(index, window, cx),
             Row::Toggle(index) => {
                 let indent = comment_indent(self.player_page.comments.entries[index].depth);
@@ -1018,7 +1038,7 @@ impl Music {
     fn comment_guides(&self, row: Row) -> Option<Div> {
         let index = match row {
             Row::Comment(index) | Row::Replies(index) | Row::Toggle(index) => index,
-            Row::More => return None,
+            Row::Header | Row::More => return None,
         };
         let entry = &self.player_page.comments.entries[index];
         let depth = entry.depth;
@@ -1700,7 +1720,7 @@ mod tests {
                     window.update(cx, |music, window, _| {
                         let state = &music.player_page.comments;
                         assert!(state.focus[&Control::Read(300)].is_focused(window));
-                        assert!(state.rendered.contains(&300), "Focused comment must enter the rendered list");
+                        assert!(state.rendered.contains(&301), "Focused comment must enter the rendered list");
                     })?;
                     key(window, cx, "tab").await;
                     window.update(cx, |music, window, _| {
