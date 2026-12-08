@@ -70,8 +70,8 @@ fn centered(cx: &App) -> WindowBounds {
 fn window_options(bounds: WindowBounds) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(bounds),
-        // Narrower than this, the web switches to its phone layout.
-        window_min_size: Some(size(px(616.), px(480.))),
+        // The phone layout below 616 px is checked against the web down to 360 px.
+        window_min_size: Some(size(px(360.), px(480.))),
         titlebar: Some(TitlebarOptions {
             title: Some("YouTube Music".into()),
             ..Default::default()
