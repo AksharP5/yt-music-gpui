@@ -1211,8 +1211,8 @@ async fn artist_revisit_shows_hero(ui: &mut NativeWindow<'_>) {
         music.catalog_result(CatalogResult::fixture(job, Ok(home)), cx);
     });
     ui.frame().await;
-    // Five header controls and six expanded sidebar controls precede the artist link.
-    for _ in 0..12 {
+    // Six header controls and six expanded sidebar controls precede the artist link.
+    for _ in 0..13 {
         ui.key("tab").await;
     }
     capture_frame(ui.window, ui.cx, "artist-revisit-link-focused");
