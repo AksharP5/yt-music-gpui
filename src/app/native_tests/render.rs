@@ -138,8 +138,9 @@ fn assert_row_visible(scroll: &gpui::UniformListScrollHandle, row: usize, count:
     );
 }
 
-/// Each of the 30 queue and 3 autoplay tracks has two tab stops. The
-/// autoplay heading adds a visible row but no additional tab stop.
+/// Each of the 30 queued tracks has two tab stops, its row and menu, and each
+/// of the 3 autoplay tracks one. The autoplay heading adds a visible row but
+/// no tab stop.
 fn assert_queue_slot(ui: &mut NativeWindow<'_>, slot: usize) {
     ui.update(|music, window, cx| {
         let scroll = &music.player_page.queue_scroll;
@@ -155,7 +156,7 @@ fn assert_queue_slot(ui: &mut NativeWindow<'_>, slot: usize) {
             window.focused(cx),
             scroll.0.borrow().base_handle.offset()
         );
-        let row = slot / 2;
+        let row = if slot < 60 { slot / 2 } else { slot - 30 };
         assert_row_visible(scroll, row + usize::from(row >= 30), 34);
     });
 }
@@ -256,7 +257,7 @@ async fn keyboard_survives_replacement_and_scrolls_lists(ui: &mut NativeWindow<'
         ui.key("tab").await;
     }
     let restores_before_queue = ui.update(|music, _, _| music.focus_restores);
-    for slot in 0..66 {
+    for slot in 0..63 {
         assert_queue_slot(ui, slot);
         if slot == 49 {
             // Force a frame between focusing an undrawn row and revealing it. This
@@ -276,7 +277,7 @@ async fn keyboard_survives_replacement_and_scrolls_lists(ui: &mut NativeWindow<'
                 cx.notify();
             });
             ui.frame().await;
-        } else if slot < 65 {
+        } else if slot < 62 {
             ui.key("tab").await;
         }
     }
@@ -286,7 +287,7 @@ async fn keyboard_survives_replacement_and_scrolls_lists(ui: &mut NativeWindow<'
         assert_eq!(
             music.queue_focus.focused(window),
             None,
-            "The final queue menu exits to the player bar"
+            "The final autoplay row exits to the player bar"
         )
     });
     ui.update(|music, _, cx| {
@@ -298,7 +299,7 @@ async fn keyboard_survives_replacement_and_scrolls_lists(ui: &mut NativeWindow<'
     });
     ui.frame().await;
     ui.key("shift-tab").await;
-    for slot in (0..66).rev() {
+    for slot in (0..63).rev() {
         assert_queue_slot(ui, slot);
         if slot > 0 {
             ui.key("shift-tab").await;
