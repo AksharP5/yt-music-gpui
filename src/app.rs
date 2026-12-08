@@ -246,6 +246,8 @@ pub struct Music {
     drag: Option<Drag>,
     seek_bounds: Rc<Cell<Bounds<Pixels>>>,
     volume_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The window showing this view.
+    window_handle: AnyWindowHandle,
     _subscriptions: Vec<Subscription>,
 }
 

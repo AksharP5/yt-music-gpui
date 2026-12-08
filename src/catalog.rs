@@ -885,12 +885,22 @@ pub(crate) struct PlaylistSuggestions {
     pub auto_reload_when_empty: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DescriptionSection {
+    pub title: String,
+    pub subheader: Option<String>,
+    pub description: String,
+    pub footer: Option<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Page {
     pub title: String,
     pub header: Option<PageHeader>,
     pub background: Option<String>,
     pub shelves: Vec<Shelf>,
+    /// Standalone text section, such as "About the artist" on the player page's Related tab.
+    pub about: Option<DescriptionSection>,
     pub continuation: Option<Continuation>,
     /// A revalidation kept a tail from an earlier browse. It may have moved or missing rows.
     pub(crate) retained_previous_tail: bool,
@@ -2430,6 +2440,23 @@ pub fn parse_page(data: &Value, fallback_title: &str) -> Result<Page> {
         || (playlist_sort(data, playlist_shelf), None),
         |(sort, filters)| (sort, Some(filters)),
     );
+    let about = entries(&data["contents"]["sectionListRenderer"]["contents"])
+        .find_map(|section| section.get("musicDescriptionShelfRenderer"))
+        .and_then(|shelf| {
+            let description = text(&shelf["description"]);
+            if description.trim().is_empty() {
+                return None;
+            }
+            let title = text(&shelf["header"]);
+            let subheader = Some(text(&shelf["subheader"])).filter(|s| !s.trim().is_empty());
+            let footer = Some(text(&shelf["footer"])).filter(|s| !s.trim().is_empty());
+            Some(DescriptionSection {
+                title,
+                subheader,
+                description,
+                footer,
+            })
+        });
     let mut page = Page {
         title,
         header: header.map(|header| PageHeader {
@@ -2547,6 +2574,7 @@ pub fn parse_page(data: &Value, fallback_title: &str) -> Result<Page> {
                 .unwrap_or_default(),
         }),
         shelves,
+        about,
         continuation,
         editable: editable_header.is_some(),
         description,
@@ -6818,6 +6846,36 @@ pub(crate) mod tests {
         println!(
             "Home: {} chips; select and reset confirmed",
             home.chips.len()
+        );
+    }
+
+    #[test]
+    fn related_page_keeps_about_the_artist_description_section() {
+        let response = json!({
+            "contents": {
+                "sectionListRenderer": {
+                    "contents": [
+                        {
+                            "musicDescriptionShelfRenderer": {
+                                "header": {"runs": [{"text": "About the artist"}]},
+                                "subheader": {"runs": [{"text": "80M monthly audience"}]},
+                                "description": {"runs": [{"text": "Biography text."}]},
+                                "footer": {"runs": [{"text": "Source: Wikipedia"}]}
+                            }
+                        }
+                    ]
+                }
+            }
+        });
+        let page = parse_page(&response, "Related").unwrap();
+        assert_eq!(
+            page.about,
+            Some(DescriptionSection {
+                title: "About the artist".into(),
+                subheader: Some("80M monthly audience".into()),
+                description: "Biography text.".into(),
+                footer: Some("Source: Wikipedia".into()),
+            })
         );
     }
 }

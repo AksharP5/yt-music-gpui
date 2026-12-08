@@ -116,12 +116,12 @@ impl PlayerPage {
         });
     }
 
-    pub(in crate::app) fn start(window: &mut Window, cx: &mut Context<Music>) -> Self {
+    pub(in crate::app) fn start(cx: &mut Context<Music>) -> Self {
         let (worker, events) = song_text::Worker::start();
-        cx.spawn_in(window, async move |view, cx| {
+        cx.spawn(async move |view, cx| {
             while let Ok(event) = events.recv().await {
                 if view
-                    .update_in(cx, |view, _, cx| view.player_details_loaded(event, cx))
+                    .update(cx, |view, cx| view.player_details_loaded(event, cx))
                     .is_err()
                 {
                     break;
@@ -315,7 +315,8 @@ impl Music {
                     (ScrollHandle::new(), focus)
                 })
                 .collect();
-            self.player_page.related_list.reset(controls.len());
+            let count = controls.len() + usize::from(page.about.is_some());
+            self.player_page.related_list.reset(count);
             self.player_page.related_controls = controls;
         }
         if rejected {
@@ -1056,6 +1057,13 @@ impl Music {
         else {
             return div().into_any_element();
         };
+        if index == page.shelves.len() {
+            return page
+                .about
+                .as_ref()
+                .map(|about| Self::related_about(about, width))
+                .unwrap_or_else(|| div().into_any_element());
+        }
         let Some(shelf) = page
             .shelves
             .get(index)
@@ -1090,7 +1098,11 @@ impl Music {
             }
         }
         let range = visible_cards(count, (-scroll.offset().x).into(), side, stride);
+        let strapline = shelf.strapline.clone();
         let title = shelf.title.clone();
+        let large = width >= 1364.;
+        let text_size = if large { 16. } else { 14. };
+        let heading_size = if large { 24. } else { 20. };
         let visible = shelf
             .items
             .iter()
@@ -1113,9 +1125,9 @@ impl Music {
                     .children(items.iter().enumerate().map(|(row, (item, focus))| {
                         let id = (index, column_index * rows + row);
                         if songs {
-                            self.related_song(item, id, focus, column, window, cx)
+                            self.related_song(item, id, focus, column, text_size, window, cx)
                         } else {
-                            self.related_card(item, id, focus, cx)
+                            self.related_card(item, id, focus, text_size, cx)
                         }
                     }))
                     .into_any_element()
@@ -1160,17 +1172,31 @@ impl Music {
             .child(
                 div()
                     .flex()
-                    .items_center()
+                    .items_end()
                     .gap(px(24.))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(24.))
-                            .line_height(px(28.8))
-                            .font_weight(FontWeight::BOLD)
-                            .line_clamp(2)
-                            .child(title),
+                            .when(!strapline.is_empty(), |heading| {
+                                heading.child(
+                                    div()
+                                        .mb(px(2.))
+                                        .truncate()
+                                        .text_size(px(text_size))
+                                        .line_height(px(if large { 19. } else { 16. }))
+                                        .text_color(rgb(0xaaaaaa))
+                                        .child(strapline),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .text_size(px(heading_size))
+                                    .line_height(px(heading_size * 1.2))
+                                    .font_weight(FontWeight::BOLD)
+                                    .line_clamp(2)
+                                    .child(title),
+                            ),
                     )
                     .child(
                         div()
@@ -1208,7 +1234,7 @@ impl Music {
                             .h(px(if songs {
                                 4. * 48. + 3. * 16.
                             } else {
-                                RELATED_CARD + 8. + 4. * 16.8 + 4.
+                                RELATED_CARD + 16. + 4. * (text_size * 1.2) + 3.
                             }))
                             .child(
                                 div()
@@ -1223,42 +1249,70 @@ impl Music {
             .into_any_element()
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each row takes its shelf index, focus handle, column width and text scale"
+    )]
     fn related_song(
         &mut self,
         item: &Item,
         id: (usize, usize),
         focus: &FocusHandle,
         column: f32,
+        text_size: f32,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let art = self.art(item.thumbnail(), 48., ArtworkShape::Square);
+        let wide = matches!(item, Item::Track(track) if track.details.wide_thumbnail);
+        let art = self.row_thumbnail(
+            item.thumbnail(),
+            48.,
+            ArtworkShape::Square,
+            wide,
+            "related-row",
+        );
         let target = item.clone();
+        let menu_target = item.clone();
         let byline = match item {
             Item::Track(track) => {
                 let album = track.album.as_deref().map(|album| track.album_run(album));
-                self.related_byline(track, album, column - RELATED_ROW_CHROME, window, cx)
+                self.related_byline(
+                    track,
+                    album,
+                    column - RELATED_ROW_CHROME,
+                    text_size,
+                    window,
+                    cx,
+                )
             }
             _ => self.byline(
                 false,
                 vec![CreditRun::Plain(item.subtitle().to_owned())],
-                14.,
+                text_size,
                 cx,
             ),
         };
+        let row_id = id.0 * 1000 + id.1;
         div()
-            .id(("related-song", id.0 * 1000 + id.1))
+            .id(("related-song", row_id))
+            .group("related-row")
             .track_focus(focus)
             .keyboard_control(self.theme)
             .h(px(48.))
             .pl(px(8.))
-            .pr(px(24.))
+            .pr(px(8.))
             .flex()
             .items_center()
             .gap(px(16.))
             .rounded(px(4.))
             .cursor_pointer()
-            .hover(|row| row.bg(gpui::white().opacity(0.1)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |view, _, window, cx| {
+                    cx.stop_propagation();
+                    view.open_related_menu(&menu_target, window, cx);
+                }),
+            )
             .child(art)
             .child(
                 div()
@@ -1267,8 +1321,8 @@ impl Music {
                     .flex()
                     .flex_col()
                     .gap(px(3.))
-                    .text_size(px(14.))
-                    .line_height(px(16.8))
+                    .text_size(px(text_size))
+                    .line_height(px(text_size * 1.2))
                     .child(full_text(
                         div()
                             .truncate()
@@ -1279,6 +1333,20 @@ impl Music {
                     ))
                     .child(byline),
             )
+            .child({
+                let menu_target = item.clone();
+                self.menu_button(
+                    ("related-song-menu", row_id),
+                    cx,
+                    move |view, window, cx| {
+                        view.open_related_menu(&menu_target, window, cx);
+                    },
+                )
+                .opacity(0.)
+                .w_0()
+                .group_hover("related-row", |style| style.opacity(1.).w(px(40.)))
+                .keyboard_focus_style(self.theme, |style| style.opacity(1.).w(px(40.)))
+            })
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);
                 view.open_related(&target, cx)
@@ -1293,6 +1361,7 @@ impl Music {
         track: &Track,
         album: Option<CreditRun>,
         width: f32,
+        text_size: f32,
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -1300,7 +1369,9 @@ impl Music {
         let artist = track.artist_runs();
         let album = match album {
             Some(album) if artist.iter().any(|run| !run.label().is_empty()) => album,
-            album => return self.byline(explicit, CreditRun::join(artist, [album]), 14., cx),
+            album => {
+                return self.byline(explicit, CreditRun::join(artist, [album]), text_size, cx);
+            }
         };
         let album = vec![CreditRun::Plain(" • ".into()), album];
         let label = |runs: &[CreditRun]| runs.iter().map(CreditRun::label).collect::<String>();
@@ -1314,35 +1385,38 @@ impl Music {
             f32::from(
                 window
                     .text_system()
-                    .shape_line(text, px(14.), &[run], None)
+                    .shape_line(text, px(text_size), &[run], None)
                     .width,
             )
         };
-        // The line gaps 4 px between the columns, and after a badge.
-        let width = width - 4. - if explicit { 20. } else { 0. };
+        // The explicit badge takes 16 px plus a 4 px right margin.
+        let width = width - if explicit { 20. } else { 0. };
         let first = artist_column(width, measure(&artist), measure(&album));
         let full = label(&artist) + &label(&album);
         let line = div()
             .flex()
             .items_center()
-            .gap(px(4.))
-            .text_size(px(14.))
+            .text_size(px(text_size))
             .line_height(relative(1.2))
             .text_color(self.theme.muted)
             .when(explicit, |line| {
-                line.child(icon("explicit", 16., self.theme.muted).flex_shrink_0())
+                line.child(
+                    icon("explicit", 16., self.theme.muted)
+                        .mr(px(4.))
+                        .flex_shrink_0(),
+                )
             })
             .child(
                 div()
-                    .w(px(first))
-                    .flex_shrink_0()
+                    .max_w(px(first))
+                    .min_w_0()
                     .truncate()
                     .child(self.linked_text(artist, cx)),
             )
             .child(
                 div()
-                    .w(px(width - first))
-                    .flex_shrink_0()
+                    .flex_1()
+                    .min_w_0()
                     .truncate()
                     .child(self.linked_text(album, cx)),
             );
@@ -1354,32 +1428,126 @@ impl Music {
         item: &Item,
         id: (usize, usize),
         focus: &FocusHandle,
+        text_size: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let artist =
             matches!(item, Item::Collection(collection) if collection.id.starts_with("UC"));
-        let art = self.art(
-            item.thumbnail(),
-            RELATED_CARD,
-            if artist {
-                ArtworkShape::Circle
-            } else {
-                ArtworkShape::Square
-            },
-        );
+        let card_id = id.0 * 1000 + id.1;
+        let radius = if artist { RELATED_CARD / 2. } else { 8. };
+        let play = match item {
+            Item::Collection(collection) => {
+                PlaybackQuery::collection(collection, PlaybackOrder::Original)
+            }
+            _ => None,
+        };
+        let playable = play.is_some() || matches!(item, Item::Track(_));
+        let image = item.thumbnail().and_then(|url| {
+            self.artwork
+                .get(url, size(px(RELATED_CARD), px(RELATED_CARD)))
+        });
+        let frame = div()
+            .size(px(RELATED_CARD))
+            .flex_shrink_0()
+            .rounded(px(radius))
+            .overflow_hidden()
+            .bg(self.theme.raised)
+            .flex()
+            .items_center()
+            .justify_center()
+            .map(|frame| match image {
+                Some(image) => frame.child(
+                    img(image)
+                        .size_full()
+                        .rounded(px(radius))
+                        .object_fit(ObjectFit::Cover),
+                ),
+                None => frame.child(icon("music", 32., self.theme.muted)),
+            });
+        let mut art = div().relative().size(px(RELATED_CARD)).child(frame);
+        let mut hover = div()
+            .invisible()
+            .group_hover("related-card", |style| style.visible())
+            .absolute()
+            .inset_0()
+            .rounded(px(radius))
+            .when(!artist, |layer| {
+                layer.bg(linear_gradient(
+                    180.,
+                    linear_color_stop(rgba(0x00000080), 0.),
+                    linear_color_stop(rgba(0x00000000), 0.5),
+                ))
+            });
+        if playable {
+            let play_target = item.clone();
+            hover = hover.child(
+                div()
+                    .id(("related-card-play", card_id))
+                    .absolute()
+                    .right(px(12.))
+                    .bottom(px(12.))
+                    .size(px(40.))
+                    .rounded_full()
+                    .bg(rgba(0x00000099))
+                    .hover(|style| {
+                        style
+                            .right(px(8.))
+                            .bottom(px(8.))
+                            .size(px(48.))
+                            .bg(gpui::black())
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .child(icon("play", 24., self.theme.text))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&view.focus, cx);
+                        match &play {
+                            Some(query) => view.start_queue(query.clone(), cx),
+                            None => view.open_related(&play_target, cx),
+                        }
+                    })),
+            );
+        }
+        if playable || !artist {
+            art = art.child(hover);
+        }
+        if !artist {
+            let menu_target = item.clone();
+            art = art.child(
+                self.menu_button(
+                    ("related-card-menu", card_id),
+                    cx,
+                    move |view, window, cx| {
+                        view.open_related_menu(&menu_target, window, cx);
+                    },
+                )
+                .absolute()
+                .right(px(4.))
+                .top(px(8.))
+                .size(px(36.))
+                .opacity(0.)
+                .group_hover("related-card", |style| style.opacity(1.))
+                .keyboard_focus_style(self.theme, |style| style.opacity(1.)),
+            );
+        }
         let target = item.clone();
+        let menu_target = item.clone();
         div()
-            .id(("related-card", id.0 * 1000 + id.1))
+            .id(("related-card", card_id))
+            .group("related-card")
             .track_focus(focus)
             .keyboard_control(self.theme)
             .w(px(RELATED_CARD))
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(16.))
             .cursor_pointer()
-            .text_size(px(14.))
-            .line_height(px(16.8))
+            .text_size(px(text_size))
+            .line_height(px(text_size * 1.2))
             .child(art)
             .child(
                 div()
@@ -1400,10 +1568,71 @@ impl Music {
                             .child(item.subtitle().to_owned()),
                     ),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |view, _, window, cx| {
+                    cx.stop_propagation();
+                    view.open_related_menu(&menu_target, window, cx);
+                }),
+            )
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);
                 view.open_related(&target, cx)
             }))
+            .into_any_element()
+    }
+
+    fn open_related_menu(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
+        match item.clone() {
+            Item::Track(track) => self.open_track_menu(track, None, window, cx),
+            Item::Collection(collection) => self.open_collection_menu(collection, window, cx),
+            Item::Navigation(_) => {}
+        }
+    }
+
+    fn related_about(about: &crate::catalog::DescriptionSection, width: f32) -> AnyElement {
+        let heading_size = if width >= 1364. { 24. } else { 20. };
+        div()
+            .w_full()
+            .pt(px(32.))
+            .pb(px(48.))
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .when(!about.title.is_empty(), |section| {
+                section.child(
+                    div()
+                        .text_size(px(heading_size))
+                        .line_height(px(heading_size * 1.2))
+                        .font_weight(FontWeight::BOLD)
+                        .child(about.title.clone()),
+                )
+            })
+            .when_some(about.subheader.clone(), |section, subheader| {
+                section.child(
+                    div()
+                        .text_size(px(14.))
+                        .line_height(px(19.6))
+                        .text_color(rgb(0xaaaaaa))
+                        .child(subheader),
+                )
+            })
+            .child(
+                div()
+                    .whitespace_normal()
+                    .text_size(px(14.))
+                    .line_height(px(19.6))
+                    .child(about.description.clone()),
+            )
+            .when_some(about.footer.clone(), |section, footer| {
+                section.child(
+                    div()
+                        .text_size(px(14.))
+                        .line_height(px(19.6))
+                        .text_color(rgb(0xaaaaaa))
+                        .child(footer),
+                )
+            })
             .into_any_element()
     }
 
