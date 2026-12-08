@@ -62,7 +62,7 @@ impl Music {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let stacked = self.page_layout(window).search_width() < 800.;
+        let stacked = self.page_layout(window).tier < pages::Tier::Wide;
         let item = self.rows[index].clone();
         let artist =
             matches!(&item, Item::Collection(collection) if collection.id.starts_with("UC"));
@@ -251,7 +251,8 @@ impl Music {
                 div()
                     .line_clamp(2)
                     .text_ellipsis()
-                    .text_size(px(24.))
+                    // The web steps the title down to 20px below 1150px, where the card stacks.
+                    .text_size(px(if stacked { 20. } else { 24. }))
                     .line_height(relative(1.2))
                     .font_weight(FontWeight::BOLD)
                     .child(title.clone()),

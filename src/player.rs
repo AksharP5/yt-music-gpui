@@ -579,31 +579,6 @@ impl Player {
         let binding: Rc<RefCell<VideoState>> = Rc::new(RefCell::new(VideoState::Detached));
         let cleanup = Rc::new(RefCell::new(Vec::<async_channel::Receiver<()>>::new()));
         let weak = Rc::downgrade(&binding);
-        let closing = Rc::new(std::cell::Cell::new(false));
-        let close_pending = closing.clone();
-        let pending = cleanup.clone();
-        window.on_window_should_close(cx, move |window, cx| {
-            if close_pending.replace(true) {
-                return false;
-            }
-            if let Some(binding) = weak.upgrade() {
-                *binding.borrow_mut() = VideoState::Detached;
-            }
-            let completions = pending.borrow().clone();
-            if completions.iter().all(async_channel::Receiver::is_closed) {
-                return true;
-            }
-            window
-                .spawn(cx, async move |cx| {
-                    for completion in completions {
-                        let _ = completion.recv().await;
-                    }
-                    let _ = cx.update(|window, _| window.remove_window());
-                })
-                .detach();
-            false
-        });
-        let weak = Rc::downgrade(&binding);
         let pending = cleanup.clone();
         let quit = cx.on_app_quit(move |_| {
             if let Some(binding) = weak.upgrade() {
@@ -622,7 +597,7 @@ impl Player {
             window: window.window_handle(),
             cleanup,
             executor: cx.background_executor().clone(),
-            closing,
+            closing: std::cell::Cell::new(false),
             _quit: quit,
         }
     }
@@ -666,7 +641,7 @@ pub struct VideoAttachment {
     _quit: Subscription,
     cleanup: Rc<RefCell<Vec<async_channel::Receiver<()>>>>,
     executor: BackgroundExecutor,
-    closing: Rc<std::cell::Cell<bool>>,
+    closing: std::cell::Cell<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -759,6 +734,28 @@ impl VideoAttachment {
         if let VideoState::Attached(binding) = &*self.binding.borrow() {
             binding.video.set_cutouts(cutouts, window.scale_factor());
         }
+    }
+
+    /// Detach before the window goes, since the renderer borrows its surface. Returns
+    /// whether the window can close now; otherwise it closes once cleanup drains.
+    pub fn close(&self, window: &mut Window, cx: &mut App) -> bool {
+        if self.closing.replace(true) {
+            return false;
+        }
+        self.detach();
+        let completions = self.cleanup.borrow().clone();
+        if completions.iter().all(async_channel::Receiver::is_closed) {
+            return true;
+        }
+        window
+            .spawn(cx, async move |cx| {
+                for completion in completions {
+                    let _ = completion.recv().await;
+                }
+                let _ = cx.update(|window, _| window.remove_window());
+            })
+            .detach();
+        false
     }
 
     /// Retire the renderer off the UI thread. Window close and app quit drain cleanup.

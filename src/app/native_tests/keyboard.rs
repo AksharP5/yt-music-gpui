@@ -360,9 +360,13 @@ mod focus_return {
 
     fn featured_save(view: &Music, window: &Window) -> Point<Pixels> {
         let bounds = view.detail_list.state.bounds_for_item(1).unwrap();
-        let width = view.page_layout(window).search_width();
-        let inset = (bounds.size.width - px(width)) / 2.;
-        let save_center = if width < 800. { 115. } else { 149. };
+        let layout = view.page_layout(window);
+        let inset = (bounds.size.width - px(layout.search_width())) / 2.;
+        let save_center = if layout.tier < crate::app::pages::Tier::Wide {
+            115.
+        } else {
+            149.
+        };
         point(
             bounds.left() + inset + px(326.),
             bounds.top() + px(save_center),
