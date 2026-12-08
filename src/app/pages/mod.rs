@@ -398,10 +398,15 @@ impl PageLayout {
     }
 
     /// Side margin of a narrow album, playlist or podcast show track list
-    /// (`#secondary` uses `margin: 0 56px`, or `0 22.5px` below 616px,
-    /// instead of centering the browse column).
-    pub(in crate::app) fn collection_inset(self) -> f32 {
-        if self.window < 616. { 22.5 } else { 56. }
+    /// (`#secondary` uses `margin: 0 56px` instead of centering the browse
+    /// column). Below 616px the web keeps albums 16px and other lists 22px
+    /// from the edges, centering them at most 555 or 549px wide.
+    pub(in crate::app) fn collection_inset(self, album: bool) -> f32 {
+        if self.window >= 616. {
+            return 56.;
+        }
+        let (edge, widest) = if album { (16., 555.) } else { (22., 549.) };
+        ((self.window - widest) / 2.).max(edge)
     }
 
     /// Left margin of the centered search column.
@@ -849,7 +854,9 @@ impl Music {
         let inset = if search {
             layout.search_inset()
         } else if collection && !artist && !stacked {
-            layout.collection_inset()
+            layout.collection_inset(
+                matches!(&self.route, Route::Browse(link) if link.id.starts_with("MPRE")),
+            )
         } else {
             layout.inset
         };
