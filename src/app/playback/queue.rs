@@ -723,33 +723,30 @@ impl Music {
     }
 
     pub(in crate::app) fn play_item(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(item) = self.rows.get(index).cloned() else {
+        if let Some(route) = self.row_route(index) {
+            self.navigate(route, cx);
+            return;
+        }
+        let Some(Item::Track(track)) = self.rows.get(index).cloned() else {
             return;
         };
-        match item {
-            Item::Navigation(link) => self.navigate(Route::Browse(link), cx),
-            Item::Collection(collection) => self.navigate(
-                Route::Browse(BrowseLink::new(collection.id, collection.title)),
-                cx,
-            ),
-            Item::Track(track) if track.details.unavailable => {}
-            Item::Track(track) => {
-                let page_queue = match &self.route {
-                    Route::Browse(link) => ["VL", "MPRE", "MPSP", "MPED"]
-                        .iter()
-                        .any(|prefix| link.id.starts_with(prefix)),
-                    Route::Liked | Route::Recent | Route::Saved | Route::Library(_) => true,
-                    _ => false,
-                };
-                if page_queue {
-                    if let Some(selected) = self.page.track_index(index) {
-                        self.replace_page_queue(selected, cx);
-                    }
-                    return;
-                }
-                self.play_track(track, cx);
-            }
+        if track.details.unavailable {
+            return;
         }
+        let page_queue = match &self.route {
+            Route::Browse(link) => ["VL", "MPRE", "MPSP", "MPED"]
+                .iter()
+                .any(|prefix| link.id.starts_with(prefix)),
+            Route::Liked | Route::Recent | Route::Saved | Route::Library(_) => true,
+            _ => false,
+        };
+        if page_queue {
+            if let Some(selected) = self.page.track_index(index) {
+                self.replace_page_queue(selected, cx);
+            }
+            return;
+        }
+        self.play_track(track, cx);
     }
 
     /// Play one track as a new queue, keeping its issued playlist when it has one.

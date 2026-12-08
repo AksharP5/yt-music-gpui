@@ -3,7 +3,9 @@ use super::navigation::{check_cache_window, confirm, deliver_page as deliver, re
 use crate::app::sync::tests::{page, response};
 use crate::{
     account::{self, Connection, Effect, Mutation},
-    app::{CatalogResult, CatalogTarget, Job, Music, Overlay, Query, Route, Startup},
+    app::{
+        CatalogResult, CatalogTarget, Job, Music, Overlay, PendingNavigation, Query, Route, Startup,
+    },
     auth::{self, Session},
     catalog::{Account, BrowseLink, Page, Rating, Track},
 };
@@ -187,7 +189,9 @@ fn confirmed_playlist_deletion_survives_stale_library_and_guide_replies() -> Res
         // The deleted playlist stays on screen until the library arrives.
         assert!(matches!(
             view.pending_navigation,
-            Some(Route::Library(Section::Playlists))
+            Some(PendingNavigation::Opening(Route::Library(
+                Section::Playlists
+            )))
         ));
         let guide = view.catalog_requests.pending.try_recv().unwrap();
         assert!(guide.query.target() == CatalogTarget::Sidebar);
@@ -457,7 +461,7 @@ fn playlist_reopen_keeps_edits_acknowledged_away_from_loaded_rows() -> Result<()
                     // Reselecting the open playlist requests it again.
                     view.navigate(route.clone(), cx);
                     assert!(
-                        view.pending_navigation.as_ref() == Some(&route)
+                        matches!(&view.pending_navigation, Some(PendingNavigation::Opening(pending)) if *pending == route)
                             && view.catalog_requests.is_loading(CatalogTarget::Page),
                         "{id} must be a loading visit"
                     );
@@ -1937,14 +1941,15 @@ fn playlist_edits_refresh_details_without_replacing_loaded_songs() -> Result<()>
             view.page = page(500, true);
             view.page.header = playlist_header("500 tracks", None);
             view.rebuild_rows();
-            view.detail_list.state.scroll_to(ListOffset { item_ix:451, offset_in_item:px(8.) });
+            // Far enough from the end that scrolling there asks for no next page.
+            view.detail_list.state.scroll_to(ListOffset { item_ix:401, offset_in_item:px(8.) });
             cx.notify();
         });
         ui.frame().await;
         ui.update(|view, window, cx| {
             let before = view.detail_list.state.logical_scroll_top();
-            assert_eq!(before.item_ix, 451);
-            let anchor = view.rows[450].id().to_owned();
+            assert_eq!(before.item_ix, 401);
+            let anchor = view.rows[400].id().to_owned();
             view.request(Query::Revalidate(Box::new(Query::SidebarPlaylists)), cx);
             let older_guide = view.catalog_requests.pending.try_recv().unwrap();
             confirm(view, window, remove_row("synthetic", 0), cx);
@@ -1953,11 +1958,11 @@ fn playlist_edits_refresh_details_without_replacing_loaded_songs() -> Result<()>
             fresh.header = playlist_header("499 tracks", None);
             deliver(view, job, Ok(fresh), cx);
             assert_eq!(view.rows.len(), 499, "Refreshing details must retain all loaded songs");
-            assert_eq!(view.rows[449].id(), anchor);
+            assert_eq!(view.rows[399].id(), anchor);
             assert_eq!(view.page.header.as_ref().unwrap().stats, "499 tracks");
             assert!(view.page.continuation.is_some());
             let after = view.detail_list.state.logical_scroll_top();
-            assert_eq!(after.item_ix, 450, "The visible occurrence stays in place after removing an earlier row");
+            assert_eq!(after.item_ix, 400, "The visible occurrence stays in place after removing an earlier row");
             assert_eq!(after.offset_in_item, before.offset_in_item);
             let job = older_guide;
             let mut guide = page(0, false);

@@ -273,9 +273,15 @@ impl Music {
                 )
                 .child(field)
         });
+        // The web sizes the dialog to fit six, four or three of its 80px app targets.
+        let width = match window.viewport_size().width {
+            width if width >= px(616.) => 518.,
+            width if width >= px(440.) => 358.,
+            _ => 278.,
+        };
         let body = overlay_surface()
             .id("overlay-body")
-            .w(px(518.))
+            .w(px(width))
             .px(px(24.))
             .pt(px(19.))
             .pb(px(36.))
