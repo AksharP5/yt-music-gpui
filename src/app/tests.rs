@@ -252,10 +252,13 @@ fn page_layout_centers_columns_in_the_full_area_beside_the_guide() {
     assert_eq!(medium.column, 572.);
     assert_eq!(240. + medium.inset, 302.);
 
-    // 1150px with 240px guide: 698px browse column at x=346.
+    // 1150px with 240px guide: 698px browse column at x=346, and search results at most
+    // 112px narrower than the page: 786px at x=302.
     let wide = PageLayout::new(1150., 1150. - 240.);
     assert_eq!(wide.column, 698.);
     assert_eq!(240. + wide.inset, 346.);
+    assert_eq!(wide.search_width(), 786.);
+    assert_eq!(240. + wide.search_inset(), 302.);
 
     // 1440px with 240px guide: 988px browse at x=346, 860px search at x=410,
     // stacked album/playlist header at x=308 and tracks at x=609.
@@ -266,6 +269,39 @@ fn page_layout_centers_columns_in_the_full_area_beside_the_guide() {
     let (header_left, rows_left) = large.stacked_columns();
     assert_eq!(240. + header_left, 308.);
     assert_eq!(240. + rows_left, 609.);
+}
+
+#[test]
+fn header_search_field_starts_where_the_web_puts_it() {
+    use super::header::search_left;
+
+    // The field's left edge on music.youtube.com in Chrome, signed out, as measured on
+    // 2026-12-07: (window width, guide collapsed, search results, x).
+    let measured = [
+        (1000., false, false, 296.),
+        (1150., false, false, 340.),
+        (1920., false, false, 340.),
+        (2200., false, false, 475.),
+        (1150., true, false, 172.),
+        (1920., true, false, 251.),
+        (936., false, true, 296.),
+        (1150., false, true, 296.),
+        (1180., false, true, 296.),
+        (1250., false, true, 309.),
+        (2200., false, true, 784.),
+        (936., true, true, 257.),
+        (1149., true, true, 363.5),
+        (1150., true, true, 175.),
+    ];
+    for (width, compact, search, web) in measured {
+        // On search results the web's field has a 1px border outside its 480px.
+        let border = if search { 1. } else { 0. };
+        assert_eq!(
+            search_left(width, compact, search),
+            web + border,
+            "{width}px, guide collapsed: {compact}, search: {search}"
+        );
+    }
 }
 
 #[test]
