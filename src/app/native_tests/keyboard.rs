@@ -1815,7 +1815,9 @@ fn scroll_keys_keep_moving_the_guide_after_its_focused_playlist_scrolls_away() -
         });
         let page_offset = || match &page {
             crate::app::Scroller::List(list) => list.scroll_px_offset_for_scrollbar().y,
-            crate::app::Scroller::Div(handle) => handle.offset().y,
+            crate::app::Scroller::Div(handle) | crate::app::Scroller::Stacked(handle, _) => {
+                handle.offset().y
+            }
         };
         let page_before = page_offset();
         let mut previous = guide.offset().y;

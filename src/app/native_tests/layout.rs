@@ -161,6 +161,13 @@ async fn compact_retry_position(
 ) -> Point<Pixels> {
     ui.update(|_, win, _| win.resize(size(px(width), px(height))));
     ui.frame().await;
+    // Below 936 px the queue sits under the player, so scroll the page down to it.
+    ui.update(|view, _, cx| {
+        let page = &view.player_page.page_scroll;
+        page.set_offset(point(px(0.), -page.max_offset().y));
+        cx.notify();
+    });
+    ui.frame().await;
     ui.update(|view, win, cx| {
         assert_eq!(win.viewport_size(), size(px(width), px(height)));
         let QueueError { message, retry } = cx.remove_global::<QueueError>();
@@ -316,14 +323,20 @@ fn mouse_reaches_the_last_home_mood() -> anyhow::Result<()> {
         ui.frame().await;
         ui.frame().await;
         let last = labels.len() - 1;
-        let next = ui.update(|_, _, cx| {
+        let strip = ui.update(|_, _, cx| {
             let scroll = &cx.global::<HomeChips>().scroll;
             let strip = scroll.bounds();
             assert!(scroll.bounds_for_item(last).unwrap().left() > strip.right());
-            point(strip.right() + px(16.), strip.center().y)
+            strip
         });
-        ui.hover(next).await;
-        ui.click(next, MouseButton::Left);
+        // Like the web's, the row has no arrows; a sideways swipe over it scrolls it.
+        ui.hover(strip.center()).await;
+        ui.dispatch([PlatformInput::ScrollWheel(ScrollWheelEvent {
+            position: strip.center(),
+            delta: ScrollDelta::Pixels(point(px(-2000.), px(0.))),
+            touch_phase: gpui::TouchPhase::Moved,
+            ..Default::default()
+        })]);
         ui.frame().await;
         let focus = ui.update(|_, _, cx| {
             let scroll = &cx.global::<HomeChips>().scroll;
@@ -404,7 +417,7 @@ fn tab_reveals_the_entire_chip_and_its_ring_without_spending_layout_space_on_it(
                 cx.notify();
             });
             ui.frame().await;
-            // Positions within the row: its left edge moves when the back arrow appears.
+            // Positions within the row, which Tab may scroll.
             let within = |scroll: &ScrollHandle, i| {
                 let chip = scroll.bounds_for_item(i).unwrap();
                 gpui::Bounds::new(chip.origin - scroll.bounds().origin, chip.size)
@@ -948,7 +961,8 @@ fn player_error_does_not_paint_over_the_side_panel() -> anyhow::Result<()> {
 }
 
 /// Below 616 wide the player page fills the window like the web's phone layout. Its tabs
-/// wait 68px above the bottom and raise a sheet; the bar that replaces the controls lowers it.
+/// wait 68px above the bottom and raise a sheet of 64px Up next rows; the bar that replaces
+/// the controls lowers it.
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn the_mobile_player_page_raises_and_lowers_its_sheet() -> anyhow::Result<()> {
@@ -964,6 +978,12 @@ fn the_mobile_player_page_raises_and_lowers_its_sheet() -> anyhow::Result<()> {
         ui.click(point(px(40.), px(height - 44.)), MouseButton::Left);
         ui.frame().await;
         ui.update(|view, _, _| assert!(view.player_page.sheet_open, "Up next raises the sheet"));
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            let list = view.player_page.queue_scroll.0.borrow().last_item_size;
+            let rows = view.up_next_layout().rows() as f32;
+            assert_eq!(list.map(|size| size.contents.height / rows), Some(px(64.)));
+        });
         ui.click(point(px(width / 2.), px(32.)), MouseButton::Left);
         ui.frame().await;
         ui.update(|view, _, _| {
