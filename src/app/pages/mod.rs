@@ -306,12 +306,13 @@ impl PageLayout {
             _ => Tier::Huge,
         };
         // The web's content width subtracts its 12px scrollbar token, then centers
-        // that column in the full area beside the guide.
+        // that column in the full area beside the guide. Below 616px it keeps
+        // just 16px each side and no scrollbar token.
         let page = available - SCROLLBAR_WIDTH;
         let column = if tier >= Tier::Wide {
             (page - 200.).min(1478.)
         } else if window < 616. {
-            page - 32.
+            available - 32.
         } else {
             page - 112.
         }
@@ -345,6 +346,7 @@ impl PageLayout {
     pub(in crate::app) fn card_width(self) -> f32 {
         let gap = self.card_gap();
         match self.tier {
+            Tier::Narrow if self.window < 616. => 160.,
             Tier::Narrow | Tier::Medium => 180.,
             Tier::Wide => (self.column - 4. * gap) / 5.,
             Tier::Large | Tier::Huge => (self.column - 5. * gap) / 6.,
@@ -613,12 +615,7 @@ impl Music {
 
     pub(in crate::app) fn page_layout(&self, window: &Window) -> PageLayout {
         let width = f32::from(window.viewport_size().width);
-        let sidebar = if self.sidebar_compact(width) {
-            72.
-        } else {
-            240.
-        };
-        PageLayout::new(width, width - sidebar)
+        PageLayout::new(width, width - self.sidebar_width(width))
     }
 
     pub(in crate::app) fn history_groups(&self) -> bool {
