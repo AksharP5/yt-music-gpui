@@ -917,12 +917,15 @@ impl Music {
                     .as_ref()
                     .and_then(|header| header.thumbnail.clone())
             });
+            // The web offers no play button on an artist's or profile's row.
+            let channel =
+                matches!(&item, Item::Collection(collection) if collection.id.starts_with("UC"));
             let art = self.row_thumbnail(
                 thumbnail.as_deref(),
                 style.thumbnail(),
                 item.artwork_shape(),
                 wide,
-                group,
+                if channel { "channel-row" } else { group },
             );
             let art = if song {
                 self.song_play_target("song-art", index, art, cx)
