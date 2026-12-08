@@ -451,7 +451,7 @@ impl Music {
 
     /// Try the saved account again after a restore that couldn't reach YouTube,
     /// waiting 2, 4, 8 … seconds up to a minute between attempts.
-    fn retry_restore(&mut self, error: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn retry_restore(&mut self, error: String, cx: &mut Context<Self>) {
         const ATTEMPTS: u32 = 15;
         if self.restore_retries >= ATTEMPTS {
             return;
@@ -459,7 +459,7 @@ impl Music {
         self.restore_retries += 1;
         let attempt = self.restore_retries;
         let delay = Duration::from_secs((1u64 << attempt).min(60));
-        cx.spawn_in(window, async move |view, cx| {
+        cx.spawn(async move |view, cx| {
             cx.background_executor().timer(delay).await;
             let _ = view.update(cx, |view, cx| {
                 if view.restore_retries != attempt
@@ -725,7 +725,7 @@ impl Music {
     pub(in crate::app) fn account_event(
         &mut self,
         event: account::Event,
-        window: &mut Window,
+        mut window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
         match event {
@@ -752,17 +752,22 @@ impl Music {
                         result: Err(error.clone()),
                         save_session: false,
                     },
-                    window,
+                    window.as_deref_mut(),
                     cx,
                 );
-                self.retry_restore(error, window, cx);
+                self.retry_restore(error, cx);
             }
             account::Event::BrowserReady { operation, result } => {
                 let returned = match &self.account_operation {
                     Some(AccountOperation::Connecting(
                         active,
                         BrowserConnection::Opening { left_app },
-                    )) if active.matches(&operation) => *left_app && window.is_window_active(),
+                    )) if active.matches(&operation) => {
+                        *left_app
+                            && window
+                                .as_ref()
+                                .is_some_and(|window| window.is_window_active())
+                    }
                     _ => return,
                 };
                 self.notice = None;
@@ -802,7 +807,7 @@ impl Music {
                                 result: Ok(Some(connection)),
                                 save_session: true,
                             },
-                            window,
+                            window.as_deref_mut(),
                             cx,
                         );
                     }
@@ -970,9 +975,9 @@ impl Music {
                         self.reset_radio();
                         self.queue_waiting = None;
                         self.retire_stream();
-                        cx.spawn_in(window, async move |view, cx| {
+                        cx.spawn(async move |view, cx| {
                             let result = response.recv().await.unwrap_or_else(|_| Err("The player stopped before confirming the account. Restart the app.".into()));
-                            let _ = view.update_in(cx, |view, window, cx| {
+                            let _ = Self::update_with_window(&view, cx, |view, window, cx| {
                                 if !matches!(&view.account_operation, Some(AccountOperation::Activating { operation: active, .. }) if active.matches(&operation)) { return; }
                                 let Some(AccountOperation::Activating { resume, .. }) = view.account_operation.take() else { return; };
                                 view.notice = None;
@@ -1028,7 +1033,7 @@ impl Music {
                                             view.refresh_remote(cx);
                                         } else {
                                             view.clear_account_state(cx);
-                                            window.focus(&view.focus, cx);
+                                            if let Some(window) = window { window.focus(&view.focus, cx); }
                                             view.open_account_home(cx);
                                             view.request(Query::SidebarPlaylists, cx);
                                             view.notice = (!restoring).then_some(label);
@@ -1143,13 +1148,13 @@ impl Music {
                             }
                             Effect::AlreadyAdded => {
                                 if let Mutation::AddToPlaylist { id, tracks, .. } = mutation {
-                                    self.open_overlay(
+                                    self.show_overlay(
                                         Overlay::AlreadyAdded {
                                             id,
                                             tracks,
                                             error: None,
                                         },
-                                        window,
+                                        window.as_deref_mut(),
                                         cx,
                                     );
                                 }
@@ -1243,7 +1248,7 @@ impl Music {
                     return;
                 }
                 if keyring_unavailable {
-                    self.open_overlay(Overlay::NoKeyring(session), window, cx);
+                    self.show_overlay(Overlay::NoKeyring(session), window, cx);
                 } else if let Err(error) = result {
                     self.error = Some(format!(
                         "Connected for this session, but the account was not saved: {error}"

@@ -56,6 +56,8 @@ pub enum Event {
     Shuffle(bool),
     /// Another launch of the app asked for this window.
     Raise,
+    /// The desktop asked the app to quit.
+    Quit,
     Error(String),
 }
 
