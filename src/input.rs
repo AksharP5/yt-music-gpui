@@ -1,16 +1,16 @@
 // Adapted from the GPUI input example, Copyright Zed Industries.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use crate::theme::Theme;
 use gpui::{
     App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, Pixels, Point, ScrollWheelEvent, ShapedLine, SharedString, Style,
-    TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point,
-    prelude::*, px, relative, size,
+    GlobalElementId, Hsla, KeyBinding, LayoutId, LineLayout, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollWheelEvent, ShapedLine,
+    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions,
+    div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::*;
 
@@ -41,6 +41,10 @@ actions!(
         End,
         SelectHome,
         SelectEnd,
+        LineLeft,
+        LineRight,
+        SelectLineLeft,
+        SelectLineRight,
         ShowCharacterPalette,
         Paste,
         Cut,
@@ -156,10 +160,10 @@ fn bindings() -> Vec<KeyBinding> {
             KeyBinding::new("alt-shift-right", SelectWordRight, Some("SearchInput")),
             KeyBinding::new("alt-backspace", DeleteWordLeft, Some("SearchInput")),
             KeyBinding::new("alt-delete", DeleteWordRight, Some("SearchInput")),
-            KeyBinding::new("cmd-left", Home, Some("SearchInput")),
-            KeyBinding::new("cmd-right", End, Some("SearchInput")),
-            KeyBinding::new("cmd-shift-left", SelectHome, Some("SearchInput")),
-            KeyBinding::new("cmd-shift-right", SelectEnd, Some("SearchInput")),
+            KeyBinding::new("cmd-left", LineLeft, Some("SearchInput")),
+            KeyBinding::new("cmd-right", LineRight, Some("SearchInput")),
+            KeyBinding::new("cmd-shift-left", SelectLineLeft, Some("SearchInput")),
+            KeyBinding::new("cmd-shift-right", SelectLineRight, Some("SearchInput")),
             KeyBinding::new("cmd-backspace", DeleteToStart, Some("SearchInput")),
         ]);
     }
@@ -249,44 +253,71 @@ impl SearchInput {
         cx.emit(InputEvent::Blur);
     }
 
-    fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
-            self.move_to(self.previous_boundary(self.cursor_offset()), cx);
+    /// Whether Left and Right swap, as in Chrome's search box once its first strong
+    /// character reads right to left. A multi-line field keeps them as they are.
+    fn rtl(&self) -> bool {
+        !self.multiline
+            && unicode_bidi::get_base_direction(self.content.as_ref())
+                == unicode_bidi::Direction::Rtl
+    }
+
+    /// Move a character toward the end, or the start, or collapse a selection there.
+    fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let offset = match (self.selected_range.is_empty(), forward) {
+            (true, true) => self.next_boundary(self.cursor_offset()),
+            (true, false) => self.previous_boundary(self.cursor_offset()),
+            (false, true) => self.selected_range.end,
+            (false, false) => self.selected_range.start,
+        };
+        self.move_to(offset, cx);
+    }
+
+    fn boundary(&self, forward: bool) -> usize {
+        if forward {
+            self.next_boundary(self.cursor_offset())
         } else {
-            self.move_to(self.selected_range.start, cx)
+            self.previous_boundary(self.cursor_offset())
         }
+    }
+
+    fn word(&self, forward: bool) -> usize {
+        if forward {
+            next_word(&self.content, self.cursor_offset())
+        } else {
+            previous_word(&self.content, self.cursor_offset())
+        }
+    }
+
+    fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(self.rtl(), cx);
     }
 
     fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
-            self.move_to(self.next_boundary(self.selected_range.end), cx);
-        } else {
-            self.move_to(self.selected_range.end, cx)
-        }
+        self.step(!self.rtl(), cx);
     }
 
     fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.previous_boundary(self.cursor_offset()), cx);
+        self.select_to(self.boundary(self.rtl()), cx);
     }
 
     fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.next_boundary(self.cursor_offset()), cx);
+        self.select_to(self.boundary(!self.rtl()), cx);
     }
 
     fn word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(previous_word(&self.content, self.cursor_offset()), cx);
+        self.move_to(self.word(self.rtl()), cx);
     }
 
     fn word_right(&mut self, _: &WordRight, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(next_word(&self.content, self.cursor_offset()), cx);
+        self.move_to(self.word(!self.rtl()), cx);
     }
 
     fn select_word_left(&mut self, _: &SelectWordLeft, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(previous_word(&self.content, self.cursor_offset()), cx);
+        self.select_to(self.word(self.rtl()), cx);
     }
 
     fn select_word_right(&mut self, _: &SelectWordRight, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(next_word(&self.content, self.cursor_offset()), cx);
+        self.select_to(self.word(!self.rtl()), cx);
     }
 
     fn delete_word_left(&mut self, _: &DeleteWordLeft, _: &mut Window, cx: &mut Context<Self>) {
@@ -324,6 +355,39 @@ impl SearchInput {
 
     fn select_end(&mut self, _: &SelectEnd, _: &mut Window, cx: &mut Context<Self>) {
         self.select_to(self.row_end(), cx);
+    }
+
+    /// The row's end on the left of right-to-left text, its start otherwise.
+    fn row_left(&self) -> usize {
+        if self.rtl() {
+            self.row_end()
+        } else {
+            self.row_start()
+        }
+    }
+
+    fn row_right(&self) -> usize {
+        if self.rtl() {
+            self.row_start()
+        } else {
+            self.row_end()
+        }
+    }
+
+    fn line_left(&mut self, _: &LineLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.row_left(), cx);
+    }
+
+    fn line_right(&mut self, _: &LineRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.row_right(), cx);
+    }
+
+    fn select_line_left(&mut self, _: &SelectLineLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.row_left(), cx);
+    }
+
+    fn select_line_right(&mut self, _: &SelectLineRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.row_right(), cx);
     }
 
     /// Where Home goes: the start of the caret's row, which is the whole text when it is one line.
@@ -790,7 +854,9 @@ impl EntityInputHandler for SearchInput {
         let index = rows.row_of(range.start);
         // An IME can ask before the newly marked text is painted. Both byte
         // offsets clamp to the row that was actually drawn.
-        Some(rows.bounds(bounds.origin - self.scroll, index, range, px(0.)))
+        rows.bounds(bounds.origin - self.scroll, index, range, px(0.))
+            .into_iter()
+            .reduce(|all, span| all.union(&span))
     }
 
     fn character_index_for_point(
@@ -825,6 +891,8 @@ struct PrepaintState {
 
 struct Rows {
     text: Lines,
+    /// Each line's caret positions, in the order of its lines.
+    carets: Vec<Carets>,
     line_height: Pixels,
 }
 
@@ -849,13 +917,18 @@ struct Row {
 }
 
 impl Rows {
+    fn single(line: ShapedLine, line_height: Pixels) -> Self {
+        Self {
+            carets: vec![Carets::new(&line, &line.text)],
+            text: Lines::Single(line),
+            line_height,
+        }
+    }
+
     fn new(lines: impl IntoIterator<Item = WrappedLine>, line_height: Pixels) -> Self {
         let lines: Vec<_> = lines.into_iter().collect();
         if lines.is_empty() {
-            return Self {
-                text: Lines::Single(ShapedLine::default()),
-                line_height,
-            };
+            return Self::single(ShapedLine::default(), line_height);
         }
         let mut rows = Vec::new();
         let mut offset = 0;
@@ -881,6 +954,10 @@ impl Rows {
             offset += line.len() + 1;
         }
         Self {
+            carets: lines
+                .iter()
+                .map(|line| Carets::new(&line.unwrapped_layout, &line.text))
+                .collect(),
             text: Lines::Wrapped { lines, rows },
             line_height,
         }
@@ -917,35 +994,38 @@ impl Rows {
         }
     }
 
-    fn layout(&self, row: Row) -> &gpui::LineLayout {
-        match &self.text {
-            Lines::Single(line) => line,
-            Lines::Wrapped { lines, .. } => &lines[row.line].unwrapped_layout,
-        }
-    }
-
     fn x(&self, row: Row, index: usize) -> Pixels {
-        self.layout(row)
-            .x_for_index(index.clamp(row.start, row.end) - row.line_start)
-            - row.start_x
+        self.carets[row.line].x(index.clamp(row.start, row.end) - row.line_start) - row.start_x
     }
 
+    /// The boxes that cover a range on one row, left to right. Text that changes
+    /// direction can split a range into several. An empty range is a caret's line,
+    /// as wide as the padding.
     fn bounds(
         &self,
         origin: Point<Pixels>,
         index: usize,
         range: Range<usize>,
         padding: Pixels,
-    ) -> Bounds<Pixels> {
+    ) -> Vec<Bounds<Pixels>> {
         let row = self.row(index);
         let top = origin.y + self.line_height * index as f32;
-        Bounds::from_corners(
-            point(origin.x + self.x(row, range.start), top),
-            point(
-                origin.x + self.x(row, range.end) + padding,
-                top + self.line_height,
-            ),
-        )
+        let start = range.start.clamp(row.start, row.end) - row.line_start;
+        let end = range.end.clamp(row.start, row.end) - row.line_start;
+        let mut spans = self.carets[row.line].spans(start..end.max(start));
+        if let Some((_, right)) = spans.last_mut() {
+            *right += padding;
+        }
+        let left = origin.x - row.start_x;
+        spans
+            .into_iter()
+            .map(|(start, end)| {
+                Bounds::from_corners(
+                    point(left + start, top),
+                    point(left + end, top + self.line_height),
+                )
+            })
+            .collect()
     }
 
     /// The last caret offset on this row, before a wrap or a line break.
@@ -967,11 +1047,9 @@ impl Rows {
 
     fn index_at(&self, content: &str, index: usize, x: Pixels) -> usize {
         let row = self.row(index);
-        let offset = row.line_start
-            + self
-                .layout(row)
-                .closest_index_for_x(row.start_x + x.max(px(0.)));
-        content.floor_char_boundary(offset.clamp(row.start, self.row_end(content, row)))
+        let stops = row.start - row.line_start..=self.row_end(content, row) - row.line_start;
+        let offset = row.line_start + self.carets[row.line].closest(row.start_x + x, stops);
+        content.floor_char_boundary(offset)
     }
 
     fn index_for_point(&self, content: &str, position: Point<Pixels>) -> usize {
@@ -1002,6 +1080,182 @@ impl Rows {
                 }
             }
         }
+    }
+}
+
+/// Where the caret goes in one shaped line and which character boundary a click
+/// lands on. GPUI's own lookups assume text always runs left to right, which puts
+/// the caret on the wrong side of every Arabic or Hebrew letter. The shaper lists
+/// glyphs left to right on screen, each with its offset in the text, so neighbors
+/// whose offsets fall belong to a run that reads right to left.
+#[derive(Debug)]
+struct Carets {
+    /// Grapheme clusters in text order.
+    clusters: Vec<Cluster>,
+    /// The line reads right to left, as its first strong character does. Chrome
+    /// gives the web's search box this direction with `dir="auto"`.
+    rtl: bool,
+    width: Pixels,
+    len: usize,
+}
+
+#[derive(Debug)]
+struct Cluster {
+    range: Range<usize>,
+    left: Pixels,
+    right: Pixels,
+    rtl: bool,
+}
+
+impl Cluster {
+    /// The edge the caret sits on just before this cluster.
+    fn leading(&self) -> Pixels {
+        if self.rtl { self.right } else { self.left }
+    }
+
+    /// The edge the caret sits on just after this cluster.
+    fn trailing(&self) -> Pixels {
+        if self.rtl { self.left } else { self.right }
+    }
+}
+
+impl Carets {
+    fn new(layout: &LineLayout, text: &str) -> Self {
+        let starts: Vec<usize> = text
+            .grapheme_indices(true)
+            .map(|(start, _)| start)
+            .collect();
+        let grapheme = |index: usize| {
+            let next = starts.partition_point(|&start| start <= index);
+            next.checked_sub(1).map_or(index, |i| starts[i])
+        };
+        let mut clusters: Vec<Cluster> = Vec::new();
+        for glyph in layout.runs.iter().flat_map(|run| &run.glyphs) {
+            let start = grapheme(glyph.index);
+            if clusters
+                .last()
+                .is_some_and(|last| last.range.start == start)
+            {
+                continue;
+            }
+            if let Some(last) = clusters.last_mut() {
+                last.right = glyph.position.x;
+            }
+            clusters.push(Cluster {
+                range: start..start,
+                left: glyph.position.x,
+                right: layout.width,
+                rtl: false,
+            });
+        }
+        let mut order: Vec<_> = (0..clusters.len()).collect();
+        order.sort_by_key(|&index| clusters[index].range.start);
+        for (index, next) in order
+            .iter()
+            .zip(order.iter().skip(1).map(Some).chain([None]))
+        {
+            clusters[*index].range.end =
+                next.map_or(layout.len, |&next| clusters[next].range.start);
+        }
+        let rtl = unicode_bidi::get_base_direction(text) == unicode_bidi::Direction::Rtl;
+        let directions: Vec<_> = (0..clusters.len())
+            .map(|index| {
+                let here = &clusters[index].range;
+                let left = index.checked_sub(1).map(|left| &clusters[left].range);
+                let right = clusters.get(index + 1).map(|right| &right.range);
+                if left.is_some_and(|left| left.start == here.end)
+                    || right.is_some_and(|right| right.end == here.start)
+                {
+                    return true;
+                }
+                if left.is_some_and(|left| left.end == here.start)
+                    || right.is_some_and(|right| right.start == here.end)
+                {
+                    return false;
+                }
+                // A run of one cluster reads in its character's direction, and a
+                // lone space or mark in the line's.
+                match text.get(here.clone()).and_then(|text| text.chars().next()) {
+                    Some(ch) => match unicode_bidi::bidi_class(ch) {
+                        unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL => true,
+                        unicode_bidi::BidiClass::L => false,
+                        _ => rtl,
+                    },
+                    None => rtl,
+                }
+            })
+            .collect();
+        for (cluster, rtl) in clusters.iter_mut().zip(directions) {
+            cluster.rtl = rtl;
+        }
+        clusters.sort_by_key(|cluster| cluster.range.start);
+        Self {
+            clusters,
+            rtl,
+            width: layout.width,
+            len: layout.len,
+        }
+    }
+
+    /// The caret's x before the character at this offset. Between runs of different
+    /// directions, it stays with the run that reads the line's way, as Chrome's does.
+    fn x(&self, index: usize) -> Pixels {
+        if index >= self.len {
+            return if self.rtl { px(0.) } else { self.width };
+        }
+        let next = self
+            .clusters
+            .partition_point(|cluster| cluster.range.start < index);
+        let after = self
+            .clusters
+            .get(next)
+            .filter(|cluster| cluster.range.start == index);
+        let before = next.checked_sub(1).map(|before| &self.clusters[before]);
+        match (before, after) {
+            (Some(before), _) if before.range.end > index => before.leading(),
+            (Some(before), Some(after)) if before.rtl != self.rtl && after.rtl == self.rtl => {
+                after.leading()
+            }
+            (Some(before), _) => before.trailing(),
+            (None, Some(after)) => after.leading(),
+            (None, None) if self.rtl => self.width,
+            (None, None) => px(0.),
+        }
+    }
+
+    /// The caret offset within these bounds whose caret is nearest to x.
+    fn closest(&self, x: Pixels, stops: RangeInclusive<usize>) -> usize {
+        self.clusters
+            .iter()
+            .map(|cluster| cluster.range.start)
+            .filter(|start| stops.contains(start))
+            .chain([*stops.start(), *stops.end()])
+            .min_by_key(|&index| (self.x(index) - x).abs())
+            .unwrap_or(*stops.start())
+    }
+
+    /// The horizontal stretches a range covers, left to right. A range that
+    /// crosses a change of direction can be split on screen.
+    fn spans(&self, range: Range<usize>) -> Vec<(Pixels, Pixels)> {
+        if range.is_empty() {
+            let x = self.x(range.start);
+            return vec![(x, x)];
+        }
+        let mut boxes: Vec<_> = self
+            .clusters
+            .iter()
+            .filter(|cluster| cluster.range.start < range.end && cluster.range.end > range.start)
+            .map(|cluster| (cluster.left, cluster.right))
+            .collect();
+        boxes.sort();
+        let mut spans: Vec<(Pixels, Pixels)> = Vec::new();
+        for (left, right) in boxes {
+            match spans.last_mut() {
+                Some(last) if left <= last.1 + px(0.5) => last.1 = last.1.max(right),
+                _ => spans.push((left, right)),
+            }
+        }
+        spans
     }
 }
 
@@ -1139,15 +1393,12 @@ impl Element for TextElement {
                 .unwrap_or_default();
             Rows::new(lines, window.line_height())
         } else {
-            Rows {
-                text: Lines::Single(window.text_system().shape_line(
-                    display_text,
-                    font_size,
-                    &runs,
-                    None,
-                )),
-                line_height: bounds.size.height,
-            }
+            Rows::single(
+                window
+                    .text_system()
+                    .shape_line(display_text, font_size, &runs, None),
+                bounds.size.height,
+            )
         };
         let caret_row = rows.row_of(cursor);
         let caret_top = rows.line_height * caret_row as f32;
@@ -1175,10 +1426,10 @@ impl Element for TextElement {
             Vec::new()
         } else {
             (0..rows.count())
-                .filter_map(|index| {
+                .flat_map(|index| {
                     let row = rows.row(index);
                     if selected_range.start > row.end || selected_range.end <= row.start {
-                        return None;
+                        return Vec::new();
                     }
                     // A selected line break shows as a sliver past the end of the row.
                     let padding = if input.multiline && selected_range.end > row.end && !row.wrapped
@@ -1187,19 +1438,16 @@ impl Element for TextElement {
                     } else {
                         px(0.)
                     };
-                    Some(fill(
-                        rows.bounds(origin, index, selected_range.clone(), padding),
-                        input.theme.text_selection,
-                    ))
+                    rows.bounds(origin, index, selected_range.clone(), padding)
                 })
+                .map(|span| fill(span, input.theme.text_selection))
                 .collect()
         };
-        let cursor = selected_range.is_empty().then(|| {
-            fill(
-                rows.bounds(origin, caret_row, cursor..cursor, px(2.)),
-                input.color,
-            )
-        });
+        let cursor = selected_range
+            .is_empty()
+            .then(|| rows.bounds(origin, caret_row, cursor..cursor, px(2.)))
+            .and_then(|caret| caret.into_iter().next())
+            .map(|caret| fill(caret, input.color));
         PrepaintState {
             rows: Some(rows),
             cursor,
@@ -1274,6 +1522,10 @@ impl Render for SearchInput {
             .on_action(cx.listener(Self::end))
             .on_action(cx.listener(Self::select_home))
             .on_action(cx.listener(Self::select_end))
+            .on_action(cx.listener(Self::line_left))
+            .on_action(cx.listener(Self::line_right))
+            .on_action(cx.listener(Self::select_line_left))
+            .on_action(cx.listener(Self::select_line_right))
             .on_action(cx.listener(Self::show_character_palette))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
@@ -1558,6 +1810,71 @@ mod tests {
         assert_eq!(word_at("", 0), 0..0);
     }
 
+    /// A line shaped as the platform reports it: glyphs left to right on screen,
+    /// each at its text offset, ten pixels wide.
+    fn shaped(text: &str, screen_order: &[usize]) -> super::Carets {
+        use gpui::{FontId, GlyphId, LineLayout, ShapedGlyph, ShapedRun, point, px};
+        let glyphs = screen_order
+            .iter()
+            .enumerate()
+            .map(|(slot, &index)| ShapedGlyph {
+                id: GlyphId(0),
+                position: point(px(10. * slot as f32), px(0.)),
+                index,
+                is_emoji: false,
+            })
+            .collect();
+        let layout = LineLayout {
+            width: px(10. * screen_order.len() as f32),
+            runs: vec![ShapedRun {
+                font_id: FontId(0),
+                glyphs,
+            }],
+            len: text.len(),
+            ..Default::default()
+        };
+        super::Carets::new(&layout, text)
+    }
+
+    #[test]
+    fn caret_in_right_to_left_text_moves_from_the_right_edge_leftward() {
+        use gpui::px;
+        // "שלום", drawn ם ו ל ש from the left.
+        let carets = shaped("שלום", &[6, 4, 2, 0]);
+        let xs: Vec<_> = [0, 2, 4, 6, 8].map(|index| carets.x(index)).into();
+        assert_eq!(xs, [40., 30., 20., 10., 0.].map(px));
+        assert_eq!(
+            [1., 14., 24., 39.].map(|x| carets.closest(px(x), 0..=8)),
+            [8, 6, 4, 0],
+            "A click lands on the nearest edge between letters"
+        );
+        assert_eq!(carets.spans(2..6), [(px(10.), px(30.))]);
+    }
+
+    #[test]
+    fn caret_between_directions_stays_with_the_line_direction() {
+        use gpui::px;
+        // "ab אב" reads left to right: a b space, then ב א from the left.
+        let carets = shaped("ab אב", &[0, 1, 2, 5, 3]);
+        let xs: Vec<_> = [0, 1, 2, 3, 5, 7].map(|index| carets.x(index)).into();
+        assert_eq!(
+            xs,
+            [0., 10., 20., 30., 40., 50.].map(px),
+            "Chrome puts the caret before א after the space and the end at the line's end"
+        );
+        assert_eq!(
+            carets.spans(1..4),
+            [(px(10.), px(30.)), (px(40.), px(50.))],
+            "Selecting b, the space and א paints two boxes"
+        );
+
+        // "אב cd" reads right to left: c d, then the space, then ב א.
+        let carets = shaped("אב cd", &[5, 6, 4, 2, 0]);
+        assert_eq!(carets.x(0), px(50.), "The start is on the right");
+        assert_eq!(carets.x(7), px(0.), "The end is on the left");
+        assert_eq!(carets.x(6), px(10.), "Latin letters keep their own order");
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn mac_option_and_command_keys_edit_text_and_leave_back_to_the_page() {
@@ -1578,10 +1895,10 @@ mod tests {
             ("alt-shift-right", "SelectWordRight"),
             ("alt-backspace", "DeleteWordLeft"),
             ("alt-delete", "DeleteWordRight"),
-            ("cmd-left", "Home"),
-            ("cmd-right", "End"),
-            ("cmd-shift-left", "SelectHome"),
-            ("cmd-shift-right", "SelectEnd"),
+            ("cmd-left", "LineLeft"),
+            ("cmd-right", "LineRight"),
+            ("cmd-shift-left", "SelectLineLeft"),
+            ("cmd-shift-right", "SelectLineRight"),
             ("cmd-backspace", "DeleteToStart"),
         ] {
             assert_eq!(
