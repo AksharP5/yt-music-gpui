@@ -64,6 +64,24 @@ pub(in crate::app) trait KeyboardControl:
         self.tab_index(0).keyboard_focus_style(theme, |style| style)
     }
 
+    /// The web's keyboard focus for an icon button: its circle filled with white at 10%,
+    /// the same fill a press shows, and no ring.
+    fn icon_keyboard_control(self) -> Self {
+        self.tab_index(0)
+            .focus_visible(|style| style.bg(gpui::white().opacity(0.1)))
+    }
+
+    /// The web's keyboard focus for a guide entry: a square 2px white border inside it.
+    fn guide_keyboard_control(self, theme: Theme) -> Self {
+        self.tab_index(0).focus_visible(move |style| {
+            style.rounded(px(0.)).shadow(vec![
+                BoxShadow::new(px(0.), px(0.), theme.text)
+                    .spread_radius(px(2.))
+                    .inset(),
+            ])
+        })
+    }
+
     /// A ring along the inside of the control, for one whose container clips at
     /// its edges, such as a tab in a scrolling strip.
     fn inset_keyboard_control(self, theme: Theme) -> Self {
@@ -82,17 +100,20 @@ pub(in crate::app) trait KeyboardControl:
         update: impl FnOnce(StyleRefinement) -> StyleRefinement,
     ) -> Self {
         self.focus_visible(move |style| {
-            // Shadows leave inline text and control sizes unchanged. The inset
-            // edge remains visible when an ancestor clips the outer ring.
+            // Chrome's focus ring, which the web uses for links and buttons: a 2px
+            // #3ea6ff band centered on the edge with a 1px white line outside it.
+            // Shadows leave inline text and control sizes unchanged, and the inner
+            // half stays visible when an ancestor clips the outer ring. GPUI fills
+            // outer shadows edge to edge, so the page color covers the blue under
+            // a transparent control.
+            let blue: Hsla = rgb(0x3ea6ff).into();
             update(style).shadow(vec![
-                BoxShadow::new(px(0.), px(0.), theme.text)
+                BoxShadow::new(px(0.), px(0.), theme.text).spread_radius(px(2.)),
+                BoxShadow::new(px(0.), px(0.), blue).spread_radius(px(1.)),
+                BoxShadow::new(px(0.), px(0.), theme.bg),
+                BoxShadow::new(px(0.), px(0.), blue)
                     .spread_radius(px(1.))
                     .inset(),
-                BoxShadow::new(px(0.), px(0.), theme.bg)
-                    .spread_radius(px(2.))
-                    .inset(),
-                BoxShadow::new(px(0.), px(0.), theme.text).spread_radius(px(4.)),
-                BoxShadow::new(px(0.), px(0.), theme.bg).spread_radius(px(2.)),
             ])
         })
     }
@@ -296,7 +317,7 @@ impl RenderOnce for ChipRow {
     }
 }
 
-/// How far a control's keyboard focus ring reaches outside it.
+/// Room kept around a chip for its keyboard focus ring, which reaches 2px outside it.
 const FOCUS_RING: Pixels = px(4.);
 
 /// Scroll the least that shows a chip with its whole focus ring. `scroll_to_item`
@@ -858,7 +879,7 @@ pub(in crate::app) fn icon_button(
 ) -> Stateful<Div> {
     div()
         .id(id)
-        .keyboard_control(theme)
+        .icon_keyboard_control()
         .relative()
         .size(px(40.))
         .flex_shrink_0()
@@ -870,7 +891,138 @@ pub(in crate::app) fn icon_button(
         .cursor_pointer()
         .hover(move |d| d.bg(hover))
         .child(glyph)
+        .child(PressFeedback)
 }
+
+/// How long a released icon button's press fill and ring take to fade, as on the web.
+const PRESS_FADE: Duration = Duration::from_millis(400);
+
+#[derive(Clone, Copy, Default)]
+enum Press {
+    #[default]
+    Idle,
+    Down,
+    Released(Instant),
+}
+
+/// music.youtube.com's press feedback for icon buttons (its `yt-interaction`): a white
+/// fill at 10% covers the circle while the pointer is down. On release the fill fades out
+/// and a 1px white ring flashes at 20% and fades with it. Frames are requested only
+/// while the fade runs.
+pub(in crate::app) struct PressFeedback;
+
+impl IntoElement for PressFeedback {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for PressFeedback {
+    type RequestLayoutState = ();
+    type PrepaintState = Hitbox;
+
+    fn id(&self) -> Option<ElementId> {
+        Some("press-feedback".into())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let style = Style {
+            position: Position::Absolute,
+            inset: Edges::all(px(0.).into()),
+            size: Size::full(),
+            ..Default::default()
+        };
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        _: &mut App,
+    ) -> Hitbox {
+        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        hitbox: &mut Hitbox,
+        window: &mut Window,
+        _: &mut App,
+    ) {
+        let Some(id) = id else {
+            return;
+        };
+        let press = window.with_element_state(id, |press: Option<Rc<Cell<Press>>>, _| {
+            let press = press.unwrap_or_default();
+            (press.clone(), press)
+        });
+        let view = window.current_view();
+        let hitbox = hitbox.clone();
+        let down = press.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase.bubble() && event.button == MouseButton::Left && hitbox.is_hovered(window) {
+                down.set(Press::Down);
+                cx.notify(view);
+            }
+        });
+        let up = press.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+            if phase.bubble()
+                && event.button == MouseButton::Left
+                && matches!(up.get(), Press::Down)
+            {
+                up.set(Press::Released(Instant::now()));
+                cx.notify(view);
+            }
+        });
+        let (fill, ring) = match press.get() {
+            Press::Idle => return,
+            Press::Down => (0.1, 0.),
+            Press::Released(at) => {
+                let progress = at.elapsed().as_secs_f32() / PRESS_FADE.as_secs_f32();
+                if progress >= 1. {
+                    press.set(Press::Idle);
+                    return;
+                }
+                window.request_animation_frame();
+                (
+                    0.1 * (1. - cubic_bezier(0.05, 0., 0., 1., progress)),
+                    0.2 * (1. - cubic_bezier(0.2, 0., 0.6, 1., progress)),
+                )
+            }
+        };
+        let radius = bounds.size.width.min(bounds.size.height) / 2.;
+        window.paint_quad(quad(
+            bounds,
+            radius,
+            gpui::white().opacity(fill),
+            px(1.),
+            gpui::white().opacity(ring),
+            BorderStyle::Solid,
+        ));
+    }
+}
+
 impl Music {
     /// A "More options" button whose menu opens against the button, as on the web. Its
     /// tooltip is withheld while a menu is open, since GPUI keeps an occluded tooltip visible.

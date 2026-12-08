@@ -315,7 +315,8 @@ impl Music {
                     (ScrollHandle::new(), focus)
                 })
                 .collect();
-            self.player_page.related_list.reset(controls.len());
+            let count = controls.len() + usize::from(page.about.is_some());
+            self.player_page.related_list.reset(count);
             self.player_page.related_controls = controls;
         }
         if rejected {
@@ -1056,6 +1057,13 @@ impl Music {
         else {
             return div().into_any_element();
         };
+        if index == page.shelves.len() {
+            return page
+                .about
+                .as_ref()
+                .map(|about| Self::related_about(about, width))
+                .unwrap_or_else(|| div().into_any_element());
+        }
         let Some(shelf) = page
             .shelves
             .get(index)
@@ -1090,7 +1098,11 @@ impl Music {
             }
         }
         let range = visible_cards(count, (-scroll.offset().x).into(), side, stride);
+        let strapline = shelf.strapline.clone();
         let title = shelf.title.clone();
+        let large = width >= 1364.;
+        let text_size = if large { 16. } else { 14. };
+        let heading_size = if large { 24. } else { 20. };
         let visible = shelf
             .items
             .iter()
@@ -1113,9 +1125,9 @@ impl Music {
                     .children(items.iter().enumerate().map(|(row, (item, focus))| {
                         let id = (index, column_index * rows + row);
                         if songs {
-                            self.related_song(item, id, focus, column, window, cx)
+                            self.related_song(item, id, focus, column, text_size, window, cx)
                         } else {
-                            self.related_card(item, id, focus, cx)
+                            self.related_card(item, id, focus, text_size, cx)
                         }
                     }))
                     .into_any_element()
@@ -1160,17 +1172,31 @@ impl Music {
             .child(
                 div()
                     .flex()
-                    .items_center()
+                    .items_end()
                     .gap(px(24.))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(24.))
-                            .line_height(px(28.8))
-                            .font_weight(FontWeight::BOLD)
-                            .line_clamp(2)
-                            .child(title),
+                            .when(!strapline.is_empty(), |heading| {
+                                heading.child(
+                                    div()
+                                        .mb(px(2.))
+                                        .truncate()
+                                        .text_size(px(text_size))
+                                        .line_height(px(if large { 19. } else { 16. }))
+                                        .text_color(rgb(0xaaaaaa))
+                                        .child(strapline),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .text_size(px(heading_size))
+                                    .line_height(px(heading_size * 1.2))
+                                    .font_weight(FontWeight::BOLD)
+                                    .line_clamp(2)
+                                    .child(title),
+                            ),
                     )
                     .child(
                         div()
@@ -1208,7 +1234,7 @@ impl Music {
                             .h(px(if songs {
                                 4. * 48. + 3. * 16.
                             } else {
-                                RELATED_CARD + 8. + 4. * 16.8 + 4.
+                                RELATED_CARD + 16. + 4. * (text_size * 1.2) + 3.
                             }))
                             .child(
                                 div()
@@ -1223,12 +1249,17 @@ impl Music {
             .into_any_element()
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each row takes its shelf index, focus handle, column width and text scale"
+    )]
     fn related_song(
         &mut self,
         item: &Item,
         id: (usize, usize),
         focus: &FocusHandle,
         column: f32,
+        text_size: f32,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1237,12 +1268,19 @@ impl Music {
         let byline = match item {
             Item::Track(track) => {
                 let album = track.album.as_deref().map(|album| track.album_run(album));
-                self.related_byline(track, album, column - RELATED_ROW_CHROME, window, cx)
+                self.related_byline(
+                    track,
+                    album,
+                    column - RELATED_ROW_CHROME,
+                    text_size,
+                    window,
+                    cx,
+                )
             }
             _ => self.byline(
                 false,
                 vec![CreditRun::Plain(item.subtitle().to_owned())],
-                14.,
+                text_size,
                 cx,
             ),
         };
@@ -1267,8 +1305,8 @@ impl Music {
                     .flex()
                     .flex_col()
                     .gap(px(3.))
-                    .text_size(px(14.))
-                    .line_height(px(16.8))
+                    .text_size(px(text_size))
+                    .line_height(px(text_size * 1.2))
                     .child(full_text(
                         div()
                             .truncate()
@@ -1293,6 +1331,7 @@ impl Music {
         track: &Track,
         album: Option<CreditRun>,
         width: f32,
+        text_size: f32,
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -1300,7 +1339,9 @@ impl Music {
         let artist = track.artist_runs();
         let album = match album {
             Some(album) if artist.iter().any(|run| !run.label().is_empty()) => album,
-            album => return self.byline(explicit, CreditRun::join(artist, [album]), 14., cx),
+            album => {
+                return self.byline(explicit, CreditRun::join(artist, [album]), text_size, cx);
+            }
         };
         let album = vec![CreditRun::Plain(" • ".into()), album];
         let label = |runs: &[CreditRun]| runs.iter().map(CreditRun::label).collect::<String>();
@@ -1314,7 +1355,7 @@ impl Music {
             f32::from(
                 window
                     .text_system()
-                    .shape_line(text, px(14.), &[run], None)
+                    .shape_line(text, px(text_size), &[run], None)
                     .width,
             )
         };
@@ -1326,7 +1367,7 @@ impl Music {
             .flex()
             .items_center()
             .gap(px(4.))
-            .text_size(px(14.))
+            .text_size(px(text_size))
             .line_height(relative(1.2))
             .text_color(self.theme.muted)
             .when(explicit, |line| {
@@ -1354,19 +1395,34 @@ impl Music {
         item: &Item,
         id: (usize, usize),
         focus: &FocusHandle,
+        text_size: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let artist =
             matches!(item, Item::Collection(collection) if collection.id.starts_with("UC"));
-        let art = self.art(
-            item.thumbnail(),
-            RELATED_CARD,
-            if artist {
-                ArtworkShape::Circle
-            } else {
-                ArtworkShape::Square
-            },
-        );
+        let radius = if artist { RELATED_CARD / 2. } else { 8. };
+        let image = item.thumbnail().and_then(|url| {
+            self.artwork
+                .get(url, size(px(RELATED_CARD), px(RELATED_CARD)))
+        });
+        let art = div()
+            .size(px(RELATED_CARD))
+            .flex_shrink_0()
+            .rounded(px(radius))
+            .overflow_hidden()
+            .bg(self.theme.raised)
+            .flex()
+            .items_center()
+            .justify_center()
+            .map(|frame| match image {
+                Some(image) => frame.child(
+                    img(image)
+                        .size_full()
+                        .rounded(px(radius))
+                        .object_fit(ObjectFit::Cover),
+                ),
+                None => frame.child(icon("music", 32., self.theme.muted)),
+            });
         let target = item.clone();
         div()
             .id(("related-card", id.0 * 1000 + id.1))
@@ -1376,10 +1432,10 @@ impl Music {
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(16.))
             .cursor_pointer()
-            .text_size(px(14.))
-            .line_height(px(16.8))
+            .text_size(px(text_size))
+            .line_height(px(text_size * 1.2))
             .child(art)
             .child(
                 div()
@@ -1404,6 +1460,52 @@ impl Music {
                 window.focus(&view.focus, cx);
                 view.open_related(&target, cx)
             }))
+            .into_any_element()
+    }
+
+    fn related_about(about: &crate::catalog::DescriptionSection, width: f32) -> AnyElement {
+        let heading_size = if width >= 1364. { 24. } else { 20. };
+        div()
+            .w_full()
+            .pt(px(32.))
+            .pb(px(48.))
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .when(!about.title.is_empty(), |section| {
+                section.child(
+                    div()
+                        .text_size(px(heading_size))
+                        .line_height(px(heading_size * 1.2))
+                        .font_weight(FontWeight::BOLD)
+                        .child(about.title.clone()),
+                )
+            })
+            .when_some(about.subheader.clone(), |section, subheader| {
+                section.child(
+                    div()
+                        .text_size(px(14.))
+                        .line_height(px(19.6))
+                        .text_color(rgb(0xaaaaaa))
+                        .child(subheader),
+                )
+            })
+            .child(
+                div()
+                    .whitespace_normal()
+                    .text_size(px(14.))
+                    .line_height(px(19.6))
+                    .child(about.description.clone()),
+            )
+            .when_some(about.footer.clone(), |section, footer| {
+                section.child(
+                    div()
+                        .text_size(px(14.))
+                        .line_height(px(19.6))
+                        .text_color(rgb(0xaaaaaa))
+                        .child(footer),
+                )
+            })
             .into_any_element()
     }
 
