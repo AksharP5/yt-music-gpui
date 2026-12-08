@@ -397,6 +397,7 @@ impl Music {
             overlay_subscription: None,
             drag: None,
             seek_bounds: Rc::new(Cell::new(Bounds::default())),
+            rating_bounds: Rc::new(Cell::new(Bounds::default())),
             volume_bounds: Rc::new(Cell::new(Bounds::default())),
             window_handle: None,
             window_bounds: None,
