@@ -373,11 +373,7 @@ impl Music {
                     self.toggle_like(&track, cx);
                 }
             }
-            ("_", _) | ("-", true) => {
-                if let Some(track) = self.library.queue.current().cloned() {
-                    self.toggle_dislike(&track, window, cx);
-                }
-            }
+            ("_", _) | ("-", true) => self.dislike_playing(window, cx),
             ("f", false) => self.toggle_video_fullscreen(window, cx),
             ("q", false) => self.toggle_player_page(cx),
             ("escape", false) => {
