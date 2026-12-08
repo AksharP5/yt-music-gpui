@@ -618,6 +618,7 @@ impl SearchBox {
                         div()
                             .flex_1()
                             .min_w_0()
+                            .pl(px(5.))
                             .pr(px(16.))
                             .truncate()
                             .text_color(dim)

@@ -80,8 +80,9 @@ pub(in crate::app) enum Overlay {
     Account,
     CountryPicker(Entity<CountryPicker>),
     Description {
-        title: String,
         text: String,
+        /// Each link with its own Tab stop, as the web's links have.
+        links: Vec<(std::ops::Range<usize>, reqwest::Url, FocusHandle)>,
     },
     Chapters(Box<Track>),
     Track {
@@ -773,18 +774,9 @@ impl Music {
                 }
                 self.backdrop(body.into_any_element(), cx)
             }
-            Overlay::Description { title, text } => self.backdrop(
-                self.dialog_body("Description", cx)
-                    .child(
-                        div()
-                            .text_size(px(18.))
-                            .font_weight(FontWeight::BOLD)
-                            .child(title.clone()),
-                    )
-                    .child(div().mt(px(18.)).text_size(px(14.)).child(text.clone()))
-                    .into_any_element(),
-                cx,
-            ),
+            Overlay::Description { text, links } => {
+                self.description_dialog(text, links, window, cx)
+            }
             Overlay::Chapters(track) => self.chapters_dialog(track, cx),
             Overlay::AlreadyAdded { tracks, error, .. } => {
                 self.already_added_dialog(tracks.len(), error.as_deref(), cx)
@@ -896,6 +888,145 @@ impl Music {
         self.anchored_menu(place.origin, px(0.), body, Self::close_overlay, cx)
             .id("menu-focus")
             .into_any_element()
+    }
+
+    /// The whole page description, laid out like music.youtube.com's dialog: a close
+    /// button over a divider, then the text with its links in white.
+    fn description_dialog(
+        &self,
+        text: &str,
+        links: &[(std::ops::Range<usize>, reqwest::Url, FocusHandle)],
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let white = gpui::white();
+        let highlight = HighlightStyle {
+            color: Some(white),
+            ..Default::default()
+        };
+        let styled = StyledText::new(text.to_owned())
+            .with_highlights(links.iter().map(|(range, ..)| (range.clone(), highlight)));
+        let layout = styled.layout().clone();
+        let ranges = links.iter().map(|(range, ..)| range.clone()).collect();
+        let urls: Vec<_> = links.iter().map(|(_, url, _)| url.clone()).collect();
+        // Like the web's links, each is a Tab stop after the close button that Enter opens.
+        let stops = links
+            .iter()
+            .enumerate()
+            .map(|(index, (range, url, focus))| {
+                let url = url.clone();
+                div()
+                    .id(("description-link", index))
+                    .track_focus(focus)
+                    .role(Role::Link)
+                    .aria_label(text.get(range.clone()).unwrap_or_default().to_owned())
+                    .absolute()
+                    .size(px(0.))
+                    .on_click(move |_, _, cx| cx.open_url(url.as_str()))
+            });
+        let text = text.to_owned();
+        let rings: Vec<_> = links
+            .iter()
+            .map(|(range, _, focus)| (range.clone(), focus.clone()))
+            .collect();
+        let scroll = self.overlay_scroll.clone();
+        let ring = canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let Some((range, _)) = rings.iter().find(|(_, focus)| focus.is_focused(window))
+                else {
+                    return;
+                };
+                let fragments = link_fragments(&layout, &text, range.clone());
+                // Keep the focused link in view when the text scrolls.
+                let view = scroll.bounds();
+                if let (Some(first), Some(last)) = (fragments.first(), fragments.last()) {
+                    let offset = scroll.offset();
+                    let shift = if first.top() < view.top() {
+                        view.top() - first.top()
+                    } else if last.bottom() > view.bottom() {
+                        (view.bottom() - last.bottom()).max(view.top() - first.top())
+                    } else {
+                        px(0.)
+                    };
+                    if shift != px(0.) {
+                        scroll.set_offset(point(offset.x, offset.y + shift));
+                        window.refresh();
+                    }
+                }
+                // The ring the app draws around other focused links (see
+                // `keyboard_focus_style`): 2px #3ea6ff on the edge, 1px white outside it.
+                for fragment in fragments {
+                    window.paint_quad(quad(
+                        fragment.dilate(px(2.)),
+                        px(4.),
+                        gpui::transparent_black(),
+                        px(1.),
+                        white,
+                        BorderStyle::Solid,
+                    ));
+                    window.paint_quad(quad(
+                        fragment.dilate(px(1.)),
+                        px(3.),
+                        gpui::transparent_black(),
+                        px(2.),
+                        rgb(0x3ea6ff),
+                        BorderStyle::Solid,
+                    ));
+                }
+            },
+        )
+        .absolute()
+        .inset_0();
+        // The web keeps 40 px beside the dialog and 24 px above and below it.
+        let viewport = window.viewport_size();
+        let body = overlay_surface()
+            .id("overlay-body")
+            .w((viewport.width - px(80.)).min(px(648.)))
+            .max_h(viewport.height - px(48.))
+            .flex()
+            .flex_col()
+            .rounded(px(12.))
+            .bg(rgb(0x212121))
+            .shadow(vec![
+                BoxShadow::new(px(0.), px(0.), gpui::black().opacity(0.15))
+                    .blur_radius(px(24.))
+                    .spread_radius(px(12.)),
+            ])
+            .child(
+                div()
+                    .h(px(63.))
+                    .flex_shrink_0()
+                    .pt(px(10.))
+                    .pl(px(8.))
+                    .border_b_1()
+                    .border_color(white.opacity(0.1))
+                    .child(self.overlay_close_button("close-overlay", cx)),
+            )
+            .child(
+                div()
+                    .id("description-text")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.overlay_scroll)
+                    .p(px(24.))
+                    .text_size(px(14.))
+                    .line_height(px(19.6))
+                    .text_color(white.opacity(0.7))
+                    .child(
+                        div()
+                            .relative()
+                            .child(
+                                InteractiveText::new("description-links", styled)
+                                    .on_click(ranges, move |index, _, cx| {
+                                        cx.open_url(urls[index].as_str())
+                                    }),
+                            )
+                            .children(stops)
+                            .child(ring),
+                    ),
+            );
+        self.backdrop(body.into_any_element(), cx)
     }
 
     fn chapters_dialog(&self, track: &Track, cx: &Context<Self>) -> AnyElement {
@@ -1759,6 +1890,46 @@ fn collection_actions(
     }
     actions.push(Share);
     actions
+}
+
+/// The line boxes a link's text covers in `layout`, one per line it wraps onto, as the
+/// web draws a focus ring around each.
+fn link_fragments(
+    layout: &TextLayout,
+    text: &str,
+    range: std::ops::Range<usize>,
+) -> Vec<Bounds<Pixels>> {
+    let line_height = layout.line_height();
+    let left = layout.bounds().left();
+    let mut fragments: Vec<Bounds<Pixels>> = Vec::new();
+    let ends = text
+        .get(range.clone())
+        .into_iter()
+        .flat_map(|link| link.char_indices().map(|(offset, _)| offset).skip(1))
+        .map(|offset| range.start + offset)
+        .chain([range.end]);
+    let Some(mut start) = layout.position_for_index(range.start) else {
+        return fragments;
+    };
+    let mut end = start;
+    // GPUI places a wrap point at the end of the line before it, so the first character
+    // after a wrap is the first position on the new line.
+    for position in ends.filter_map(|index| layout.position_for_index(index)) {
+        if position.y != end.y {
+            fragments.push(Bounds::from_corners(
+                start,
+                end + point(px(0.), line_height),
+            ));
+            start = point(left, position.y);
+        }
+        end = position;
+    }
+    fragments.push(Bounds::from_corners(
+        start,
+        end + point(px(0.), line_height),
+    ));
+    fragments.retain(|fragment| fragment.size.width > px(0.));
+    fragments
 }
 
 #[cfg(test)]
