@@ -441,7 +441,9 @@ impl Music {
     fn queue_row(&mut self, row: usize, text: f32, cx: &mut Context<Self>) -> AnyElement {
         let reorder = self.player_page.reorder;
         let index = reorder.map_or(row, |reorder| reorder.source(row));
-        let dragged = reorder.is_some_and(|reorder| reorder.to == row);
+        // A press only drags once it moves; until then it is a click.
+        let dragged =
+            self.player_page.press.is_none() && reorder.is_some_and(|reorder| reorder.to == row);
         let Some(mut track) = self.library.queue.tracks.get(index).cloned() else {
             return div().h(px(ROW_HEIGHT)).into_any_element();
         };
@@ -453,7 +455,8 @@ impl Music {
         }
         let playing = active && self.transport().status == media_controls::PlaybackStatus::Playing;
         // As on the web, the hover handle takes its own 24 px slot and 8 px gap before
-        // the thumbnail, pushing the rest of the row aside.
+        // the thumbnail, pushing the rest of the row aside. It only shows that the row
+        // moves: a press anywhere on the row can drag it.
         let show_handle = dragged || self.player_page.hovered_row == Some(index);
         let handle = show_handle.then(|| {
             div()
@@ -466,20 +469,6 @@ impl Music {
                 .justify_center()
                 .cursor_grab()
                 .child(icon("drag-handle", 24., rgb(0xf1f1f1).into()))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |view, event: &MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        view.player_page.reorder = Some(Reorder {
-                            from: index,
-                            to: index,
-                        });
-                        view.player_page.drag_pointer = event.position;
-                        view.player_page.press = Some(event.position);
-                        view.drag = Some(Drag::Queue);
-                        cx.notify();
-                    }),
-                )
         });
         let row_focus = self.queue_focus.handle(row * 2, cx);
         let menu_focus = self.queue_focus.handle(row * 2 + 1, cx);
@@ -503,6 +492,18 @@ impl Music {
         )
         .track_focus(&row_focus)
         .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, event: &MouseDownEvent, _, _| {
+                view.player_page.reorder = Some(Reorder {
+                    from: index,
+                    to: index,
+                });
+                view.player_page.drag_pointer = event.position;
+                view.player_page.press = Some(event.position);
+                view.drag = Some(Drag::Queue);
+            }),
+        )
+        .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |view, _, window, cx| {
                 cx.stop_propagation();
@@ -519,7 +520,13 @@ impl Music {
                 cx.notify();
             }
         }))
-        .on_click(cx.listener(move |view, _, _, cx| view.play_queue_row(index, cx)))
+        .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
+            // A press that moved, or whose drag was cancelled, is no longer a click.
+            if matches!(event, ClickEvent::Mouse(_)) && view.player_page.press.is_none() {
+                return;
+            }
+            view.play_queue_row(index, cx);
+        }))
         .into_any_element()
     }
 
@@ -732,6 +739,8 @@ impl Music {
         let theme = self.theme;
         self.menu_button(id, cx, open)
             .track_focus(&focus)
+            // The menu stays a button: pressing it never starts dragging its row.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .size(px(36.))
             .opacity(0.)
             .group_hover("up-next-row", |menu| menu.opacity(1.))
@@ -750,10 +759,12 @@ impl Music {
         }
         if let Some(press) = self.player_page.press {
             let moved = position - press;
-            if f32::from(moved.x).hypot(f32::from(moved.y)) < 4. {
+            // The web starts dragging a row once the pointer has moved more than 2px.
+            if f32::from(moved.x).hypot(f32::from(moved.y)) <= 2. {
                 return;
             }
             self.player_page.press = None;
+            cx.notify();
         }
         self.player_page.drag_pointer = position;
         self.retarget_queue_row(cx);
@@ -889,9 +900,8 @@ impl Music {
         let Some(Reorder { from, to }) = self.player_page.reorder.take() else {
             return;
         };
-        // The handle is part of the row, so a press that never became a drag is a click.
+        // A press that never became a drag was the row's click.
         if self.player_page.press.take().is_some() {
-            self.play_queue_row(from, cx);
             return;
         }
         if self.library.queue.move_track(from, to) {
