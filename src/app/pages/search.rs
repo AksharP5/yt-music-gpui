@@ -251,7 +251,8 @@ impl Music {
                 div()
                     .line_clamp(2)
                     .text_ellipsis()
-                    .text_size(px(24.))
+                    // The web steps the title down to 20px below 1150px, where the card stacks.
+                    .text_size(px(if stacked { 20. } else { 24. }))
                     .line_height(relative(1.2))
                     .font_weight(FontWeight::BOLD)
                     .child(title.clone()),
