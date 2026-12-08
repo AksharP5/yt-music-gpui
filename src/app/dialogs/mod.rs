@@ -592,10 +592,15 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let button = self.overlay_button;
         if self.overlay.as_ref().is_some_and(Overlay::is_menu) {
             self.close_overlay(window, cx);
         }
         action(self, window, cx);
+        // A sign-in prompt from a menu hangs from the menu's button, as on the web.
+        if matches!(self.overlay, Some(Overlay::SignInPrompt(_))) {
+            self.overlay_button = button;
+        }
         cx.notify();
     }
 
@@ -686,8 +691,22 @@ impl Music {
         dismiss: fn(&mut Self, &mut Window, &mut Context<Self>),
         cx: &Context<Self>,
     ) -> Div {
+        self.anchored_menu_from(position, Anchor::TopLeft, margin, body, dismiss, cx)
+    }
+
+    /// [`Self::anchored_menu`] with the body's `anchor` corner at `position`.
+    fn anchored_menu_from(
+        &self,
+        position: Point<Pixels>,
+        anchor: Anchor,
+        margin: Pixels,
+        body: impl IntoElement,
+        dismiss: fn(&mut Self, &mut Window, &mut Context<Self>),
+        cx: &Context<Self>,
+    ) -> Div {
         Self::dismiss_layer(dismiss, cx).occlude().child(
             anchored()
+                .anchor(anchor)
                 .position(position)
                 .snap_to_window_with_margin(margin)
                 .child(
