@@ -7,10 +7,10 @@ use crate::catalog::CreditRun;
 const ROW_HEIGHT: f32 = 57.;
 /// The web's grey for Up next's artists, durations and Autoplay description.
 const SECONDARY: u32 = 0xaaaaaa;
-/// The width the web's scrollbar takes from the rows. Its `scrollbar-color` makes
-/// Chrome draw the platform's own scrollbar: always shown and 15 px wide on Linux,
-/// an overlay that takes no width on macOS.
-const SCROLLBAR_GUTTER: f32 = if cfg!(target_os = "macos") { 0. } else { 15. };
+/// The width the web's scrollbar takes from the rows when it is always shown. Its
+/// `scrollbar-color` makes Chrome draw the platform's own scrollbar, which is 15 px wide;
+/// an overlay takes no width.
+const SCROLLBAR_GUTTER: f32 = 15.;
 
 /// A queue row being dragged from `from`, previewed at `to` until it is dropped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,6 +128,11 @@ impl Music {
         // list reserves their height, measured on the last frame, as top padding.
         let header = self.player_page.queue_header.get();
         let theme = self.theme;
+        let gutter = if scrolling::scrollbars_always_shown() {
+            px(SCROLLBAR_GUTTER)
+        } else {
+            px(0.)
+        };
         div()
             .flex_1()
             .min_h_0()
@@ -144,7 +149,7 @@ impl Music {
                             .absolute()
                             .top(header)
                             .left_0()
-                            .right(px(SCROLLBAR_GUTTER))
+                            .right(gutter)
                             .bottom_0(),
                     )
                     .child(
@@ -188,7 +193,7 @@ impl Music {
                         )
                         .track_scroll(&self.player_page.queue_scroll)
                         .pt(header)
-                        .pr(px(SCROLLBAR_GUTTER))
+                        .pr(gutter)
                         .size_full(),
                     ),
             )

@@ -855,8 +855,15 @@ fn assert_page_retained(baseline: &image::RgbaImage, image: &image::RgbaImage) {
     let fraction = changed as f64 / f64::from(baseline.width() * (body_height - 65));
     let mut visible = 0;
     let mut missing = 0;
+    // Scrollbar thumbs are drawn in solid #aaaaaa and legitimately narrow, move or
+    // fade between frames, so their pixels don't count as page content.
+    const THUMB: [u8; 3] = [0xaa, 0xaa, 0xaa];
     for (x, y, pixel) in baseline.enumerate_pixels() {
-        if y < 65 || y >= body_height || pixel.0[..3].iter().all(|channel| *channel < 100) {
+        if y < 65
+            || y >= body_height
+            || pixel.0[..3] == THUMB
+            || pixel.0[..3].iter().all(|channel| *channel < 100)
+        {
             continue;
         }
         visible += 1;
