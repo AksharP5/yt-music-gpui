@@ -280,13 +280,14 @@ impl Music {
             }
         }
         let body = overlay_surface()
+            // The web's sizes include its 1px border.
             .w(px(if window.viewport_size().width >= px(936.) {
-                900.
+                902.
             } else {
-                568.
+                570.
             }))
             .max_w(window.viewport_size().width - px(46.))
-            .h(px(583.))
+            .h(px(585.))
             .max_h(window.viewport_size().height - px(48.))
             .flex()
             .flex_col()

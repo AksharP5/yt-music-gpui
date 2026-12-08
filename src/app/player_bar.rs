@@ -281,6 +281,8 @@ impl Music {
         let narrow = width < NARROW_BELOW;
         let side = side_width(width);
         let theme = self.theme;
+        self.rating_bounds.set(Bounds::default());
+        let ratings = self.rating_bounds.clone();
         let captions_width = if self.has_captions() { 48. } else { 0. };
         let current = self.library.queue.current().cloned();
         let seek_position = self.seek_drag_position();
@@ -380,7 +382,6 @@ impl Music {
             // music.youtube.com switches the bar text to 16 px at its large breakpoint.
             let text_size = if width >= 1364. { 16. } else { 14. };
             let like_track = track.clone();
-            let dislike_track = track.clone();
             // The web hides the art below its 936 px breakpoint, as it does the time and thumbs.
             details = details
                 .when(width >= 936., |details| details.child(art))
@@ -425,28 +426,41 @@ impl Music {
                         .gap(px(3.))
                         // The web gives the rating and menu buttons here an empty title: no tooltip.
                         .when(width >= 936., |d| {
-                            d.child(control(
-                                "like-current",
-                                if liked { "thumb-up-filled" } else { "thumb-up" },
-                                "",
-                                theme,
-                                cx,
-                                move |view, _, cx| view.toggle_like(&like_track, cx),
-                            ))
-                            .child(control(
-                                "dislike-current",
-                                if disliked {
-                                    "thumb-down-filled"
-                                } else {
-                                    "thumb-down"
-                                },
-                                "",
-                                theme,
-                                cx,
-                                move |view, window, cx| {
-                                    view.toggle_dislike(&dislike_track, window, cx)
-                                },
-                            ))
+                            d.child(
+                                div()
+                                    .relative()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(3.))
+                                    .child(
+                                        canvas(
+                                            move |rect, _, _| ratings.set(rect),
+                                            |_, _, _, _| {},
+                                        )
+                                        .absolute()
+                                        .inset_0(),
+                                    )
+                                    .child(control(
+                                        "like-current",
+                                        if liked { "thumb-up-filled" } else { "thumb-up" },
+                                        "",
+                                        theme,
+                                        cx,
+                                        move |view, _, cx| view.toggle_like(&like_track, cx),
+                                    ))
+                                    .child(control(
+                                        "dislike-current",
+                                        if disliked {
+                                            "thumb-down-filled"
+                                        } else {
+                                            "thumb-down"
+                                        },
+                                        "",
+                                        theme,
+                                        cx,
+                                        |view, window, cx| view.dislike_playing(window, cx),
+                                    )),
+                            )
                         })
                         .child(
                             self.menu_trigger(

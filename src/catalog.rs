@@ -79,10 +79,16 @@ impl Track {
         if self.details.episode.is_some() {
             return None;
         }
+        // Music videos and uploads have no credits, so the web's menus leave the entry out.
+        let video = self
+            .details
+            .watch
+            .as_deref()
+            .is_some_and(WatchTarget::is_video);
         self.details
             .credits_id
             .clone()
-            .or_else(|| valid_video_id(&self.id).then(|| format!("MPTC{}", self.id)))
+            .or_else(|| (!video && valid_video_id(&self.id)).then(|| format!("MPTC{}", self.id)))
     }
 }
 
@@ -115,6 +121,13 @@ impl WatchTarget {
     }
     pub(crate) fn video_id(&self) -> Option<&str> {
         self.video_id.as_deref()
+    }
+
+    fn is_video(&self) -> bool {
+        matches!(
+            self.music_video_type.as_deref(),
+            Some("MUSIC_VIDEO_TYPE_OMV" | "MUSIC_VIDEO_TYPE_UGC")
+        )
     }
 
     pub fn is_single_video(&self) -> bool {
@@ -6507,6 +6520,26 @@ pub(crate) mod tests {
         assert_eq!(tracks[0].credits_id().as_deref(), Some("MPTCcanonical"));
         tracks[0].details.credits_id = None;
         assert_eq!(tracks[0].credits_id().as_deref(), Some("MPTCabcdefghijk"));
+    }
+
+    #[test]
+    fn music_videos_offer_no_song_credits() {
+        let row = |kind: &str| {
+            json!({"contents":{"sectionListRenderer":{"contents":[{"itemSectionRenderer":{"contents":[{
+                "musicResponsiveListItemRenderer":{"title":{"runs":[{"text":"A video","navigationEndpoint":{"watchEndpoint":{
+                    "videoId":"abcdefghijk",
+                    "watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":kind}}
+                }}}]}}
+            }]}}]}}})
+        };
+        let credits =
+            |kind: &str| parse_page(&row(kind), "Search").unwrap().tracks()[0].credits_id();
+        assert_eq!(credits("MUSIC_VIDEO_TYPE_OMV"), None);
+        assert_eq!(credits("MUSIC_VIDEO_TYPE_UGC"), None);
+        assert_eq!(
+            credits("MUSIC_VIDEO_TYPE_ATV").as_deref(),
+            Some("MPTCabcdefghijk")
+        );
     }
 
     #[test]
