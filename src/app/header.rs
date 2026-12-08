@@ -52,7 +52,9 @@ impl Music {
         // The web's account controls keep this padding inside a header that,
         // like the page, stops at the scrollbar.
         let account_inset = pages::SCROLLBAR_WIDTH
-            + if width < 936. {
+            + if width < MINI_GUIDE_FROM {
+                20.
+            } else if width < 936. {
                 50.
             } else if search {
                 68.
@@ -60,7 +62,7 @@ impl Music {
                 100.
             };
         let scrolled = self.page_scrolled();
-        let guide_width = if compact { 72. } else { 240. };
+        let guide_width = self.sidebar_width(width);
         let layout = pages::PageLayout::new(width, width - guide_width);
         let brand_width = if compact && width < 1150. {
             148.

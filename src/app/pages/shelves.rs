@@ -199,7 +199,17 @@ impl Music {
         } else {
             0.
         };
-        let card_lead = (lead - SCROLLBAR_WIDTH / 2.).max(0.);
+        // Below 616px the cards line up with the 16px page margin instead. A song
+        // row's own 8px padding gives way to the lead, so its art lines up too.
+        let card_lead = if page.window < 616. {
+            lead
+        } else {
+            (lead - SCROLLBAR_WIDTH / 2.).max(0.)
+        } - if layout == ShelfLayout::Songs && lead > 0. {
+            8.
+        } else {
+            0.
+        };
         let viewport = available + 2. * lead;
         let stride = width + gap;
         let row_width = (count as f32 * stride - gap).max(0.) + 2. * card_lead;
@@ -377,7 +387,8 @@ impl Music {
             .min_w_0()
             .px(px(inset))
             .pt(px(if page.tier < Tier::Wide { 16. } else { 32. }))
-            .pb(px(48.))
+            // The web spaces shelves 8px closer below 616px.
+            .pb(px(if page.window < 616. { 40. } else { 48. }))
             .flex()
             .flex_col()
             .gap(px(16.))

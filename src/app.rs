@@ -89,6 +89,8 @@ pub(crate) const HEADER_HEIGHT: f32 = 64.;
 /// The web's breakpoint below which the guide shrinks to its mini form and
 /// opens in full only as a drawer.
 const GUIDE_DRAWER_BELOW: f32 = 936.;
+/// Below this width the web hides even the mini guide, and pages span the window.
+const MINI_GUIDE_FROM: f32 = 616.;
 const CARD_GAP: f32 = 24.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
