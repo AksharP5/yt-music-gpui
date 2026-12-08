@@ -1,0 +1,403 @@
+{
+  "contents": {
+    "twoColumnBrowseResultsRenderer": {
+      "tabs": [
+        {
+          "tabRenderer": {
+            "content": {
+              "sectionListRenderer": {
+                "contents": [
+                  {
+                    "musicResponsiveHeaderRenderer": {
+                      "title": {
+                        "runs": [
+                          {
+                            "text": "Spoetyface Admits He Whipped out on J Hood 💀 2pac Goes Full Booty Goon & More"
+                          }
+                        ]
+                      },
+                      "straplineTextOne": {
+                        "runs": [
+                          {
+                            "text": "The No Jumper Show",
+                            "navigationEndpoint": {
+                              "browseEndpoint": {
+                                "browseId": "MPSPPLCqGc7uWCn7ug7v2c-3O3OJLYTmdoeh-E",
+                                "browseEndpointContextSupportedConfigs": {
+                                  "browseEndpointContextMusicConfig": {
+                                    "pageType": "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE"
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      "buttons": [
+                        {
+                          "toggleButtonRenderer": {
+                            "isToggled": false,
+                            "defaultIcon": {
+                              "iconType": "ADD_CIRCLE"
+                            },
+                            "defaultServiceEndpoint": {
+                              "modalEndpoint": {
+                                "modal": {
+                                  "modalWithTitleAndButtonRenderer": {
+                                    "title": {
+                                      "runs": [
+                                        {
+                                          "text": "Save this for later"
+                                        }
+                                      ]
+                                    },
+                                    "content": {
+                                      "runs": [
+                                        {
+                                          "text": "Save favorites to your library after signing in"
+                                        }
+                                      ]
+                                    },
+                                    "button": {
+                                      "buttonRenderer": {
+                                        "style": "STYLE_BLUE_TEXT",
+                                        "isDisabled": false,
+                                        "text": {
+                                          "runs": [
+                                            {
+                                              "text": "Sign in"
+                                            }
+                                          ]
+                                        },
+                                        "navigationEndpoint": {
+                                          "signInEndpoint": {
+                                            "hack": true
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            },
+                            "toggledIcon": {
+                              "iconType": "PLAYLIST_ADD_CHECK"
+                            },
+                            "toggledServiceEndpoint": {
+                              "playlistEditEndpoint": {
+                                "playlistId": "SE",
+                                "actions": [
+                                  {
+                                    "action": "ACTION_REMOVE_VIDEO_BY_VIDEO_ID",
+                                    "removedVideoId": "9c1NuAj_vxg"
+                                  },
+                                  {
+                                    "action": "ACTION_REMOVE_WATCHED_VIDEOS",
+                                    "suppressSuccessToast": true
+                                  }
+                                ],
+                                "params": "cGQ%3D"
+                              }
+                            },
+                            "defaultTooltip": "Queue to Episodes for Later",
+                            "toggledTooltip": "Remove from Episodes for Later",
+                            "toggledAccessibilityData": {},
+                            "preventAutoToggle": true
+                          }
+                        },
+                        {
+                          "musicPlayButtonRenderer": {
+                            "playNavigationEndpoint": {
+                              "watchEndpoint": {
+                                "videoId": "9c1NuAj_vxg",
+                                "params": "8gEDmAEI",
+                                "watchEndpointMusicSupportedConfigs": {
+                                  "watchEndpointMusicConfig": {
+                                    "musicVideoType": "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"
+                                  }
+                                }
+                              }
+                            },
+                            "playIcon": {
+                              "iconType": "PLAY_ARROW"
+                            },
+                            "pauseIcon": {
+                              "iconType": "PAUSE"
+                            },
+                            "iconColor": 4278387459,
+                            "backgroundColor": 0,
+                            "activeBackgroundColor": 0,
+                            "loadingIndicatorColor": 14745645,
+                            "playingIcon": {
+                              "iconType": "PAUSE"
+                            },
+                            "iconLoadingColor": 0,
+                            "activeScaleFactor": 1,
+                            "accessibilityPlayData": {},
+                            "accessibilityPauseData": {},
+                            "playbackIdMatchers": [
+                              {
+                                "videoId": "9c1NuAj_vxg"
+                              }
+                            ]
+                          }
+                        },
+                        {
+                          "menuRenderer": {
+                            "items": [
+                              {
+                                "menuServiceItemRenderer": {
+                                  "text": {
+                                    "runs": [
+                                      {
+                                        "text": "Play next"
+                                      }
+                                    ]
+                                  },
+                                  "icon": {
+                                    "iconType": "QUEUE_PLAY_NEXT"
+                                  },
+                                  "serviceEndpoint": {
+                                    "queueAddEndpoint": {
+                                      "queueTarget": {
+                                        "videoId": "9c1NuAj_vxg",
+                                        "onEmptyQueue": {
+                                          "watchEndpoint": {
+                                            "videoId": "9c1NuAj_vxg"
+                                          }
+                                        }
+                                      },
+                                      "queueInsertPosition": "INSERT_AFTER_CURRENT_VIDEO",
+                                      "commands": [
+                                        {
+                                          "addToToastAction": {
+                                            "item": {
+                                              "notificationTextRenderer": {
+                                                "successResponseText": {
+                                                  "runs": [
+                                                    {
+                                                      "text": "Episode will play next"
+                                                    }
+                                                  ]
+                                                }
+                                              }
+                                            }
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  }
+                                }
+                              },
+                              {
+                                "menuServiceItemRenderer": {
+                                  "text": {
+                                    "runs": [
+                                      {
+                                        "text": "Add to queue"
+                                      }
+                                    ]
+                                  },
+                                  "icon": {
+                                    "iconType": "ADD_TO_REMOTE_QUEUE"
+                                  },
+                                  "serviceEndpoint": {
+                                    "queueAddEndpoint": {
+                                      "queueTarget": {
+                                        "videoId": "9c1NuAj_vxg",
+                                        "onEmptyQueue": {
+                                          "watchEndpoint": {
+                                            "videoId": "9c1NuAj_vxg",
+                                            "playerParams": "0gcJCWALYeQlTpbE"
+                                          }
+                                        }
+                                      },
+                                      "queueInsertPosition": "INSERT_AT_END",
+                                      "commands": [
+                                        {
+                                          "addToToastAction": {
+                                            "item": {
+                                              "notificationTextRenderer": {
+                                                "successResponseText": {
+                                                  "runs": [
+                                                    {
+                                                      "text": "Episode added to queue"
+                                                    }
+                                                  ]
+                                                }
+                                              }
+                                            }
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  }
+                                }
+                              },
+                              {
+                                "menuServiceItemDownloadRenderer": {
+                                  "serviceEndpoint": {
+                                    "offlineVideoEndpoint": {
+                                      "videoId": "9c1NuAj_vxg",
+                                      "onAddCommand": {
+                                        "getDownloadActionCommand": {
+                                          "videoId": "9c1NuAj_vxg",
+                                          "params": "CAI%3D"
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              {
+                                "menuNavigationItemRenderer": {
+                                  "text": {
+                                    "runs": [
+                                      {
+                                        "text": "Save to playlist"
+                                      }
+                                    ]
+                                  },
+                                  "icon": {
+                                    "iconType": "ADD_TO_PLAYLIST"
+                                  },
+                                  "navigationEndpoint": {
+                                    "modalEndpoint": {
+                                      "modal": {
+                                        "modalWithTitleAndButtonRenderer": {
+                                          "title": {
+                                            "runs": [
+                                              {
+                                                "text": "Save this for later"
+                                              }
+                                            ]
+                                          },
+                                          "content": {
+                                            "runs": [
+                                              {
+                                                "text": "Make playlists and share them after signing in"
+                                              }
+                                            ]
+                                          },
+                                          "button": {
+                                            "buttonRenderer": {
+                                              "style": "STYLE_BLUE_TEXT",
+                                              "isDisabled": false,
+                                              "text": {
+                                                "runs": [
+                                                  {
+                                                    "text": "Sign in"
+                                                  }
+                                                ]
+                                              },
+                                              "navigationEndpoint": {
+                                                "signInEndpoint": {
+                                                  "hack": true
+                                                }
+                                              }
+                                            }
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              {
+                                "menuNavigationItemRenderer": {
+                                  "text": {
+                                    "runs": [
+                                      {
+                                        "text": "Go to podcast"
+                                      }
+                                    ]
+                                  },
+                                  "icon": {
+                                    "iconType": "BROADCAST"
+                                  },
+                                  "navigationEndpoint": {
+                                    "browseEndpoint": {
+                                      "browseId": "MPSPPLCqGc7uWCn7ug7v2c-3O3OJLYTmdoeh-E",
+                                      "browseEndpointContextSupportedConfigs": {
+                                        "browseEndpointContextMusicConfig": {
+                                          "pageType": "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE"
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              {
+                                "menuNavigationItemRenderer": {
+                                  "text": {
+                                    "runs": [
+                                      {
+                                        "text": "Share"
+                                      }
+                                    ]
+                                  },
+                                  "icon": {
+                                    "iconType": "SHARE"
+                                  },
+                                  "navigationEndpoint": {
+                                    "shareEntityEndpoint": {
+                                      "serializedShareEntity": "Cgs5YzFOdUFqX3Z4Zw%3D%3D",
+                                      "sharePanelType": "SHARE_PANEL_TYPE_UNIFIED_SHARE_PANEL"
+                                    }
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "secondaryContents": {
+        "sectionListRenderer": {
+          "contents": [
+            {
+              "musicDescriptionShelfRenderer": {
+                "description": {
+                  "runs": [
+                    {
+                      "text": "00:00",
+                      "navigationEndpoint": {
+                        "watchEndpoint": {
+                          "videoId": "9c1NuAj_vxg",
+                          "continuePlayback": true
+                        }
+                      }
+                    },
+                    {
+                      "text": " Intro\n"
+                    },
+                    {
+                      "text": "07:16",
+                      "navigationEndpoint": {
+                        "watchEndpoint": {
+                          "videoId": "9c1NuAj_vxg",
+                          "continuePlayback": true,
+                          "startTimeSeconds": 436
+                        }
+                      }
+                    },
+                    {
+                      "text": " Tupac and the History of West Coast Diss Tracks\n"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,283 @@
+//! Shared Music state and module wiring; public startup API stays unchanged.
+
+use crate::{
+    account::{self, Connection, Effect, Mutation, Privacy, Section},
+    artwork::Artwork,
+    auth::{self, Operation, Session, SharedSession},
+    catalog::{
+        BrowseLink, Catalog, Collection, Continuation, HeaderArtist, Item, Page, PlaylistTarget,
+        Rating, Shelf, ShelfLayout, ShelfMore, Track, WatchTarget,
+    },
+    country_picker::{CountryPicker, CountryPickerEvent, PICKER_WIDTH},
+    library::{LastPosition, Library, LibraryWriter, Queue, Repeat, Store},
+    media_controls,
+    player::{
+        AudioQuality, PlayOptions, PlaybackSpeed, Player, PlayerEvent, PlayerOptions,
+        VideoAttachment, VideoQuality, VideoStatus,
+    },
+    playlist_form::{PlaylistForm, PlaylistFormEvent},
+    queue_source::{self, PageRequest, PlaybackOrder},
+    search::{Search, SearchFilter, SearchScope},
+    search_box::{SearchBox, SearchBoxEvent},
+    song_text::{self, Content as SongText, Query as TextQuery},
+    theme::Theme,
+    track_state,
+    watch::{MediaPair, QueueChip, Watch, WatchContinuation, WatchMode, WatchPage},
+};
+use gpui::{prelude::*, *};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet, VecDeque},
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+mod account_state;
+mod bootstrap;
+mod components;
+mod dialogs;
+mod header;
+mod interaction;
+mod library_actions;
+mod lifecycle;
+mod navigation;
+mod pages;
+mod playback;
+mod player_bar;
+mod player_page;
+mod queue_panel;
+mod scrolling;
+mod selection;
+mod sidebar;
+mod suggestions;
+mod sync;
+mod video;
+mod window;
+
+use account_state::*;
+use components::*;
+pub(crate) use components::{Hinted, icon, left_to_right};
+use dialogs::settings::{SettingMenu, SettingsSection};
+use dialogs::*;
+use interaction::Drag;
+use library_actions::is_disliked;
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+pub(crate) use lifecycle::close_window;
+pub use lifecycle::launch;
+#[cfg(target_os = "macos")]
+pub use lifecycle::reopen;
+use lifecycle::{show_window, window_should_close};
+pub use navigation::HomePrefetch;
+use navigation::*;
+#[cfg(test)]
+use pages::shelves::{carousel_page, visible_cards};
+use pages::{DetailList, ListRow};
+#[cfg(test)]
+use playback::queue::adopt_watch_queue;
+use playback::*;
+use player_bar::PlayerBar;
+use player_page::PlayerPage;
+use scrolling::{RowEstimate, ScrollAreas, Scrollbars, Scroller};
+use window::{MusicContent, Network, NetworkBanner, PageProgress, PlayerSlide, Slide};
+
+pub(crate) const HEADER_HEIGHT: f32 = 64.;
+/// The web's breakpoint below which the guide shrinks to its mini form and
+/// opens in full only as a drawer.
+const GUIDE_DRAWER_BELOW: f32 = 936.;
+/// Below this width the web hides even the mini guide, and pages span the window.
+const MINI_GUIDE_FROM: f32 = 616.;
+/// Below this width the web swaps in its mobile player bar and full-window player page.
+const MOBILE_BELOW: f32 = 616.;
+const CARD_GAP: f32 = 24.;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Startup {
+    Restore,
+    Connect,
+    Guest,
+}
+
+pub struct Music {
+    #[cfg(test)]
+    renders: usize,
+    #[cfg(test)]
+    focus_restores: usize,
+    #[cfg(test)]
+    shelf_render_times: Vec<std::time::Duration>,
+    content_view: Entity<MusicContent>,
+    player_bar: Entity<PlayerBar>,
+    player_slide_view: Entity<PlayerSlide>,
+    network_banner: Entity<NetworkBanner>,
+    page_progress: Entity<PageProgress>,
+    scrollbars: Entity<Scrollbars>,
+    theme: Theme,
+    session: SharedSession,
+    account: Option<Connection>,
+    account_commands: async_channel::Sender<account::Command>,
+    account_worker: Option<account::Worker>,
+    account_operation: Option<AccountOperation>,
+    next_session_refresh: Option<Instant>,
+    restore_retries: u32,
+    /// Each key with an in-flight edit owns the edits waiting to be sent.
+    pending_mutations: HashMap<String, VecDeque<Mutation>>,
+    ratings: HashMap<String, Rating>,
+    account_revision: u64,
+    account_generation: u64,
+    history_generation: u64,
+    sync: sync::SyncState,
+    track_state: track_state::Worker,
+    track_state_pending: Option<PendingSongRead<u64>>,
+    focus: FocusHandle,
+    sidebar_focus: VirtualListFocus,
+    queue_focus: VirtualListFocus,
+    search: Entity<SearchBox>,
+    /// Below 936px, whether the search button has opened its field.
+    search_open: bool,
+    route: Route,
+    page: Page,
+    rows: Vec<Item>,
+    list_rows: Vec<ListRow>,
+    suggestions: Option<suggestions::Suggestions>,
+    shelf_scroll: HashMap<usize, ScrollHandle>,
+    shelf_heights: Vec<Option<pages::shelves::ShelfHeight>>,
+    /// The artist heading height the hero photo was last sized from.
+    hero_heading: Option<Pixels>,
+    list_scroll: UniformListScrollHandle,
+    detail_list: DetailList,
+    pending_detail_tabs: Option<PendingDetailTabs>,
+    scroll_areas: ScrollAreas,
+    /// The wide guide's mini state. Below 936px the guide is always mini.
+    sidebar_collapsed: bool,
+    /// Below 936px, the full guide opens as a drawer over the dimmed window.
+    guide_drawer: bool,
+    guide_focus: FocusHandle,
+    guide_toggle: FocusHandle,
+    sidebar_playlists: Vec<Collection>,
+    sidebar_error: Option<String>,
+    sidebar_scroll: UniformListScrollHandle,
+    /// Scroll keys moved the guide from a focused playlist. Focus leaves the playlist once it
+    /// scrolls out of view; as in a browser, the keys keep moving the guide until the pointer
+    /// moves or clicks.
+    guide_takes_scroll_keys: bool,
+    back: Vec<NavigationState>,
+    forward: Vec<NavigationState>,
+    page_cache: VecDeque<CachedPage>,
+    forward_page: Option<ForwardPage>,
+    /// A route waiting for its first read while the previous page stays on screen.
+    pending_navigation: Option<Route>,
+    list_id: usize,
+    error: Option<String>,
+    notice: Option<String>,
+    toast: Option<Toast>,
+    network: Network,
+    /// While offline, the check that clears the banner once YouTube Music answers again.
+    network_recheck: Option<Task<()>>,
+    catalog_requests: CatalogRequests,
+    playback_jobs: PlaybackJobs,
+    playback_generation: Arc<AtomicU64>,
+    now_playing: Option<Watch>,
+    media_pair: Option<Box<MediaPair>>,
+    radio: Option<WatchContinuation>,
+    radio_generation: Arc<AtomicU64>,
+    radio_loading: bool,
+    autoplay_seeded: bool,
+    autoplay_waiting: Option<QueueAdvance>,
+    queue_source: queue_source::Worker,
+    queue_waiting: Option<QueueAdvance>,
+    autoplay_tracks: VecDeque<Track>,
+    /// Filters for the autoplay songs of a song played on its own.
+    autoplay_chips: Vec<QueueChip>,
+    go_chord: interaction::GoChord,
+    /// A mouse press came after the last Tab, so Space plays or pauses rather than
+    /// clicking the control the press focused.
+    clicked_since_tab: bool,
+    watch_pending: Option<PendingSongRead<PlaybackQuery>>,
+    song_text: song_text::Worker,
+    artwork: Artwork,
+    library: Library,
+    store: Option<LibraryWriter>,
+    player: Option<Player>,
+    media_controls: Option<media_controls::MediaControls>,
+    seekable: bool,
+    /// The playing track, when its video has captions.
+    captions_track: Option<u64>,
+    video: Option<VideoAttachment>,
+    /// The full-window player page, showing artwork or video beside its tabs.
+    player_open: bool,
+    /// Whether the player page was open at the last frame, to see when it opens or closes.
+    player_page_shown: bool,
+    player_slide: Option<Slide>,
+    /// Whether the last frame was narrower than [`MOBILE_BELOW`], where the player page
+    /// covers the window and shows the song's progress itself.
+    mobile_layout: bool,
+    sort_focus: FocusHandle,
+    /// A playlist's Find in playlist bar, which filters its loaded rows.
+    playlist_find: Option<pages::PlaylistFind>,
+    /// Album and playlist songs ticked for the selection toolbar, in the order chosen.
+    selected_songs: Vec<Track>,
+    video_fullscreen: bool,
+    video_transparent: bool,
+    /// What the window is titled, "Song | YouTube Music" while a song plays, as the web's tab.
+    window_title: String,
+    video_error: Option<String>,
+    video_click: Option<Task<()>>,
+    active_id: Option<u64>,
+    interruption_retry: Option<(u64, f64)>,
+    /// The first page has loaded, so playback lookups no longer compete with startup.
+    startup_settled: bool,
+    history_track: Option<u64>,
+    listening: playback::listening::ListeningState,
+    playback: Playback,
+    position: f64,
+    pending_seek: Option<SeekIntent>,
+    /// The player's length for the video it measured last, by video ID.
+    measured_duration: Option<(String, f64)>,
+    /// The video YouTube asked this guest to sign in for, to confirm their age.
+    age_restricted: Option<String>,
+    /// How far mpv has downloaded the playback it names, for the seek bar.
+    buffered: Option<(u64, f64)>,
+    player_page: PlayerPage,
+    overlay: Option<Overlay>,
+    settings_section: SettingsSection,
+    /// Below 616px Settings opens on its list of sections, as on the web, until one is picked.
+    settings_listed: bool,
+    overlay_anchor: Option<Point<Pixels>>,
+    /// The "More options" button whose menu is open, so the menu can align to it.
+    overlay_button: Option<Bounds<Pixels>>,
+    overlay_focus: FocusHandle,
+    menu_scroll: ScrollHandle,
+    /// The open dialog's scrolling body.
+    overlay_scroll: ScrollHandle,
+    collection_header_scroll: ScrollHandle,
+    picker_focus: VirtualListFocus<crate::playlist_choices::Destination>,
+    picker_scroll: UniformListScrollHandle,
+    settings_focus: FocusHandle,
+    settings_selection_focus: FocusHandle,
+    /// The control focused when the overlay opened, which regains focus when it closes.
+    overlay_opener: Option<FocusHandle>,
+    overlay_subscription: Option<Subscription>,
+    drag: Option<Drag>,
+    seek_bounds: Rc<Cell<Bounds<Pixels>>>,
+    volume_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The window showing Music. Music outlives it: on macOS and Linux, closing the
+    /// window keeps playing, and the next window shows the same state.
+    window_handle: Option<AnyWindowHandle>,
+    /// Where the last window was, for the next one.
+    window_bounds: Option<WindowBounds>,
+    /// Quits a windowless app that has stopped playing; see `lifecycle`.
+    idle_quit: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+#[cfg(test)]
+mod tests;
+
+// These need an isolated Linux desktop session; see CONTRIBUTING.md.
+#[cfg(test)]
+#[cfg(unix)]
+mod native_tests;

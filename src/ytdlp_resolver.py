@@ -1,0 +1,213 @@
+"""Private, sequential --get-url server. All output stays in the parent's pipe."""
+
+import contextlib
+import io
+import json
+import sys
+
+# A standalone yt-dlp zipapp carries its own package. For script installs this
+# entry is ignored and the shebang's interpreter supplies the installed package.
+sys.path.insert(0, sys.argv.pop(1))
+
+
+def remember_player_scripts(ydl):
+    """Keep YouTube's processed player script in memory between requests.
+
+    Without it, every song that needs a JavaScript challenge re-processes the
+    multi-megabyte player in a fresh JS runtime (~0.45 s). The cache lives only
+    in this process, so nothing reaches the disk (--no-cache-dir still holds).
+    Each processed player is ~4 MB, so only the most recent entries are kept
+    when YouTube ships a new player mid-session.
+    """
+    from collections import OrderedDict
+
+    from yt_dlp.cache import Cache
+    try:
+        from yt_dlp.extractor.youtube.jsc._builtin.ejs import EJSBaseJCP
+    except ImportError:
+        return  # Other yt-dlp versions keep their default behavior.
+
+    class MemoryCache(Cache):
+        enabled = True
+
+        def __init__(self, ydl):
+            super().__init__(ydl)
+            self._entries = OrderedDict()
+
+        def store(self, section, key, data, dtype='json'):
+            self._entries[section, key] = data
+            self._entries.move_to_end((section, key))
+            while len(self._entries) > 8:
+                self._entries.popitem(last=False)
+
+        def load(self, section, key, dtype='json', default=None, *, min_ver=None):
+            if (section, key) not in self._entries:
+                return default
+            self._entries.move_to_end((section, key))
+            return self._entries[section, key]
+
+    ydl.cache = MemoryCache(ydl)
+    EJSBaseJCP._ENABLE_PREPROCESSED_PLAYER_CACHE = True
+
+
+def report_player_response(ydl):
+    """Return a function that reports what the player needs from the last
+    request's player responses, which yt-dlp drops: the loudness YouTube sent
+    for the selected audio format, so the player can level volume the way
+    YouTube Music does, and the first caption tracks the player can fetch,
+    which it validates.
+
+    The returned function also forgets the request. Each field is None when
+    it is missing or this yt-dlp version extracts differently.
+    """
+    import math
+    from urllib.parse import parse_qs, urlsplit
+
+    try:
+        from yt_dlp.extractor.youtube import YoutubeIE
+        extract_player_responses = YoutubeIE._extract_player_responses
+    except (ImportError, AttributeError):
+        # Another yt-dlp layout only loses levelling and captions, never the warm resolver.
+        return lambda: {'loudness': None, 'captions': None}
+
+    responses, selected = [], []
+    process_info = ydl.process_info
+
+    def remember_responses(self, *args, **kwargs):
+        result = extract_player_responses(self, *args, **kwargs)
+        try:
+            responses[:] = result[0]
+        except Exception:
+            responses.clear()
+        return result
+
+    def remember_selection(info):
+        selected[:] = [info]
+        return process_info(info)
+
+    YoutubeIE._extract_player_responses = remember_responses
+    ydl.process_info = remember_selection
+
+    def pick(fields, names):
+        # NaN or Infinity would make the protocol line invalid JSON.
+        return {name: float(fields[name]) for name in names
+                if isinstance(fields.get(name), (int, float)) and not isinstance(fields[name], bool)
+                and math.isfinite(fields[name])}
+
+    def loudness():
+        try:
+            info = selected[0]
+            audio = next(f for f in info.get('requested_formats') or [info] if f.get('acodec') != 'none')
+            itag = parse_qs(urlsplit(audio['url']).query)['itag'][0]
+            drc = 'drc' in audio['format_id'].split('-')
+            for response in responses:
+                data = response.get('streamingData') or {}
+                for raw in (data.get('formats') or []) + (data.get('adaptiveFormats') or []):
+                    if str(raw.get('itag')) == itag and bool(raw.get('isDrc')) == drc:
+                        config = (response.get('playerConfig') or {}).get('audioConfig') or {}
+                        return {
+                            'audioConfig': pick(config, ('loudnessDb', 'trackAbsoluteLoudnessLkfs', 'loudnessTargetLkfs')),
+                            'format': pick(raw, ('loudnessDb', 'trackAbsoluteLoudnessLkfs')),
+                        }
+        except Exception:
+            pass
+        return None
+
+    def needs_po_token(track):
+        # Like yt-dlp: these tracks return an empty body without a PO token, which the player can't supply.
+        experiments = parse_qs(urlsplit(track.get('baseUrl') or '').query).get('exp', [])
+        return any(name in ('xpe', 'xpv') for value in experiments for name in value.split(','))
+
+    def captions():
+        try:
+            for response in responses:
+                renderer = (response.get('captions') or {}).get('playerCaptionsTracklistRenderer') or {}
+                if not renderer.get('captionTracks') or any(map(needs_po_token, renderer['captionTracks'])):
+                    continue
+                return {
+                    'captionTracks': [{name: track.get(name) for name in ('baseUrl', 'languageCode', 'kind')}
+                                      for track in renderer['captionTracks']],
+                    'audioTracks': [{'defaultCaptionTrackIndex': track.get('defaultCaptionTrackIndex')}
+                                    for track in renderer.get('audioTracks') or []][:1],
+                }
+        except Exception:
+            pass
+        return None
+
+    def details():
+        try:
+            return {'loudness': loudness(), 'captions': captions()}
+        finally:
+            responses.clear()
+            selected.clear()
+
+    return details
+
+
+protocol = sys.stdout
+output = io.StringIO()
+with contextlib.redirect_stdout(output):
+    import yt_dlp
+    from yt_dlp.globals import plugin_dirs
+    from yt_dlp.networking.exceptions import TransportError
+    from yt_dlp.plugins import load_all_plugins
+    from yt_dlp.utils import DownloadError, ExtractorError
+
+    def extract(ydl, player_response, request, signed_in):
+        output.seek(0)
+        output.truncate()
+        ydl.params['format'] = request['format']
+        ydl.format_selector = ydl.build_format_selector(request['format'])
+        # A failed download must not poison later requests on this instance.
+        ydl._download_retcode = 0
+        connection_failed = age_restricted = False
+        try:
+            status = ydl.download([request['url']])
+            urls = output.getvalue().splitlines()
+            if status != 0 or not urls:
+                urls = None
+        except DownloadError as error:
+            # Extractor diagnostics can contain cookies and signed URLs.
+            urls = None
+            cause = error.exc_info[1] if error.exc_info else None
+            if isinstance(cause, ExtractorError):
+                cause = cause.cause
+            connection_failed = isinstance(cause, TransportError)
+            # yt-dlp can't pass a guest through the age check. Only the verdict leaves.
+            age_restricted = not signed_in and 'confirm your age' in str(error).lower()
+        except Exception:
+            urls = None
+        # Always called, so one request's responses never reach the next.
+        details = player_response()
+        if urls:
+            return {'urls': urls, **details}
+        if connection_failed:
+            return {'urls': None, 'connection_failed': True}
+        return {'urls': None, 'age_restricted': True} if age_restricted else {'urls': None}
+
+    parsed = yt_dlp.parse_options(sys.argv[1:])
+    # Each request has one URL. Keep the exception so we can classify its cause.
+    parsed.ydl_opts['ignoreerrors'] = False
+    # Match the CLI initialization order.
+    plugin_dirs.value = parsed.options.plugin_dirs
+    load_all_plugins()
+    with yt_dlp.YoutubeDL(parsed.ydl_opts) as ydl:
+        remember_player_scripts(ydl)
+        player_response = report_player_response(ydl)
+        signed_in = parsed.ydl_opts['allowed_extractors'] == ['^ytmusicaccount$']
+        if signed_in:
+            if (set(ydl._ies) != {'YtMusicAccount'}
+                    or ydl.get_info_extractor('YtMusicAccount').IE_NAME != 'ytmusicaccount'):
+                raise RuntimeError('Account extractor is unavailable')
+            # Its credentials arrive on stdin ahead of every request.
+            ydl.get_info_extractor('YtMusicAccount')._account
+        protocol.write('{"ready":true}\n')
+        protocol.flush()
+        for line in sys.stdin:
+            try:
+                request = json.loads(line)
+                response = extract(ydl, player_response, request, signed_in)
+            except Exception:
+                response = {'urls': None}
+            protocol.write(json.dumps(response) + '\n')
+            protocol.flush()
