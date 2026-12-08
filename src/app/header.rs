@@ -163,6 +163,8 @@ impl Music {
                     })
                     .when(narrow, |header| {
                         header
+                            // The web's search button meets the account controls, and the
+                            // logo once space runs out.
                             .child(div().flex_1())
                             .when(!search_overlay, |header| {
                                 header.child(
@@ -172,8 +174,6 @@ impl Music {
                                         .rounded_full()
                                         .w(px(52.))
                                         .h(px(40.))
-                                        // The web leaves 40px before the account controls.
-                                        .mr(px(40.))
                                         .flex_shrink_0()
                                         .flex()
                                         .items_center()
