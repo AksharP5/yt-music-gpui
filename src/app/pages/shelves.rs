@@ -106,6 +106,7 @@ impl Music {
             .hover(|d| d.text_color(self.theme.accent).bg(self.theme.raised))
             .child(div().flex_1().child(link.title.clone()))
             .child(icon("forward", 17., self.theme.muted))
+            .page_link(Route::Browse(link.clone()), cx)
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);
                 view.navigate(Route::Browse(link.clone()), cx);
@@ -364,7 +365,7 @@ impl Music {
                 .text_size(px(heading_size))
                 .line_height(relative(1.2))
                 .font_weight(FontWeight::BOLD)
-                .child(title);
+                .child(left_to_right(title));
             if let Some(link) = title_link {
                 div()
                     .flex()
@@ -376,6 +377,7 @@ impl Music {
                             .focus_visible(|style| style.underline())
                             .cursor_pointer()
                             .hover(|title| title.underline())
+                            .page_link(Route::Browse(link.clone()), cx)
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 window.focus(&view.focus, cx);
                                 view.navigate(Route::Browse(link.clone()), cx);
@@ -449,6 +451,15 @@ impl Music {
                                             .border_color(gpui::transparent_black())
                                     })
                                     .child(more.title().to_owned())
+                                    .page_link(
+                                        match &more {
+                                            ShelfMore::Browse(link) => {
+                                                Some(Route::Browse(link.clone()))
+                                            }
+                                            ShelfMore::Play { .. } => None,
+                                        },
+                                        cx,
+                                    )
                                     .on_click(cx.listener(move |view, _, _, cx| match &more {
                                         ShelfMore::Browse(link) => {
                                             view.navigate(Route::Browse(link.clone()), cx)
@@ -556,7 +567,7 @@ impl Music {
                         .text_size(px(if narrow { 20. } else { 24. }))
                         .line_height(relative(1.2))
                         .font_weight(FontWeight::BOLD)
-                        .child(title),
+                        .child(left_to_right(title)),
                 )
             })
             .child(
@@ -640,7 +651,7 @@ impl Music {
             .font_weight(FontWeight::MEDIUM)
             .line_clamp(2)
             .text_ellipsis()
-            .child(track.title.clone());
+            .child(left_to_right(track.title.clone()));
         let title = if let Some(link) = episode.and_then(|episode| episode.page_link.clone()) {
             title
                 .id(("episode-row-title", id))
@@ -648,6 +659,7 @@ impl Music {
                 .role(Role::Link)
                 .cursor_pointer()
                 .hover(|title| title.underline())
+                .page_link(Route::Browse(link.clone()), cx)
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.navigate(Route::Browse(link.clone()), cx);
                 }))
@@ -689,7 +701,12 @@ impl Music {
                     .gap(px(4.))
                     .text_size(px(14.))
                     .line_height(px(16.8))
-                    .child(div().truncate().text_color(self.theme.muted).child(stats))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_color(self.theme.muted)
+                            .child(left_to_right(stats)),
+                    )
                     .child(title)
                     .child(
                         div()

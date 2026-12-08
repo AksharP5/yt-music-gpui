@@ -207,6 +207,7 @@ impl Music {
                             .when(avatar.is_some() && !search, |header| {
                                 header.child(
                                     button("history-nav", "history", "History", self.theme)
+                                        .page_link(Route::Recent, cx)
                                         .on_click(cx.listener(|view, _, window, cx| {
                                             window.focus(&view.focus, cx);
                                             view.navigate(Route::Recent, cx);
@@ -357,6 +358,7 @@ impl Music {
                 .w(px(71.))
                 .h(px(24.)),
             )
+            .page_link(Route::Home, cx)
             .on_click(cx.listener(|view, _, _, cx| view.navigate(Route::Home, cx)))
     }
 

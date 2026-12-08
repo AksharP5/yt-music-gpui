@@ -22,6 +22,8 @@ impl Music {
         let fullscreen = window.is_fullscreen();
         let current = self.library.queue.current();
         let sliding = self.player_slide.is_some();
+        // Above the raised mobile sheet the video is the bar's thumbnail, without controls.
+        let thumb = self.media_in_sheet_bar();
         let native = !sliding
             && self.active_id.is_some()
             && self.playback != Playback::Stopped
@@ -70,9 +72,14 @@ impl Music {
                 .absolute()
                 .size_full(),
             )
-            .on_click(cx.listener(|view, event: &ClickEvent, window, cx| {
+            .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
                 window.focus(&view.focus, cx);
                 view.video_click = None;
+                if thumb {
+                    cx.stop_propagation();
+                    view.set_sheet(false, cx);
+                    return;
+                }
                 if event.click_count() == 2 {
                     view.toggle_video_fullscreen(window, cx);
                     return;
@@ -104,10 +111,11 @@ impl Music {
                         view.video_click = None;
                     }
                 }),
-            )
-            // On hover the web darkens the video's top quarter and shows its
-            // controls as bare 24 px icons, 24 px in from the corner.
-            .child(
+            );
+        // On hover the web darkens the video's top quarter and shows its
+        // controls as bare 24 px icons, 24 px in from the corner.
+        if !thumb {
+            viewport = viewport.child(
                 div()
                     .absolute()
                     .inset_0()
@@ -150,7 +158,8 @@ impl Music {
                             })),
                     ),
             );
-        if !native && !sliding {
+        }
+        if !native && !sliding && !thumb {
             let message = self.video_error.clone().unwrap_or_else(|| {
                 if current.is_some() {
                     "Press play to watch".into()

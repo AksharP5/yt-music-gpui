@@ -142,6 +142,9 @@ impl ListRow {
 const STACKED_TOP: f32 = 64.;
 const DETAIL_OVERDRAW: f32 = 128.;
 const EPISODE_CONTROLS: usize = 3;
+/// Like the web, a list asks for its next page while about 3,000 px (39 rows) of
+/// loaded rows remain below the view, so a quick scroll doesn't stall.
+const LIST_ROWS_AHEAD: usize = 39;
 
 pub(in crate::app) struct DetailList {
     pub(in crate::app) state: ListState,
@@ -709,9 +712,7 @@ impl Music {
         // Like the web, Find in playlist searches only the songs already loaded.
         if self.playlist_find.is_none() {
             let playlist_end = self.playlist_rows_end();
-            // Like the web, ask for the next page while about 3,000 px (39 rows) of
-            // loaded songs remain below the view, so a quick scroll doesn't stall.
-            self.prefetch_page(index.min(playlist_end), playlist_end, 39, cx);
+            self.prefetch_page(index.min(playlist_end), playlist_end, LIST_ROWS_AHEAD, cx);
             if index + 1 == playlist_end && !self.catalog_requests.is_loading(CatalogTarget::Page) {
                 self.prefetch_related(cx);
             }
@@ -829,6 +830,7 @@ impl Music {
                                     .border_color(gpui::transparent_black())
                             })
                             .child(link.title.clone())
+                            .page_link(Route::Browse(link.clone()), cx)
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.navigate(Route::Browse(link.clone()), cx);
                             })),
@@ -1261,7 +1263,7 @@ impl Music {
                     ("music-results", self.list_id),
                     self.rows.len(),
                     cx.processor(move |view, range: std::ops::Range<usize>, window, cx| {
-                        view.prefetch_page(range.end, view.rows.len(), 12, cx);
+                        view.prefetch_page(range.end, view.rows.len(), LIST_ROWS_AHEAD, cx);
                         range
                             .map(|i| view.row(i, row_inset, window, cx))
                             .collect::<Vec<_>>()

@@ -1551,9 +1551,10 @@ enum MenuTarget {
 
 /// Place a menu the way music.youtube.com's dropdown does. It tries each spot in turn
 /// and takes the first that fits the window: below a button, then above it, then beside
-/// it; beside a right-click's pointer, then above it. When none fits, it takes the spot
-/// that hides the least of the menu and shortens the menu to the window, which then
-/// scrolls, so the menu never covers its button or the pointer.
+/// it; beside a right-click's pointer, then above it, then centered on it for a window
+/// too narrow for either side. When none fits, it takes the spot that hides the least
+/// of the menu and shortens the menu to the window, which then scrolls, so the menu
+/// never covers its button or the pointer.
 fn menu_bounds(target: MenuTarget, menu: Size<Pixels>, viewport: Size<Pixels>) -> Bounds<Pixels> {
     let gap = px(8.);
     let (w, h) = (menu.width, menu.height);
@@ -1576,6 +1577,8 @@ fn menu_bounds(target: MenuTarget, menu: Size<Pixels>, viewport: Size<Pixels>) -
             // Above and to the right, the web draws the menu 8 px further up and left.
             (point(p.x + gap, p.y - h), point(p.x, p.y - gap - h)),
             same(point(p.x - gap - w, p.y - h)),
+            same(point(p.x - w / 2., p.y + gap)),
+            same(point(p.x - w / 2., p.y - gap - h)),
         ],
     };
     let window = Bounds::new(Point::default(), viewport);
@@ -1909,5 +1912,27 @@ mod tests {
         assert_eq!(place(pointer(650., 330.), 10.), (658., 330., 362.));
         assert_eq!(place(pointer(650., 360.), 10.), (650., 0., 352.));
         assert_eq!(place(pointer(1150., 300.), 10.), (900., 300., 392.));
+    }
+
+    /// Measured on music.youtube.com in a 360x480 window, too narrow for a 242 px menu
+    /// on either side of most of a row.
+    #[test]
+    fn narrow_windows_center_a_right_click_menu_on_the_pointer() {
+        let viewport = size(px(360.), px(480.));
+        let place = |x: f32, y: f32| {
+            let menu = size(px(MENU_WIDTH), px(514.));
+            let placed = menu_bounds(MenuTarget::Pointer(point(px(x), px(y))), menu, viewport);
+            let [x, y, h] = [placed.origin.x, placed.origin.y, placed.size.height].map(f32::from);
+            (x, y, h)
+        };
+
+        // Room on the right or the left still wins.
+        assert_eq!(place(40., 245.), (40., 0., 237.));
+        assert_eq!(place(250., 245.), (0., 0., 245.));
+        assert_eq!(place(40., 124.), (48., 124., 356.));
+        // Neither side fits: centered, 8 px above or below the pointer.
+        assert_eq!(place(150., 245.), (29., 0., 237.));
+        assert_eq!(place(200., 245.), (79., 0., 237.));
+        assert_eq!(place(150., 124.), (29., 132., 348.));
     }
 }

@@ -357,6 +357,7 @@ impl Music {
             player_open: false,
             player_page_shown: false,
             player_slide: None,
+            mobile_layout: false,
             sort_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             playlist_find: None,
             selected_songs: Vec::new(),

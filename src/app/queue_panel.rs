@@ -5,6 +5,8 @@ use crate::catalog::CreditRun;
 
 /// A 56 px row plus its 1 px divider, as on music.youtube.com.
 const ROW_HEIGHT: f32 = 57.;
+/// Below 616 px the web's rows are 64 px, with 48 px art and no divider.
+const PHONE_ROW_HEIGHT: f32 = 64.;
 /// The web's grey for Up next's artists, durations and Autoplay description.
 const SECONDARY: u32 = 0xaaaaaa;
 /// The width the web's scrollbar takes from the rows when it is always shown. Its
@@ -54,7 +56,7 @@ impl UpNextLayout {
         usize::from(self.chips > 0)
     }
 
-    fn rows(self) -> usize {
+    pub(in crate::app) fn rows(self) -> usize {
         let autoplay = if self.autoplay > 0 || self.chips > 0 {
             1 + self.chip_rows() + self.autoplay
         } else {
@@ -116,6 +118,14 @@ impl Music {
             queued: self.library.queue.tracks.len(),
             chips: self.autoplay_chips.len(),
             autoplay: self.autoplay_tracks.len(),
+        }
+    }
+
+    fn up_next_row_height(&self) -> f32 {
+        if self.mobile_layout {
+            PHONE_ROW_HEIGHT
+        } else {
+            ROW_HEIGHT
         }
     }
 
@@ -237,13 +247,15 @@ impl Music {
 
     fn up_next_list_row(&mut self, row: usize, text: f32, cx: &mut Context<Self>) -> AnyElement {
         let layout = self.up_next_layout();
+        let height = self.up_next_row_height();
         match layout.row(row) {
             UpNextRow::Queued(row) => self.queue_row(row, text, cx),
-            // The web spaces the label and filters further apart than a row;
-            // these two rows place them as it does, 22 px shorter overall.
+            // The web spaces the label and filters further apart than a row; these two
+            // rows place them as it does, with the filters 71 px below the label row's
+            // top. That leaves them 22 px shorter overall, or 7 px taller below 616 px.
             UpNextRow::AutoplayLabel => div()
                 .w_full()
-                .h(px(ROW_HEIGHT))
+                .h(px(height))
                 .px(px(12.))
                 .pt(px(22.))
                 .text_size(px(text))
@@ -258,8 +270,8 @@ impl Music {
                     .collect();
                 div()
                     .w_full()
-                    .h(px(ROW_HEIGHT))
-                    .pt(px(14.))
+                    .h(px(height))
+                    .pt(px(71. - height))
                     .child(
                         self.queue_chips(ChipSection::Autoplay, cx)
                             .focus_handles(stops),
@@ -302,7 +314,7 @@ impl Music {
                                         .text_size(px(14.))
                                         .line_height(px(20.))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .child(source),
+                                        .child(left_to_right(source)),
                                 )
                         },
                     ))
@@ -445,7 +457,7 @@ impl Music {
         let dragged =
             self.player_page.press.is_none() && reorder.is_some_and(|reorder| reorder.to == row);
         let Some(mut track) = self.library.queue.tracks.get(index).cloned() else {
-            return div().h(px(ROW_HEIGHT)).into_any_element();
+            return div().h(px(self.up_next_row_height())).into_any_element();
         };
         let active = self.library.queue.index == Some(index);
         if active && track.duration.is_none() {
@@ -559,7 +571,7 @@ impl Music {
 
     fn autoplay_row(&mut self, index: usize, text: f32, cx: &mut Context<Self>) -> AnyElement {
         let Some(track) = self.autoplay_tracks.get(index).cloned() else {
-            return div().h(px(ROW_HEIGHT)).into_any_element();
+            return div().h(px(self.up_next_row_height())).into_any_element();
         };
         let stop = self.up_next_layout().autoplay_stop(index);
         let row_focus = self.queue_focus.handle(stop, cx);
@@ -610,7 +622,13 @@ impl Music {
     ) -> Stateful<Div> {
         let active = current.is_some();
         let playing = current == Some(true);
-        let art = self.art(track.thumbnail.as_deref(), 32., ArtworkShape::Square);
+        let phone = self.mobile_layout;
+        let (edge, shape) = if phone {
+            (48., ArtworkShape::Rounded(2.))
+        } else {
+            (32., ArtworkShape::Square)
+        };
+        let art = self.art(track.thumbnail.as_deref(), edge, shape);
         let overlay = |name: &'static str| {
             div()
                 .absolute()
@@ -632,7 +650,7 @@ impl Music {
             .group("up-next-row")
             .relative()
             .w_full()
-            .h(px(ROW_HEIGHT))
+            .h(px(self.up_next_row_height()))
             .pl(px(8.))
             .pr(px(8.))
             .flex()
@@ -643,20 +661,22 @@ impl Music {
             .when(active, |row| row.bg(gpui::white().opacity(0.1)))
             // The web darkens the row being dragged.
             .when(dragged, |row| row.bg(gpui::black().opacity(0.3)))
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(1.))
-                    .bg(gpui::white().opacity(0.1)),
-            )
+            .when(!phone, |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(px(1.))
+                        .bg(gpui::white().opacity(0.1)),
+                )
+            })
             .children(handle)
             .child(
                 div()
                     .relative()
-                    .size(px(32.))
+                    .size(px(edge))
                     .flex_shrink_0()
                     .child(art)
                     .when(active, |thumb| {
@@ -691,7 +711,7 @@ impl Music {
                         div()
                             .truncate()
                             .font_weight(FontWeight::MEDIUM)
-                            .child(track.title.clone()),
+                            .child(left_to_right(track.title.clone())),
                         track.title.clone(),
                         self.theme,
                     ))
@@ -835,7 +855,7 @@ impl Music {
         // viewport is the header plus GPUI's padded list area.
         let header = self.player_page.queue_header.get();
         let below_header = size.item.height;
-        let row = px(ROW_HEIGHT);
+        let row = px(self.up_next_row_height());
         let row_top = row * index as f32;
         let offset = scroll.base_handle.offset();
         let top = -offset.y;
@@ -884,7 +904,7 @@ impl Music {
             .base_handle
             .offset()
             .y;
-        let row = f32::from(position.y - bounds.top() - scrolled) / ROW_HEIGHT;
+        let row = f32::from(position.y - bounds.top() - scrolled) / self.up_next_row_height();
         let last = self.library.queue.tracks.len().saturating_sub(1);
         let to = (row.max(0.) as usize).min(last);
         let Some(reorder) = &mut self.player_page.reorder else {
