@@ -1,6 +1,6 @@
 {
   "binary_bytes": 262144,
-  "max_binary_bytes": 41943040,
+  "max_binary_bytes": 37748736,
   "first_position_ms": 75,
   "warm_switch_ms": 25,
   "prepared_play_requests": 0,
