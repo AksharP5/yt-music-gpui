@@ -272,10 +272,14 @@ impl Music {
     ) -> AnyElement {
         let (title, description) = prompt.copy();
         let ink = rgb(0x0f0f0f);
+        let (title_size, title_line) = if window.viewport_size().width < px(616.) {
+            (24., 32.)
+        } else {
+            (28., 38.)
+        };
         let body = overlay_surface()
             .id("overlay-body")
             .w(px(320.))
-            .max_w(relative(0.9))
             .p(px(16.))
             .rounded(px(2.))
             .bg(rgb(0x3ea6ff))
@@ -284,14 +288,14 @@ impl Music {
             .flex_col()
             .child(
                 div()
-                    .text_size(px(28.))
-                    .line_height(px(34.))
+                    .text_size(px(title_size))
+                    .line_height(px(title_line))
                     .font_weight(FontWeight::BOLD)
                     .child(title),
             )
             .child(
                 div()
-                    .mt(px(8.))
+                    .mt(px(4.))
                     .text_size(px(14.))
                     .line_height(px(20.))
                     .child(description),

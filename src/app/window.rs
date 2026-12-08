@@ -317,10 +317,11 @@ impl Render for Music {
         self.guide_drawer &= width < GUIDE_DRAWER_BELOW;
         let drawer = self.guide_drawer.then(|| self.guide_drawer(cx));
         let overlay = self.render_overlay(window, cx);
+        // A cached page keeps the video where it was, so its clip from then still holds.
         if overlay.is_none()
             && let Some(video) = &self.video
         {
-            video.set_cutouts(&[], window);
+            video.set_cutouts(&self.player_page.video_clip.borrow(), window);
         }
         let covers = self.player_page.video_covers.clone();
         let view = cx.weak_entity();
@@ -328,8 +329,9 @@ impl Render for Music {
             div()
                 // Runs once the dialog or menu inside has reported where it covers the video.
                 .on_children_prepainted(move |_, window, cx| {
-                    let covers = covers.take();
+                    let mut covers = covers.take();
                     let _ = view.update(cx, |view, _| {
+                        covers.extend(view.player_page.video_clip.borrow().iter().copied());
                         if let Some(video) = &view.video {
                             video.set_cutouts(&covers, window);
                         }
@@ -365,6 +367,13 @@ impl Render for Music {
             .capture_any_mouse_down(cx.listener(|view, _, _, _| {
                 view.clicked_since_tab = true;
                 view.guide_takes_scroll_keys = false;
+                // A press whose release never reached the window ends here.
+                view.drop_press();
+            }))
+            // A link's click opens the page its press started reading. A release that
+            // opened nothing drops that read once every handler has seen it.
+            .capture_any_mouse_up(cx.listener(|_, _, window, cx| {
+                cx.defer_in(window, |view, _, _| view.drop_press());
             }))
             .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
                 view.guide_takes_scroll_keys = false;
@@ -386,7 +395,10 @@ impl Render for Music {
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|view, _, _, cx| view.end_drag(cx)),
+                cx.listener(|view, _, _, cx| {
+                    view.end_drag(cx);
+                    view.drop_press();
+                }),
             )
             .child(content)
             .child(self.page_progress.clone())

@@ -19,11 +19,11 @@ impl Music {
             .min_w_0()
             .when_some(filters.clear, |chips, landing| {
                 chips.child(
-                    search_chip("library-clear", None, false, self.theme).on_click(cx.listener(
-                        move |view, _, _, cx| {
+                    search_chip("library-clear", None, false, self.theme)
+                        .page_link(Route::library_chip(landing.clone()), cx)
+                        .on_click(cx.listener(move |view, _, _, cx| {
                             view.navigate(Route::library_chip(landing.clone()), cx)
-                        },
-                    )),
+                        })),
                 )
             })
             .children(
@@ -39,6 +39,7 @@ impl Music {
                             choice.selected,
                             self.theme,
                         )
+                        .page_link(Route::library_chip(target.clone()), cx)
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.navigate(Route::library_chip(target.clone()), cx)
                         }))
