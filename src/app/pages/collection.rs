@@ -552,7 +552,19 @@ impl Music {
                             .page
                             .header
                             .as_ref()
-                            .map(|header| header.description_links.clone())
+                            .map(|header| {
+                                header
+                                    .description_links
+                                    .iter()
+                                    .map(|(range, url)| {
+                                        (
+                                            range.clone(),
+                                            url.clone(),
+                                            cx.focus_handle().tab_stop(true),
+                                        )
+                                    })
+                                    .collect()
+                            })
                             .unwrap_or_default(),
                     };
                     view.open_overlay(description, window, cx);
@@ -789,28 +801,27 @@ impl Music {
             .as_deref()
             .and_then(|url| self.artwork.get(url, size(px(48.), px(27.))));
         let art = div()
-            .relative()
             .w(px(48.))
             .h(px(27.))
-            .flex_shrink_0()
             .rounded(px(4.))
             .overflow_hidden()
             .bg(self.theme.raised)
             .when_some(image, |frame, image| {
-                frame.child(
-                    img(image)
-                        .size_full()
-                        .rounded(px(4.))
-                        .object_fit(ObjectFit::Cover),
-                )
-            })
-            .child(self.play_scrim(group, 4.));
+                frame.child(img(image).size_full().object_fit(ObjectFit::Cover))
+            });
+        // The web darkens the whole 48px square around the 16:9 thumbnail on hover.
         let play = div()
             .id(("show-episode-play", index))
             .keyboard_control(self.theme)
             .track_focus(&play_focus)
+            .relative()
+            .size(px(48.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
             .cursor_pointer()
             .child(art)
+            .child(self.play_scrim(group, 2.))
             .on_click(cx.listener(move |view, _, _, cx| {
                 cx.stop_propagation();
                 view.play_item(index, cx);
@@ -822,6 +833,7 @@ impl Music {
             .track_focus(&title_focus)
             .flex_1()
             .min_w_0()
+            .pb(px(2.))
             .line_clamp(2)
             .text_ellipsis()
             .text_size(px(text_size))
@@ -850,6 +862,7 @@ impl Music {
                 div()
                     .id(("show-episode", index))
                     .group(group)
+                    .relative()
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |view, _, window, cx| {
@@ -860,26 +873,22 @@ impl Music {
                     .border_b_1()
                     .border_color(self.theme.border)
                     .px(px(8.))
-                    .pt(px(12.))
-                    .pb(px(24.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
+                    .pt(px(16.))
+                    .pb(px(24.8))
                     .child(
                         div()
+                            .h(px(48.))
+                            .mb(px(8.))
                             .flex()
                             .items_center()
                             .gap(px(16.))
                             .child(play)
-                            .child(title)
-                            .child(
-                                self.item_row_menu("show-episode-menu", index, group, cx)
-                                    .track_focus(&menu_focus),
-                            ),
+                            .child(title),
                     )
                     .when(!episode.description.is_empty(), |row| {
                         row.child(
                             div()
+                                .mb(px(16.))
                                 .text_size(px(text_size))
                                 .line_height(relative(1.2))
                                 .line_clamp(2)
@@ -891,13 +900,27 @@ impl Music {
                     .when(!byline.is_empty(), |row| {
                         row.child(
                             div()
-                                .mt(px(8.))
                                 .text_size(px(14.))
-                                .line_height(px(20.))
+                                .line_height(px(19.6))
                                 .text_color(self.theme.muted)
                                 .child(left_to_right(byline)),
                         )
-                    }),
+                    })
+                    // Like the web, the menu floats over the title's end rather
+                    // than taking width from it.
+                    .child(
+                        self.item_row_menu("show-episode-menu", index, group, cx)
+                            .track_focus(&menu_focus)
+                            .absolute()
+                            .top(px(16.))
+                            .right(px(16.))
+                            .size(px(36.))
+                            .bg(linear_gradient(
+                                90.,
+                                linear_color_stop(gpui::black().opacity(0.6), 0.),
+                                linear_color_stop(rgb(0x030303), 1.),
+                            )),
+                    ),
             )
             .into_any_element()
     }
