@@ -263,6 +263,8 @@ pub struct Music {
     overlay_subscription: Option<Subscription>,
     drag: Option<Drag>,
     seek_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The player bar's Like and Dislike pair, empty while it is hidden.
+    rating_bounds: Rc<Cell<Bounds<Pixels>>>,
     volume_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// The window showing Music. Music outlives it: on macOS and Linux, closing the
     /// window keeps playing, and the next window shows the same state.

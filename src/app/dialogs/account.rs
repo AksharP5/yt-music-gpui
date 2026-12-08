@@ -323,10 +323,14 @@ impl Music {
                         ),
                 ),
             );
+        let ratings = self.rating_bounds.get();
         let (position, anchor) = match (self.overlay_button, self.overlay_anchor) {
             // The web hangs the prompt from the menu button's bottom-right corner.
             (Some(button), _) => (point(button.right(), button.bottom()), Anchor::TopRight),
             (None, Some(pointer)) => (pointer, Anchor::TopLeft),
+            // Only the player bar's Dislike opens without a pointer anchor. The web shows
+            // its prompt just above the bar's Like and Dislike.
+            (None, None) if !ratings.is_empty() => (ratings.origin, Anchor::BottomLeft),
             (None, None) => {
                 let viewport = window.viewport_size();
                 let centered = point((viewport.width - px(320.)) / 2., viewport.height / 3.);
