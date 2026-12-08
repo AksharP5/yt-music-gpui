@@ -318,6 +318,7 @@ impl Music {
         // 480px its More and Play all buttons to 24px with 12px text.
         let small_arrows = page.window < 500.;
         let small_more = page.window < 480.;
+        let title_at_bottom = more.is_some() && !compact_shelf_heading;
         let header_height = (heading_size * 1.2).max(if small_more { 24. } else { 36. });
         let arrow = |name, glyph, label, disabled: bool, step: Pixels| {
             let scroll = scroll.clone();
@@ -393,7 +394,15 @@ impl Music {
             .w_full()
             .min_w_0()
             .px(px(inset))
-            .pt(px(if page.tier < Tier::Wide { 16. } else { 32. }))
+            // The web starts related playlists 56px below the songs, 8px of which
+            // is the last song's own gap.
+            .pt(px(if related {
+                48.
+            } else if page.tier < Tier::Wide {
+                16.
+            } else {
+                32.
+            }))
             // The web spaces shelves 8px closer below 616px.
             .pb(px(if page.window < 616. { 40. } else { 48. }))
             .flex()
@@ -410,6 +419,9 @@ impl Music {
                         div()
                             .flex_1()
                             .min_w_0()
+                            // The web centers a short title beside the arrows, but lines it up
+                            // with a More button's bottom on Home and Explore.
+                            .when(!title_at_bottom, |heading| heading.self_center())
                             .when(!strapline.is_empty(), |heading| {
                                 let size = page.text_size();
                                 heading.child(

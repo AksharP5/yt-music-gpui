@@ -537,8 +537,25 @@ impl Music {
                 .child(self.page.description.clone())
                 .on_click(cx.listener(|view, _, window, cx| {
                     let description = Overlay::Description {
-                        title: view.page.title.clone(),
                         text: view.page.description.clone(),
+                        links: view
+                            .page
+                            .header
+                            .as_ref()
+                            .map(|header| {
+                                header
+                                    .description_links
+                                    .iter()
+                                    .map(|(range, url)| {
+                                        (
+                                            range.clone(),
+                                            url.clone(),
+                                            cx.focus_handle().tab_stop(true),
+                                        )
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
                     };
                     view.open_overlay(description, window, cx);
                 }));

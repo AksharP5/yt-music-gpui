@@ -938,7 +938,7 @@ async fn scrolled_artist_survives_tab(ui: &mut NativeWindow<'_>, bounds_changes:
             subscription_label: String::new(),
             subscriber_count: String::new(),
             about_views: String::new(),
-            biography_links: Vec::new(),
+            description_links: Vec::new(),
         });
         for title in ["Albums", "Singles & EPs", "Videos"] {
             music.page.shelves.push(Shelf {
@@ -1131,7 +1131,9 @@ async fn scrolled_artist_survives_tab(ui: &mut NativeWindow<'_>, bounds_changes:
     ui.frame().await;
     let shelf_height = ui.update(|music, window, _| {
             let height = f32::from(music.detail_list.state.bounds_for_item(albums_row).unwrap().size.height);
-            assert!((height - 347.8).abs() < 1., "A two-line title and one-line subtitle shelf must match the web's 347.8px pitch, got {height}");
+            // The shelf follows the top songs directly (five, so no Show all), so it
+            // also carries the web's 32px margin under a list of songs.
+            assert!((height - 32. - 347.8).abs() < 1., "A two-line title and one-line subtitle shelf must match the web's 347.8px pitch below the songs' 32px margin, got {height}");
             println!("SHELF_GEOMETRY width=1280 pitch={height:.2} web=347.8");
             capture(window, "shelf-geometry-1280");
             let scroll = &music.shelf_scroll[&1];
@@ -3425,7 +3427,7 @@ fn artist_biography_reveals_links_and_ignores_secondary_clicks() -> anyhow::Resu
             .unwrap()
             .header;
             artist.description = format!("{prefix}{first_label}\n{second_label}");
-            artist.header.as_mut().unwrap().biography_links = vec![
+            artist.header.as_mut().unwrap().description_links = vec![
                 (first..first + first_label.len(), wiki.clone()),
                 (second..second + second_label.len(), license.clone()),
             ];
