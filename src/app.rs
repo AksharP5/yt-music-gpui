@@ -165,7 +165,7 @@ pub struct Music {
     page_cache: VecDeque<CachedPage>,
     forward_page: Option<ForwardPage>,
     /// A route waiting for its first read while the previous page stays on screen.
-    pending_navigation: Option<Route>,
+    pending_navigation: Option<PendingNavigation>,
     list_id: usize,
     error: Option<String>,
     notice: Option<String>,

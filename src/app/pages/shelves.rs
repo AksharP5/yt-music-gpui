@@ -106,6 +106,7 @@ impl Music {
             .hover(|d| d.text_color(self.theme.accent).bg(self.theme.raised))
             .child(div().flex_1().child(link.title.clone()))
             .child(icon("forward", 17., self.theme.muted))
+            .page_link(Route::Browse(link.clone()), cx)
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);
                 view.navigate(Route::Browse(link.clone()), cx);
@@ -361,6 +362,7 @@ impl Music {
                             .focus_visible(|style| style.underline())
                             .cursor_pointer()
                             .hover(|title| title.underline())
+                            .page_link(Route::Browse(link.clone()), cx)
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 window.focus(&view.focus, cx);
                                 view.navigate(Route::Browse(link.clone()), cx);
@@ -433,6 +435,15 @@ impl Music {
                                             .border_color(gpui::transparent_black())
                                     })
                                     .child(more.title().to_owned())
+                                    .page_link(
+                                        match &more {
+                                            ShelfMore::Browse(link) => {
+                                                Some(Route::Browse(link.clone()))
+                                            }
+                                            ShelfMore::Play { .. } => None,
+                                        },
+                                        cx,
+                                    )
                                     .on_click(cx.listener(move |view, _, _, cx| match &more {
                                         ShelfMore::Browse(link) => {
                                             view.navigate(Route::Browse(link.clone()), cx)
@@ -632,6 +643,7 @@ impl Music {
                 .role(Role::Link)
                 .cursor_pointer()
                 .hover(|title| title.underline())
+                .page_link(Route::Browse(link.clone()), cx)
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.navigate(Route::Browse(link.clone()), cx);
                 }))

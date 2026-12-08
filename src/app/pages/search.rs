@@ -127,7 +127,8 @@ impl Music {
             related.push(if song {
                 self.song_row_click(row, id, cx)
             } else {
-                row.on_click(cx.listener(move |view, _, _, cx| view.play_item(id, cx)))
+                row.page_link(self.row_route(id), cx)
+                    .on_click(cx.listener(move |view, _, _, cx| view.play_item(id, cx)))
             });
         }
         // Without related songs the web lays the card out as one 132px row:
@@ -205,6 +206,7 @@ impl Music {
                             button_height,
                             self.theme,
                         )
+                        .page_link(self.row_route(index), cx)
                         .on_click(cx.listener(
                             move |view, _, window, cx| {
                                 cx.stop_propagation();
@@ -263,12 +265,12 @@ impl Music {
         // end in their menu.
         let end = if matches!(&item, Item::Collection(collection) if collection.details.card.chevron)
         {
-            details_chevron(("featured-details", shelf), self.theme).on_click(cx.listener(
-                move |view, _, _, cx| {
+            details_chevron(("featured-details", shelf), self.theme)
+                .page_link(self.row_route(index), cx)
+                .on_click(cx.listener(move |view, _, _, cx| {
                     cx.stop_propagation();
                     view.play_item(index, cx);
-                },
-            ))
+                }))
         } else {
             self.menu_button(("featured-menu", index), cx, move |view, window, cx| {
                 view.open_item_menu(index, window, cx);
@@ -288,6 +290,7 @@ impl Music {
             .min_w(px(280.))
             .pl(px(15.))
             .child(art)
+            .page_link(self.row_route(index), cx)
             .on_click(cx.listener(move |view, _, _, cx| view.play_item(index, cx)));
         let card = if compact && !stacked {
             // The menu matches the buttons' height, 8px past the last one.
@@ -445,6 +448,7 @@ impl Music {
                                     })
                                     .cursor_pointer()
                                     .child(scope.label())
+                                    .page_link(Route::Search(next.clone()), cx)
                                     .on_click(cx.listener(move |view, _, _, cx| {
                                         view.navigate(Route::Search(next.clone()), cx)
                                     }))
@@ -495,6 +499,7 @@ impl Music {
                             let clear = clear.clone();
                             chips.child(
                                 search_chip("search-filter-clear", None, false, self.theme)
+                                    .page_link(Route::Search(clear.clone()), cx)
                                     .on_click(cx.listener(move |view, _, _, cx| {
                                         view.navigate(Route::Search(clear.clone()), cx)
                                     })),
@@ -517,6 +522,7 @@ impl Music {
                                 selected,
                                 self.theme,
                             )
+                            .page_link(Route::Search(next.clone()), cx)
                             .on_click(cx.listener(
                                 move |view, _, _, cx| {
                                     view.navigate(Route::Search(next.clone()), cx)
@@ -580,6 +586,7 @@ impl Music {
                 .text_color(color)
                 .cursor_pointer()
                 .child(text)
+                .page_link(Route::Search(target.clone()), cx)
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.navigate(Route::Search(target.clone()), cx)
                 }))

@@ -820,6 +820,7 @@ impl Music {
                                     .border_color(gpui::transparent_black())
                             })
                             .child(link.title.clone())
+                            .page_link(Route::Browse(link.clone()), cx)
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.navigate(Route::Browse(link.clone()), cx);
                             })),

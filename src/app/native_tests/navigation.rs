@@ -3,7 +3,10 @@ use super::account::{connection, session};
 use super::render::wait_for_presented_frame;
 use crate::{
     account::{self, Effect, Mutation, Section},
-    app::{CatalogRequests, CatalogResult, CatalogTarget, Music, Query, Route, Search, Startup},
+    app::{
+        CatalogRequests, CatalogResult, CatalogTarget, Music, PendingNavigation, Query, Route,
+        Search, Startup,
+    },
     catalog::{BrowseLink, Continuation, LibraryFilters, Page, Rating, SortChoice},
     search::{SearchFilter, SearchScope},
     track_state,
@@ -790,6 +793,82 @@ fn playback_report_invalidates_cached_and_inflight_history_only() -> Result<()> 
                 }
             }
         }
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn pressing_a_link_reads_its_page_but_only_a_click_opens_it() -> Result<()> {
+    check_cache_window(async |mut ui| {
+        let link = BrowseLink::new("VLPLpressed", "Pressed playlist");
+        // Search results lay their rows out in the detail list.
+        let shown = Route::Search(Search::new("Song", SearchScope::Catalog));
+        ui.update(|view, _, cx| {
+            view.route = shown.clone();
+            view.page.shelves[0].items[0] = crate::catalog::Item::Navigation(link.clone());
+            view.rebuild_rows();
+            view.error = Some("An earlier warning".into());
+            cx.notify();
+        });
+        ui.frame().await;
+        let (on_link, elsewhere) = ui.update(|view, _, _| {
+            let ix = view
+                .list_rows
+                .iter()
+                .position(|row| matches!(row, crate::app::ListRow::Item(0)))
+                .unwrap()
+                + usize::from(view.detail_list.inline_header);
+            let row = view.detail_list.state.bounds_for_item(ix).unwrap();
+            (row.center(), point(row.center().x, row.bottom() + px(120.)))
+        });
+        let untouched = |view: &Music| {
+            assert!(view.route == shown);
+            assert_eq!(view.page.title, "Explore");
+            assert_eq!(view.error.as_deref(), Some("An earlier warning"));
+        };
+
+        // The read starts on the press, and its reply waits for the click.
+        ui.hover(on_link).await;
+        ui.press(on_link).await;
+        ui.update(|view, _, cx| {
+            let job = take_page_request(view);
+            assert!(matches!(&job.query, Query::Browse(pressed) if pressed.id == link.id));
+            deliver_page(view, job, Ok(page("Pressed playlist", "pressed-tail")), cx);
+            untouched(view);
+            assert!(matches!(
+                view.pending_navigation,
+                Some(PendingNavigation::Pressed { reply: Some(_), .. })
+            ));
+        });
+        // Dragging off before the release drops the read and leaves everything as it was.
+        ui.drag_to(elsewhere).await;
+        ui.release(elsewhere);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            untouched(view);
+            assert!(view.pending_navigation.is_none());
+            assert!(!view.catalog_requests.is_loading(CatalogTarget::Page));
+        });
+
+        // A click opens the page from the read its press started, with no second read.
+        ui.hover(on_link).await;
+        ui.press(on_link).await;
+        let job = ui.update(|view, _, _| take_page_request(view));
+        ui.release(on_link);
+        ui.frame().await;
+        ui.update(|view, _, cx| {
+            assert!(
+                std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok())
+                    .all(|job| job.query.target() != CatalogTarget::Page)
+            );
+            assert!(matches!(
+                view.pending_navigation,
+                Some(PendingNavigation::Opening(_))
+            ));
+            deliver_page(view, job, Ok(page("Pressed playlist", "pressed-tail")), cx);
+            assert!(matches!(&view.route, Route::Browse(opened) if opened.id == link.id));
+            assert_eq!(view.page.title, "Pressed playlist");
+        });
     })
 }
 

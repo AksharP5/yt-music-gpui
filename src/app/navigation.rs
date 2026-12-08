@@ -91,6 +91,18 @@ impl Route {
             || matches!(self, Self::Browse(link) if link.id == "FEmusic_home")
     }
 
+    /// The page a card or row for `item` opens, unless it plays instead.
+    pub(in crate::app) fn of_item(item: &Item) -> Option<Self> {
+        match item {
+            Item::Navigation(link) => Some(Self::Browse(link.clone())),
+            Item::Collection(collection) => Some(Self::Browse(BrowseLink::new(
+                collection.id.clone(),
+                collection.title.clone(),
+            ))),
+            Item::Track(_) => None,
+        }
+    }
+
     /// The read for this route's first page, or None for a guest's local library.
     fn first_query(&self, signed_in: bool) -> Option<Query> {
         Some(match self {
@@ -217,6 +229,19 @@ struct RestoringCatalog {
     session: Arc<Session>,
     account_revision: u64,
     requests: [Option<RestoringRequest>; CatalogTarget::ALL.len()],
+}
+
+/// A page read on its way while the page on screen stays up.
+pub(in crate::app) enum PendingNavigation {
+    /// The left button is still down on a link to `route`. Its read started on the
+    /// press, and nothing on screen changes until the click, so a reply that comes
+    /// first waits here.
+    Pressed {
+        route: Route,
+        reply: Option<Box<CatalogResult>>,
+    },
+    /// The link was followed, and `route` opens when its read is back.
+    Opening(Route),
 }
 
 struct PendingSearchChips {
@@ -440,8 +465,12 @@ impl CatalogRequests {
         }
     }
 
+    fn is_current(&self, target: CatalogTarget, id: u64) -> bool {
+        id == self.generations[target as usize].load(Ordering::Relaxed)
+    }
+
     pub(in crate::app) fn finish(&mut self, target: CatalogTarget, id: u64) -> bool {
-        if id != self.generations[target as usize].load(Ordering::Relaxed) {
+        if !self.is_current(target, id) {
             return false;
         }
         self.loading[target as usize] = false;
@@ -598,40 +627,37 @@ impl Music {
         self.close_narrow_search(cx);
         // Like the web's drawer, the guide closes once it has taken you somewhere.
         self.guide_drawer = false;
-        // A guest's Liked Music is the local list of liked songs.
-        let route = match route {
-            Route::Browse(link) if self.account.is_none() && link.id == "VLLM" => Route::Liked,
-            route => route,
-        };
+        let route = self.destination(route);
         // Like the web, clicking the page you're on loads it again.
         let reopening = self.route.same_page(&route);
-        let cached = !reopening
-            && self.page_cache.iter().any(|entry| {
-                entry.account_revision == self.account_revision
-                    && entry.route.same_page(&route)
-                    && self.page_is_current(
-                        entry.account_generation,
-                        entry.history_generation,
-                        &route,
-                    )
-            });
         // Like the web, the page on screen stays up, and keeps working, until the
         // next one arrives. Only then does the route change.
         if page.is_none()
-            && !cached
-            && !self.page_blank()
-            && self.catalog_requests.restoring.is_none()
-            && let Some(query) = route.first_query(self.account.is_some())
+            && let Some(query) = self.awaited_read(&route)
         {
             self.close_player_page();
             self.error = None;
             self.notice = None;
+            // Pressing the link already asked for the page.
+            if let Some(PendingNavigation::Pressed {
+                route: pressed,
+                reply,
+            }) = self.pending_navigation.take()
+                && pressed == route
+            {
+                self.pending_navigation = Some(PendingNavigation::Opening(route));
+                if let Some(reply) = reply {
+                    self.catalog_result(*reply, cx);
+                }
+                cx.notify();
+                return;
+            }
             // The read is for the next page. The page on screen keeps its own error,
             // so Back still refetches a page that failed.
             let page_error = self.sync.page_error.clone();
             self.request(query, cx);
             if self.catalog_requests.is_loading(CatalogTarget::Page) {
-                self.pending_navigation = Some(route);
+                self.pending_navigation = Some(PendingNavigation::Opening(route));
                 self.sync.page_error = page_error;
             }
             return;
@@ -675,6 +701,72 @@ impl Music {
         self.load_route(route, cached, cx);
     }
 
+    /// The page the row at `index` opens, unless it plays instead.
+    pub(in crate::app) fn row_route(&self, index: usize) -> Option<Route> {
+        self.rows.get(index).and_then(Route::of_item)
+    }
+
+    /// Where a link to `route` goes. A guest's Liked Music is the local list of liked songs.
+    fn destination(&self, route: Route) -> Route {
+        match route {
+            Route::Browse(link) if self.account.is_none() && link.id == "VLLM" => Route::Liked,
+            route => route,
+        }
+    }
+
+    /// The read the page on screen stays up for while `route` loads, or `None` when
+    /// `route` opens at once.
+    fn awaited_read(&self, route: &Route) -> Option<Query> {
+        let cached = !self.route.same_page(route)
+            && self.page_cache.iter().any(|entry| {
+                entry.account_revision == self.account_revision
+                    && entry.route.same_page(route)
+                    && self.page_is_current(
+                        entry.account_generation,
+                        entry.history_generation,
+                        route,
+                    )
+            });
+        if cached || self.page_blank() || self.catalog_requests.restoring.is_some() {
+            return None;
+        }
+        route.first_query(self.account.is_some())
+    }
+
+    /// Starts the read for a link as the left button goes down on it, so the page
+    /// arrives sooner once the click lands. Until then the page on screen, the
+    /// player page and any error stay as they are.
+    pub(in crate::app) fn press_link(&mut self, route: Route, cx: &mut Context<Self>) {
+        // Only from a settled page, so the early read never replaces one the page needs.
+        if self.pending_navigation.is_some()
+            || self.catalog_requests.is_loading(CatalogTarget::Page)
+            || self.sync.page_reload.is_some()
+        {
+            return;
+        }
+        let route = self.destination(route);
+        let Some(query) = self.awaited_read(&route) else {
+            return;
+        };
+        let (error, page_error) = (self.error.clone(), self.sync.page_error.clone());
+        self.request(query, cx);
+        (self.error, self.sync.page_error) = (error, page_error);
+        if self.catalog_requests.is_loading(CatalogTarget::Page) {
+            self.pending_navigation = Some(PendingNavigation::Pressed { route, reply: None });
+        }
+    }
+
+    /// Drops the read a pressed link started, once the button came up without a click on it.
+    pub(in crate::app) fn drop_press(&mut self) {
+        if matches!(
+            self.pending_navigation,
+            Some(PendingNavigation::Pressed { .. })
+        ) {
+            self.pending_navigation = None;
+            self.catalog_requests.cancel(CatalogTarget::Page);
+        }
+    }
+
     /// Whether the page is still waiting for its first content, with nothing to show.
     pub(in crate::app) fn page_blank(&self) -> bool {
         self.rows.is_empty()
@@ -689,7 +781,7 @@ impl Music {
     /// Whether a page is on its way, either for a navigation or to fill a blank page.
     pub(in crate::app) fn page_loading(&self) -> bool {
         self.page_blank()
-            || (self.pending_navigation.is_some()
+            || (matches!(self.pending_navigation, Some(PendingNavigation::Opening(_)))
                 && self.catalog_requests.is_loading(CatalogTarget::Page))
     }
 
@@ -1164,6 +1256,13 @@ impl Music {
         cx: &mut Context<Self>,
     ) {
         let target = result.job.query.target();
+        if let Some(PendingNavigation::Pressed { reply, .. }) = &mut self.pending_navigation
+            && target == CatalogTarget::Page
+            && self.catalog_requests.is_current(target, result.job.id)
+        {
+            *reply = Some(Box::new(result));
+            return;
+        }
         // Like the web, a banner along the bottom says when YouTube Music can't be reached.
         self.network = match (&result.result, self.network) {
             (Err(error), Network::Online | Network::BackOnline(_)) if pages::is_offline(error) => {
@@ -1219,10 +1318,11 @@ impl Music {
             return;
         }
         // Any newer page read drops the waiting navigation, so this is its own read.
+        // A pressed link's reply waits above for the click, so it never gets here.
         if target == CatalogTarget::Page
             && !append
             && !revalidate
-            && let Some(route) = self.pending_navigation.take()
+            && let Some(PendingNavigation::Opening(route)) = self.pending_navigation.take()
         {
             self.finish_navigation(route, cx);
         }

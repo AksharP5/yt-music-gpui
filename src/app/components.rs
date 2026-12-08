@@ -57,6 +57,23 @@ pub(in crate::app) fn primary_text_links<T: 'static>(
         })
 }
 
+pub(in crate::app) trait PageLink: InteractiveElement + Sized {
+    /// Starts reading `route` when the left button goes down on this link, so the
+    /// page arrives sooner. The link's click still opens it, and a release
+    /// anywhere else drops the read.
+    fn page_link(self, route: impl Into<Option<Route>>, cx: &Context<Music>) -> Self {
+        let Some(route) = route.into() else {
+            return self;
+        };
+        self.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, _, _, cx| view.press_link(route.clone(), cx)),
+        )
+    }
+}
+
+impl<T: InteractiveElement> PageLink for T {}
+
 pub(in crate::app) trait KeyboardControl:
     StatefulInteractiveElement + Styled + Sized
 {

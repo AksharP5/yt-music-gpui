@@ -396,6 +396,7 @@ impl Music {
                         .keyboard_control(self.theme)
                         .cursor_pointer()
                         .child(link.title.clone())
+                        .page_link(Route::Browse(link.clone()), cx)
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.navigate(Route::Browse(link.clone()), cx)
                         }))
@@ -809,6 +810,7 @@ impl Music {
             .cursor_pointer()
             .hover(|title| title.underline())
             .child(track.title.clone())
+            .page_link(Route::Browse(link.clone()), cx)
             .on_click(cx.listener(move |view, _, _, cx| {
                 view.navigate(Route::Browse(link.clone()), cx);
             }));
