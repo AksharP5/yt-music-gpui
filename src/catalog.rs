@@ -920,13 +920,16 @@ pub(crate) struct PlaylistEdits {
     pub removals: Vec<String>,
 }
 
-/// A library page's filter chips, sort menu and empty state.
+/// A library or discography page's filter chips, sort menu and empty state.
 #[derive(Clone, Debug, Default)]
 pub struct LibraryFilters {
     /// The icon-only chip that returns to the library landing page.
     pub clear: Option<BrowseLink>,
     /// Each chip targets its own page, or its deselected page when selected.
     pub chips: Vec<BrowseChoice>,
+    /// Reload-based filter chips, such as an artist discography's Albums and
+    /// Singles & EPs filters.
+    pub reload_chips: Vec<SortChoice>,
     pub sort: Vec<SortChoice>,
     /// The service's title and explanation for an empty page.
     pub empty: Option<(String, String)>,
@@ -1119,12 +1122,24 @@ impl Catalog {
     }
 
     pub fn more(&self, continuation: &Continuation) -> Result<Page> {
+        self.continuation(continuation, "More music")
+    }
+
+    pub fn reload(&self, continuation: &Continuation) -> Result<Page> {
+        self.continuation(continuation, "")
+    }
+
+    fn continuation(&self, continuation: &Continuation, fallback_title: &str) -> Result<Page> {
         let data = self.request_with_continuation(
             "browse",
             json!({"continuation": continuation.token()}),
             Some(continuation),
         )?;
-        self.bind_page(parse_page(&data, "More music")?, &data, Some(continuation))
+        self.bind_page(
+            parse_page(&data, fallback_title)?,
+            &data,
+            Some(continuation),
+        )
     }
 
     pub(crate) fn playlist_suggestions(
@@ -1149,7 +1164,7 @@ impl Catalog {
         let sorts = page
             .library
             .iter_mut()
-            .flat_map(|filters| &mut filters.sort)
+            .flat_map(|filters| filters.sort.iter_mut().chain(&mut filters.reload_chips))
             .chain(&mut page.playlist_sort)
             .chain(
                 page.podcast
@@ -2646,6 +2661,18 @@ fn library_filters(data: &Value) -> Option<LibraryFilters> {
                 label,
                 selected,
                 target,
+            });
+        } else if let Some(token) = command
+            .pointer(
+                "/browseSectionListReloadEndpoint/continuation/reloadContinuationData/continuation",
+            )
+            .and_then(Value::as_str)
+            .filter(|token| !token.is_empty())
+        {
+            filters.reload_chips.push(SortChoice {
+                label,
+                selected,
+                reload: Continuation::new(token),
             });
         }
     }
@@ -5425,6 +5452,74 @@ pub(crate) mod tests {
                 .unwrap()
                 .library
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn discography_reload_chips_parse_and_bind_visitor() {
+        let chip = |label, selected, nav, deselect| {
+            json!({
+                "chipCloudChipRenderer": {
+                    "text": {"runs": [{"text": label}]},
+                    "isSelected": selected,
+                    "navigationEndpoint": {
+                        "browseSectionListReloadEndpoint": {
+                            "continuation": {"reloadContinuationData": {"continuation": nav}}
+                        }
+                    },
+                    "onDeselectedCommand": {
+                        "browseSectionListReloadEndpoint": {
+                            "continuation": {"reloadContinuationData": {"continuation": deselect}}
+                        }
+                    }
+                }
+            })
+        };
+        let response = json!({
+            "responseContext": {"visitorData": "discog-visitor"},
+            "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "header": {
+                                        "musicSideAlignedItemRenderer": {
+                                            "startItems": [{
+                                                "chipCloudRenderer": {
+                                                    "chips": [
+                                                        chip("Albums", true, "albums-token", "all-token"),
+                                                        chip("Singles & EPs", false, "singles-token", "all-token"),
+                                                    ]
+                                                }
+                                            }]
+                                        }
+                                    },
+                                    "contents": []
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let catalog = Catalog::new().unwrap();
+        let filters = bind_first_page(&catalog, &response, "Daft Punk")
+            .unwrap()
+            .library
+            .unwrap();
+        assert!(filters.chips.is_empty());
+        assert_eq!(filters.reload_chips.len(), 2);
+        assert_eq!(filters.reload_chips[0].label, "Albums");
+        assert!(filters.reload_chips[0].selected);
+        assert_eq!(filters.reload_chips[0].reload.token(), "all-token");
+        assert_eq!(filters.reload_chips[1].label, "Singles & EPs");
+        assert!(!filters.reload_chips[1].selected);
+        assert_eq!(filters.reload_chips[1].reload.token(), "singles-token");
+        assert!(
+            catalog
+                .page_request("browse", json!({}), Some(&filters.reload_chips[1].reload))
+                .is_ok()
         );
     }
 
