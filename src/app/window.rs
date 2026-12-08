@@ -417,6 +417,10 @@ impl Network {
     /// "Back Online" stays this long before it slides away.
     const BACK_ONLINE: Duration = Duration::from_millis(2500);
     pub(super) const HEIGHT: f32 = 28.;
+    /// While offline, the app checks the connection after this long, then twice as long
+    /// each time up to `RECHECK_MAX`.
+    const RECHECK_FIRST: Duration = Duration::from_secs(3);
+    const RECHECK_MAX: Duration = Duration::from_secs(30);
 
     /// How much of the banner shows, from 0 to 1, and whether it is still moving.
     pub(super) fn shown(self, now: Instant) -> (f32, bool) {
@@ -437,6 +441,34 @@ impl Network {
                 (1. - eased, moving)
             }
         }
+    }
+}
+
+impl Music {
+    /// The web clears its banner when the connection returns. Reads here only happen when
+    /// the user asks for something, so while offline one cheap read checks again, waiting
+    /// on a timer in between.
+    pub(super) fn recheck_network(&self, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |view, cx| {
+            let mut wait = Network::RECHECK_FIRST;
+            loop {
+                cx.background_executor().timer(wait).await;
+                let reachable = cx
+                    .background_executor()
+                    .spawn(async { crate::catalog::reachable() })
+                    .await;
+                if reachable {
+                    let _ = view.update(cx, |view, cx| {
+                        if matches!(view.network, Network::Offline(_)) {
+                            view.network = Network::BackOnline(Instant::now());
+                            cx.notify();
+                        }
+                    });
+                    return;
+                }
+                wait = (wait * 2).min(Network::RECHECK_MAX);
+            }
+        })
     }
 }
 

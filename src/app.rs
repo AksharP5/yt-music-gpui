@@ -175,6 +175,8 @@ pub struct Music {
     notice: Option<String>,
     toast: Option<Toast>,
     network: Network,
+    /// While offline, the check that clears the banner once YouTube Music answers again.
+    network_recheck: Option<Task<()>>,
     catalog_requests: CatalogRequests,
     playback_jobs: PlaybackJobs,
     playback_generation: Arc<AtomicU64>,
@@ -242,6 +244,8 @@ pub struct Music {
     player_page: PlayerPage,
     overlay: Option<Overlay>,
     settings_section: SettingsSection,
+    /// Below 616px Settings opens on its list of sections, as on the web, until one is picked.
+    settings_listed: bool,
     overlay_anchor: Option<Point<Pixels>>,
     /// The "More options" button whose menu is open, so the menu can align to it.
     overlay_button: Option<Bounds<Pixels>>,
