@@ -744,7 +744,16 @@ impl Music {
                     let text_size = self.page_layout(window).text_size();
                     return self.show_episode_row(index, track_index, inset, text_size, &track, cx);
                 }
-                self.row(track_index, inset, window, cx)
+                // The web keeps 32px below search's top result before the other results.
+                let below_top_result = matches!(&self.route, Route::Search(search) if search.filter == SearchFilter::All)
+                    && self.page.shelves.first().is_some_and(|top| {
+                        top.layout != ShelfLayout::Featured && top.items.len() == track_index
+                    });
+                let row = self.row(track_index, inset, window, cx);
+                if below_top_result {
+                    return div().pt(px(32.)).child(row).into_any_element();
+                }
+                row
             }
             ListRow::Shelf(index) => self.shelf(index, inset, window, cx),
             ListRow::EmptyPlaylist if self.playlist_find.is_some() => {
