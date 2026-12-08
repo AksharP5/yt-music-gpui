@@ -116,12 +116,12 @@ impl PlayerPage {
         });
     }
 
-    pub(in crate::app) fn start(window: &mut Window, cx: &mut Context<Music>) -> Self {
+    pub(in crate::app) fn start(cx: &mut Context<Music>) -> Self {
         let (worker, events) = song_text::Worker::start();
-        cx.spawn_in(window, async move |view, cx| {
+        cx.spawn(async move |view, cx| {
             while let Ok(event) = events.recv().await {
                 if view
-                    .update_in(cx, |view, _, cx| view.player_details_loaded(event, cx))
+                    .update(cx, |view, cx| view.player_details_loaded(event, cx))
                     .is_err()
                 {
                     break;

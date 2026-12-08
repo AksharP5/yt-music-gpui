@@ -1010,9 +1010,8 @@ impl Music {
         &mut self,
         collection: &Collection,
         source: CollectionTrackSource,
-        window: &mut Window,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, Vec<Track>, &mut Window, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, Vec<Track>, Option<&mut Window>, &mut Context<Self>) + 'static,
     ) {
         let link = BrowseLink::new(collection.id.clone(), collection.title.clone());
         let displayed = (source == CollectionTrackSource::ReusePage
@@ -1036,21 +1035,19 @@ impl Music {
                 })
             })
         });
-        self.apply_collection_tracks(load, window, cx, then)
-            .detach();
+        self.apply_collection_tracks(load, cx, then).detach();
     }
 
     pub(in crate::app) fn apply_collection_tracks(
         &self,
         load: Task<anyhow::Result<Vec<Track>>>,
-        window: &mut Window,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, Vec<Track>, &mut Window, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, Vec<Track>, Option<&mut Window>, &mut Context<Self>) + 'static,
     ) -> Task<()> {
         let account_revision = self.account_revision;
-        cx.spawn_in(window, async move |view, cx| {
+        cx.spawn(async move |view, cx| {
             let tracks = load.await;
-            let _ = view.update_in(cx, |view, window, cx| {
+            let _ = Self::update_with_window(&view, cx, |view, window, cx| {
                 if view.account_revision != account_revision {
                     return;
                 }
@@ -1420,15 +1417,15 @@ pub(in crate::app) struct PlaybackChannels {
 }
 
 impl PlaybackChannels {
-    pub(in crate::app) fn start(window: &mut Window, cx: &mut Context<Music>) -> Self {
+    pub(in crate::app) fn start(cx: &mut Context<Music>) -> Self {
         let playback_generation = Arc::new(AtomicU64::new(0));
         let radio_generation = Arc::new(AtomicU64::new(0));
         let (playback_jobs, playback_completed) =
             PlaybackJobs::start(&playback_generation, &radio_generation, fetch_playback);
-        cx.spawn_in(window, async move |view, cx| {
+        cx.spawn(async move |view, cx| {
             while let Ok(result) = playback_completed.recv().await {
                 if view
-                    .update_in(cx, |view, _, cx| view.playback_result(result, cx))
+                    .update(cx, |view, cx| view.playback_result(result, cx))
                     .is_err()
                 {
                     break;
