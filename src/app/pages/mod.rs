@@ -153,6 +153,7 @@ pub(in crate::app) struct DetailList {
     /// frame are `None` until `attach_focus` gives them one.
     focus: Vec<Option<FocusHandle>>,
     needs_focus_handles: bool,
+    estimate: RowEstimate,
 }
 impl DetailList {
     pub(in crate::app) fn new() -> Self {
@@ -162,6 +163,7 @@ impl DetailList {
             episode_focus: VirtualListFocus::default(),
             focus: Vec::new(),
             needs_focus_handles: false,
+            estimate: RowEstimate::default(),
         }
     }
 
@@ -169,12 +171,14 @@ impl DetailList {
         self.state.reset(items);
         self.focus = vec![None; items];
         self.needs_focus_handles = items != 0;
+        self.estimate.invalidate();
     }
 
     pub(in crate::app) fn splice(&mut self, range: std::ops::Range<usize>, items: usize) {
         self.state.splice(range.clone(), items);
         self.focus.splice(range, std::iter::repeat_n(None, items));
         self.needs_focus_handles |= items != 0;
+        self.estimate.invalidate();
     }
 
     /// Gives the items added since the last frame their focus handles, keeping the scroll
@@ -652,6 +656,7 @@ impl Music {
         render: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) -> AnyElement + 'static,
     ) -> List {
         self.detail_list.attach_focus(cx);
+        self.detail_list.estimate.apply(&self.detail_list.state);
         self.scroll_areas.page = Some(Scroller::List(self.detail_list.state.clone()));
         list(
             self.detail_list.state.clone(),
