@@ -242,6 +242,10 @@ fn page_layout_centers_columns_in_the_full_area_beside_the_guide() {
     let phone = PageLayout::new(600., 600.);
     assert_eq!(phone.collection_inset(), 22.5);
     assert_eq!(600. - 2. * phone.collection_inset(), 555.);
+    // Measured at 400px: a 368px browse column at x=16 and 160px cards.
+    let phone = PageLayout::new(400., 400.);
+    assert_eq!((phone.inset, phone.column), (16., 368.));
+    assert_eq!(phone.card_width(), 160.);
 
     // 936px with 240px guide: 572px browse column at x=302.
     let medium = PageLayout::new(936., 936. - 240.);
