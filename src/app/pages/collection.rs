@@ -691,6 +691,35 @@ impl Music {
                 ),
             );
         }
+        if episode.is_some() && self.account.is_none() {
+            // The web's "Queue to Episodes for Later" asks a guest to sign in, from under the button.
+            let bounds = Rc::new(Cell::new(Bounds::default()));
+            let measured = bounds.clone();
+            // Unlike the menu beside it, the web's button doesn't lighten on hover.
+            let fill = self.theme.panel;
+            actions = actions.child(
+                tinted_button_with_hover(
+                    "episode-save",
+                    "add-circle",
+                    "",
+                    self.theme.text,
+                    fill,
+                    self.theme,
+                )
+                .size(px(36.))
+                .bg(fill)
+                .child(
+                    canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
+                        .absolute()
+                        .inset_0(),
+                )
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    let button = bounds.get();
+                    view.open_sign_in_prompt(SignInPrompt::SaveToLibrary, window, cx);
+                    view.overlay_anchor = Some(point(button.left(), button.bottom()));
+                })),
+            );
+        }
         if has_tracks && !podcast && playlist_shuffle.is_none() {
             actions = actions.child(self.play_all_button(false, cx));
         }

@@ -57,6 +57,9 @@ impl AssetSource for Assets {
             "volume" => Some(Cow::Borrowed(include_bytes!("../assets/icons/volume.svg"))),
             "mute" => Some(Cow::Borrowed(include_bytes!("../assets/icons/mute.svg"))),
             "plus" => Some(Cow::Borrowed(include_bytes!("../assets/icons/plus.svg"))),
+            "add-circle" => Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/add-circle.svg"
+            ))),
             "search-clear" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/search-clear.svg"
             ))),
