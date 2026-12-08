@@ -1,0 +1,1830 @@
+//! Keyboard input must act on the visible dialog rather than a background control.
+
+use super::navigation::{check_cache_window, reply};
+use super::render::{key, wait_for_presented_frame};
+use crate::app::{Overlay, Route};
+use crate::catalog::{BrowseChoice, BrowseLink};
+use crate::media_controls;
+use gpui::{AppContext, MouseMoveEvent, PlatformInput, point};
+
+/// Where the app is going: a navigation from a page on screen waits for its read, so
+/// the route changes only when the page arrives.
+pub(super) fn destination(music: &crate::app::Music) -> &Route {
+    music.pending_navigation.as_ref().unwrap_or(&music.route)
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn tab_reaches_a_stacked_playlist_header_before_its_songs() -> anyhow::Result<()> {
+    use crate::app::sync::tests::page;
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            window.resize(gpui::size(gpui::px(1470.), gpui::px(760.)));
+            view.sidebar_collapsed = true;
+            let mut playlist = page(40, false);
+            playlist.header = crate::catalog::parse_page(
+                &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
+                        "title":{"simpleText":"Playlist"}
+                    }},"contents":[]}),
+                "Playlist",
+            )
+            .unwrap()
+            .header;
+            view.navigate(Route::Browse(BrowseLink::new("VLtest", "Playlist")), cx);
+            reply(view, playlist, cx);
+        });
+        ui.frame().await;
+        ui.update(|view, window, cx| {
+            assert!(
+                !view.detail_list.inline_header,
+                "the header stands beside the songs"
+            );
+            // Find sits above the first song, so the stop before it ends the header.
+            view.open_playlist_find(window, cx);
+        });
+        ui.frame().await;
+
+        ui.key("shift-tab").await;
+        ui.key("enter").await;
+        ui.update(|view, _, _| {
+            assert!(matches!(&view.route, Route::Browse(link) if link.id == "VLtest"));
+            assert!(
+                matches!(view.overlay, Some(Overlay::Collection(_))),
+                "Shift+Tab from the songs must reach the header's menu"
+            );
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn typing_in_playlist_find_leaves_playback_and_navigation_alone() -> anyhow::Result<()> {
+    use crate::app::sync::tests::page;
+
+    check_cache_window(async |mut ui| {
+        let before = ui.update(|view, window, cx| {
+            view.account = None;
+            view.route = Route::Browse(BrowseLink::new("VLtest", "Playlist"));
+            view.page = page(8, false);
+            view.page.header = crate::catalog::parse_page(
+                &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
+                        "title":{"simpleText":"Playlist"}
+                    }},"contents":[]}),
+                "Playlist",
+            )
+            .unwrap()
+            .header;
+            view.library.queue.replace(view.page.tracks(), 2);
+            view.rebuild_rows();
+            view.open_playlist_find(window, cx);
+            (view.library.clone(), view.playback, view.position)
+        });
+        ui.frame().await;
+
+        let mut typed = String::new();
+        for letter in ["m", "j", "k", "s", "r", "g", "h", "/"] {
+            ui.key(letter).await;
+            typed.push_str(letter);
+            ui.update(|view, _, cx| {
+                assert_eq!(view.library.volume, before.0.volume, "after {typed}");
+                assert_eq!(view.library.muted, before.0.muted, "after {typed}");
+                assert_eq!(view.library.repeat, before.0.repeat, "after {typed}");
+                assert_eq!(
+                    view.library.queue.index, before.0.queue.index,
+                    "after {typed}"
+                );
+                assert_eq!(
+                    view.library.queue.tracks, before.0.queue.tracks,
+                    "after {typed}"
+                );
+                assert_eq!(
+                    view.library.queue.shuffled, before.0.queue.shuffled,
+                    "after {typed}"
+                );
+                assert_eq!(view.playback, before.1, "after {typed}");
+                assert_eq!(view.position, before.2, "after {typed}");
+                assert!(matches!(&view.route, Route::Browse(link) if link.id == "VLtest"));
+                assert!(view.overlay.is_none());
+                assert_eq!(view.playlist_find.as_ref().unwrap().text(cx), typed);
+            });
+        }
+
+        ui.key("escape").await;
+        ui.update(|view, _, _| assert!(view.playlist_find.is_none()));
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn settings_dropdown_arrows_start_at_the_selected_option() -> anyhow::Result<()> {
+    use crate::app::{Music, SettingsSection};
+    use crate::player::{AudioQuality, PlaybackSpeed, VideoQuality};
+
+    type SelectedIndex = fn(&Music) -> usize;
+    check_cache_window(async |mut ui| {
+        let choices: [(_, _, _, _, SelectedIndex); 3] = [
+            ("Audio quality", 5, 1, 2, |view| {
+                AudioQuality::ALL
+                    .iter()
+                    .position(|choice| *choice == view.library.quality)
+                    .unwrap()
+            }),
+            ("Video quality", 6, 4, 7, |view| {
+                VideoQuality::ALL
+                    .iter()
+                    .position(|choice| *choice == view.library.video_quality)
+                    .unwrap()
+            }),
+            ("Playback speed", 7, 3, 7, |view| {
+                PlaybackSpeed::ALL
+                    .iter()
+                    .position(|choice| *choice == view.library.speed)
+                    .unwrap()
+            }),
+        ];
+        for (label, tabs, selected, last, current) in choices {
+            ui.update(|view, window, cx| {
+                view.settings_section = SettingsSection::Playback;
+                view.open_overlay(Overlay::Settings, window, cx);
+            });
+            ui.frame().await;
+            for _ in 0..tabs {
+                ui.key("tab").await;
+            }
+            let opener = ui.update(|view, window, cx| {
+                assert_eq!(current(view), selected, "{label} initial value");
+                window.focused(cx).unwrap()
+            });
+
+            for (keys, before, after) in [
+                (&["down"][..], selected, selected + 1),
+                (&["end", "down"][..], selected + 1, 0),
+                (&["end", "home", "up"][..], 0, last),
+                (&[][..], last, last),
+            ] {
+                ui.key("enter").await;
+                for name in keys {
+                    ui.key(name).await;
+                }
+                ui.update(|view, _, _| {
+                    assert!(
+                        matches!(view.overlay, Some(Overlay::SettingChoices(..))),
+                        "{label} menu is open"
+                    );
+                    assert_eq!(current(view), before, "{label} before Enter");
+                });
+                ui.key("enter").await;
+                ui.update(|view, window, _| {
+                    assert_eq!(current(view), after, "{label} after {keys:?} and Enter");
+                    assert!(
+                        matches!(view.overlay, Some(Overlay::Settings)),
+                        "{label} menu closed"
+                    );
+                    assert!(opener.is_focused(window), "{label} focus returned");
+                });
+            }
+        }
+    })
+}
+
+mod focus_return {
+    use super::super::navigation::{check_cache_window, reply};
+    use super::super::render::{key, wait_for_presented_frame};
+    use crate::app::{Music, Overlay, Route, Search, SettingsSection, sync::tests::page};
+    use crate::catalog::{
+        BrowseChoice, BrowseLink, Chapter, EpisodeContext, Item, Shelf, ShelfLayout,
+    };
+    use crate::search::{SearchFilter, SearchScope};
+    use gpui::{
+        AppContext, AsyncApp, Context, FocusHandle, Focusable, Pixels, Point, Window, WindowHandle,
+        point, px, size,
+    };
+
+    enum Input {
+        Keys(&'static [&'static str]),
+        Click(fn(&Music, &Window) -> Point<Pixels>),
+        Call(fn(&mut Music, &mut Window, &mut Context<Music>)),
+    }
+
+    enum Back {
+        Opener,
+        /// The opener is gone, so focus falls back to the page.
+        Page,
+    }
+
+    struct Row {
+        name: &'static str,
+        prepare: fn(&mut Music, &mut Window, &mut Context<Music>),
+        tabs: usize,
+        open: Input,
+        opened: fn(&Music) -> bool,
+        close: &'static [Input],
+        back: Back,
+    }
+
+    /// Returns where a click put focus on mouse down, which makes the clicked control the opener.
+    async fn send(
+        input: &Input,
+        window: WindowHandle<Music>,
+        cx: &mut AsyncApp,
+    ) -> Option<FocusHandle> {
+        match input {
+            Input::Keys(keys) => {
+                for name in *keys {
+                    key(window, cx, name).await;
+                }
+                None
+            }
+            Input::Call(call) => {
+                window.update(cx, call).unwrap();
+                wait_for_presented_frame(window, cx).await;
+                None
+            }
+            Input::Click(at) => {
+                let position = window
+                    .update(cx, |view, window, _| at(view, window))
+                    .unwrap();
+                // The handle form leaves Music free for the handlers the event reaches.
+                let [down, up] = super::super::left_click(position);
+                let focused = cx
+                    .update_window(window.into(), |_, window, cx| {
+                        window.dispatch_event(down, cx);
+                        window.focused(cx)
+                    })
+                    .unwrap();
+                cx.update_window(window.into(), |_, window, cx| {
+                    window.dispatch_event(up, cx);
+                })
+                .unwrap();
+                wait_for_presented_frame(window, cx).await;
+                focused
+            }
+        }
+    }
+
+    /// One episode with a chapter on an editable playlist, so its header offers every dialog.
+    fn collection(view: &mut Music, window: &mut Window, cx: &mut Context<Music>) {
+        let mut track = page(1, false).tracks()[0].clone();
+        track.details.episode = Some(Box::new(EpisodeContext {
+            chapters: vec![Chapter {
+                title: "Opening chapter".into(),
+                start_seconds: 0,
+            }],
+            ..Default::default()
+        }));
+        // The default compact guide keeps the header tab order short.
+        view.sidebar_collapsed = false;
+        view.sidebar_playlists.clear();
+        view.route = Route::Browse(BrowseLink::new("VLdialog", "Dialog playlist"));
+        view.page = page(0, false);
+        view.page.title = "Dialog playlist".into();
+        view.page.description = "Read the complete playlist description".into();
+        view.page.editable = true;
+        view.page.privacy = Some("PRIVATE".into());
+        view.page.shelves = vec![Shelf {
+            rows_per_column: None,
+            strapline: String::new(),
+            title: String::new(),
+            items: vec![Item::Track(track)],
+            layout: ShelfLayout::Songs,
+            more: None,
+        }];
+        view.page.header = crate::catalog::parse_page(
+            &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{"title":{"simpleText":"Dialog playlist"}}},"contents":[]}),
+            "Dialog playlist",
+        )
+        .unwrap()
+        .header;
+        view.rebuild_rows();
+        window.resize(size(px(850.), px(560.)));
+        window.focus(&view.focus, cx);
+    }
+
+    fn countries(view: &mut Music, window: &mut Window, cx: &mut Context<Music>) {
+        view.sidebar_collapsed = false;
+        view.sidebar_playlists.clear();
+        view.route = Route::Browse(BrowseLink::new("FEmusic_charts", "Charts"));
+        view.page = page(1, false);
+        view.page.title = "Charts".into();
+        view.rebuild_rows();
+        window.resize(size(px(850.), px(560.)));
+        window.focus(&view.focus, cx);
+        view.page.countries = (0..4)
+            .map(|index| BrowseChoice {
+                label: format!("Country {index}"),
+                selected: index == 0,
+                target: BrowseLink::new(format!("country-{index}"), format!("Country {index}")),
+            })
+            .collect();
+    }
+
+    fn songs(view: &mut Music, window: &mut Window, cx: &mut Context<Music>) {
+        window.resize(size(px(1280.), px(800.)));
+        view.sidebar_collapsed = false;
+        view.route = Route::Browse(BrowseLink::new("VLfocus", "Songs"));
+        view.page = page(2, false);
+        view.library
+            .queue
+            .replace(vec![view.page.tracks()[0].clone()], 0);
+        view.library.autoplay = false;
+        view.rebuild_rows();
+        window.focus(&view.search.focus_handle(cx), cx);
+    }
+
+    fn sidebar_row(view: &mut Music, window: &mut Window, cx: &mut Context<Music>) {
+        songs(view, window, cx);
+        view.sidebar_playlists = vec![
+            serde_json::from_value(serde_json::json!({
+                "id": "VLkeyboard",
+                "title": "Keyboard playlist",
+                "subtitle": "Playlist"
+            }))
+            .unwrap(),
+        ];
+        window.focus(&view.sidebar_focus.handle(0, cx), cx);
+    }
+
+    fn featured(view: &mut Music, window: &mut Window, cx: &mut Context<Music>) {
+        songs(view, window, cx);
+        view.route = Route::Search(Search {
+            query: "Song".into(),
+            filter: SearchFilter::All,
+            scope: SearchScope::Catalog,
+            params: None,
+        });
+        view.page.shelves[0].layout = ShelfLayout::Featured;
+        view.rebuild_rows();
+        window.focus(&view.focus, cx);
+    }
+
+    fn featured_save(view: &Music, window: &Window) -> Point<Pixels> {
+        let bounds = view.detail_list.state.bounds_for_item(1).unwrap();
+        let layout = view.page_layout(window);
+        let inset = (bounds.size.width - px(layout.search_width())) / 2.;
+        let save_center = if layout.tier < crate::app::pages::Tier::Wide {
+            115.
+        } else {
+            149.
+        };
+        point(
+            bounds.left() + inset + px(326.),
+            bounds.top() + px(save_center),
+        )
+    }
+
+    fn arriving_page(view: &mut Music, window: &mut Window, cx: &mut Context<Music>) {
+        songs(view, window, cx);
+        view.navigate(Route::Browse(BrowseLink::new("VLarriving", "Arriving")), cx);
+    }
+
+    fn open_menu(view: &mut Music, window: &mut Window, cx: &mut Context<Music>) {
+        view.open_item_menu(1, window, cx);
+    }
+
+    fn open_account(view: &mut Music, window: &mut Window, cx: &mut Context<Music>) {
+        view.open_overlay(Overlay::Account, window, cx);
+    }
+
+    const ESCAPE: &[Input] = &[Input::Keys(&["escape"])];
+    const BACKDROP: &[Input] = &[Input::Click(|_, _| point(px(8.), px(8.)))];
+
+    /// Every kind of overlay, opened from the real control where one is reachable and closed
+    /// by Escape, a click outside, an action or code, must hand focus back to its opener.
+    #[test]
+    #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+    fn overlays_return_focus_to_their_opener() -> anyhow::Result<()> {
+        let rows = [
+            Row {
+                name: "Help, Escape",
+                prepare: sidebar_row,
+                tabs: 0,
+                open: Input::Keys(&["?"]),
+                opened: |view| matches!(view.overlay, Some(Overlay::Help)),
+                close: ESCAPE,
+                back: Back::Opener,
+            },
+            Row {
+                name: "Description, Escape",
+                prepare: collection,
+                tabs: 10,
+                open: Input::Keys(&["enter"]),
+                opened: |view| matches!(view.overlay, Some(Overlay::Description { .. })),
+                close: ESCAPE,
+                back: Back::Opener,
+            },
+            Row {
+                name: "Chapters, click outside",
+                prepare: collection,
+                tabs: 14,
+                open: Input::Keys(&["enter"]),
+                opened: |view| matches!(view.overlay, Some(Overlay::Chapters(_))),
+                close: BACKDROP,
+                back: Back::Opener,
+            },
+            Row {
+                name: "Playlist menu, Escape",
+                prepare: collection,
+                tabs: 13,
+                open: Input::Keys(&["enter"]),
+                opened: |view| matches!(view.overlay, Some(Overlay::Collection(_))),
+                close: ESCAPE,
+                back: Back::Opener,
+            },
+            Row {
+                name: "Edit playlist form, Escape",
+                prepare: collection,
+                tabs: 15,
+                open: Input::Keys(&["enter"]),
+                opened: |view| matches!(view.overlay, Some(Overlay::PlaylistForm { .. })),
+                close: ESCAPE,
+                back: Back::Opener,
+            },
+            Row {
+                name: "Delete playlist, Cancel",
+                prepare: collection,
+                tabs: 16,
+                open: Input::Keys(&["enter"]),
+                opened: |view| matches!(view.overlay, Some(Overlay::DeletePlaylist { .. })),
+                close: &[Input::Keys(&["shift-tab", "enter"])],
+                back: Back::Opener,
+            },
+            Row {
+                name: "Country picker, Escape",
+                prepare: countries,
+                tabs: 9,
+                open: Input::Keys(&["enter"]),
+                opened: |view| matches!(view.overlay, Some(Overlay::CountryPicker(_))),
+                close: ESCAPE,
+                back: Back::Opener,
+            },
+            Row {
+                name: "Song menu, Add to queue",
+                prepare: songs,
+                tabs: 0,
+                open: Input::Call(open_menu),
+                opened: |view| matches!(view.overlay, Some(Overlay::Track { .. })),
+                close: &[Input::Keys(&["home", "down", "down", "enter"])],
+                back: Back::Opener,
+            },
+            Row {
+                name: "Song menu, Chapters, Escape",
+                prepare: collection,
+                tabs: 0,
+                open: Input::Call(|view, window, cx| view.open_item_menu(0, window, cx)),
+                opened: |view| matches!(view.overlay, Some(Overlay::Track { .. })),
+                close: &[Input::Keys(&["home", "down", "enter", "escape"])],
+                back: Back::Opener,
+            },
+            Row {
+                name: "Song menu, closed by a page arriving",
+                prepare: arriving_page,
+                tabs: 1,
+                open: Input::Call(|view, window, cx| {
+                    view.open_track_menu(page(1, false).tracks()[0].clone(), None, window, cx)
+                }),
+                opened: |view| matches!(view.overlay, Some(Overlay::Track { .. })),
+                close: &[Input::Call(|view, _, cx| {
+                    reply(view, page(2, false), cx);
+                })],
+                back: Back::Opener,
+            },
+            Row {
+                name: "Account menu, click outside",
+                prepare: songs,
+                tabs: 0,
+                open: Input::Call(open_account),
+                opened: |view| matches!(view.overlay, Some(Overlay::Account)),
+                close: BACKDROP,
+                back: Back::Opener,
+            },
+            Row {
+                name: "Account menu, Settings, Escape",
+                prepare: songs,
+                tabs: 0,
+                open: Input::Call(open_account),
+                opened: |view| matches!(view.overlay, Some(Overlay::Account)),
+                close: &[Input::Keys(&[
+                    "down", "down", "down", "down", "enter", "escape",
+                ])],
+                back: Back::Opener,
+            },
+            Row {
+                name: "Setting choices, Escape",
+                prepare: |view, window, cx| {
+                    songs(view, window, cx);
+                    view.settings_section = SettingsSection::Playback;
+                    view.open_overlay(Overlay::Settings, window, cx);
+                },
+                tabs: 5,
+                open: Input::Keys(&["enter"]),
+                opened: |view| matches!(view.overlay, Some(Overlay::SettingChoices(..))),
+                close: ESCAPE,
+                back: Back::Opener,
+            },
+            Row {
+                name: "Save to playlist, New playlist, Escape",
+                prepare: songs,
+                tabs: 0,
+                open: Input::Call(|view, window, cx| {
+                    view.playlist_picker(vec![view.page.tracks()[0].clone()], window, cx)
+                }),
+                opened: |view| matches!(view.overlay, Some(Overlay::PlaylistPicker { .. })),
+                close: &[Input::Keys(&["shift-tab", "enter", "escape"])],
+                back: Back::Opener,
+            },
+            Row {
+                name: "Featured Save click, Escape",
+                prepare: featured,
+                tabs: 0,
+                open: Input::Click(featured_save),
+                opened: |view| matches!(view.overlay, Some(Overlay::PlaylistPicker { .. })),
+                close: ESCAPE,
+                back: Back::Opener,
+            },
+            Row {
+                name: "Sidebar New playlist click, Escape",
+                prepare: |view, window, cx| {
+                    songs(view, window, cx);
+                    window.focus(&view.focus, cx);
+                },
+                tabs: 0,
+                // The wide guide's New playlist button follows its three navigation rows.
+                open: Input::Click(|_, _| point(px(120.), px(283.))),
+                opened: |view| matches!(view.overlay, Some(Overlay::PlaylistForm { .. })),
+                close: ESCAPE,
+                back: Back::Opener,
+            },
+            Row {
+                name: "Help after its opener is removed, Escape",
+                prepare: sidebar_row,
+                tabs: 0,
+                open: Input::Keys(&["?"]),
+                opened: |view| matches!(view.overlay, Some(Overlay::Help)),
+                close: &[
+                    Input::Call(|view, _, cx| {
+                        view.sidebar_playlists.clear();
+                        cx.notify();
+                    }),
+                    Input::Keys(&["escape"]),
+                ],
+                back: Back::Page,
+            },
+        ];
+        check_cache_window(async move |mut ui| {
+            let window = ui.window;
+            let mut failures = Vec::new();
+            for row in &rows {
+                ui.update(|view, window, cx| {
+                    view.close_overlay(window, cx);
+                    (row.prepare)(view, window, cx);
+                    cx.notify();
+                });
+                ui.frame().await;
+                for _ in 0..row.tabs {
+                    ui.key("tab").await;
+                }
+                let focused = ui.update(|_, window, cx| window.focused(cx));
+                let opener = send(&row.open, window, ui.cx).await.or(focused);
+                let opened = ui.update(|view, _, _| {
+                    (row.opened)(view)
+                        .then_some(())
+                        .ok_or_else(|| view.overlay.as_ref().map(std::mem::discriminant))
+                });
+                if let Err(overlay) = opened {
+                    failures.push(format!("{}: did not open; open: {overlay:?}", row.name));
+                    continue;
+                }
+                for input in row.close {
+                    send(input, window, ui.cx).await;
+                }
+                let returned = ui.update(|view, window, _| {
+                    assert!(!(row.opened)(view), "{}: did not close", row.name);
+                    match row.back {
+                        Back::Opener => opener.as_ref().is_some_and(|o| o.is_focused(window)),
+                        Back::Page => view.focus.is_focused(window),
+                    }
+                });
+                println!("FOCUS_RETURN {}: {returned}", row.name);
+                if !returned {
+                    failures.push(format!("{}: focus did not return", row.name));
+                }
+            }
+            assert!(failures.is_empty(), "{failures:#?}");
+        })
+    }
+
+    /// GPUI focuses a clicked control, and Space on a focused control clicks it. After clicking
+    /// Previous, Space must pause, as on the web, not go back another song; a control reached
+    /// with Tab still takes Space.
+    #[test]
+    #[ignore = "requires an isolated native window; records player commands without loading media"]
+    fn space_after_clicking_previous_pauses_instead_of_going_back_again() -> anyhow::Result<()> {
+        use crate::app::Playback;
+        use crate::player::record_play_requests;
+
+        check_cache_window(async |mut ui| {
+            let window = ui.window;
+            let requests = ui.update(|view, window, cx| {
+                songs(view, window, cx);
+                super::super::isolate_playback(view);
+                view.account = None;
+                view.account_operation = None;
+                view.library.queue.replace(page(3, false).tracks(), 2);
+                view.active_id = Some(1);
+                view.playback = Playback::Loaded {
+                    paused: false,
+                    buffering: false,
+                };
+                view.position = 0.;
+                let (player, requests) = record_play_requests();
+                view.player = Some(player);
+                window.focus(&view.focus, cx);
+                cx.notify();
+                requests
+            });
+            ui.frame().await;
+            let previous =
+                ui.update(|_, window, _| point(px(26.), window.viewport_size().height - px(36.)));
+            for event in super::super::left_click(previous) {
+                ui.cx
+                    .update_window(window.into(), |_, window, cx| {
+                        window.dispatch_event(event, cx);
+                    })
+                    .unwrap();
+            }
+            ui.frame().await;
+            let previous_focus = ui.update(|view, window, cx| {
+                assert_eq!(
+                    view.library.queue.index,
+                    Some(1),
+                    "the click goes back a song"
+                );
+                assert_eq!(requests().len(), 1);
+                assert!(!view.playback.is_paused());
+                let focused = window.focused(cx).unwrap();
+                assert_ne!(focused, view.focus, "the click focuses Previous");
+                focused
+            });
+
+            ui.key("space").await;
+            ui.update(|view, window, _| {
+                assert_eq!(
+                    view.library.queue.index,
+                    Some(1),
+                    "Space must not press Previous again"
+                );
+                assert!(requests().is_empty());
+                assert!(view.playback.is_paused(), "Space pauses");
+                assert!(view.focus.is_focused(window));
+            });
+
+            ui.key("tab").await;
+            ui.update(|_, window, cx| window.focus(&previous_focus, cx));
+            ui.frame().await;
+            ui.key("space").await;
+            ui.update(|view, _, _| {
+                assert_eq!(
+                    view.library.queue.index,
+                    Some(0),
+                    "Space presses Previous reached by keyboard"
+                );
+            });
+        })
+    }
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn mute_preserves_the_chosen_volume_and_slider_changes_unmute() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let (player, commands) = crate::player::record_mpv_commands();
+        let expect_volume = |percent: f64| {
+            assert_eq!(
+                commands(),
+                [serde_json::json!(["set_property", "volume", percent])]
+            );
+        };
+        ui.update(|music, window, cx| {
+            music.player = Some(player);
+            let track = music.page.tracks()[0].clone();
+            music.library.queue.replace(vec![track], 0);
+            assert!(music.set_volume(25., cx));
+            window.focus(&music.focus, cx);
+        });
+        ui.frame().await;
+        expect_volume(25.);
+        let slider = ui.update(|music, _, _| {
+            let bounds = music.volume_bounds.get();
+            assert!(bounds.size.width > gpui::px(0.));
+            point(bounds.left() + bounds.size.width * 0.25, bounds.center().y)
+        });
+        let hover_slider = async |cx: &mut gpui::AsyncApp| {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: slider,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+            wait_for_presented_frame(window, cx).await;
+        };
+        hover_slider(ui.cx).await;
+        super::render::capture_frame(window, ui.cx, "volume-before-mute");
+
+        ui.key("m").await;
+        ui.update(|music, window, _| {
+            assert_eq!(music.library.volume, 25.);
+            assert!(music.library.muted);
+            assert_eq!(music.library.effective_volume(), 0.);
+            expect_volume(0.);
+            super::render::capture(window, "volume-muted");
+        });
+        ui.key("m").await;
+        ui.update(|music, _, _| {
+            assert_eq!(music.library.volume, 25.);
+            assert!(!music.library.muted);
+            assert_eq!(music.library.effective_volume(), 25.);
+            expect_volume(25.);
+        });
+
+        ui.key("m").await;
+        expect_volume(0.);
+        assert!(
+            window
+                .update(ui.cx, |music, _, _| music.library.muted)
+                .unwrap()
+        );
+        hover_slider(ui.cx).await;
+        ui.cx
+            .update_window(window.into(), |_, window, cx| {
+                for event in super::left_click(slider) {
+                    window.dispatch_event(event, cx);
+                }
+            })
+            .unwrap();
+        ui.frame().await;
+        ui.update(|music, window, cx| {
+            assert_eq!(music.library.volume, 25.);
+            assert!(
+                !music.library.muted,
+                "Clicking the same slider value must unmute"
+            );
+            expect_volume(25.);
+            music.toggle_mute(cx);
+            expect_volume(0.);
+            music.desktop_event(media_controls::Event::Volume(25.), cx);
+            assert!(!music.library.muted, "Desktop volume must also unmute");
+            assert_eq!(music.library.effective_volume(), 25.);
+            expect_volume(25.);
+            super::render::capture(window, "volume-unmuted");
+            assert!(music.set_volume(0., cx));
+            expect_volume(0.);
+            window.focus(&music.focus, cx);
+        });
+        ui.key("m").await;
+        ui.update(|music, _, _| {
+            assert!(!music.library.muted);
+            assert_eq!(music.library.effective_volume(), 20.);
+            expect_volume(20.);
+        });
+        super::render::capture_frame(window, ui.cx, "volume-unmuted-from-zero");
+
+        // As on the web, every wheel event over the slider steps by 10, whatever
+        // its size, and a muted slider steps from the volume it would unmute to.
+        ui.key("m").await;
+        expect_volume(0.);
+        hover_slider(ui.cx).await;
+        for (delta, volume) in [(4., 30.), (-400., 20.)] {
+            ui.dispatch([PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+                position: slider,
+                delta: gpui::ScrollDelta::Pixels(point(gpui::px(0.), gpui::px(delta))),
+                touch_phase: gpui::TouchPhase::Moved,
+                ..Default::default()
+            })]);
+            ui.frame().await;
+            ui.update(|music, _, _| {
+                assert!(!music.library.muted);
+                assert_eq!(music.library.volume, volume);
+            });
+            expect_volume(volume);
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn help_blocks_background_keyboard_clicks_and_restores_focus() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let return_focus = ui.update(|music, _, cx| {
+            music.sidebar_playlists = vec![
+                serde_json::from_value(serde_json::json!({
+                    "id": "VLkeyboard",
+                    "title": "Keyboard playlist",
+                    "subtitle": "Playlist"
+                }))
+                .unwrap(),
+            ];
+            music.sidebar_collapsed = false;
+            cx.notify();
+            music.sidebar_focus.handle(0, cx)
+        });
+        ui.frame().await;
+        ui.update(|_, window, cx| window.focus(&return_focus, cx));
+        ui.frame().await;
+
+        ui.key("?").await;
+        for activation in ["enter", "space"] {
+            ui.key(activation).await;
+            ui.update(|music, _, _| {
+                assert!(matches!(music.overlay, Some(Overlay::Help)));
+                assert!(
+                    *destination(music) == Route::Explore,
+                    "Keyboard activation inside Help must not open the background playlist"
+                );
+            });
+        }
+
+        ui.key("escape").await;
+        ui.update(|music, window, _| {
+            assert!(music.overlay.is_none());
+            assert!(return_focus.is_focused(window));
+        });
+        ui.key("enter").await;
+        ui.update(|music, _, _| {
+            assert!(matches!(destination(music), Route::Browse(link) if link.id == "VLkeyboard"));
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires a private native desktop and D-Bus"]
+fn escape_closes_the_top_visible_layer() -> anyhow::Result<()> {
+    use gpui::{px, size};
+
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        ui.update(|music, window, cx| {
+            music.library.queue.replace(music.page.tracks(), 0);
+            music.player_open = true;
+            window.resize(size(px(900.), px(800.)));
+            window.focus(&music.focus, cx);
+        });
+        ui.frame().await;
+        let open_drawer = async |cx: &mut gpui::AsyncApp| {
+            cx.update_window(window.into(), |_, window, cx| {
+                for event in super::left_click(point(px(36.), px(32.))) {
+                    window.dispatch_event(event, cx);
+                }
+            })
+            .unwrap();
+            wait_for_presented_frame(window, cx).await;
+        };
+        open_drawer(ui.cx).await;
+        ui.key("g").await;
+        ui.key(",").await;
+        for (settings, drawer) in [(true, true), (false, true), (false, false)] {
+            ui.update(|music, _, _| {
+                assert_eq!(matches!(music.overlay, Some(Overlay::Settings)), settings);
+                assert_eq!(music.guide_drawer, drawer);
+                assert!(music.player_open);
+            });
+            if drawer {
+                ui.key("escape").await;
+            }
+        }
+
+        open_drawer(ui.cx).await;
+        ui.update(|_, window, _| window.resize(size(px(1280.), px(800.))));
+        ui.frame().await;
+        ui.key("escape").await;
+        ui.update(|music, _, _| assert!(!music.player_open));
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn country_arrows_choose_the_highlighted_country_after_tabbing_into_rows() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        ui.update(|music, window, cx| {
+            music.page.countries = (0..4)
+                .map(|index| BrowseChoice {
+                    label: format!("Country {index}"),
+                    selected: index == 0,
+                    target: BrowseLink::new(
+                        format!("keyboard-country-{index}"),
+                        format!("Country {index}"),
+                    ),
+                })
+                .collect();
+            music.country_picker(window, cx);
+        });
+        ui.frame().await;
+
+        // Tab onto the second country row.
+        ui.key("tab").await;
+        ui.key("tab").await;
+        super::render::capture_frame(window, ui.cx, "country-before-arrow");
+        ui.key("down").await;
+        super::render::capture_frame(window, ui.cx, "country-after-arrow");
+        ui.key("enter").await;
+        ui.update(|music, _, _| {
+            assert!(music.overlay.is_none());
+            assert_eq!(
+                match destination(music) {
+                    Route::Browse(link) => Some(link.id.as_str()),
+                    _ => None,
+                },
+                Some("keyboard-country-2"),
+                "Down from the second country must make Enter choose the third country"
+            );
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn compact_playlist_menu_focus_reveals_the_last_action() -> anyhow::Result<()> {
+    use crate::{
+        app::Music,
+        catalog::{Chapter, EpisodeContext, Item},
+    };
+    use gpui::{px, size};
+
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let visible = |view: &Music, child| {
+            let scroll = &view.menu_scroll;
+            let row = scroll.bounds_for_item(child).unwrap();
+            let offset = scroll.offset().y;
+            row.top() + offset >= scroll.bounds().top()
+                && row.bottom() + offset <= scroll.bounds().bottom()
+        };
+
+        // The podcast menu has a subtitle above its actions.
+        for (episode, first, last) in [(false, 1, 12), (true, 2, 14)] {
+            ui.update(|view, window, cx| {
+                window.resize(size(px(850.), px(560.)));
+                view.route = Route::Browse(BrowseLink::new("VLcompact", "Editable playlist"));
+                view.page =
+                    crate::app::sync::tests::response(&[("Songs", vec![0, 1, 2, 3])], None, true);
+                view.page.editable = true;
+                let Item::Track(song) = &mut view.page.shelves[0].items[1] else {
+                    panic!("Expected a song");
+                };
+                song.details.add_library = Some("test-save".into());
+                song.details.album_id = Some("MPREcompact".into());
+                song.details.artist_id = Some("UCcompact".into());
+                if episode {
+                    song.details.episode = Some(Box::new(EpisodeContext {
+                        show_id: Some("MPSPcompact".into()),
+                        subtitle: "Synthetic podcast episode".into(),
+                        chapters: vec![Chapter {
+                            title: "Opening chapter".into(),
+                            start_seconds: 0,
+                        }],
+                        ..Default::default()
+                    }));
+                }
+
+                view.rebuild_rows();
+                cx.notify();
+            });
+            ui.frame().await;
+            ui.cx
+                .update_window(window.into(), |_, window, cx| {
+                    window.dispatch_event(
+                        PlatformInput::MouseMove(MouseMoveEvent {
+                            position: point(px(365.), px(250.)),
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                })
+                .unwrap();
+            ui.update(|view, window, cx| view.open_item_menu(1, window, cx));
+            ui.frame().await;
+
+            ui.update(|view, window, _| {
+                assert_eq!(window.viewport_size(), size(px(850.), px(560.)));
+                assert!(visible(view, first));
+                assert!(!visible(view, last));
+                assert!(view.menu_scroll.bounds_for_item(last + 1).is_none());
+            });
+            for (press, expected) in [("end", last), ("home", first), ("shift-tab", last)] {
+                ui.key(press).await;
+                ui.update(|view, _, _| {
+                    assert!(
+                        visible(view, expected),
+                        "{press} must reveal action {expected} (episode={episode})"
+                    );
+                });
+            }
+            ui.key("escape").await;
+            ui.update(|view, window, cx| view.open_item_menu(1, window, cx));
+            ui.frame().await;
+            ui.update(|view, _, _| {
+                assert_eq!(view.menu_scroll.offset().y, px(0.));
+                assert!(visible(view, first));
+            });
+            ui.key("escape").await;
+        }
+    })
+}
+
+/// An album card's menu offers what the album's own menu does: Play next,
+/// Add to queue and Go to artist, in the web's order.
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn album_card_menu_queues_and_goes_to_its_artist() -> anyhow::Result<()> {
+    use crate::catalog::{Collection, CollectionDetails, CreditRun};
+
+    check_cache_window(async |mut ui| {
+        let artist = BrowseLink::new("UCcardartist", "Card artist");
+        let album = Collection {
+            id: "MPREcard".into(),
+            title: "Card album".into(),
+            subtitle: "Album • Card artist • 2020".into(),
+            thumbnail: None,
+            details: CollectionDetails {
+                subtitle_runs: vec![
+                    CreditRun::Plain("Album • ".into()),
+                    CreditRun::Link(artist.clone()),
+                    CreditRun::Plain(" • 2020".into()),
+                ],
+                ..Default::default()
+            },
+        };
+        ui.update(|view, window, cx| view.open_collection_menu(album.clone(), window, cx));
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            // The hidden title row comes first, then Play next, Add to queue,
+            // Save album to library, Save to playlist, Go to artist and Share.
+            let rows = (0..)
+                .take_while(|row| view.menu_scroll.bounds_for_item(*row).is_some())
+                .count();
+            assert_eq!(rows, 7);
+        });
+        ui.key("end").await;
+        ui.key("up").await;
+        ui.key("enter").await;
+        ui.update(|view, _, _| {
+            assert!(view.overlay.is_none());
+            assert!(*destination(view) == Route::Browse(artist.clone()));
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic tracks only"]
+fn queue_menu_actions_show_the_first_song_without_starting_playback() -> anyhow::Result<()> {
+    use crate::app::Playback;
+
+    check_cache_window(async |mut ui| {
+        let tracks = ui.update(|view, _, _| {
+            let mut tracks = view.page.tracks()[..2].to_vec();
+            tracks[0].duration = Some(120);
+            tracks
+        });
+        let mut failed = Vec::new();
+        for (first_action, second_action) in [(2, 1), (1, 2)] {
+            ui.update(|view, window, cx| {
+                view.clear_queue(cx);
+                view.close_player_page();
+                window.focus(&view.focus, cx);
+            });
+            for (index, (track, steps)) in
+                tracks.iter().zip([first_action, second_action]).enumerate()
+            {
+                ui.update(|view, window, cx| {
+                    view.open_track_menu(track.clone(), None, window, cx);
+                });
+                ui.frame().await;
+                ui.key("home").await;
+                for _ in 0..steps {
+                    ui.key("down").await;
+                }
+                ui.key("enter").await;
+                let confirmation = if steps == 1 {
+                    "Song will play next"
+                } else {
+                    "Song added to queue"
+                };
+                ui.update(|view, _, _| {
+                    assert_eq!(
+                        view.toast.as_ref().map(|toast| toast.text.as_ref()),
+                        Some(confirmation)
+                    );
+                    assert_eq!(view.player_open, index == 1);
+                });
+                if index == 0 {
+                    ui.key("q").await;
+                }
+            }
+            ui.update(|view, _, _| {
+                let queue = &view.library.queue;
+                assert_eq!(queue.tracks.len(), 2);
+                if queue.current().map(|track| track.id.as_str()) != Some(&tracks[0].id)
+                    || queue.tracks[1].id != tracks[1].id
+                    || view.transport().duration != 120.
+                    || !view.player_open
+                {
+                    failed.push(first_action);
+                }
+                assert_eq!(view.playback, Playback::Stopped);
+                assert_eq!(view.position, 0.);
+            });
+        }
+        assert!(
+            failed.is_empty(),
+            "Both queue actions must select the first song and make Up next reachable. Failed: {failed:?}"
+        );
+
+        let mut library = crate::library::Library::new();
+        library.queue.tracks_mut().extend(tracks);
+        let path = crate::dirs::data().unwrap().join("library.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_json::to_vec(&library).unwrap()).unwrap();
+        let (_, restored) = crate::library::Store::load().unwrap();
+        assert_eq!(
+            restored.queue.current().map(|track| track.id.as_str()),
+            library.queue.tracks.first().map(|track| track.id.as_str()),
+            "Older queues saved without a selection must open on their first song"
+        );
+    })
+}
+
+#[test]
+#[ignore = "requires a private native desktop and D-Bus"]
+fn tab_moves_past_the_visible_podcast_episodes() -> anyhow::Result<()> {
+    use crate::app::sync::tests::response;
+    use crate::catalog::{EpisodeContext, Item};
+    use gpui::px;
+
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        ui.update(|music, window, cx| {
+            music.account = None;
+            music.navigate(
+                Route::Browse(BrowseLink::new("MPSPPLshow", "A long podcast show")),
+                cx,
+            );
+            let mut page = response(&[("", (0..80).collect())], None, false);
+            page.title = "A long podcast show".into();
+            page.header = crate::catalog::parse_page(
+                &serde_json::json!({
+                    "header": {"musicResponsiveHeaderRenderer": {
+                        "title": {"simpleText": "A long podcast show"}
+                    }},
+                    "contents": []
+                }),
+                "A long podcast show",
+            )
+            .unwrap()
+            .header;
+            for item in &mut page.shelves[0].items {
+                let Item::Track(track) = item else {
+                    panic!("Expected an episode");
+                };
+                track.details.episode = Some(Box::new(EpisodeContext {
+                    description: "More about this episode.".into(),
+                    duration_text: "40 min".into(),
+                    ..Default::default()
+                }));
+            }
+            super::navigation::reply(music, page, cx);
+            window.focus(&music.focus, cx);
+        });
+        ui.frame().await;
+
+        let scroll = |cx: &mut gpui::AsyncApp| {
+            window
+                .update(cx, |music, _, _| {
+                    -music.detail_list.state.scroll_px_offset_for_scrollbar().y
+                })
+                .unwrap()
+        };
+        let mut tabs = 0;
+        while tabs < 48 && scroll(ui.cx) < px(700.) {
+            ui.key("tab").await;
+            tabs += 1;
+        }
+        assert!(
+            scroll(ui.cx) >= px(700.),
+            "Tab must reach episodes below the first screen"
+        );
+        for _ in 0..tabs {
+            ui.key("shift-tab").await;
+        }
+        assert!(
+            scroll(ui.cx) < px(200.),
+            "Shift+Tab must return to the first episodes"
+        );
+    })
+}
+
+#[test]
+#[ignore = "requires a private native desktop and D-Bus"]
+fn the_guide_drawer_keeps_keyboard_focus_until_it_closes() -> anyhow::Result<()> {
+    use gpui::{px, size};
+
+    check_cache_window(async |mut ui| {
+        ui.update(|music, window, cx| {
+            music.account = None;
+            window.resize(size(px(900.), px(800.)));
+            window.focus(&music.focus, cx);
+        });
+        ui.frame().await;
+        ui.key("tab").await;
+        let opener = ui.update(|_, window, cx| window.focused(cx).unwrap());
+        ui.key("enter").await;
+        for _ in 0..10 {
+            ui.key("tab").await;
+            ui.update(|music, window, cx| {
+                assert!(music.guide_drawer);
+                assert!(music.guide_focus.contains_focused(window, cx));
+            });
+        }
+        ui.key("escape").await;
+        ui.update(|music, window, _| {
+            assert!(!music.guide_drawer);
+            assert!(opener.is_focused(window));
+        });
+        ui.key("enter").await;
+        ui.key("tab").await;
+        ui.key("enter").await;
+        ui.update(|music, window, _| {
+            assert!(!music.guide_drawer, "Tab reached the Close button");
+            assert!(opener.is_focused(window));
+        });
+    })
+}
+
+/// Like following a link, going back or forward closes the narrow window's guide drawer
+/// instead of leaving it over the new page.
+#[test]
+#[ignore = "requires a private native desktop and D-Bus"]
+fn back_and_forward_close_the_guide_drawer() -> anyhow::Result<()> {
+    use gpui::{px, size};
+
+    check_cache_window(async |mut ui| {
+        ui.update(|music, window, cx| {
+            music.account = None;
+            window.resize(size(px(900.), px(800.)));
+            music.navigate(Route::Home, cx);
+            reply(music, crate::app::sync::tests::page(1, false), cx);
+            window.focus(&music.focus, cx);
+        });
+        ui.frame().await;
+        // Tab reaches the guide button first, as in the drawer focus test above.
+        ui.key("tab").await;
+        ui.key("enter").await;
+        ui.update(|music, _, _| assert!(music.guide_drawer));
+        ui.key("alt-left").await;
+        ui.update(|music, _, _| {
+            assert!(music.route == Route::Explore);
+            assert!(!music.guide_drawer, "Back closes the drawer");
+        });
+
+        ui.key("tab").await;
+        ui.key("enter").await;
+        ui.update(|music, _, _| assert!(music.guide_drawer));
+        ui.key("alt-right").await;
+        ui.update(|music, _, _| {
+            assert!(music.route == Route::Home);
+            assert!(!music.guide_drawer, "Forward closes the drawer");
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires a private native desktop and D-Bus"]
+fn tab_reveals_links_in_long_episode_notes() -> anyhow::Result<()> {
+    use crate::app::sync::tests::response;
+    use crate::catalog::{EpisodeContext, Item};
+    use gpui::px;
+
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        ui.update(|music, window, cx| {
+            music.account = None;
+            music.navigate(
+                Route::Browse(BrowseLink::new("MPED00000000000", "Episode notes")),
+                cx,
+            );
+            let first = "Björk";
+            let last = "日本語";
+            let description = format!(
+                "{first}\n{}{last}\n",
+                "More about this episode.\n".repeat(100)
+            );
+            let last_start = description.find(last).unwrap();
+            let mut page = response(&[("", vec![0])], None, false);
+            page.title = "Episode notes".into();
+            page.header = crate::catalog::parse_page(
+                &serde_json::json!({"header": {"musicResponsiveHeaderRenderer": {
+                        "title": {"simpleText": "Episode notes"}
+                    }}, "contents": []}),
+                "Episode notes",
+            )
+            .unwrap()
+            .header;
+            assert!(page.header.is_some());
+            let Item::Track(track) = &mut page.shelves[0].items[0] else {
+                panic!("Expected an episode");
+            };
+            track.details.episode = Some(Box::new(EpisodeContext {
+                description,
+                description_links: vec![
+                    (0..first.len(), "https://example.com/first".parse().unwrap()),
+                    (
+                        last_start..last_start + last.len(),
+                        "https://example.com/last".parse().unwrap(),
+                    ),
+                ],
+                ..Default::default()
+            }));
+            super::navigation::reply(music, page, cx);
+            window.focus(&music.focus, cx);
+        });
+        ui.frame().await;
+
+        let scroll = |cx: &mut gpui::AsyncApp| {
+            window
+                .update(cx, |music, _, _| {
+                    -music.detail_list.state.scroll_px_offset_for_scrollbar().y
+                })
+                .unwrap()
+        };
+        for _ in 0..24 {
+            ui.key("tab").await;
+            ui.frame().await;
+            if scroll(ui.cx) > px(500.) {
+                break;
+            }
+        }
+        let before = scroll(ui.cx);
+        assert!(
+            before > px(500.),
+            "Tab must reveal the last link: {before:?}"
+        );
+        ui.key("shift-tab").await;
+        ui.frame().await;
+        let after = scroll(ui.cx);
+        assert!(
+            after < px(100.),
+            "Shift+Tab must reveal the first link: {after:?}"
+        );
+    })
+}
+
+/// The last comment text drawn with links, recorded only while a test asks.
+#[derive(Default)]
+pub(in crate::app) struct CommentTextLayout(pub(in crate::app) Option<gpui::TextLayout>);
+impl gpui::Global for CommentTextLayout {}
+
+pub(in crate::app) fn observe_comment_text(layout: &gpui::TextLayout, cx: &mut gpui::App) {
+    if cx.has_global::<CommentTextLayout>() {
+        cx.global_mut::<CommentTextLayout>().0 = Some(layout.clone());
+    }
+}
+
+#[derive(Default)]
+struct EpisodeNotesLayout(Option<gpui::TextLayout>);
+impl gpui::Global for EpisodeNotesLayout {}
+
+pub(in crate::app) fn observe_episode_notes(layout: &gpui::TextLayout, cx: &mut gpui::App) {
+    if cx.has_global::<EpisodeNotesLayout>() {
+        cx.global_mut::<EpisodeNotesLayout>().0 = Some(layout.clone());
+    }
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn episode_timestamp_only_plays_after_a_primary_press_and_release() -> anyhow::Result<()> {
+    use crate::app::sync::tests::response;
+    use crate::catalog::{EpisodeContext, Item};
+    use gpui::{MouseButton, px};
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.navigate(
+                Route::Browse(BrowseLink::new("MPED00000000000", "Episode")),
+                cx,
+            );
+            // Real episode pages have one untitled shelf. A heading would add
+            // a second notes row with the same GPUI element ID.
+            let mut episode_page = response(&[("", vec![0])], None, false);
+            episode_page.header = crate::catalog::parse_page(
+                &serde_json::json!({"header": {"musicResponsiveHeaderRenderer": {
+                    "title": {"simpleText": "Episode"}
+                }}, "contents": []}),
+                "Episode",
+            )
+            .unwrap()
+            .header;
+            let Item::Track(track) = &mut episode_page.shelves[0].items[0] else {
+                panic!("Expected an episode");
+            };
+            track.details.episode = Some(Box::new(EpisodeContext {
+                description: "Jump to 07:16".into(),
+                description_timestamps: vec![(8..13, 436)],
+                ..Default::default()
+            }));
+            super::navigation::reply(view, episode_page, cx);
+            cx.set_global(EpisodeNotesLayout::default());
+        });
+        ui.frame().await;
+        let link = ui.update(|_, _, cx| {
+            cx.global::<EpisodeNotesLayout>()
+                .0
+                .as_ref()
+                .unwrap()
+                .position_for_index(9)
+                .unwrap()
+                + point(px(1.), px(6.))
+        });
+        ui.hover(link).await;
+        for (down, up) in [
+            (MouseButton::Right, MouseButton::Right),
+            (MouseButton::Left, MouseButton::Right),
+            (MouseButton::Right, MouseButton::Left),
+            (MouseButton::Left, MouseButton::Left),
+        ] {
+            let [press, _] = super::mouse_click(link, down);
+            let [_, release] = super::mouse_click(link, up);
+            ui.dispatch([press]);
+            ui.frame().await;
+            ui.update(|view, _, _| {
+                assert!(view.library.queue.current().is_none());
+                assert!(!view.player_open);
+            });
+            ui.dispatch([release]);
+            ui.update(|view, _, _| {
+                if down == MouseButton::Left && up == MouseButton::Left {
+                    assert_eq!(view.position, 436.);
+                    assert_eq!(view.library.queue.current().unwrap().id, "00000000000");
+                    assert!(view.player_open);
+                } else {
+                    assert!(view.library.queue.current().is_none());
+                    assert!(!view.player_open);
+                }
+            });
+            ui.frame().await;
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn scroll_keys_move_the_page_and_up_next_like_a_browser() -> anyhow::Result<()> {
+    use crate::app::CatalogTarget;
+    use crate::app::sync::tests::page;
+    use gpui::px;
+
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let press = async |name: &str, cx: &mut gpui::AsyncApp| {
+            key(window, cx, name).await;
+            // The first frame lays out the rows the key scrolled to.
+            wait_for_presented_frame(window, cx).await;
+        };
+        ui.update(|view, window, cx| {
+            view.route = Route::Browse(BrowseLink::new("VLtest", "Playlist"));
+            view.page = page(300, true);
+            view.page.header = crate::catalog::parse_page(
+                &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
+                        "title":{"simpleText":"Playlist"}
+                    }},"contents":[]}),
+                "Playlist",
+            )
+            .unwrap()
+            .header;
+            // Explore, where the window opens, may still be loading its next page.
+            view.catalog_requests.cancel(CatalogTarget::Page);
+            view.rebuild_rows();
+            view.library.volume = 30.;
+            window.focus(&view.focus, cx);
+            cx.notify();
+        });
+        // Over the songs, away from the guide.
+        ui.cx
+            .update_window(window.into(), |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: point(px(800.), px(400.)),
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+        ui.frame().await;
+        let offset =
+            |view: &crate::app::Music| -view.detail_list.state.scroll_px_offset_for_scrollbar().y;
+        let page_step = ui.update(|view, _, _| {
+            assert_eq!(offset(view), px(0.));
+            assert!(!view.catalog_requests.is_loading(CatalogTarget::Page));
+            view.detail_list.state.viewport_bounds().size.height * 0.875
+        });
+        assert!(page_step > px(200.), "the playlist fills the window");
+
+        for (name, expected) in [
+            ("pagedown", page_step),
+            ("down", page_step + px(40.)),
+            ("up", page_step),
+            ("pageup", px(0.)),
+        ] {
+            press(name, ui.cx).await;
+            ui.update(|view, _, _| {
+                assert!((offset(view) - expected).abs() < px(1.), "after {name}");
+                assert_eq!(
+                    view.library.volume, 30.,
+                    "{name} scrolls instead of changing volume"
+                );
+            });
+        }
+
+        press("end", ui.cx).await;
+        let (top, top_edge) = ui.update(|view, _, _| {
+            let list = &view.detail_list.state;
+            assert!(
+                list.bounds_for_item(list.item_count() - 1).is_some(),
+                "End shows the last song"
+            );
+            assert!(
+                view.catalog_requests.is_loading(CatalogTarget::Page),
+                "reaching the end loads the next page, as the wheel does"
+            );
+            let top = list.logical_scroll_top().item_ix;
+            (top, list.bounds_for_item(top).unwrap().top())
+        });
+        // GPUI has not laid out the songs above, so this must neither jump to the top nor
+        // crawl by the list's overdraw.
+        press("pageup", ui.cx).await;
+        ui.update(|view, _, _| {
+            let moved = view.detail_list.state.bounds_for_item(top).unwrap().top() - top_edge;
+            assert!(
+                (moved - page_step).abs() < px(28.),
+                "Page Up moved {moved:?}"
+            );
+        });
+        press("home", ui.cx).await;
+        ui.update(|view, _, cx| {
+            assert_eq!(offset(view), px(0.));
+            view.library.queue.replace(view.page.tracks(), 0);
+            view.player_open = true;
+            cx.notify();
+        });
+        ui.frame().await;
+
+        let queue =
+            ui.update(|view, _, _| view.player_page.queue_scroll.0.borrow().base_handle.clone());
+        assert_eq!(queue.offset().y, px(0.));
+        press("pagedown", ui.cx).await;
+        assert!((queue.offset().y + queue.bounds().size.height * 0.875).abs() < px(1.));
+        press("end", ui.cx).await;
+        assert_eq!(queue.offset().y, -queue.max_offset().y);
+        press("home", ui.cx).await;
+        assert_eq!(queue.offset().y, px(0.));
+    })
+}
+
+/// A browser keeps focus on a control that scrolls out of view, and Tab or Shift+Tab
+/// carries on from it.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn tab_carries_on_from_a_focused_row_that_scrolled_away() -> anyhow::Result<()> {
+    use crate::app::{pages::ListRow, sync::tests::page};
+
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let focused = |cx: &mut gpui::AsyncApp| {
+            window
+                .update(cx, |_, window, cx| window.focused(cx))
+                .unwrap()
+        };
+        let hidden = |cx: &mut gpui::AsyncApp| {
+            window
+                .update(cx, |view, window, cx| {
+                    view.detail_list.hidden_focus(window, cx)
+                })
+                .unwrap()
+        };
+        let page_down = async |cx: &mut gpui::AsyncApp| {
+            for _ in 0..3 {
+                key(window, cx, "pagedown").await;
+            }
+        };
+        let keys = async |names: &[&str], cx: &mut gpui::AsyncApp| {
+            cx.update_window(window.into(), |_, window, cx| {
+                for name in names {
+                    let keystroke = gpui::Keystroke::parse(name).unwrap();
+                    window.dispatch_keystroke(keystroke.clone(), cx);
+                    window.dispatch_event(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx);
+                }
+            })
+            .unwrap();
+            for _ in 0..3 {
+                wait_for_presented_frame(window, cx).await;
+            }
+        };
+        let find = async |cx: &mut gpui::AsyncApp| {
+            window
+                .update(cx, |view, window, cx| view.open_playlist_find(window, cx))
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+        };
+        let hide_song_two = async |cx: &mut gpui::AsyncApp| {
+            find(cx).await;
+            // Cancel, Song 1, Like, Dislike, Menu, Select, then Song 2.
+            for _ in 0..7 {
+                key(window, cx, "tab").await;
+            }
+            page_down(cx).await;
+            assert_eq!(hidden(cx), Some(2), "focus must stay on Song 2");
+        };
+        let open_song_one_menu = async |cx: &mut gpui::AsyncApp| {
+            key(window, cx, "enter").await;
+            window
+                .update(cx, |view, _, _| {
+                    assert!(matches!(&view.overlay, Some(Overlay::Track { track, .. }) if track.title == "Song 1"));
+                })
+                .unwrap();
+            key(window, cx, "escape").await;
+        };
+        ui.update(|view, window, cx| {
+            window.resize(gpui::size(gpui::px(1470.), gpui::px(760.)));
+            view.sidebar_collapsed = true;
+            let mut playlist = page(60, false);
+            playlist.header = crate::catalog::parse_page(
+                &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
+                        "title":{"simpleText":"Playlist"}
+                    }},"contents":[]}),
+                "Playlist",
+            )
+            .unwrap()
+            .header;
+            view.navigate(Route::Browse(BrowseLink::new("VLtest", "Playlist")), cx);
+            reply(view, playlist, cx);
+        });
+        ui.frame().await;
+        find(ui.cx).await;
+        // Find, then Cancel, then the first song.
+        ui.key("tab").await;
+        ui.key("tab").await;
+        let row = focused(ui.cx);
+        ui.key("tab").await;
+        let next = focused(ui.cx);
+        assert_ne!(next, row);
+        ui.key("shift-tab").await;
+        assert_eq!(focused(ui.cx), row);
+
+        page_down(ui.cx).await;
+        assert!(
+            hidden(ui.cx).is_some(),
+            "Page Down must scroll the focused row away"
+        );
+        assert_eq!(focused(ui.cx), row, "Scrolling must leave focus on the row");
+        keys(&["tab"], ui.cx).await;
+        assert_eq!(focused(ui.cx), next);
+        assert!(hidden(ui.cx).is_none(), "The page must follow focus back");
+
+        page_down(ui.cx).await;
+        assert!(hidden(ui.cx).is_some());
+        keys(&["shift-tab"], ui.cx).await;
+        assert_eq!(focused(ui.cx), row);
+        assert!(hidden(ui.cx).is_none());
+
+        hide_song_two(ui.cx).await;
+        keys(&["shift-tab"], ui.cx).await;
+        open_song_one_menu(ui.cx).await;
+
+        hide_song_two(ui.cx).await;
+        keys(&["shift-tab", "?"], ui.cx).await;
+        ui.update(|view, window, cx| {
+            assert!(matches!(view.overlay, Some(Overlay::Help)));
+            assert!(view.overlay_focus.contains_focused(window, cx));
+        });
+        ui.key("escape").await;
+
+        hide_song_two(ui.cx).await;
+        keys(&["shift-tab", "shift-tab"], ui.cx).await;
+        // Undo one of the two steps. Both must have run to reach Song 1's menu again.
+        ui.key("tab").await;
+        open_song_one_menu(ui.cx).await;
+
+        find(ui.cx).await;
+        ui.key("tab").await; // Cancel
+        page_down(ui.cx).await;
+        let (source, position) = ui.update(|view, window, _| {
+            let list = &view.detail_list.state;
+            let source = list.logical_scroll_top().item_ix + 1;
+            let row = list.bounds_for_item(source).unwrap();
+            (
+                source,
+                point(
+                    row.left() + super::row_left(view, window) + gpui::px(100.),
+                    row.center().y,
+                ),
+            )
+        });
+        let [down, _] = super::left_click(position);
+        let [_, up] = super::left_click(point(gpui::px(1.), position.y));
+        super::NativeWindow { window, cx: ui.cx }.dispatch([down, up]);
+        for _ in 0..4 {
+            ui.key("tab").await;
+        }
+        for _ in 0..3 {
+            ui.key("pageup").await;
+        }
+        assert_eq!(
+            hidden(ui.cx),
+            Some(source),
+            "the focused song scrolled below the viewport"
+        );
+        let next_song = ui.update(|view, _, _| {
+            let ListRow::Item(next) = view.list_rows[source + 1] else {
+                panic!("the following row must be a song");
+            };
+            view.rows[next].title().to_owned()
+        });
+        keys(&["tab"], ui.cx).await;
+        ui.key("enter").await;
+        ui.update(|view, _, cx| {
+            let track = view
+                .library
+                .queue
+                .current()
+                .expect("Tab reaches the next song");
+            assert_eq!(track.title, next_song);
+            view.close_player_page();
+            cx.notify();
+        });
+
+        hide_song_two(ui.cx).await;
+        let list = ui.update(|view, _, _| view.detail_list.state.clone());
+        let before = list.logical_scroll_top();
+        keys(&["shift-tab", "alt-left"], ui.cx).await;
+        ui.update(|view, window, _| {
+            assert!(view.route == Route::Explore);
+            assert!(view.focus.is_focused(window));
+        });
+        let after = list.logical_scroll_top();
+        assert_eq!(before.item_ix, after.item_ix);
+        assert_eq!(before.offset_in_item, after.offset_in_item);
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn scroll_keys_keep_moving_the_guide_after_its_focused_playlist_scrolls_away() -> anyhow::Result<()>
+{
+    use crate::catalog::Collection;
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            view.sidebar_playlists = (0..60)
+                .map(|index| Collection {
+                    id: format!("VLPLguide{index}"),
+                    title: format!("Playlist {index}"),
+                    subtitle: "Playlist".into(),
+                    thumbnail: None,
+                    details: Default::default(),
+                })
+                .collect();
+            view.sidebar_focus.focus(0, window, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        let (guide, page) = ui.update(|view, _, _| {
+            (
+                view.sidebar_scroll.0.borrow().base_handle.clone(),
+                view.scroll_areas.page.clone().unwrap(),
+            )
+        });
+        let page_offset = || match &page {
+            crate::app::Scroller::List(list) => list.scroll_px_offset_for_scrollbar().y,
+            crate::app::Scroller::Div(handle) | crate::app::Scroller::Stacked(handle, _) => {
+                handle.offset().y
+            }
+        };
+        let page_before = page_offset();
+        let mut previous = guide.offset().y;
+        for press in ["pagedown", "pagedown", "end"] {
+            ui.key(press).await;
+            let offset = guide.offset().y;
+            assert!(offset < previous, "{press} moves the guide");
+            assert_eq!(page_offset(), page_before, "{press} leaves the page alone");
+            previous = offset;
+        }
+        assert_eq!(guide.offset().y, -guide.max_offset().y);
+    })
+}

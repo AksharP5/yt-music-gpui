@@ -1,0 +1,1403 @@
+//! Page layout, list state, and dispatch to the page-specific renderers.
+
+pub(in crate::app) mod artist;
+pub(in crate::app) mod collection;
+pub(in crate::app) mod home;
+pub(in crate::app) mod items;
+pub(in crate::app) mod library;
+mod playlist_order;
+pub(in crate::app) mod search;
+pub(in crate::app) mod shelves;
+
+pub(in crate::app) use collection::PlaylistFind;
+
+use super::*;
+
+pub(super) fn empty_state(
+    glyph: &'static str,
+    edge: f32,
+    title_gap: f32,
+    title: String,
+    title_color: Option<Hsla>,
+    detail: String,
+    muted: Hsla,
+) -> AnyElement {
+    div()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .pb(px(96.))
+        .child(icon(glyph, edge, muted))
+        .child(
+            div()
+                .mt(px(title_gap))
+                .text_size(px(20.))
+                .font_weight(FontWeight::MEDIUM)
+                .when_some(title_color, |heading, color| heading.text_color(color))
+                .child(title),
+        )
+        .when(!detail.is_empty(), |empty| {
+            empty.child(div().text_size(px(14.)).text_color(muted).child(detail))
+        })
+        .into_any_element()
+}
+
+/// Whether an error means YouTube Music could not be reached at all.
+pub(super) fn is_offline(error: &str) -> bool {
+    [
+        "error sending request",
+        "dns error",
+        "Connection refused",
+        "operation timed out",
+        "network is unreachable",
+    ]
+    .iter()
+    .any(|cause| error.contains(cause))
+}
+
+pub(super) fn error_summary(error: &str) -> String {
+    if is_offline(error) {
+        return "Could not connect to YouTube Music. Check your connection and try again.".into();
+    }
+    let message = error.lines().next().unwrap_or("Could not load music");
+    let message = message.split(": ").next().unwrap_or(message);
+    let mut summary: String = message.chars().take(160).collect();
+    if message.chars().count() > 160 {
+        summary.push('…');
+    }
+    summary
+}
+
+pub(super) fn error_message(error: &str, theme: Theme) -> Stateful<Div> {
+    let detail = SharedString::from(error.to_owned());
+    div()
+        .id("error-message")
+        .min_w_0()
+        .whitespace_normal()
+        .child(error_summary(error))
+        .anchored_tooltip(move |anchor| ErrorDetails {
+            text: detail.clone(),
+            theme,
+            anchor,
+        })
+}
+
+struct ErrorDetails {
+    text: SharedString,
+    theme: Theme,
+    anchor: HintAnchor,
+}
+
+impl Render for ErrorDetails {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        HintPlacement::new(
+            &self.anchor,
+            div()
+                .p(px(12.))
+                .max_w(px(480.))
+                .max_h(px(280.))
+                .overflow_hidden()
+                .bg(self.theme.raised)
+                .text_color(self.theme.text)
+                .text_size(px(12.))
+                .whitespace_normal()
+                .child(self.text.clone()),
+        )
+    }
+}
+
+pub(in crate::app) enum ListRow {
+    Featured { shelf: usize, first: usize },
+    Heading(usize),
+    Item(usize),
+    Shelf(usize),
+    More(usize),
+    EmptyPlaylist,
+    EmptyPodcast,
+    SuggestionsHeading,
+    Suggestion(usize),
+    SuggestionsFooter,
+    Related(usize),
+    ArtistAbout,
+}
+
+impl ListRow {
+    pub(in crate::app) fn is_suggestion(&self) -> bool {
+        matches!(
+            self,
+            Self::EmptyPlaylist
+                | Self::SuggestionsHeading
+                | Self::Suggestion(_)
+                | Self::SuggestionsFooter
+                | Self::Related(_)
+        )
+    }
+}
+
+/// Space above stacked album and playlist columns: the old back-button row
+/// plus the web's 40px top padding.
+const STACKED_TOP: f32 = 64.;
+const DETAIL_OVERDRAW: f32 = 128.;
+const EPISODE_CONTROLS: usize = 3;
+/// Like the web, a list asks for its next page while about 3,000 px (39 rows) of
+/// loaded rows remain below the view, so a quick scroll doesn't stall.
+const LIST_ROWS_AHEAD: usize = 39;
+
+pub(in crate::app) struct DetailList {
+    pub(in crate::app) state: ListState,
+    pub(in crate::app) inline_header: bool,
+    pub(in crate::app) episode_focus: VirtualListFocus,
+    /// One per item, in list order. GPUI keeps rendering an item that holds keyboard focus
+    /// after it scrolls out of view only if the item came with a focus handle, so a focused
+    /// row keeps its place in the Tab order, as on the web. Items added since the last
+    /// frame are `None` until `attach_focus` gives them one.
+    focus: Vec<Option<FocusHandle>>,
+    needs_focus_handles: bool,
+    estimate: RowEstimate,
+}
+impl DetailList {
+    pub(in crate::app) fn new() -> Self {
+        Self {
+            state: ListState::new(0, ListAlignment::Top, px(DETAIL_OVERDRAW)),
+            inline_header: false,
+            episode_focus: VirtualListFocus::default(),
+            focus: Vec::new(),
+            needs_focus_handles: false,
+            estimate: RowEstimate::default(),
+        }
+    }
+
+    pub(in crate::app) fn reset(&mut self, items: usize) {
+        self.state.reset(items);
+        self.focus = vec![None; items];
+        self.needs_focus_handles = items != 0;
+        self.estimate.invalidate();
+    }
+
+    pub(in crate::app) fn splice(&mut self, range: std::ops::Range<usize>, items: usize) {
+        self.state.splice(range.clone(), items);
+        self.focus.splice(range, std::iter::repeat_n(None, items));
+        self.needs_focus_handles |= items != 0;
+        self.estimate.invalidate();
+    }
+
+    /// Gives the items added since the last frame their focus handles, keeping the scroll
+    /// position that splicing them again would reset.
+    fn attach_focus(&mut self, cx: &App) {
+        if !std::mem::take(&mut self.needs_focus_handles) {
+            return;
+        }
+        let top = self.state.logical_scroll_top();
+        let mut start = 0;
+        while let Some(offset) = self.focus[start..].iter().position(Option::is_none) {
+            let begin = start + offset;
+            let end = self.focus[begin..]
+                .iter()
+                .position(Option::is_some)
+                .map_or(self.focus.len(), |length| begin + length);
+            let handles = (begin..end)
+                .map(|_| Some(cx.focus_handle()))
+                .collect::<Vec<_>>();
+            self.state
+                .splice_focusable(begin..end, handles.iter().cloned());
+            self.focus.splice(begin..end, handles);
+            if (begin..end).contains(&top.item_ix) {
+                self.state.scroll_to(top);
+            }
+            start = end;
+        }
+    }
+
+    /// The item holding keyboard focus while it is scrolled entirely out of view.
+    pub(in crate::app) fn hidden_focus(&self, window: &Window, cx: &App) -> Option<usize> {
+        let focused = window.focused(cx)?;
+        let item = self.focus.iter().position(|focus| {
+            focus
+                .as_ref()
+                .is_some_and(|focus| focus.contains(&focused, window))
+        })?;
+        let viewport = self.state.viewport_bounds();
+        let shown = self
+            .state
+            .bounds_for_item(item)
+            .is_some_and(|bounds| bounds.intersects(&viewport));
+        (!shown).then_some(item)
+    }
+
+    pub(in crate::app) fn retain_episode_focus(&mut self, window: &Window) {
+        let list = &self.state;
+        let header = usize::from(self.inline_header);
+        let bottom = list.viewport_bounds().bottom() + px(DETAIL_OVERDRAW);
+        self.episode_focus.retain_visible(window, |control| {
+            list.bounds_for_item(control / EPISODE_CONTROLS + header)
+                .is_some_and(|bounds| bounds.top() < bottom)
+        });
+    }
+    pub(in crate::app) fn reset_rows(&mut self, rows: usize) {
+        let top = self.state.logical_scroll_top();
+        self.reset(rows + usize::from(self.inline_header));
+        self.state.scroll_to(top);
+    }
+    /// Sizes the list to `rows` plus its inline header, keeping its position.
+    pub(in crate::app) fn set_rows(&mut self, rows: usize) {
+        if self.state.item_count() != rows + usize::from(self.inline_header) {
+            self.reset_rows(rows);
+        }
+    }
+    pub(in crate::app) fn replace_tail(&mut self, start: usize, rows: usize) {
+        let top = self.state.logical_scroll_top();
+        let end = self.state.item_count();
+        self.splice(start + usize::from(self.inline_header)..end, rows);
+        self.state.scroll_to(top);
+    }
+    pub(in crate::app) fn set_inline_header(&mut self, inline: bool) {
+        if self.inline_header == inline {
+            return;
+        }
+        let top = self.state.logical_scroll_top();
+        if inline {
+            self.splice(0..0, 1);
+        } else {
+            self.splice(0..1, 0);
+        }
+        self.inline_header = inline;
+        if top.item_ix == 0 && top.offset_in_item == px(0.) {
+            self.state.scroll_to(ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            });
+        }
+        self.state.remeasure();
+    }
+}
+
+/// Window-width tiers from music.youtube.com's media queries. The web keys its
+/// breakpoints on the whole window, not the content area beside the guide.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::app) enum Tier {
+    Narrow,
+    Medium,
+    Wide,
+    Large,
+    Huge,
+}
+
+/// The web keeps this strip of the window's right edge for its page scrollbar,
+/// beside the page and the header alike.
+pub(in crate::app) const SCROLLBAR_WIDTH: f32 = 12.;
+
+/// The centered content column every browse page shares, and the type and
+/// card sizes the web derives from it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::app) struct PageLayout {
+    pub(in crate::app) window: f32,
+    pub(in crate::app) tier: Tier,
+    pub(in crate::app) inset: f32,
+    pub(in crate::app) column: f32,
+}
+
+impl PageLayout {
+    pub(in crate::app) fn new(window: f32, available: f32) -> Self {
+        let tier = match window {
+            width if width < 936. => Tier::Narrow,
+            width if width < 1150. => Tier::Medium,
+            width if width < 1364. => Tier::Wide,
+            width if width < 1578. => Tier::Large,
+            _ => Tier::Huge,
+        };
+        // The web's content width subtracts its 12px scrollbar token, then centers
+        // that column in the full area beside the guide. Below 616px it keeps
+        // just 16px each side and no scrollbar token.
+        let page = available - SCROLLBAR_WIDTH;
+        let column = if tier >= Tier::Wide {
+            (page - 200.).min(1478.)
+        } else if window < 616. {
+            available - 32.
+        } else {
+            page - 112.
+        }
+        .max(0.);
+        Self {
+            window,
+            tier,
+            inset: (available - column) / 2.,
+            column,
+        }
+    }
+
+    pub(in crate::app) fn heading_size(self) -> f32 {
+        match self.tier {
+            Tier::Narrow | Tier::Medium => 24.,
+            Tier::Wide => 28.,
+            Tier::Large => 34.,
+            Tier::Huge => 45.,
+        }
+    }
+
+    pub(in crate::app) fn text_size(self) -> f32 {
+        if self.tier >= Tier::Large { 16. } else { 14. }
+    }
+
+    pub(in crate::app) fn card_gap(self) -> f32 {
+        if self.tier >= Tier::Wide { 24. } else { 16. }
+    }
+
+    /// Square card edge: five across on wide windows, six on large ones.
+    pub(in crate::app) fn card_width(self) -> f32 {
+        let gap = self.card_gap();
+        match self.tier {
+            Tier::Narrow if self.window < 616. => 160.,
+            Tier::Narrow | Tier::Medium => 180.,
+            Tier::Wide => (self.column - 4. * gap) / 5.,
+            Tier::Large | Tier::Huge => (self.column - 5. * gap) / 6.,
+        }
+    }
+
+    /// Quick picks column: fixed below the large breakpoint, three across above.
+    pub(in crate::app) fn song_width(self) -> f32 {
+        if self.tier >= Tier::Large {
+            (self.column - 2. * self.card_gap()) / 3.
+        } else {
+            self.column.min(436.)
+        }
+    }
+
+    /// Width of one carousel column for a shelf layout.
+    pub(in crate::app) fn shelf_width(self, layout: ShelfLayout) -> f32 {
+        match layout {
+            ShelfLayout::Songs | ShelfLayout::Episodes => self.song_width(),
+            ShelfLayout::Videos => self.card_width() * 16. / 9.,
+            ShelfLayout::Cards
+            | ShelfLayout::SmallCards
+            | ShelfLayout::Featured
+            | ShelfLayout::Grid => self.card_width(),
+        }
+    }
+
+    /// Art, track column and cover widths shared by collection headers and shelves.
+    fn collection_columns(self) -> (f32, f32, f32) {
+        let (header, tracks, cover): (f32, f32, f32) = match self.tier {
+            Tier::Huge => (333., 921., 264.),
+            Tier::Large => (261., 779., 245.),
+            _ => (280., 546., 240.),
+        };
+        (
+            header,
+            tracks.min(self.column + 2. * self.inset - header - 56.),
+            cover,
+        )
+    }
+
+    /// Left edges of a stacked collection page's header column and of its rows,
+    /// which sit side by side, centered in the page.
+    pub(in crate::app) fn stacked_columns(self) -> (f32, f32) {
+        let (header, tracks, _) = self.collection_columns();
+        let header_left =
+            ((self.column + 2. * self.inset - header - 40. - tracks) / 2. + 8.).max(0.);
+        (header_left, header_left + header + 40.)
+    }
+
+    /// Side margin of a narrow album, playlist or podcast show track list
+    /// (`#secondary` uses `margin: 0 56px` instead of centering the browse
+    /// column). Below 616px the web keeps albums 16px and other lists 22px
+    /// from the edges, centering them at most 555 or 549px wide.
+    pub(in crate::app) fn collection_inset(self, album: bool) -> f32 {
+        if self.window >= 616. {
+            return 56.;
+        }
+        let (edge, widest) = if album { (16., 555.) } else { (22., 549.) };
+        ((self.window - widest) / 2.).max(edge)
+    }
+
+    /// Left margin of the centered search column.
+    pub(in crate::app) fn search_inset(self) -> f32 {
+        (self.column + 2. * self.inset - self.search_width()) / 2.
+    }
+
+    /// The web narrows search results, and the header's field above them, to a centered
+    /// column at most 112px narrower than the page.
+    pub(in crate::app) fn search_width(self) -> f32 {
+        let page = self.column + 2. * self.inset - SCROLLBAR_WIDTH;
+        let width: f32 = match self.tier {
+            // Below 616px the web keeps results 22px from each edge.
+            Tier::Narrow if self.window < 616. => return self.window - 44.,
+            Tier::Narrow => 560.,
+            Tier::Medium => 720.,
+            _ => 860.,
+        };
+        width.min(page - 112.)
+    }
+
+    /// The small-card grid of the library and of pages that are a single
+    /// grid of albums or playlists: columns, gap, card edge, and the layout
+    /// its cards use. The web keeps these cards' text at 14px.
+    pub(in crate::app) fn small_grid(self) -> (usize, f32, f32, Self) {
+        // The web's library column count and small-card margin.
+        let (columns, gap) = match self.tier {
+            Tier::Narrow if self.window < 440. => (2, 16.),
+            Tier::Narrow if self.window < 616. => (3, 16.),
+            Tier::Narrow if self.window < 760. => (4, 16.),
+            Tier::Narrow | Tier::Medium => (5, 16.),
+            Tier::Wide => (6, 16.),
+            Tier::Large => (7, 24.),
+            Tier::Huge if self.window < 1800. => (8, 24.),
+            Tier::Huge => (9, 24.),
+        };
+        let width = (self.column - (columns - 1) as f32 * gap) / columns as f32;
+        let cards = Self {
+            tier: self.tier.min(Tier::Wide),
+            ..self
+        };
+        (columns, gap, width, cards)
+    }
+
+    pub(in crate::app) fn video_grid(self) -> (usize, f32, f32, Self) {
+        // Measured on music.youtube.com/new_releases/videos: 1 column below 616px,
+        // 2 when narrow, 4 on medium/wide/large, 5 on huge, all with a 24px gap.
+        let (columns, gap) = match self.tier {
+            Tier::Narrow if self.window < 616. => (1, 24.),
+            Tier::Narrow => (2, 24.),
+            Tier::Medium | Tier::Wide | Tier::Large => (4, 24.),
+            Tier::Huge => (5, 24.),
+        };
+        let width = (self.column - (columns - 1) as f32 * gap) / columns as f32;
+        (columns, gap, width, self)
+    }
+
+    /// Mood and genre buttons per row in the web's Moods & genres grid.
+    pub(in crate::app) fn mood_columns(self) -> usize {
+        match self.tier {
+            Tier::Narrow if self.window < 616. => 2,
+            Tier::Narrow => 3,
+            Tier::Medium | Tier::Wide | Tier::Large => 4,
+            Tier::Huge => 5,
+        }
+    }
+
+    /// Card title and subtitle each reserve two lines, like the web's line clamp.
+    pub(in crate::app) fn card_text_height(self) -> f32 {
+        16. + 3. + 4. * self.text_size() * 1.2
+    }
+}
+
+impl Music {
+    fn page_sort_menu(
+        &self,
+        kind: PageSort,
+        button: Stateful<Div>,
+        choices: &[crate::catalog::SortChoice],
+        cx: &Context<Self>,
+    ) -> Div {
+        let theme = self.theme;
+        let playlist = kind == PageSort::Playlist;
+        let open = matches!(self.overlay, Some(Overlay::PageSort(open)) if open == kind);
+        let owner = open.then(|| cx.weak_entity());
+        let bounds = Rc::new(Cell::new(Bounds::default()));
+        let measured = bounds.clone();
+        let button = button
+            .track_focus(&self.sort_focus)
+            .relative()
+            .child(
+                canvas(
+                    move |rect, window, cx| {
+                        measured.set(rect);
+                        // A focused list row can stay in the dispatch tree off screen.
+                        if let Some(owner) = &owner
+                            && !window.content_mask().bounds.intersects(&rect)
+                        {
+                            let owner = owner.clone();
+                            window.defer(cx, move |window, cx| {
+                                let _ = owner.update(cx, |view, cx| {
+                                    if matches!(view.overlay, Some(Overlay::PageSort(open)) if open == kind) {
+                                        view.overlay_opener = None;
+                                        view.close_overlay(window, cx);
+                                    }
+                                });
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .on_click(cx.listener(move |view, _, window, cx| {
+                if matches!(view.overlay, Some(Overlay::PageSort(open)) if open == kind) {
+                    view.close_overlay(window, cx);
+                } else {
+                    view.open_overlay(Overlay::PageSort(kind), window, cx);
+                }
+            }));
+        let anchor = div()
+            .relative()
+            .when(playlist, |anchor| anchor.flex())
+            .when(!playlist, |anchor| anchor.flex_shrink_0())
+            .child(button);
+        if !open {
+            return anchor;
+        }
+        let (menu_id, option_id) = if playlist {
+            ("playlist-sort-menu", "playlist-sort-option")
+        } else {
+            ("library-sort-menu", "library-sort-option")
+        };
+        let highlight = gpui::white().opacity(0.1);
+        let options = choices.iter().enumerate().map(|(index, choice)| {
+            let reload = choice.reload.clone();
+            let selected = choice.selected;
+            div()
+                .id((option_id, index))
+                .keyboard_control(theme)
+                .h(px(48.))
+                .px(px(16.))
+                .flex()
+                .items_center()
+                .text_size(px(14.))
+                .cursor_pointer()
+                .hover(move |row| row.bg(highlight))
+                .when(playlist, |row| {
+                    row.whitespace_nowrap()
+                        .line_height(px(20.))
+                        .text_color(rgb(0xf1f1f1))
+                        .when(selected, |row| row.bg(highlight))
+                })
+                .when(!playlist, |row| {
+                    row.gap(px(14.)).child(
+                        div()
+                            .size(px(24.))
+                            .flex_shrink_0()
+                            .when(selected, |mark| mark.child(icon("check", 24., theme.text))),
+                    )
+                })
+                .child(choice.label.clone())
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.close_overlay(window, cx);
+                    if !selected {
+                        view.request(Query::Reload(reload.clone()), cx);
+                    }
+                }))
+        });
+        let menu = div()
+            .id(menu_id)
+            .track_focus(&self.overlay_focus)
+            .tab_group()
+            .tab_stop(false)
+            .absolute()
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down_out(
+                cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                    if !bounds.get().contains(&event.position) {
+                        view.close_overlay(window, cx);
+                    }
+                }),
+            );
+        let menu = if playlist {
+            menu.top(px(36.))
+                .left_0()
+                .py(px(8.))
+                .rounded(px(12.))
+                .bg(rgb(0x282828))
+                .children(options)
+        } else {
+            menu.top(px(46.))
+                .right_0()
+                .w(px(307.))
+                .rounded(px(2.))
+                .bg(rgb(0x212121))
+                .border_1()
+                .border_color(highlight)
+                .child(
+                    div()
+                        .h(px(64.))
+                        .px(px(28.))
+                        .flex()
+                        .items_center()
+                        .text_size(px(14.))
+                        .border_b_1()
+                        .border_color(highlight)
+                        .child("Sort by"),
+                )
+                .child(div().py(px(8.)).children(options))
+        };
+        anchor.child(deferred(menu).with_priority(1))
+    }
+
+    pub(in crate::app) fn page_layout(&self, window: &Window) -> PageLayout {
+        let width = f32::from(window.viewport_size().width);
+        PageLayout::new(width, width - self.sidebar_width(width))
+    }
+
+    pub(in crate::app) fn history_groups(&self) -> bool {
+        matches!(self.route, Route::Recent | Route::Library(Section::History))
+    }
+
+    /// Explore pages such as Charts and moods arrive as titled shelves, shown like Home's.
+    pub(in crate::app) fn browse_sections(&self) -> bool {
+        self.page.header.is_none()
+            && matches!(self.route, Route::Browse(_))
+            && self
+                .page
+                .shelves
+                .iter()
+                .filter(|shelf| !shelf.title.is_empty())
+                .nth(1)
+                .is_some()
+    }
+
+    pub(in crate::app) fn grouped_rows(&self) -> bool {
+        self.page.header.is_some()
+            || self.route.is_podcast_show()
+            || self.browse_sections()
+            || self.history_groups()
+            || matches!(self.route, Route::Search(_))
+    }
+
+    /// A page that is one grid of albums or playlists, such as a library
+    /// section or New releases' Albums & singles.
+    pub(in crate::app) fn collection_grid(&self) -> bool {
+        !self.route.is_home()
+            && !matches!(self.route, Route::Explore | Route::Search(_))
+            && !self.grouped_rows()
+            && !self.rows.is_empty()
+            && self
+                .rows
+                .iter()
+                .all(|item| matches!(item, Item::Collection(_)))
+    }
+
+    /// A page that is one grid of 16:9 videos, such as New releases' Music videos.
+    pub(in crate::app) fn video_grid(&self) -> bool {
+        !self.route.is_home()
+            && !matches!(self.route, Route::Explore | Route::Search(_))
+            && !self.grouped_rows()
+            && !self.rows.is_empty()
+            && self.page.shelves.len() == 1
+            && self.page.shelves[0].layout == ShelfLayout::Videos
+    }
+
+    /// Gives the page scroller and each focusable row the same virtual list.
+    fn page_list(
+        &mut self,
+        cx: &mut Context<Self>,
+        render: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) -> AnyElement + 'static,
+    ) -> List {
+        self.detail_list.attach_focus(cx);
+        self.detail_list.estimate.apply(&self.detail_list.state);
+        self.scroll_areas.page = Some(Scroller::List(self.detail_list.state.clone()));
+        list(
+            self.detail_list.state.clone(),
+            cx.processor(move |view, index: usize, window, cx| {
+                let item = render(view, index, window, cx);
+                match view.detail_list.focus.get(index) {
+                    Some(Some(focus)) => div().track_focus(focus).child(item).into_any_element(),
+                    _ => item,
+                }
+            }),
+        )
+        .flex_1()
+        .min_h_0()
+    }
+
+    pub(in crate::app) fn list_row(
+        &mut self,
+        index: usize,
+        inset: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // Like the web, Find in playlist searches only the songs already loaded.
+        if self.playlist_find.is_none() {
+            let playlist_end = self.playlist_rows_end();
+            self.prefetch_page(index.min(playlist_end), playlist_end, LIST_ROWS_AHEAD, cx);
+            if index + 1 == playlist_end && !self.catalog_requests.is_loading(CatalogTarget::Page) {
+                self.prefetch_related(cx);
+            }
+        }
+        if let Some(episode) = self.page_episode() {
+            return self.episode_notes(episode, inset, window, cx);
+        }
+        match self.list_rows[index] {
+            ListRow::Featured { shelf, first } => {
+                self.featured_result(shelf, first, inset, window, cx)
+            }
+            ListRow::Heading(shelf) => div()
+                .h(px(64.))
+                .px(px(inset))
+                .flex()
+                .items_center()
+                .text_size(px(24.))
+                .when(self.history_groups(), |heading| {
+                    heading.line_height(px(32.))
+                })
+                .font_weight(FontWeight::BOLD)
+                .child(self.page.shelves[shelf].title.clone())
+                .into_any_element(),
+            ListRow::Item(track_index) => {
+                if self.route.is_podcast_show()
+                    && let Some(track) = self.rows[track_index].track().cloned()
+                    && track.details.episode.is_some()
+                {
+                    let text_size = self.page_layout(window).text_size();
+                    return self.show_episode_row(index, track_index, inset, text_size, &track, cx);
+                }
+                self.row(track_index, inset, window, cx)
+            }
+            ListRow::Shelf(index) => self.shelf(index, inset, window, cx),
+            ListRow::EmptyPlaylist if self.playlist_find.is_some() => {
+                let query = self
+                    .playlist_find
+                    .as_ref()
+                    .map(|find| find.text(cx))
+                    .unwrap_or_default();
+                div()
+                    .px(px(inset))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .text_size(px(16.))
+                    .child(format!("No results for \"{query}\""))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .child("Check the spelling, or try different words"),
+                    )
+                    .into_any_element()
+            }
+            ListRow::EmptyPlaylist => div()
+                .px(px(inset + 16.))
+                .py(px(24.))
+                .text_color(self.theme.muted)
+                .child("No songs here yet.")
+                .into_any_element(),
+            ListRow::EmptyPodcast => div()
+                .px(px(inset + 8.))
+                .py(px(24.))
+                .text_color(self.theme.muted)
+                .child(
+                    self.page
+                        .podcast
+                        .as_ref()
+                        .and_then(|podcast| podcast.empty.clone())
+                        .unwrap_or_default(),
+                )
+                .into_any_element(),
+            ListRow::SuggestionsHeading => div()
+                .h(px(96.))
+                .px(px(inset))
+                .flex()
+                .items_center()
+                .text_size(px(28.))
+                .font_weight(FontWeight::BOLD)
+                .child("Suggestions")
+                .into_any_element(),
+            ListRow::Suggestion(index) => self.suggestion_row(index, inset, cx),
+            ListRow::SuggestionsFooter => self.suggestions_footer(inset, cx),
+            ListRow::Related(index) => {
+                self.shelf(self.page.shelves.len() + index, inset, window, cx)
+            }
+            ListRow::ArtistAbout => self.artist_about(inset, window, cx),
+            ListRow::More(index) => {
+                let Some(ShelfMore::Browse(link)) = self.page.shelves[index].more.clone() else {
+                    return div().into_any_element();
+                };
+                div()
+                    .h(px(64.))
+                    .px(px(inset))
+                    .flex()
+                    .items_start()
+                    .child(
+                        div()
+                            .id(("shelf-more", index))
+                            .keyboard_control(self.theme)
+                            .h(px(36.))
+                            .px(px(15.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(gpui::white().opacity(0.2))
+                            .flex()
+                            .items_center()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(0xf1f1f1))
+                            .cursor_pointer()
+                            .hover(|button| {
+                                button
+                                    .bg(gpui::white().opacity(0.2))
+                                    .border_color(gpui::transparent_black())
+                            })
+                            .child(link.title.clone())
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.navigate(Route::Browse(link.clone()), cx);
+                            })),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+
+    pub(in crate::app) fn content(
+        &mut self,
+        width: f32,
+        available: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let layout = PageLayout::new(width, available);
+        let search = matches!(self.route, Route::Search(_));
+        let home = self.route.is_home() || matches!(self.route, Route::Explore);
+        let collection = !home && self.page.header.is_some();
+        let artist = collection && self.route.is_artist();
+        let stacked = collection && !artist && layout.tier >= Tier::Wide;
+        let inset = if search {
+            layout.search_inset()
+        } else if collection && !artist && !stacked {
+            layout.collection_inset(
+                matches!(&self.route, Route::Browse(link) if link.id.starts_with("MPRE")),
+            )
+        } else {
+            layout.inset
+        };
+        let floating_back = stacked
+            && self.error.is_none()
+            && self.sync.page_error.is_none()
+            && self.notice.is_none();
+        // Library pages open on their chips, without a back button or heading.
+        let library = !collection && matches!(self.route, Route::Saved | Route::Library(_));
+        let mut content = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .relative()
+            .flex()
+            .flex_col();
+        // Stacked album and playlist rows scroll up to the header, so their
+        // back button floats over the top of the art column instead.
+        if floating_back && !self.back.is_empty() {
+            content = content.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(inset))
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .child(
+                        button("back", "back", "Go back", self.theme)
+                            .on_click(cx.listener(|view, _, _, cx| view.go_back(cx))),
+                    ),
+            );
+        }
+        if collection && !artist && !floating_back {
+            content = content.child(
+                div()
+                    .h(px(24.))
+                    .px(px(inset))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .when(!self.back.is_empty(), |d| {
+                        d.child(
+                            button("back", "back", "Go back", self.theme)
+                                .on_click(cx.listener(|view, _, _, cx| view.go_back(cx))),
+                        )
+                    }),
+            );
+        }
+        // Like the web, Explore pages such as Charts and Moods & genres have no
+        // back button, and their title scrolls away with the page.
+        let guest_empty = self.guest_empty_prompt();
+        let titled = !home && !search && !collection && !library && !guest_empty;
+        let title_scrolls =
+            titled && (self.grouped_rows() || self.collection_grid() || self.video_grid());
+        if titled && !title_scrolls {
+            content = content.child(self.browse_heading(inset, cx));
+        }
+        if !home {
+            content = self.home_filters(content, layout, cx);
+        }
+        // With results, the search chips scroll away as the list's first row.
+        content = self.search_scopes(content, inset, cx);
+        if self.rows.is_empty() {
+            content = self.search_filters(content, inset, cx);
+        }
+        if !guest_empty && !title_scrolls {
+            content = self.library_filters(content, inset, false, cx);
+        }
+        if !matches!(self.overlay, Some(Overlay::SignIn { .. }))
+            && let Some(error) = self.error.as_ref().or(self.sync.page_error.as_ref())
+        {
+            let theme = self.theme;
+            let message = error_message(error, theme);
+            // Retry reloads the page, so it only belongs under the page's own error.
+            if self.rows.is_empty() && !collection && self.sync.page_error.as_ref() == Some(error) {
+                // An unreachable YouTube Music gets the web's offline page, without its
+                // artwork and Premium-only "Go to downloads".
+                let message = if is_offline(error) {
+                    div()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child("Connect to the internet"),
+                        )
+                        .child(
+                            div()
+                                .mt(px(16.))
+                                .child("You're offline. Check your connection."),
+                        )
+                } else {
+                    div().child(message)
+                };
+                return content
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .mx(px(inset))
+                            .flex()
+                            .flex_col()
+                            .justify_center()
+                            .items_center()
+                            .text_center()
+                            .text_size(px(14.))
+                            .line_height(px(20.))
+                            .child(message)
+                            .child(
+                                div()
+                                    .id("retry-page")
+                                    .keyboard_control(theme)
+                                    .mt(px(24.))
+                                    .h(px(36.))
+                                    .px(px(16.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded_full()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .cursor_pointer()
+                                    .hover(|button| button.bg(gpui::white().opacity(0.1)))
+                                    .child("Retry")
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        window.focus(&view.focus, cx);
+                                        view.reload_current_page(cx);
+                                    })),
+                            ),
+                    )
+                    .into_any_element();
+            }
+            content = content.child(
+                div()
+                    .mx(px(inset))
+                    .mb(px(16.))
+                    .min_w_0()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(16.))
+                    .text_color(rgb(0xf1a6ae))
+                    .text_size(px(14.))
+                    .child(message.flex_1())
+                    .child(
+                        button("dismiss-error", "close", "Close or remove", self.theme)
+                            .flex_shrink_0()
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                if view.error.is_none() || view.error == view.sync.page_error {
+                                    view.sync.page_error = None;
+                                }
+                                view.error = None;
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        if let Some(notice) = &self.notice {
+            content = content.child(
+                div()
+                    .px(px(inset))
+                    .pb(px(16.))
+                    .text_size(px(14.))
+                    .text_color(self.theme.muted)
+                    .child(notice.clone()),
+            );
+        }
+        // Like the web, a page with nothing to show yet stays empty under the
+        // loading bar.
+        if self.page_blank() {
+            return content.into_any_element();
+        }
+        let (header_width, list_width, cover) = layout.collection_columns();
+        // Stacked pages scroll from anywhere in the page, like the web's document: the
+        // list spans the page and its rows start past the header column. A header taller
+        // than the window scrolls on its own, so the list then starts past it instead.
+        let (header_left, rows_left) = layout.stacked_columns();
+        let header_overflows = self.collection_header_scroll.max_offset().y > px(0.);
+        let list_left = if header_overflows {
+            header_left + header_width + 20.
+        } else {
+            0.
+        };
+        let stacked_row = move |row: AnyElement| {
+            div()
+                .pl(px(rows_left - list_left))
+                .child(div().w(px(list_width)).child(row))
+                .into_any_element()
+        };
+        let heading = (collection && stacked).then(|| self.page_heading(cover, layout, window, cx));
+        if self.rows.is_empty()
+            && !collection
+            && let Some(empty) = self
+                .guest_empty_state(layout, cx)
+                .or_else(|| self.library_empty())
+                .or_else(|| self.search_empty())
+        {
+            return content.child(empty).into_any_element();
+        }
+        if self.rows.is_empty() && !collection {
+            let message = match self.route {
+                Route::Liked => "Music you like will appear here.",
+                Route::Recent => "Your listening history will appear here.",
+                Route::Saved | Route::Library(_) => "Nothing saved yet.",
+                Route::Search(_) => "No results. Try a different search.",
+                _ => "No music to show yet.",
+            };
+            return content
+                .children(heading.map(|heading| div().px(px(inset)).pb(px(24.)).child(heading)))
+                .child(
+                    div()
+                        .px(px(inset))
+                        .py(px(24.))
+                        .text_color(self.theme.muted)
+                        .child(message),
+                )
+                .into_any_element();
+        }
+        if home {
+            content = self.home_content(content, layout, cx);
+        } else {
+            let grouped = self.grouped_rows();
+            let empty_collection =
+                collection && self.list_rows.is_empty() && self.suggestions.is_none();
+            let list = if stacked && empty_collection {
+                div()
+                    .flex_1()
+                    .child(stacked_row(
+                        div()
+                            .px(px(24.))
+                            .pt(px(STACKED_TOP + 32.))
+                            .pb(px(32.))
+                            .text_color(self.theme.muted)
+                            .child("No songs here yet.")
+                            .into_any_element(),
+                    ))
+                    .into_any_element()
+            } else if collection {
+                self.detail_list.set_inline_header(!stacked);
+                let inline = self.detail_list.inline_header;
+                self.page_list(cx, move |view, index: usize, window, cx| {
+                    if artist {
+                        return if index == 0 {
+                            view.artist_heading(inset, window, cx)
+                        } else {
+                            view.list_row(index - 1, inset, window, cx)
+                        };
+                    }
+                    // Stacked rows scroll up to the header, so the space
+                    // above them scrolls with the first row.
+                    if stacked {
+                        let row = view.list_row(index, 0., window, cx);
+                        return stacked_row(if index == 0 {
+                            div()
+                                .pt(px(STACKED_TOP))
+                                .children(
+                                    view.playlist_find_bar(cx)
+                                        .or_else(|| view.playlist_sort(cx)),
+                                )
+                                .child(row)
+                                .into_any_element()
+                        } else {
+                            row
+                        });
+                    }
+                    if inline && index == 0 {
+                        let cover = if layout.tier >= Tier::Medium {
+                            240.
+                        } else {
+                            200.
+                        };
+                        let heading = view.page_heading(cover, layout, window, cx);
+                        let header = div()
+                            .w_full()
+                            .px(px(inset))
+                            .pb(px(36.))
+                            .flex()
+                            .justify_center()
+                            .child(div().w_full().max_w(px(500.)).child(heading).when(
+                                empty_collection,
+                                |d| {
+                                    d.child(
+                                        div()
+                                            .mt(px(24.))
+                                            .text_color(view.theme.muted)
+                                            .child("No songs here yet."),
+                                    )
+                                },
+                            ));
+                        return div()
+                            .child(header)
+                            .children(
+                                view.playlist_find_bar(cx)
+                                    .map(|find| find.mx(px(inset)))
+                                    .or_else(|| {
+                                        view.playlist_sort(cx).map(|sort| sort.ml(px(inset)))
+                                    }),
+                            )
+                            .into_any_element();
+                    }
+                    view.list_row(index - usize::from(inline), inset, window, cx)
+                })
+                .into_any_element()
+            } else if grouped {
+                // Search results carry their chips as the first row, and other
+                // pages their title.
+                let inline = search || title_scrolls;
+                self.detail_list.set_inline_header(inline);
+                self.page_list(cx, move |view, index: usize, window, cx| {
+                    if search && index == 0 {
+                        return view
+                            .search_filters(div().w_full().flex().flex_col(), inset, cx)
+                            .into_any_element();
+                    }
+                    if title_scrolls && index == 0 {
+                        let header = div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .child(view.browse_heading(inset, cx));
+                        return view
+                            .library_filters(header, inset, true, cx)
+                            .into_any_element();
+                    }
+                    view.list_row(index - usize::from(inline), inset, window, cx)
+                })
+                .into_any_element()
+            } else if library && self.collection_grid() {
+                self.scroll_areas.page = Some(Scroller::from(&self.list_scroll));
+                let (columns, gap, card_width, layout) = layout.small_grid();
+                let row_height = card_width + layout.card_text_height() + 24.;
+                uniform_list(
+                    ("collection-grid", self.list_id),
+                    self.rows.len().div_ceil(columns),
+                    cx.processor(move |view, range: std::ops::Range<usize>, _, cx| {
+                        view.prefetch_page(range.end, view.rows.len().div_ceil(columns), 2, cx);
+                        range
+                            .map(|row| {
+                                view.card_row(
+                                    row,
+                                    CardGrid {
+                                        columns,
+                                        width: card_width,
+                                        gap,
+                                        layout,
+                                        shelf: ShelfLayout::Cards,
+                                    },
+                                    cx,
+                                )
+                                .h(px(row_height))
+                                .px(px(inset))
+                                .into_any_element()
+                            })
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .track_scroll(&self.list_scroll)
+                .flex_1()
+                .min_h_0()
+                .into_any_element()
+            } else if title_scrolls {
+                // A grid page such as Albums & singles or Music videos: its
+                // title scrolls with the rows, so one list row holds one row
+                // of cards.
+                let (columns, gap, card_width, cards, shelf) = if self.video_grid() {
+                    let (columns, gap, card_width, cards) = layout.video_grid();
+                    (columns, gap, card_width, cards, ShelfLayout::Videos)
+                } else {
+                    let (columns, gap, card_width, cards) = layout.small_grid();
+                    (columns, gap, card_width, cards, ShelfLayout::Cards)
+                };
+                let grid = CardGrid {
+                    columns,
+                    width: card_width,
+                    gap,
+                    layout: cards,
+                    shelf,
+                };
+                let rows = self.rows.len().div_ceil(columns);
+                self.detail_list.set_inline_header(true);
+                self.detail_list.set_rows(rows);
+                self.page_list(cx, move |view, index: usize, _, cx| {
+                    let Some(row) = index.checked_sub(1) else {
+                        let header = div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .child(view.browse_heading(inset, cx));
+                        return view
+                            .library_filters(header, inset, true, cx)
+                            .into_any_element();
+                    };
+                    view.prefetch_page(row + 1, rows, 2, cx);
+                    // The web's grid pages leave 40px between rows.
+                    view.card_row(row, grid, cx)
+                        .px(px(inset))
+                        .pb(px(40.))
+                        .into_any_element()
+                })
+                .into_any_element()
+            } else {
+                let row_inset = if stacked { 0. } else { inset };
+                self.scroll_areas.page = Some(Scroller::from(&self.list_scroll));
+                uniform_list(
+                    ("music-results", self.list_id),
+                    self.rows.len(),
+                    cx.processor(move |view, range: std::ops::Range<usize>, window, cx| {
+                        view.prefetch_page(range.end, view.rows.len(), LIST_ROWS_AHEAD, cx);
+                        range
+                            .map(|i| view.row(i, row_inset, window, cx))
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .track_scroll(&self.list_scroll)
+                .flex_1()
+                .min_h_0()
+                .into_any_element()
+            };
+            if stacked && header_overflows {
+                self.scroll_areas.header =
+                    Some(Scroller::Div(self.collection_header_scroll.clone()));
+            }
+            content = if stacked {
+                // The header paints before the list so Tab reaches it before the rows.
+                content.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .relative()
+                        .flex()
+                        .child(
+                            div()
+                                .id("collection-header")
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                // Half the gap to the rows on each side, so
+                                // a title wider than the column is not cut off.
+                                .left(px(header_left - 20.))
+                                .w(px(header_width + 40.))
+                                .px(px(20.))
+                                .pt(px(STACKED_TOP))
+                                .overflow_y_scroll()
+                                .track_scroll(&self.collection_header_scroll)
+                                .children(heading),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .pl(px(list_left))
+                                .child(list),
+                        ),
+                )
+            } else {
+                content
+                    .children(heading.map(|heading| div().px(px(inset)).pb(px(28.)).child(heading)))
+                    .child(list)
+            };
+        }
+        if self.page.continuation.is_some()
+            && self.pending_navigation.is_none()
+            && self.catalog_requests.is_loading(CatalogTarget::Page)
+        {
+            content = content.child(
+                div()
+                    .h(px(32.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(self.theme.muted)
+                    .child("Loading…"),
+            );
+        }
+        content.into_any_element()
+    }
+}
+
+impl Music {
+    /// One row of a collection grid's cards.
+    fn card_row(&mut self, row: usize, grid: CardGrid, cx: &Context<Self>) -> Div {
+        let first = row * grid.columns;
+        let items = self
+            .rows
+            .iter()
+            .skip(first)
+            .take(grid.columns)
+            .cloned()
+            .collect::<Vec<_>>();
+        div().flex().items_start().gap(px(grid.gap)).children(
+            items
+                .into_iter()
+                .enumerate()
+                .map(|(column, item)| {
+                    self.card(
+                        item,
+                        first + column,
+                        grid.width,
+                        grid.shelf,
+                        grid.layout,
+                        cx,
+                    )
+                })
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    pub(in crate::app) fn prefetch_page(
+        &mut self,
+        visible_end: usize,
+        count: usize,
+        ahead: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if visible_end.saturating_add(ahead) < count
+            || self.catalog_requests.is_loading(CatalogTarget::Page)
+            || self.sync.page_error.is_some()
+        {
+            return;
+        }
+        if let Some(token) = self.page.continuation.clone() {
+            self.request(
+                Query::More {
+                    token,
+                    search: match &self.route {
+                        Route::Search(search) => Some(search.clone()),
+                        _ => None,
+                    },
+                },
+                cx,
+            );
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CardGrid {
+    columns: usize,
+    width: f32,
+    gap: f32,
+    layout: PageLayout,
+    shelf: ShelfLayout,
+}

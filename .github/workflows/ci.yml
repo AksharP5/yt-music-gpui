@@ -1,0 +1,185 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: 4
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/setup
+      - name: Check Firefox desktop entry resolution and URI handoff
+        run: |
+          sudo apt-get install -y --no-install-recommends python3-gi gir1.2-glib-2.0 libglib2.0-bin
+          /usr/bin/python3 -I -B src/browser_session_gio_test.py
+      - run: bin/test-apt-fallback
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: bin/test
+      - name: Check CLI output with open and closed pipes
+        run: cargo build --locked && bin/test-cli target/debug/yt-music-gpui
+      - run: bin/test-install
+      - run: bin/test-dmg-tools
+      # Ubuntu 24.04 ships the oldest libmpv the packages accept (0.37).
+      - name: Play through the distro libmpv
+        run: |
+          export XDG_RUNTIME_DIR=$(mktemp -d /dev/shm/yt-music-ci.XXXXXX)
+          bin/test -- --ignored --exact \
+            player::tests::plays_with_the_installed_libmpv \
+            player::tests::mpv_shutdown_wakes_the_player_without_socket_readiness \
+            player::tests::verifies_https_with_the_installed_libmpv \
+            player::tests::high_resolution_video_shows_captions_only_during_the_cue \
+            player::tests::playback_checks_the_account_version_once_when_needed \
+            player::tests::quitting_the_player_reaps_the_warm_resolver \
+            player::tests::natural_eof_does_not_reappend_the_prepared_song \
+            player::tests::idle_player_plays_the_restored_song_from_its_preparation \
+            player::tests::streams_open_only_once_youtube_serves_them
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        id: python
+        with:
+          python-version: "3.x"
+      - name: Install the reviewed yt-dlp
+        run: |
+          version=$(grep -oP 'REVIEWED_VERSION = "\K[0-9.]+(?=")' src/ytdlp_account.py)
+          python -m pip install --quiet "yt-dlp==$version"
+      - name: Test yt-dlp contracts
+        env:
+          YT_DLP_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
+        run: >-
+          bin/test -- --ignored --exact
+          player::tests::quality_selectors_respect_audio_classes_and_video_caps
+          player::tests::embedded_extractor_binds_the_selected_account
+
+  # Builds and plays audio on Apple Silicon with the LGPL libmpv the app ships.
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/setup
+      - uses: ./.github/actions/libmpv-macos
+      - name: Check that GPUI draws the interface font on macOS
+        run: cargo run --locked --example check-macos-text
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: bin/test
+      - name: Play through the app's libmpv
+        run: >-
+          bin/test -- --ignored --exact
+          player::tests::plays_with_the_installed_libmpv
+          player::tests::mpv_shutdown_wakes_the_player_without_socket_readiness
+          player::tests::verifies_https_with_the_installed_libmpv
+          player::tests::natural_eof_does_not_reappend_the_prepared_song
+
+      - name: Play with a TMPDIR too long for a macOS socket
+        env:
+          TMPDIR: ${{ runner.temp }}/yt-music-gpui/playback-tests/TemporaryItems/session-with-a-long-private-directory-for-restored-playback
+        run: |
+          mkdir -p -m 700 "$TMPDIR"
+          bin/test -- --ignored --exact player::tests::idle_player_plays_the_restored_song_from_its_preparation
+
+  # Builds and plays audio on Windows. Sign-in and video are not supported there yet.
+  windows:
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Git for Windows checks out CRLF by default, which breaks bin/test.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/setup
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: bin/test
+      - name: Check startup without libmpv
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          cargo build --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $scratch = Join-Path $env:RUNNER_TEMP "YouTube Music é without libmpv"
+          New-Item -ItemType Directory -Path $scratch | Out-Null
+          Copy-Item target/debug/yt-music-gpui.exe $scratch
+          Set-Location $scratch
+          $env:LOCALAPPDATA = $scratch
+          $env:PATH = ''
+          $message = & .\yt-music-gpui.exe --guest 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 1 -or $message -notlike '*libmpv-2.dll*next to yt-music-gpui.exe*') {
+            throw "Expected the libmpv install message and exit code 1. Got $LASTEXITCODE. $message"
+          }
+          Write-Host $message.Trim()
+          $version = & .\yt-music-gpui.exe --version
+          if ($LASTEXITCODE -ne 0 -or $version[0] -notlike 'yt-music-gpui *') {
+            throw "Expected --version to work without libmpv. Got $LASTEXITCODE. $version"
+          }
+      - name: Play through mpv's libmpv
+        run: >-
+          bin/test -- --ignored --exact
+          player::tests::plays_with_the_installed_libmpv
+          player::tests::mpv_shutdown_wakes_the_player_without_socket_readiness
+          player::tests::verifies_https_with_the_installed_libmpv
+
+  performance:
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: ./.github/actions/setup
+      - run: bin/test-performance-builds
+      # Startup is timed in a virtual display with Mesa's software Vulkan.
+      - name: Install a virtual display
+        run: sudo apt-get install -y --no-install-recommends xvfb xauth mesa-vulkan-drivers dbus
+      - name: Compare release size, playback, lookup requests and startup against the PR base
+        # A PR checks out its merge into main, so the first parent is the main it is
+        # measured against. pull_request.base.sha can name an older main that the
+        # two-commit fetch doesn't include.
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.sha }}
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" bin/check-performance "$BASE"
+
+  # Opens real windows in a virtual display, rendered with Mesa's software Vulkan. The runner has
+  # no audio server, so playback stays silent.
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Install a virtual display and ImageMagick
+        run: sudo apt-get install -y --no-install-recommends xvfb xauth mesa-vulkan-drivers dbus imagemagick
+      # The player needs yt-dlp to start, even when a test never plays from YouTube.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.x"
+      - name: Install the reviewed yt-dlp
+        run: |
+          version=$(grep -oP 'REVIEWED_VERSION = "\K[0-9.]+(?=")' src/ytdlp_account.py)
+          python -m pip install --quiet "yt-dlp==$version"
+      - run: bin/test --no-run
+      # The tests keep their runtimes in /tmp, and sign-in refuses a runtime that is not in RAM.
+      - name: Keep /tmp in RAM
+        run: sudo mount -t tmpfs -o mode=1777,size=4g tmpfs /tmp
+      - name: Run the native window tests
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" bin/test-native --offline
+
+  release-test:
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/release-build.yml

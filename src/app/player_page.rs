@@ -1,0 +1,1950 @@
+//! The player page: artwork or video beside the Up next, Lyrics, Comments and Related tabs.
+
+use super::*;
+use crate::catalog::CreditRun;
+use crate::song_text::{LyricsText, TimedLine, current_line};
+use pages::shelves::visible_cards;
+use queue_panel::Reorder;
+
+mod comments;
+mod mobile;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum PlayerTab {
+    UpNext,
+    Lyrics,
+    Comments,
+    Related,
+}
+
+impl PlayerTab {
+    const ALL: [Self; 4] = [Self::UpNext, Self::Lyrics, Self::Comments, Self::Related];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::UpNext => "UP NEXT",
+            Self::Lyrics => "LYRICS",
+            Self::Comments => "COMMENTS",
+            Self::Related => "RELATED",
+        }
+    }
+
+    /// The web's mobile page sets its tabs in sentence case.
+    fn mobile_label(self) -> &'static str {
+        match self {
+            Self::UpNext => "Up next",
+            Self::Lyrics => "Lyrics",
+            Self::Comments => "Comments",
+            Self::Related => "Related",
+        }
+    }
+}
+
+/// Tab details for the browse ID YouTube Music issued with the current song.
+struct Details {
+    id: String,
+    /// The account session the request was made with; another account must not reuse it.
+    session: Option<Arc<Session>>,
+    request: u64,
+    result: Option<Result<SongText, String>>,
+}
+
+/// How timed lyrics follow the song: they keep the playing line in view until the
+/// user scrolls, then pick it up again once the user stops for a moment.
+pub(in crate::app) struct LyricsFollow {
+    /// The lyrics this state belongs to, so another song starts at its top.
+    id: String,
+    pub(in crate::app) scroll: ScrollHandle,
+    pub(in crate::app) line: Option<usize>,
+    /// The offset after the last frame. A different one means the user scrolled.
+    seen: Option<Pixels>,
+    /// Set while the user reads elsewhere; following resumes when it fires.
+    resume: Option<Task<()>>,
+}
+
+const LYRICS_RESUME_DELAY: Duration = Duration::from_secs(3);
+
+impl LyricsFollow {
+    fn new(id: String) -> Self {
+        Self {
+            id,
+            scroll: ScrollHandle::new(),
+            line: None,
+            seen: None,
+            resume: None,
+        }
+    }
+}
+
+pub(in crate::app) struct PlayerPage {
+    tab: PlayerTab,
+    worker: song_text::Worker,
+    pub(in crate::app) latest_request: u64,
+    lyrics: Option<Details>,
+    pub(in crate::app) lyrics_follow: LyricsFollow,
+    related: Option<Details>,
+    comments: comments::State,
+    related_list: ListState,
+    pub(in crate::app) tabs_scroll: ScrollHandle,
+    /// Focus handles for the tabs, made on first render, so a focused tab can scroll into view.
+    pub(in crate::app) tab_focus: Option<[FocusHandle; PlayerTab::ALL.len()]>,
+    /// Focus handles for each shelf's items, so keyboard focus can scroll its carousel.
+    related_controls: Vec<(ScrollHandle, Vec<FocusHandle>)>,
+    pub(in crate::app) queue_scroll: UniformListScrollHandle,
+    /// The queue position and song Up next last followed, so it scrolls only on a change.
+    pub(in crate::app) followed: Option<(usize, String)>,
+    pub(in crate::app) queue_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Up next's Playing from and Autoplay header, measured on the last frame.
+    pub(in crate::app) queue_header: Rc<Cell<Pixels>>,
+    pub(in crate::app) reorder: Option<Reorder>,
+    pub(in crate::app) hovered_row: Option<usize>,
+    /// The pointer while reordering Up next, kept for edge auto-scroll between moves.
+    pub(in crate::app) drag_pointer: Point<Pixels>,
+    /// Where a queue row was pressed, until the pointer moves far enough to drag it.
+    pub(in crate::app) press: Option<Point<Pixels>>,
+    pub(in crate::app) autoscrolling: bool,
+    pub(in crate::app) video_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The dialogs and menus drawn over the page this frame, collected by `covers_video`.
+    pub(in crate::app) video_covers: Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>,
+    /// Below 616px the tabs sit at the bottom of the page until one is chosen, then
+    /// slide up as a sheet over the controls.
+    pub(in crate::app) sheet_open: bool,
+    sheet_slide: Option<Slide>,
+    /// The parts of the video the stacked page has scrolled under the header or the
+    /// player bar, as of its last frame.
+    pub(in crate::app) video_clip: Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>,
+    /// Whether the last frame stacked the media over the tabs, below 936 px.
+    pub(in crate::app) stacked: bool,
+    /// How far the stacked page has scrolled its media and tabs away.
+    pub(in crate::app) page_scroll: ScrollHandle,
+}
+
+impl PlayerPage {
+    #[cfg(test)]
+    #[cfg(unix)]
+    pub(in crate::app) fn selected_tab(&self) -> PlayerTab {
+        self.tab
+    }
+
+    #[cfg(test)]
+    #[cfg(unix)]
+    pub(in crate::app) fn show_lyrics(&mut self, id: &str, lyrics: song_text::Lyrics) {
+        self.lyrics = Some(Details {
+            id: id.into(),
+            session: None,
+            request: 0,
+            result: Some(Ok(SongText::Lyrics(lyrics))),
+        });
+    }
+
+    pub(in crate::app) fn start(cx: &mut Context<Music>) -> Self {
+        let (worker, events) = song_text::Worker::start();
+        cx.spawn(async move |view, cx| {
+            while let Ok(event) = events.recv().await {
+                if view
+                    .update(cx, |view, cx| view.player_details_loaded(event, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Self::new(worker)
+    }
+
+    fn new(worker: song_text::Worker) -> Self {
+        Self {
+            tab: PlayerTab::UpNext,
+            worker,
+            latest_request: 0,
+            lyrics: None,
+            lyrics_follow: LyricsFollow::new(String::new()),
+            related: None,
+            comments: comments::State::new(),
+            related_list: ListState::new(0, ListAlignment::Top, px(400.)),
+            tabs_scroll: ScrollHandle::new(),
+            tab_focus: None,
+            related_controls: Vec::new(),
+            queue_scroll: UniformListScrollHandle::new(),
+            followed: None,
+            queue_bounds: Rc::new(Cell::new(Bounds::default())),
+            queue_header: Rc::new(Cell::new(px(132.))),
+            reorder: None,
+            hovered_row: None,
+            drag_pointer: Point::default(),
+            press: None,
+            autoscrolling: false,
+            video_bounds: Rc::new(Cell::new(None)),
+            video_covers: Rc::default(),
+            sheet_open: false,
+            sheet_slide: None,
+            video_clip: Rc::default(),
+            stacked: false,
+            page_scroll: ScrollHandle::new(),
+        }
+    }
+
+    /// Store a finished request when it is still wanted by `session`'s account, returning
+    /// the session rejection flag and the accepted result.
+    fn complete(
+        &mut self,
+        event: song_text::Event,
+        session: Option<&Arc<Session>>,
+    ) -> Option<(bool, &Result<SongText, String>)> {
+        let slot = [&mut self.lyrics, &mut self.related]
+            .into_iter()
+            .flatten()
+            .find(|slot| slot.request == event.id && slot.result.is_none())?;
+        if !same_session(slot.session.as_ref(), session) {
+            return None;
+        }
+        Some((event.session_rejected, slot.result.insert(event.result)))
+    }
+
+    /// Drop Lyrics, Comments and Related loaded or loading for an account that is no longer current.
+    pub(in crate::app) fn reset_account(&mut self) {
+        self.worker.cancel();
+        self.comments = comments::State::new();
+        self.lyrics = None;
+        self.related = None;
+        self.related_controls.clear();
+        self.related_list.reset(0);
+    }
+
+    /// Whether playing at `seconds` would highlight another line of the timed lyrics on screen.
+    pub(in crate::app) fn lyrics_line_changed(&self, seconds: f64) -> bool {
+        let Some(Details {
+            result: Some(Ok(SongText::Lyrics(lyrics))),
+            ..
+        }) = &self.lyrics
+        else {
+            return false;
+        };
+        let LyricsText::Timed(lines) = &lyrics.text else {
+            return false;
+        };
+        self.tab == PlayerTab::Lyrics && current_line(lines, seconds) != self.lyrics_follow.line
+    }
+}
+
+/// Layout constants from music.youtube.com's player page breakpoints.
+struct Spacing {
+    vertical: f32,
+    horizontal: f32,
+    gap: f32,
+    side: f32,
+}
+
+impl Spacing {
+    fn for_width(width: f32) -> Self {
+        let (vertical, horizontal, gap, side) = match width {
+            ..936. => (16., 32., 32., 0.42),
+            ..1150. => (24., 48., 48., 0.4),
+            ..1364. => (32., 56., 56., 0.36),
+            ..1578. => (40., 56., 56., 0.36),
+            ..1800. => (48., 64., 64., 0.36),
+            _ => (64., 96., 96., 0.36),
+        };
+        Self {
+            vertical,
+            horizontal,
+            gap,
+            side,
+        }
+    }
+}
+
+const TOGGLE_HEIGHT: f32 = 56.;
+/// The tab strip and its 1 px rule.
+const TABS_HEIGHT: f32 = 49.;
+/// The stacked web page leaves this much above and below the 16:9 player.
+const STACKED_MEDIA_MARGIN: f32 = 38.25;
+
+/// What the page shows for the song: the age check in place of the media, the video
+/// rather than the art, and whether the Song/Video switch shows.
+#[derive(Clone, Copy)]
+struct PageMedia {
+    age_check: bool,
+    video: bool,
+    toggle: bool,
+}
+
+impl Music {
+    pub(super) fn visible_queue_error(&self) -> Option<&str> {
+        self.queue_source.error().filter(|_| {
+            self.player_page.tab == PlayerTab::UpNext && self.account_operation.is_none()
+        })
+    }
+
+    pub(in crate::app) fn select_player_tab(&mut self, tab: PlayerTab, cx: &mut Context<Self>) {
+        if self.player_page.tab != tab {
+            self.cancel_queue_drag();
+            if self.player_page.tab == PlayerTab::Comments && self.player_page.comments.cancel() {
+                self.player_page.worker.cancel();
+            }
+            if matches!(self.overlay, Some(Overlay::CommentSort)) {
+                self.drop_overlay(cx);
+            }
+            self.player_page.tab = tab;
+            cx.notify();
+        }
+    }
+
+    pub(in crate::app) fn close_player_page(&mut self) {
+        self.cancel_queue_drag();
+        self.player_open = false;
+        self.player_page.sheet_open = false;
+        self.player_page.sheet_slide = None;
+    }
+
+    pub(in crate::app) fn toggle_player_page(&mut self, cx: &mut Context<Self>) {
+        if self.player_open {
+            self.close_player_page();
+        } else if self.library.queue.current().is_some() {
+            self.player_open = true;
+            // The stacked page opens at its top, with the queue from its first row.
+            self.player_page.page_scroll.set_offset(Point::default());
+            if self.player_page.stacked {
+                self.player_page
+                    .queue_scroll
+                    .scroll_to_item(0, ScrollStrategy::Top);
+            } else if let Some(index) = self.library.queue.index {
+                self.player_page
+                    .queue_scroll
+                    .scroll_to_item(index, ScrollStrategy::Top);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Album pages list tracks without artwork, so fall back to the watch response's.
+    pub(in crate::app) fn current_thumbnail(&self) -> Option<String> {
+        let current = self.library.queue.current()?;
+        current
+            .thumbnail
+            .clone()
+            .or_else(|| self.current_watch()?.current.as_ref()?.thumbnail.clone())
+    }
+
+    /// The watch details for the current song, once they have loaded.
+    pub(in crate::app) fn current_watch(&self) -> Option<&Watch> {
+        let current = self.library.queue.current()?;
+        self.now_playing
+            .as_ref()
+            .filter(|watch| watch.current.as_ref().is_some_and(|w| w.id == current.id))
+    }
+
+    fn track_details_pending(&self) -> bool {
+        self.watch_pending.is_some() && self.current_watch().is_none()
+    }
+
+    fn player_details_loaded(&mut self, event: song_text::Event, cx: &mut Context<Self>) {
+        if self.player_page.comments.pending_id() == Some(event.id) {
+            self.comments_loaded(event, cx);
+            return;
+        }
+        let session = self.account.as_ref().map(|account| &account.session);
+        let Some((rejected, result)) = self.player_page.complete(event, session) else {
+            return;
+        };
+        if let Ok(SongText::Related(page)) = result {
+            let controls: Vec<_> = page
+                .shelves
+                .iter()
+                .map(|shelf| {
+                    let focus = shelf
+                        .items
+                        .iter()
+                        .map(|_| cx.focus_handle().tab_index(0).tab_stop(true))
+                        .collect();
+                    (ScrollHandle::new(), focus)
+                })
+                .collect();
+            let count = controls.len() + usize::from(page.about.is_some());
+            self.player_page.related_list.reset(count);
+            self.player_page.related_controls = controls;
+        }
+        if rejected {
+            self.refresh_session(false, cx);
+        }
+        cx.notify();
+    }
+
+    fn page_media(&self) -> PageMedia {
+        let current = self.library.queue.current();
+        let age_check =
+            current.is_some_and(|track| self.age_restricted.as_ref() == Some(&track.id));
+        let video = self.library.video && !age_check;
+        let toggle = current.is_some_and(|track| {
+            track.details.wide_thumbnail
+                || track.details.episode.is_some()
+                || self
+                    .media_pair
+                    .as_ref()
+                    .is_some_and(|pair| pair.target(&track.id, true).is_some())
+                // The video error tells the listener they can switch back to audio.
+                || (video && self.video_error.is_some())
+        });
+        PageMedia {
+            age_check,
+            video,
+            toggle,
+        }
+    }
+
+    pub(in crate::app) fn player_page(
+        &mut self,
+        width: f32,
+        sidebar: f32,
+        height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let media = self.page_media();
+        self.player_page.stacked = (MOBILE_BELOW..936.).contains(&width);
+        if media.video && window.is_fullscreen() {
+            return self
+                .video_viewport(window, cx)
+                .size_full()
+                .into_any_element();
+        }
+        if width < MOBILE_BELOW {
+            return self.mobile_player_page(width, height, media, window, cx);
+        }
+        let spacing = Spacing::for_width(width);
+        let inner = width - sidebar - spacing.horizontal * 2.;
+        if self.player_page.stacked {
+            return self.stacked_player_page(width, inner, height, media, window, cx);
+        }
+        let toggle_height = if media.toggle { TOGGLE_HEIGHT } else { 0. };
+        let side = inner * spacing.side;
+        let main_width = inner - side - spacing.gap;
+        let main_height = height - spacing.vertical * 2.;
+        let shown = self.player_media(media, main_width, main_height - toggle_height, window, cx);
+        let main = div()
+            .flex_shrink_0()
+            .w(px(main_width))
+            .h(px(main_height))
+            .mb(px(spacing.vertical))
+            .flex()
+            .flex_col()
+            .items_center()
+            .children(media.toggle.then(|| self.media_toggle(cx)))
+            .children(self.player_error(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(shown),
+            );
+        let tabs = self.player_tabs(side, None, window, cx);
+        let body = self.tab_body(width, side, window, cx);
+        let side_panel = div()
+            .w(px(side))
+            .flex_shrink_0()
+            .min_h_0()
+            .h_full()
+            .ml(px(spacing.gap))
+            .flex()
+            .flex_col()
+            .child(tabs)
+            .child(div().flex_1().min_h_0().flex().flex_col().child(body));
+        self.player_page_frame(media.video)
+            .pt(px(spacing.vertical))
+            .px(px(spacing.horizontal))
+            .flex()
+            .child(main)
+            .child(side_panel)
+            .into_any_element()
+    }
+
+    /// Below 936 px the web stacks a 16:9 player over the tabs and scrolls the whole page,
+    /// whatever the window's height. The open tab keeps its own scroller, a page tall, and
+    /// `Scroller::Stacked` moves the media and tabs away before it, as one scroll.
+    fn stacked_player_page(
+        &mut self,
+        width: f32,
+        inner: f32,
+        height: f32,
+        media: PageMedia,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let spacing = Spacing::for_width(width);
+        // music.youtube.com sets `--ytmusic-player-page-content-gap` to 64 px (32 px
+        // below 616 px) as top margin on the stacked side panel.
+        let gap = if width < 616. { 32. } else { 64. };
+        let slot = inner * 9. / 16.;
+        let shown = self.player_media(media, inner, slot, window, cx);
+        let main = div()
+            .relative()
+            .flex_shrink_0()
+            .py(px(STACKED_MEDIA_MARGIN))
+            .flex()
+            .flex_col()
+            .items_center()
+            .children(self.player_error(cx))
+            .child(
+                div()
+                    .w_full()
+                    .h(px(slot))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(shown),
+            )
+            .children(media.toggle.then(|| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(self.media_toggle(cx))
+            }));
+        let tabs = self.player_tabs(inner, None, window, cx);
+        let body = self.tab_body(width, inner, window, cx);
+        let page = self.player_page.page_scroll.clone();
+        let scroller = match self.scroll_areas.page.take() {
+            Some(tab) => Scroller::Stacked(page.clone(), Box::new(tab)),
+            None => Scroller::Div(page.clone()),
+        };
+        self.scroll_areas.page = Some(scroller.clone());
+        let side_panel = div()
+            .flex_shrink_0()
+            .mt(px(gap))
+            // A page-tall tab under the tabs fills the page once the rest has scrolled away.
+            .h(px(TABS_HEIGHT + height))
+            .flex()
+            .flex_col()
+            .child(tabs)
+            .child(div().flex_1().min_h_0().flex().flex_col().child(body));
+        self.player_page_frame(media.video)
+            .child(
+                div()
+                    .id("player-page-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&page)
+                    .pt(px(spacing.vertical))
+                    .px(px(spacing.horizontal))
+                    .flex()
+                    .flex_col()
+                    .child(main)
+                    .child(side_panel),
+            )
+            .child(scrolling::stacked_wheel(scroller, cx.entity().downgrade()))
+            .into_any_element()
+    }
+
+    /// The page behind the media. Native video shows through a transparent window, so
+    /// the page paints around it.
+    fn player_page_frame(&self, video: bool) -> Stateful<Div> {
+        let hole = self.player_page.video_bounds.clone();
+        let background = self.theme.bg;
+        div()
+            .id("player-page")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .relative()
+            .when(video, |page| {
+                page.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, _| {
+                            paint_around(bounds, hole.get(), background, window)
+                        },
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                )
+            })
+            .when(!video, |page| page.bg(background))
+    }
+
+    /// The age check, video or artwork, as large as fits in `width` by `height`.
+    fn player_media(
+        &mut self,
+        media: PageMedia,
+        width: f32,
+        height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let video_width = width.min(height * 16. / 9.).max(0.);
+        if media.age_check {
+            return self.age_check(video_width, cx);
+        }
+        if media.video {
+            return self
+                .video_viewport(window, cx)
+                .w(px(video_width))
+                .h(px(video_width * 9. / 16.))
+                .flex_shrink_0()
+                .into_any_element();
+        }
+        self.player_artwork(width.min(height).clamp(0., 800.))
+    }
+
+    /// A playback error over the media, unless Up next or a dialog already shows it.
+    fn player_error(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let error = self.error.as_deref().filter(|error| {
+            !matches!(self.overlay, Some(Overlay::SignIn { .. }))
+                && self.visible_queue_error() != Some(*error)
+        })?;
+        Some(
+            div()
+                .w_full()
+                .pb(px(12.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .text_size(px(14.))
+                .text_color(rgb(0xf1a6ae))
+                .child(pages::error_message(error, self.theme).flex_1())
+                .child(
+                    button(
+                        "dismiss-player-error",
+                        "close",
+                        "Close or remove",
+                        self.theme,
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.error = None;
+                        cx.notify();
+                    })),
+                ),
+        )
+    }
+
+    /// The web player's "Sign in to confirm your age" screen, in place of the media.
+    fn age_check(&mut self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        self.player_page.video_bounds.set(None);
+        div()
+            .w(px(width))
+            .h(px(width * 9. / 16.))
+            .flex_shrink_0()
+            .p(px(24.))
+            .bg(rgb(0x000000))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon("error", 144., rgb(0xffffff).into()).flex_shrink_0())
+            .child(
+                div()
+                    .pl(px(24.))
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .text_color(rgb(0xffffff))
+                    .child(
+                        div()
+                            .text_size(px(24.))
+                            .line_height(px(32.))
+                            .font_weight(FontWeight::BOLD)
+                            .child("Sign in to confirm your age"),
+                    )
+                    .child(
+                        div()
+                            .my(px(8.))
+                            .text_size(px(14.))
+                            .line_height(px(20.))
+                            .child("This video may be inappropriate for some users."),
+                    )
+                    .child(
+                        div()
+                            .id("age-check-sign-in")
+                            .keyboard_control(self.theme)
+                            .ml(px(12.))
+                            .h(px(36.))
+                            .px(px(16.))
+                            .rounded_full()
+                            .bg(rgb(0x3ea6ff))
+                            .hover(|button| button.bg(rgb(0x65b8ff)))
+                            .text_color(rgb(0x0f0f0f))
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .child("Sign in")
+                            .on_click(
+                                cx.listener(|view, _, window, cx| view.connect_account(window, cx)),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn player_artwork(&mut self, edge: f32) -> AnyElement {
+        self.player_page.video_bounds.set(None);
+        let image = self
+            .current_thumbnail()
+            .and_then(|url| self.artwork.get(&url, size(px(edge), px(edge))));
+        div()
+            .h_full()
+            .max_h(px(edge))
+            .aspect_ratio(1.)
+            .flex_shrink_0()
+            .rounded(px(4.))
+            .overflow_hidden()
+            .bg(self.theme.raised)
+            .flex()
+            .items_center()
+            .justify_center()
+            .map(|art| match image {
+                Some(image) => art.child(img(image).size_full().object_fit(ObjectFit::Cover)),
+                None => art.child(icon("music", 64., self.theme.muted)),
+            })
+            .into_any_element()
+    }
+
+    fn media_toggle(&self, cx: &mut Context<Self>) -> AnyElement {
+        let episode = self
+            .library
+            .queue
+            .current()
+            .is_some_and(|track| track.details.episode.is_some());
+        let video = self.library.video;
+        let theme = self.theme;
+        let option = move |id: &'static str, label: &'static str, mode: bool| {
+            let selected = video == mode;
+            div()
+                .id(id)
+                .keyboard_control(theme)
+                .h(px(28.))
+                .px(px(16.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .text_size(px(14.))
+                .font_weight(FontWeight::MEDIUM)
+                .cursor_pointer()
+                .when(selected, |option| option.bg(gpui::white().opacity(0.2)))
+                .when(!selected, |option| {
+                    option
+                        .text_color(theme.muted)
+                        .hover(|option| option.text_color(theme.text))
+                })
+                .child(label)
+                .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
+                    // Keep keyboard focus on the choice; a click hands it back to the app.
+                    if !matches!(event, ClickEvent::Keyboard(_)) {
+                        window.focus(&view.focus, cx);
+                    }
+                    if view.library.video != mode {
+                        view.set_video_mode(mode, cx);
+                    }
+                }))
+        };
+        div()
+            .h(px(TOGGLE_HEIGHT))
+            .flex()
+            .items_start()
+            .child(
+                div()
+                    .p(px(4.))
+                    .rounded_full()
+                    .bg(theme.panel)
+                    .flex()
+                    .child(option(
+                        "song-mode",
+                        if episode { "Audio" } else { "Song" },
+                        false,
+                    ))
+                    .child(option("video-mode", "Video", true)),
+            )
+            .into_any_element()
+    }
+
+    /// The tab strip. `sheet` is set below 616px, where it says whether the sheet is up:
+    /// there the tabs open the sheet, and their underline and divider show only on it.
+    fn player_tabs(
+        &mut self,
+        width: f32,
+        sheet: Option<bool>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let label = |tab: PlayerTab| match sheet {
+            Some(_) => tab.mobile_label(),
+            None => tab.label(),
+        };
+        let underlined = sheet != Some(false);
+        let focus = self
+            .player_page
+            .tab_focus
+            .get_or_insert_with(|| {
+                PlayerTab::ALL.map(|_| cx.focus_handle().tab_index(0).tab_stop(true))
+            })
+            .clone();
+        let scroll = self.player_page.tabs_scroll.clone();
+        // Tabbing onto a clipped tab scrolls it into view, as a browser does.
+        if window.last_input_was_keyboard()
+            && let Some(tab) = focus
+                .iter()
+                .position(|handle| handle.is_focused(window))
+                .and_then(|index| scroll.bounds_for_item(index))
+        {
+            let strip = scroll.bounds();
+            let shown = -scroll.offset().x;
+            let left = tab.left() - strip.left();
+            let right = tab.right() - strip.left();
+            let target = if left < shown {
+                left
+            } else if right > shown + strip.size.width {
+                right - strip.size.width
+            } else {
+                shown
+            };
+            if target != shown {
+                // Subtracting from zero keeps the start at +0: Pixels orders -0 below zero,
+                // which would leave the strip's Back arrow showing.
+                scroll.set_offset(point(px(0.) - target, scroll.offset().y));
+            }
+        }
+        let selected = self.player_page.tab;
+        let watch = self.current_watch();
+        let available = |tab: PlayerTab| match tab {
+            PlayerTab::UpNext => true,
+            PlayerTab::Comments => watch.is_some_and(|watch| watch.comments.is_some()),
+            PlayerTab::Lyrics => watch.is_some_and(|watch| watch.lyrics.is_some()),
+            PlayerTab::Related => watch.is_some_and(|watch| watch.related.is_some()),
+        };
+        let tabs = div()
+            .id("player-tabs")
+            .flex_1()
+            .min_w_0()
+            .overflow_x_scroll()
+            .track_scroll(&scroll)
+            .h(px(48.))
+            .flex()
+            .children(PlayerTab::ALL.into_iter().zip(focus).map(|(tab, focus)| {
+                let active = tab == selected;
+                let enabled = available(tab);
+                // Tabs share spare width on top of their label, like the web's `flex: 1 0 auto`.
+                div()
+                    .id(tab.label())
+                    .when(enabled, |tab| {
+                        tab.track_focus(&focus).inset_keyboard_control(self.theme)
+                    })
+                    .flex_auto()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .h(px(48.))
+                    .px(px(12.))
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if active {
+                        self.theme.text
+                    } else if enabled {
+                        // The mobile tabs dim their 70% labels by another 80%.
+                        gpui::white().opacity(if sheet.is_some() { 0.56 } else { 0.7 })
+                    } else {
+                        gpui::white().opacity(0.3)
+                    })
+                    .when(enabled, |tab| tab.cursor_pointer())
+                    .child(label(tab))
+                    .when(active && underlined, |tab| {
+                        tab.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .h(px(1.))
+                                .bg(self.theme.text),
+                        )
+                    })
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if enabled {
+                            view.select_player_tab(tab, cx);
+                            if sheet.is_some() {
+                                view.set_sheet(true, cx);
+                            }
+                        }
+                    }))
+            }));
+        let minimum = PlayerTab::ALL
+            .into_iter()
+            .map(|tab| {
+                let label: SharedString = label(tab).into();
+                let run = TextRun {
+                    len: label.len(),
+                    font: Font {
+                        weight: FontWeight::MEDIUM,
+                        ..font("Roboto")
+                    },
+                    ..Default::default()
+                };
+                window
+                    .text_system()
+                    .shape_line(label, px(14.), &[run], None)
+                    .width
+                    + px(24.)
+            })
+            .sum::<Pixels>();
+        let overflow = minimum > px(width);
+        let back = scroll.offset().x < px(0.);
+        let mut control = overflow.then(|| {
+            button(
+                "player-tabs-scroll",
+                if back { "back" } else { "forward" },
+                if back { "Previous" } else { "Next" },
+                self.theme,
+            )
+            .size(px(48.))
+            .flex_shrink_0()
+            .bg(self.theme.bg)
+            .on_click(cx.listener(move |_, _, _, cx| {
+                scroll.set_offset(point(
+                    if back { px(0.) } else { -scroll.max_offset().x },
+                    px(0.),
+                ));
+                cx.notify();
+            }))
+        });
+        div()
+            .h(px(if underlined { TABS_HEIGHT } else { 48. }))
+            .flex_shrink_0()
+            .flex()
+            .when(underlined, |strip| {
+                strip.border_b_1().border_color(gpui::white().opacity(0.1))
+            })
+            .children(if back { control.take() } else { None })
+            .child(tabs)
+            .children(control)
+            .into_any_element()
+    }
+
+    fn tab_body(
+        &mut self,
+        width: f32,
+        side: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let position = self.playback_position();
+        let watch = self.current_watch();
+        let pending = self.watch_pending.is_some() && watch.is_none();
+        let (id, slot, query, unavailable): (_, _, fn(String) -> TextQuery, _) =
+            match self.player_page.tab {
+                PlayerTab::UpNext => return self.up_next(cx),
+                PlayerTab::Comments => {
+                    self.load_comments();
+                    return self.comments_tab(side, window, cx);
+                }
+                PlayerTab::Lyrics => (
+                    watch.and_then(|w| w.lyrics.clone()),
+                    &mut self.player_page.lyrics,
+                    TextQuery::Lyrics,
+                    song_text::NO_LYRICS,
+                ),
+                PlayerTab::Related => (
+                    watch.and_then(|w| w.related.clone()),
+                    &mut self.player_page.related,
+                    TextQuery::Related,
+                    "Nothing related yet",
+                ),
+            };
+        let message = |text: &str| related_message(text.to_owned(), self.theme);
+        let Some(id) = id else {
+            return message(if pending { "Loading…" } else { unavailable });
+        };
+        let session = self.account.as_ref().map(|account| &account.session);
+        // A different tab can supersede a pending request. Keep completed results for both.
+        slot.take_if(|d| {
+            d.id != id
+                || !same_session(d.session.as_ref(), session)
+                || (d.result.is_none() && d.request != self.player_page.latest_request)
+        });
+        let loaded = slot.get_or_insert_with(|| {
+            let request = self
+                .player_page
+                .worker
+                .load(query(id.clone()), session.cloned());
+            let (request, result) = match request {
+                Ok(request) => {
+                    self.player_page.latest_request = request;
+                    (request, None)
+                }
+                Err(error) => (0, Some(Err(format!("{error:#}")))),
+            };
+            Details {
+                id,
+                session: session.cloned(),
+                request,
+                result,
+            }
+        });
+        match loaded.result.as_ref() {
+            None => message("Loading…"),
+            Some(Err(error)) if error == unavailable => message(error),
+            Some(Err(error)) => {
+                let body = div();
+                #[cfg(all(test, unix))]
+                let body = native_tests::render::observe_song_text_retry(body);
+                body.pt(px(16.))
+                    .text_size(px(14.))
+                    .text_color(self.theme.muted)
+                    .child(pages::error_summary(error))
+                    .child(
+                        div()
+                            .id("retry-song-text")
+                            .keyboard_control(self.theme)
+                            .cursor_pointer()
+                            .py(px(8.))
+                            .text_color(self.theme.text)
+                            .child("Retry")
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                let page = &mut view.player_page;
+                                match page.tab {
+                                    PlayerTab::Lyrics => page.lyrics = None,
+                                    PlayerTab::Related => page.related = None,
+                                    PlayerTab::UpNext | PlayerTab::Comments => {}
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            }
+            Some(Ok(SongText::Lyrics(lyrics))) => {
+                let follow = &mut self.player_page.lyrics_follow;
+                if follow.id != loaded.id {
+                    *follow = LyricsFollow::new(loaded.id.clone());
+                }
+                // Timed lyrics take a key's scroll as the user's, as they do the wheel's.
+                self.scroll_areas.page = Some(Scroller::Div(follow.scroll.clone()));
+                match &lyrics.text {
+                    LyricsText::Plain(text) => Self::lyrics_tab(
+                        &loaded.id,
+                        &follow.scroll,
+                        text,
+                        lyrics.source.as_ref(),
+                        self.theme,
+                    ),
+                    LyricsText::Timed(lines) => Self::timed_lyrics_tab(
+                        &loaded.id,
+                        lines,
+                        lyrics.source.as_ref(),
+                        position,
+                        follow,
+                        self.theme,
+                        window,
+                        cx,
+                    ),
+                }
+            }
+            Some(Ok(SongText::Related(_))) => self.related_tab(width, side, cx),
+            Some(Ok(_)) => message(unavailable),
+        }
+    }
+
+    /// The scrolling lyrics. They take keyboard focus, as a browser focuses a scroller
+    /// without controls, so Tab reaches them and the scroll keys move them.
+    fn lyrics_pane(id: &str, scroll: &ScrollHandle, theme: Theme) -> Stateful<Div> {
+        div()
+            .id(SharedString::from(format!("lyrics-{id}")))
+            .tab_index(0)
+            // Like a browser's outline, the ring stays outside the lyrics, clear of their first
+            // letters, and the margin keeps its bottom edge above the player bar.
+            .focus_visible(move |style| {
+                style.shadow(vec![
+                    BoxShadow::new(px(0.), px(0.), theme.text).spread_radius(px(4.)),
+                    BoxShadow::new(px(0.), px(0.), theme.bg).spread_radius(px(2.)),
+                ])
+            })
+            .flex_1()
+            .min_h_0()
+            .mb(px(8.))
+            .overflow_y_scroll()
+            .track_scroll(scroll)
+            .pt(px(16.))
+            .pb(px(24.))
+    }
+
+    fn lyrics_tab(
+        id: &str,
+        scroll: &ScrollHandle,
+        text: &str,
+        source: Option<&String>,
+        theme: Theme,
+    ) -> AnyElement {
+        Self::lyrics_pane(id, scroll, theme)
+            .text_size(px(14.))
+            .line_height(px(19.6))
+            .child(text.to_owned())
+            .when_some(source.cloned(), |body, source| {
+                body.child(div().my(px(16.)).text_color(theme.muted).child(source))
+            })
+            .into_any_element()
+    }
+
+    /// Lyrics that highlight the playing line and keep it in view, as YouTube Music's apps
+    /// do. Clicking a line plays from it.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the lyrics borrow from the page while their follow state is updated"
+    )]
+    fn timed_lyrics_tab(
+        id: &str,
+        lines: &[TimedLine],
+        source: Option<&String>,
+        position: f64,
+        follow: &mut LyricsFollow,
+        theme: Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let current = current_line(lines, position);
+        follow.line = current;
+        let scroll = follow.scroll.clone();
+        let offset = scroll.offset().y;
+        if follow.seen.is_some_and(|seen| seen != offset) {
+            follow.resume = Some(cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(LYRICS_RESUME_DELAY).await;
+                let _ = view.update(cx, |view, cx| {
+                    view.player_page.lyrics_follow.resume = None;
+                    cx.notify();
+                });
+            }));
+        }
+        if follow.resume.is_none() {
+            match scroll.bounds_for_item(current.unwrap_or(0)) {
+                Some(line) => {
+                    // Keep the playing line a third of the way down, with the lines before it in view.
+                    let view = scroll.bounds();
+                    let target = (line.top() - view.top() - view.size.height / 3.)
+                        .clamp(px(0.), scroll.max_offset().y);
+                    // Subtracting from zero keeps the top at +0, not -0.
+                    scroll.set_offset(point(scroll.offset().x, px(0.) - target));
+                }
+                // The lines have no layout until their first frame.
+                None => window.request_animation_frame(),
+            }
+        }
+        follow.seen = Some(scroll.offset().y);
+        Self::lyrics_pane(id, &scroll, theme)
+            .text_size(px(20.))
+            .line_height(px(28.))
+            .font_weight(FontWeight::BOLD)
+            .children(lines.iter().enumerate().map(|(index, line)| {
+                let start = line.start_seconds;
+                div()
+                    .id(index)
+                    .py(px(6.))
+                    .cursor_pointer()
+                    .map(|line| match Some(index) == current {
+                        true => line.text_color(theme.text),
+                        // Brighter, but short of the playing line, so only one line reads as current.
+                        false => line
+                            .text_color(theme.muted)
+                            .hover(|line| line.text_color(theme.text.opacity(0.85))),
+                    })
+                    .child(line.text.clone())
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.player_page.lyrics_follow.resume = None;
+                        view.play_from_timestamp(None, start, cx);
+                    }))
+            }))
+            .when_some(source.cloned(), |body, source| {
+                body.child(
+                    div()
+                        .my(px(16.))
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(theme.muted)
+                        .child(source),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// Related shelves, rendered like the web's player-page carousels. Only shelves in
+    /// view, and only the columns in view within each, are built.
+    fn related_tab(&mut self, width: f32, side: f32, cx: &mut Context<Self>) -> AnyElement {
+        self.scroll_areas.page = Some(Scroller::List(self.player_page.related_list.clone()));
+        list(
+            self.player_page.related_list.clone(),
+            cx.processor(move |view, index: usize, window, cx| {
+                view.related_shelf(index, width, side, window, cx)
+            }),
+        )
+        .flex_1()
+        .min_h_0()
+        .into_any_element()
+    }
+
+    fn related_shelf(
+        &mut self,
+        index: usize,
+        width: f32,
+        side: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(Ok(SongText::Related(page))) = self
+            .player_page
+            .related
+            .as_ref()
+            .and_then(|loaded| loaded.result.as_ref())
+        else {
+            return div().into_any_element();
+        };
+        if index == page.shelves.len() {
+            return page
+                .about
+                .as_ref()
+                .map(|about| Self::related_about(about, width))
+                .unwrap_or_else(|| div().into_any_element());
+        }
+        let Some(shelf) = page
+            .shelves
+            .get(index)
+            .filter(|shelf| !shelf.items.is_empty())
+        else {
+            return div().into_any_element();
+        };
+        let Some((scroll, focus)) = self.player_page.related_controls.get(index) else {
+            return div().into_any_element();
+        };
+        let scroll = scroll.clone();
+        let songs = shelf.layout == ShelfLayout::Songs;
+        let (column, gap) = related_columns(songs, width, side);
+        let stride = column + gap;
+        let rows = if songs { 4 } else { 1 };
+        let count = shelf.items.len().div_ceil(rows);
+        // Tabbing onto a clipped column scrolls it into view, as a browser does.
+        if window.last_input_was_keyboard()
+            && let Some(item) = focus.iter().position(|item| item.is_focused(window))
+        {
+            let left = (item / rows) as f32 * stride;
+            let shown = -f32::from(scroll.offset().x);
+            let target = if left < shown {
+                left
+            } else if left + column > shown + side {
+                left + column - side
+            } else {
+                shown
+            };
+            if target != shown {
+                scroll.set_offset(point(px(-target), scroll.offset().y));
+            }
+        }
+        let range = visible_cards(count, (-scroll.offset().x).into(), side, stride);
+        let strapline = shelf.strapline.clone();
+        let title = shelf.title.clone();
+        let large = width >= 1364.;
+        let text_size = if large { 16. } else { 14. };
+        let heading_size = if large { 24. } else { 20. };
+        let visible = shelf
+            .items
+            .iter()
+            .zip(focus)
+            .skip(range.start * rows)
+            .take(range.len() * rows)
+            .map(|(item, focus)| (item.clone(), focus.clone()))
+            .collect::<Vec<_>>();
+        let columns = visible
+            .chunks(rows)
+            .enumerate()
+            .map(|(offset, items)| {
+                let column_index = range.start + offset;
+                div()
+                    .w(px(column))
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.))
+                    .children(items.iter().enumerate().map(|(row, (item, focus))| {
+                        let id = (index, column_index * rows + row);
+                        if songs {
+                            self.related_song(item, id, focus, column, text_size, window, cx)
+                        } else {
+                            self.related_card(item, id, focus, text_size, cx)
+                        }
+                    }))
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        let arrow = |id: &'static str,
+                     name: &'static str,
+                     label: &'static str,
+                     enabled: bool,
+                     step: f32| {
+            let scroll = scroll.clone();
+            let hover = if enabled {
+                gpui::white().opacity(0.1)
+            } else {
+                gpui::transparent_black()
+            };
+            tinted_button_with_hover((id, index), name, label, self.theme.text, hover, self.theme)
+                .tab_stop(enabled)
+                .size(px(36.))
+                .border_1()
+                .border_color(gpui::white().opacity(0.2))
+                .opacity(if enabled { 1. } else { 0.4 })
+                .when(!enabled, |button| button.cursor_default())
+                .when(enabled, |button| {
+                    button.on_click(cx.listener(move |_, _, _, cx| {
+                        let offset = scroll.offset();
+                        scroll.set_offset(point(
+                            (offset.x + px(step)).clamp(-scroll.max_offset().x, px(0.)),
+                            offset.y,
+                        ));
+                        cx.notify();
+                    }))
+                })
+        };
+        div()
+            .w_full()
+            .pt(px(32.))
+            .pb(px(48.))
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(px(24.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .when(!strapline.is_empty(), |heading| {
+                                heading.child(
+                                    div()
+                                        .mb(px(2.))
+                                        .truncate()
+                                        .text_size(px(text_size))
+                                        .line_height(px(if large { 19. } else { 16. }))
+                                        .text_color(rgb(0xaaaaaa))
+                                        .child(strapline),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .text_size(px(heading_size))
+                                    .line_height(px(heading_size * 1.2))
+                                    .font_weight(FontWeight::BOLD)
+                                    .line_clamp(2)
+                                    .child(left_to_right(title)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .gap(px(16.))
+                            .child(arrow(
+                                "related-previous",
+                                "back",
+                                "Previous",
+                                scroll.offset().x < px(-1.),
+                                stride,
+                            ))
+                            .child(arrow(
+                                "related-next",
+                                "forward",
+                                "Next",
+                                -f32::from(scroll.offset().x) + side + 1.
+                                    < count as f32 * stride - gap,
+                                -stride,
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .id(("related-carousel", index))
+                    .w_full()
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .track_scroll(&scroll)
+                    .child(
+                        div()
+                            .relative()
+                            .w(px((count as f32 * stride - gap).max(0.)))
+                            .h(px(if songs {
+                                4. * 48. + 3. * 16.
+                            } else {
+                                RELATED_CARD + 16. + 4. * (text_size * 1.2) + 3.
+                            }))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(range.start as f32 * stride))
+                                    .flex()
+                                    .gap(px(gap))
+                                    .children(columns),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each row takes its shelf index, focus handle, column width and text scale"
+    )]
+    fn related_song(
+        &mut self,
+        item: &Item,
+        id: (usize, usize),
+        focus: &FocusHandle,
+        column: f32,
+        text_size: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let wide = matches!(item, Item::Track(track) if track.details.wide_thumbnail);
+        let art = self.row_thumbnail(
+            item.thumbnail(),
+            48.,
+            ArtworkShape::Square,
+            wide,
+            "related-row",
+        );
+        let target = item.clone();
+        let menu_target = item.clone();
+        let byline = match item {
+            Item::Track(track) => {
+                let album = track.album.as_deref().map(|album| track.album_run(album));
+                self.related_byline(
+                    track,
+                    album,
+                    column - RELATED_ROW_CHROME,
+                    text_size,
+                    window,
+                    cx,
+                )
+            }
+            _ => self.byline(
+                false,
+                vec![CreditRun::Plain(item.subtitle().to_owned())],
+                text_size,
+                cx,
+            ),
+        };
+        let row_id = id.0 * 1000 + id.1;
+        div()
+            .id(("related-song", row_id))
+            .group("related-row")
+            .track_focus(focus)
+            .keyboard_control(self.theme)
+            .h(px(48.))
+            .pl(px(8.))
+            .pr(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(16.))
+            .rounded(px(4.))
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |view, _, window, cx| {
+                    cx.stop_propagation();
+                    view.open_related_menu(&menu_target, window, cx);
+                }),
+            )
+            .child(art)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .text_size(px(text_size))
+                    .line_height(px(text_size * 1.2))
+                    .child(full_text(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(left_to_right(item.title().to_owned())),
+                        item.title().to_owned(),
+                        self.theme,
+                    ))
+                    .child(byline),
+            )
+            .child({
+                let menu_target = item.clone();
+                self.menu_button(
+                    ("related-song-menu", row_id),
+                    cx,
+                    move |view, window, cx| {
+                        view.open_related_menu(&menu_target, window, cx);
+                    },
+                )
+                .opacity(0.)
+                .w_0()
+                .group_hover("related-row", |style| style.opacity(1.).w(px(40.)))
+                .keyboard_focus_style(self.theme, |style| style.opacity(1.).w(px(40.)))
+            })
+            .on_click(cx.listener(move |view, _, window, cx| {
+                window.focus(&view.focus, cx);
+                view.open_related(&target, cx)
+            }))
+            .into_any_element()
+    }
+
+    /// The web gives the artist and the album their own ellipsis: each takes half the
+    /// line, and one that needs less hands its spare room to the other.
+    fn related_byline(
+        &self,
+        track: &Track,
+        album: Option<CreditRun>,
+        width: f32,
+        text_size: f32,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let explicit = track.details.explicit;
+        let artist = track.artist_runs();
+        let album = match album {
+            Some(album) if artist.iter().any(|run| !run.label().is_empty()) => album,
+            album => {
+                return self.byline(explicit, CreditRun::join(artist, [album]), text_size, cx);
+            }
+        };
+        let album = vec![CreditRun::Plain(" • ".into()), album];
+        let label = |runs: &[CreditRun]| runs.iter().map(CreditRun::label).collect::<String>();
+        let measure = |runs: &[CreditRun]| {
+            let text = SharedString::from(label(runs));
+            let run = TextRun {
+                len: text.len(),
+                font: font("Roboto"),
+                ..Default::default()
+            };
+            f32::from(
+                window
+                    .text_system()
+                    .shape_line(text, px(text_size), &[run], None)
+                    .width,
+            )
+        };
+        // The explicit badge takes 16 px plus a 4 px right margin.
+        let width = width - if explicit { 20. } else { 0. };
+        let first = artist_column(width, measure(&artist), measure(&album));
+        let full = label(&artist) + &label(&album);
+        let line = div()
+            .flex()
+            .items_center()
+            .text_size(px(text_size))
+            .line_height(relative(1.2))
+            .text_color(self.theme.muted)
+            .when(explicit, |line| {
+                line.child(
+                    icon("explicit", 16., self.theme.muted)
+                        .mr(px(4.))
+                        .flex_shrink_0(),
+                )
+            })
+            .child(
+                div()
+                    .max_w(px(first))
+                    .min_w_0()
+                    .truncate()
+                    .child(self.linked_text(artist, cx)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(self.linked_text(album, cx)),
+            );
+        full_text(line, full, self.theme)
+    }
+
+    fn related_card(
+        &mut self,
+        item: &Item,
+        id: (usize, usize),
+        focus: &FocusHandle,
+        text_size: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let artist =
+            matches!(item, Item::Collection(collection) if collection.id.starts_with("UC"));
+        let card_id = id.0 * 1000 + id.1;
+        let radius = if artist { RELATED_CARD / 2. } else { 8. };
+        let play = match item {
+            Item::Collection(collection) => {
+                PlaybackQuery::collection(collection, PlaybackOrder::Original)
+            }
+            _ => None,
+        };
+        let playable = play.is_some() || matches!(item, Item::Track(_));
+        let image = item.thumbnail().and_then(|url| {
+            self.artwork
+                .get(url, size(px(RELATED_CARD), px(RELATED_CARD)))
+        });
+        let frame = div()
+            .size(px(RELATED_CARD))
+            .flex_shrink_0()
+            .rounded(px(radius))
+            .overflow_hidden()
+            .bg(self.theme.raised)
+            .flex()
+            .items_center()
+            .justify_center()
+            .map(|frame| match image {
+                Some(image) => frame.child(
+                    img(image)
+                        .size_full()
+                        .rounded(px(radius))
+                        .object_fit(ObjectFit::Cover),
+                ),
+                None => frame.child(icon("music", 32., self.theme.muted)),
+            });
+        let mut art = div().relative().size(px(RELATED_CARD)).child(frame);
+        let mut hover = div()
+            .invisible()
+            .group_hover("related-card", |style| style.visible())
+            .absolute()
+            .inset_0()
+            .rounded(px(radius))
+            .when(!artist, |layer| {
+                layer.bg(linear_gradient(
+                    180.,
+                    linear_color_stop(rgba(0x00000080), 0.),
+                    linear_color_stop(rgba(0x00000000), 0.5),
+                ))
+            });
+        if playable {
+            let play_target = item.clone();
+            hover = hover.child(
+                div()
+                    .id(("related-card-play", card_id))
+                    .absolute()
+                    .right(px(12.))
+                    .bottom(px(12.))
+                    .size(px(40.))
+                    .rounded_full()
+                    .bg(rgba(0x00000099))
+                    .hover(|style| {
+                        style
+                            .right(px(8.))
+                            .bottom(px(8.))
+                            .size(px(48.))
+                            .bg(gpui::black())
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .child(icon("play", 24., self.theme.text))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&view.focus, cx);
+                        match &play {
+                            Some(query) => view.start_queue(query.clone(), cx),
+                            None => view.open_related(&play_target, cx),
+                        }
+                    })),
+            );
+        }
+        if playable || !artist {
+            art = art.child(hover);
+        }
+        if !artist {
+            let menu_target = item.clone();
+            art = art.child(
+                self.menu_button(
+                    ("related-card-menu", card_id),
+                    cx,
+                    move |view, window, cx| {
+                        view.open_related_menu(&menu_target, window, cx);
+                    },
+                )
+                .absolute()
+                .right(px(4.))
+                .top(px(8.))
+                .size(px(36.))
+                .opacity(0.)
+                .group_hover("related-card", |style| style.opacity(1.))
+                .keyboard_focus_style(self.theme, |style| style.opacity(1.)),
+            );
+        }
+        let target = item.clone();
+        let menu_target = item.clone();
+        div()
+            .id(("related-card", card_id))
+            .group("related-card")
+            .track_focus(focus)
+            .keyboard_control(self.theme)
+            .w(px(RELATED_CARD))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .cursor_pointer()
+            .text_size(px(text_size))
+            .line_height(px(text_size * 1.2))
+            .child(art)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .when(artist, |text| text.items_center().text_center())
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .line_clamp(2)
+                            .child(left_to_right(item.title().to_owned())),
+                    )
+                    .child(
+                        div()
+                            .text_color(gpui::white().opacity(0.7))
+                            .line_clamp(2)
+                            .child(left_to_right(item.subtitle().to_owned())),
+                    ),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |view, _, window, cx| {
+                    cx.stop_propagation();
+                    view.open_related_menu(&menu_target, window, cx);
+                }),
+            )
+            .on_click(cx.listener(move |view, _, window, cx| {
+                window.focus(&view.focus, cx);
+                view.open_related(&target, cx)
+            }))
+            .into_any_element()
+    }
+
+    fn open_related_menu(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
+        match item.clone() {
+            Item::Track(track) => self.open_track_menu(track, None, window, cx),
+            Item::Collection(collection) => self.open_collection_menu(collection, window, cx),
+            Item::Navigation(_) => {}
+        }
+    }
+
+    fn related_about(about: &crate::catalog::DescriptionSection, width: f32) -> AnyElement {
+        let heading_size = if width >= 1364. { 24. } else { 20. };
+        div()
+            .w_full()
+            .pt(px(32.))
+            .pb(px(48.))
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .when(!about.title.is_empty(), |section| {
+                section.child(
+                    div()
+                        .text_size(px(heading_size))
+                        .line_height(px(heading_size * 1.2))
+                        .font_weight(FontWeight::BOLD)
+                        .child(left_to_right(about.title.clone())),
+                )
+            })
+            .when_some(about.subheader.clone(), |section, subheader| {
+                section.child(
+                    div()
+                        .text_size(px(14.))
+                        .line_height(px(19.6))
+                        .text_color(rgb(0xaaaaaa))
+                        .child(subheader),
+                )
+            })
+            .child(
+                div()
+                    .whitespace_normal()
+                    .text_size(px(14.))
+                    .line_height(px(19.6))
+                    .child(about.description.clone()),
+            )
+            .when_some(about.footer.clone(), |section, footer| {
+                section.child(
+                    div()
+                        .text_size(px(14.))
+                        .line_height(px(19.6))
+                        .text_color(rgb(0xaaaaaa))
+                        .child(footer),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn open_related(&mut self, item: &Item, cx: &mut Context<Self>) {
+        match item.clone() {
+            Item::Track(track) => self.play_track(track, cx),
+            Item::Collection(collection) => self.navigate(
+                Route::Browse(BrowseLink::new(collection.id, collection.title)),
+                cx,
+            ),
+            Item::Navigation(link) => self.navigate(Route::Browse(link), cx),
+        }
+    }
+}
+
+/// A Related song row's width beside its text: padding, artwork, gap, and the 24 px the
+/// web keeps clear after the text for its hover buttons.
+const RELATED_ROW_CHROME: f32 = 8. + 48. + 16. + 24.;
+
+/// Player-page card artwork edge, as on music.youtube.com.
+const RELATED_CARD: f32 = 160.;
+
+/// Column width and gap for a Related carousel. Song lists follow the web's responsive
+/// list item width, capped at 200 px below its large breakpoint, plus 8 px row padding.
+fn related_columns(songs: bool, width: f32, side: f32) -> (f32, f32) {
+    let large = width >= 1364.;
+    let gap = if large { 24. } else { 16. };
+    let column = match (songs, width) {
+        (false, _) => RELATED_CARD,
+        (true, ..936.) => side.min(436.),
+        (true, ..1364.) => 216.,
+        (true, _) => ((width - 452.).min(1478.) - 96.) / 3. + 16.,
+    };
+    (column, gap)
+}
+
+/// The artist column's width when it shares `width` with the album column, as two
+/// CSS flex items sized `flex: 1 1 0; max-width: max-content` split it.
+fn artist_column(width: f32, artist: f32, album: f32) -> f32 {
+    let half = width / 2.;
+    if artist <= half || album > half {
+        artist.min(half)
+    } else {
+        width - album
+    }
+}
+
+fn same_session(a: Option<&Arc<Session>>, b: Option<&Arc<Session>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn related_message(text: String, theme: Theme) -> AnyElement {
+    div()
+        .pt(px(16.))
+        .text_size(px(14.))
+        .text_color(theme.muted)
+        .child(text)
+        .into_any_element()
+}
+
+fn paint_around(
+    bounds: Bounds<Pixels>,
+    hole: Option<Bounds<Pixels>>,
+    color: Hsla,
+    window: &mut Window,
+) {
+    let Some(hole) = hole.map(|hole| hole.intersect(&bounds)) else {
+        window.paint_quad(fill(bounds, color));
+        return;
+    };
+    for (top_left, bottom_right) in [
+        (bounds.origin, point(bounds.right(), hole.top())),
+        (point(bounds.left(), hole.bottom()), bounds.bottom_right()),
+        (
+            point(bounds.left(), hole.top()),
+            point(hole.left(), hole.bottom()),
+        ),
+        (
+            point(hole.right(), hole.top()),
+            point(bounds.right(), hole.bottom()),
+        ),
+    ] {
+        if bottom_right.x > top_left.x && bottom_right.y > top_left.y {
+            window.paint_quad(fill(Bounds::from_corners(top_left, bottom_right), color));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Details, PlayerPage, artist_column};
+    use crate::{
+        auth::Session,
+        song_text::{self, Content, Lyrics},
+    };
+    use std::sync::Arc;
+
+    pub(super) fn session(identity: &str) -> Arc<Session> {
+        Arc::new(
+            serde_json::from_value(serde_json::json!({
+                "cookie":"synthetic", "playback_cookie":"synthetic", "authuser":"0",
+                "data_sync_id":identity, "client_version":"synthetic"
+            }))
+            .unwrap(),
+        )
+    }
+
+    fn rejected_lyrics(id: u64) -> song_text::Event {
+        song_text::Event {
+            id,
+            result: Ok(Content::Lyrics(Lyrics {
+                text: song_text::LyricsText::Plain("Another account's lyrics".into()),
+                source: None,
+            })),
+            session_rejected: true,
+        }
+    }
+
+    #[test]
+    fn tab_details_from_a_previous_account_are_dropped_without_renewing_the_new_one() {
+        let (worker, _events) = song_text::Worker::start();
+        let mut page = PlayerPage::new(worker);
+        let first = session("first-account");
+        let pending = || Details {
+            id: "MPLYsong".into(),
+            session: Some(first.clone()),
+            request: 7,
+            result: None,
+        };
+
+        // Renewed or switched session: the old request finishes after the change.
+        page.lyrics = Some(pending());
+        assert!(
+            page.complete(rejected_lyrics(7), Some(&session("second-account")))
+                .is_none()
+        );
+        assert!(page.lyrics.as_ref().unwrap().result.is_none());
+
+        // Account replaced: the hook clears the request, so its completion matches nothing.
+        page.reset_account();
+        assert!(page.complete(rejected_lyrics(7), Some(&first)).is_none());
+        assert!(page.lyrics.is_none());
+
+        // The same account still receives its own result and rejection.
+        page.lyrics = Some(pending());
+        assert!(matches!(
+            page.complete(rejected_lyrics(7), Some(&first)),
+            Some((true, Ok(Content::Lyrics(_))))
+        ));
+        assert!(page.lyrics.as_ref().unwrap().result.is_some());
+    }
+
+    #[test]
+    fn related_bylines_give_the_artist_and_album_their_own_room() {
+        // A short album leaves the artist the rest of the line, as "The We… • Starboy".
+        assert_eq!(artist_column(116., 70., 56.), 60.);
+        // A short artist keeps its width and the album gets the remainder.
+        assert_eq!(artist_column(116., 40., 90.), 40.);
+        // Two long names split the line evenly, as "The We… • Dawn …".
+        assert_eq!(artist_column(116., 70., 90.), 58.);
+    }
+}

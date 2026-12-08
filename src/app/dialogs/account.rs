@@ -1,0 +1,330 @@
+//! Account menu and sign-in dialog rendering.
+
+use super::{super::*, overlay_surface};
+
+impl Music {
+    pub(in crate::app) fn account_action(
+        &self,
+        id: &'static str,
+        glyph: &'static str,
+        label: &'static str,
+        cx: &Context<Self>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .keyboard_control(self.theme)
+            .h(px(40.))
+            .px(px(16.))
+            .flex()
+            .items_center()
+            .gap(px(16.))
+            .text_size(px(14.))
+            .cursor_pointer()
+            .hover(|row| row.bg(gpui::white().opacity(0.1)))
+            .child(icon(glyph, 18., self.theme.text))
+            .child(label)
+            .on_click(
+                cx.listener(move |view, _, window, cx| view.choose_menu_item(&action, window, cx)),
+            )
+    }
+
+    pub(in crate::app) fn account_popup(
+        &mut self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let account = self
+            .account
+            .as_ref()
+            .map(|connection| connection.account.clone());
+        let separator = gpui::white().opacity(0.2);
+        let mut body = overlay_surface()
+            .w(px(300.))
+            .rounded(px(12.))
+            .overflow_hidden()
+            .bg(rgb(0x282828))
+            .text_color(rgb(0xf1f1f1));
+        let signed_in = account.is_some();
+        if let Some(account) = account {
+            let avatar = self.account_avatar(40.);
+            body = body
+                .child(
+                    div()
+                        .p(px(16.))
+                        .border_b_1()
+                        .border_color(separator)
+                        .flex()
+                        .items_start()
+                        .gap(px(16.))
+                        .child(avatar)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(16.))
+                                .line_height(px(22.))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .truncate()
+                                        .child(account.name),
+                                )
+                                .child(div().truncate().child(account.handle))
+                                .child(
+                                    div()
+                                        .id("manage-google-account")
+                                        .keyboard_control(self.theme)
+                                        .mt(px(8.))
+                                        .text_size(px(14.))
+                                        .text_color(rgb(0x3ea6ff))
+                                        .cursor_pointer()
+                                        .child("Manage your Google Account")
+                                        .on_click(|_, _, cx| {
+                                            cx.open_url("https://myaccount.google.com")
+                                        }),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .py(px(8.))
+                        .border_b_1()
+                        .border_color(separator)
+                        .child(self.account_action(
+                            "switch-account",
+                            "switch-account",
+                            "Switch account",
+                            cx,
+                            |view, window, cx| view.connect_account(window, cx),
+                        ))
+                        .child(self.account_action(
+                            "sign-out",
+                            "logout",
+                            "Sign out",
+                            cx,
+                            |view, _, cx| view.disconnect_account(cx),
+                        )),
+                );
+        }
+        let settings = self.account_action(
+            "account-settings",
+            "settings",
+            "Settings",
+            cx,
+            |view, window, cx| view.open_overlay(Overlay::Settings, window, cx),
+        );
+        let help = self.account_action("account-help", "help", "Help", cx, |_, _, cx| {
+            cx.open_url("https://support.google.com/youtubemusic")
+        });
+        body = if signed_in {
+            body.child(
+                div()
+                    .py(px(8.))
+                    .border_b_1()
+                    .border_color(separator)
+                    .child(settings),
+            )
+            .child(div().py(px(8.)).child(help))
+        } else {
+            // A guest gets the web's single list. Its links open in the browser;
+            // "Send feedback" reaches this app's issue tracker rather than Google's
+            // in-page form.
+            body.child(
+                div()
+                    .py(px(8.))
+                    .child(self.account_action(
+                        "account-premium",
+                        "premium",
+                        "Get Music Premium",
+                        cx,
+                        |_, _, cx| cx.open_url("https://music.youtube.com/music_premium"),
+                    ))
+                    .child(settings)
+                    .child(self.account_action(
+                        "account-terms",
+                        "policy",
+                        "Terms & privacy policy",
+                        cx,
+                        |_, _, cx| cx.open_url("https://www.youtube.com/t/terms"),
+                    ))
+                    .child(help)
+                    .child(self.account_action(
+                        "account-feedback",
+                        "feedback",
+                        "Send feedback",
+                        cx,
+                        |_, _, cx| cx.open_url("https://github.com/AksharP5/yt-music-gpui/issues"),
+                    )),
+            )
+        };
+        let position = self
+            .overlay_anchor
+            .unwrap_or_else(|| point(window.viewport_size().width - px(400.), px(56.)));
+        self.anchored_menu(position, px(8.), body, Self::close_overlay, cx)
+            .id("account-focus")
+            .into_any_element()
+    }
+
+    pub(in crate::app) fn sign_in_dialog(
+        &self,
+        error: Option<&str>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let (title, description, action) = match &self.account_operation {
+            Some(AccountOperation::Connecting(_, BrowserConnection::Opening { .. })) => (
+                "Sign in to YouTube Music",
+                Some("Opening your browser…"),
+                None,
+            ),
+            Some(AccountOperation::Connecting(_, BrowserConnection::Ready(_))) => (
+                "Sign in to YouTube Music",
+                Some("Finish signing in in your browser, then return to Music."),
+                Some(if error.is_some() {
+                    "Try again"
+                } else {
+                    "Check sign-in"
+                }),
+            ),
+            Some(AccountOperation::Connecting(_, BrowserConnection::Reading(_))) => {
+                ("Signing in…", Some("Checking your account."), None)
+            }
+            _ => ("Sign in to YouTube Music", None, error.map(|_| "Try again")),
+        };
+        let body = overlay_surface()
+            .w(px(480.))
+            .max_w(relative(0.9))
+            .p(px(24.))
+            .rounded(px(3.))
+            .bg(self.theme.panel)
+            .border_1()
+            .border_color(gpui::white().opacity(0.2))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.))
+                    .child(div().text_size(px(20.)).child(title))
+                    .child(self.overlay_close_button("close-sign-in", cx)),
+            )
+            .when_some(description, |body, description| {
+                body.child(
+                    div()
+                        .mt(px(20.))
+                        .text_size(px(14.))
+                        .line_height(px(20.))
+                        .text_color(self.theme.muted)
+                        .child(description),
+                )
+            })
+            .when_some(error, |body, error| {
+                body.child(
+                    div()
+                        .mt(px(16.))
+                        .text_size(px(14.))
+                        .text_color(rgb(0xf1a6ae))
+                        .child(error.to_owned()),
+                )
+            })
+            .when_some(action, |body, action| {
+                body.child(
+                    div().mt(px(24.)).flex().justify_end().child(
+                        div()
+                            .id("check-sign-in")
+                            .keyboard_control(self.theme)
+                            .px(px(16.))
+                            .h(px(36.))
+                            .flex()
+                            .items_center()
+                            .rounded_full()
+                            .bg(self.theme.text)
+                            .text_color(self.theme.bg)
+                            .cursor_pointer()
+                            .child(action)
+                            .on_click(
+                                cx.listener(|view, _, window, cx| view.connect_account(window, cx)),
+                            ),
+                    ),
+                )
+            });
+        self.backdrop(body.into_any_element(), cx)
+    }
+
+    /// Open music.youtube.com's anchored sign-in popover near the clicked control.
+    pub(in crate::app) fn open_sign_in_prompt(
+        &mut self,
+        prompt: SignInPrompt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let anchor = window.mouse_position();
+        self.open_overlay(Overlay::SignInPrompt(prompt), window, cx);
+        self.overlay_anchor = Some(anchor);
+    }
+
+    /// music.youtube.com's anchored blue sign-in popover before launching browser sign-in.
+    pub(in crate::app) fn sign_in_prompt_popover(
+        &self,
+        prompt: SignInPrompt,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let (title, description) = prompt.copy();
+        let ink = rgb(0x0f0f0f);
+        let body = overlay_surface()
+            .id("overlay-body")
+            .w(px(320.))
+            .max_w(relative(0.9))
+            .p(px(16.))
+            .rounded(px(2.))
+            .bg(rgb(0x3ea6ff))
+            .text_color(ink)
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .text_size(px(28.))
+                    .line_height(px(34.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .mt(px(8.))
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .child(description),
+            )
+            .child(
+                div().mt(px(16.)).flex().justify_end().child(
+                    div()
+                        .id("prompt-sign-in")
+                        .keyboard_control(self.theme)
+                        .h(px(36.))
+                        .px(px(16.))
+                        .rounded_full()
+                        .bg(rgb(0xf1f1f1))
+                        .hover(|button| button.bg(rgb(0xd9d9d9)))
+                        .text_color(ink)
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .child("Sign in")
+                        .on_click(
+                            cx.listener(|view, _, window, cx| view.connect_account(window, cx)),
+                        ),
+                ),
+            );
+        let position = self.overlay_anchor.unwrap_or_else(|| {
+            let viewport = window.viewport_size();
+            point((viewport.width - px(320.)) / 2., viewport.height / 3.)
+        });
+        self.anchored_menu(position, px(8.), body, Self::close_overlay, cx)
+            .id("dialog-focus")
+            .into_any_element()
+    }
+}

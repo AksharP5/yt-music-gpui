@@ -1,0 +1,971 @@
+//! Up next: the playing-from header, reorderable queue, and autoplay switch.
+
+use super::*;
+use crate::catalog::CreditRun;
+
+/// A 56 px row plus its 1 px divider, as on music.youtube.com.
+const ROW_HEIGHT: f32 = 57.;
+/// The web's grey for Up next's artists, durations and Autoplay description.
+const SECONDARY: u32 = 0xaaaaaa;
+/// The width the web's scrollbar takes from the rows when it is always shown. Its
+/// `scrollbar-color` makes Chrome draw the platform's own scrollbar, which is 15 px wide;
+/// an overlay takes no width.
+const SCROLLBAR_GUTTER: f32 = 15.;
+
+/// A queue row being dragged from `from`, previewed at `to` until it is dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) struct Reorder {
+    pub(in crate::app) from: usize,
+    pub(in crate::app) to: usize,
+}
+
+impl Reorder {
+    /// The queue index shown at `row` while the dragged row previews at `to`.
+    fn source(self, row: usize) -> usize {
+        let Self { from, to } = self;
+        match row {
+            row if row == to => from,
+            row if from < to && (from..to).contains(&row) => row + 1,
+            row if to < from && (to + 1..=from).contains(&row) => row - 1,
+            row => row,
+        }
+    }
+}
+
+enum UpNextRow {
+    Queued(usize),
+    AutoplayLabel,
+    AutoplayChips,
+    Autoplay(usize),
+}
+
+/// Up next's rows: the queued songs, then, while autoplay has songs or
+/// filters, its label, its filters and its songs. Keyboard stops follow the
+/// same order: each song's row and menu, and each filter.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct UpNextLayout {
+    queued: usize,
+    chips: usize,
+    autoplay: usize,
+}
+
+impl UpNextLayout {
+    fn chip_rows(self) -> usize {
+        usize::from(self.chips > 0)
+    }
+
+    fn rows(self) -> usize {
+        let autoplay = if self.autoplay > 0 || self.chips > 0 {
+            1 + self.chip_rows() + self.autoplay
+        } else {
+            0
+        };
+        self.queued + autoplay
+    }
+
+    fn row(self, row: usize) -> UpNextRow {
+        match row.checked_sub(self.queued) {
+            None => UpNextRow::Queued(row),
+            Some(0) => UpNextRow::AutoplayLabel,
+            Some(1) if self.chips > 0 => UpNextRow::AutoplayChips,
+            Some(after) => UpNextRow::Autoplay(after - 1 - self.chip_rows()),
+        }
+    }
+
+    pub(in crate::app) fn stops(self) -> usize {
+        (self.queued + self.autoplay) * 2 + self.chips
+    }
+
+    /// The row that holds a keyboard stop.
+    pub(in crate::app) fn stop_row(self, stop: usize) -> usize {
+        let Some(after) = stop.checked_sub(self.queued * 2) else {
+            return stop / 2;
+        };
+        if after < self.chips {
+            return self.queued + 1;
+        }
+        self.queued + 1 + self.chip_rows() + (after - self.chips) / 2
+    }
+
+    fn chip_stop(self, chip: usize) -> usize {
+        self.queued * 2 + chip
+    }
+
+    fn autoplay_stop(self, index: usize) -> usize {
+        self.queued * 2 + self.chips + index * 2
+    }
+}
+
+/// Wrapped queue headers and errors can change height as the window resizes.
+fn measure_height(measured: Rc<Cell<Pixels>>) -> impl IntoElement {
+    canvas(
+        move |rect, window, _| {
+            if measured.replace(rect.size.height) != rect.size.height {
+                window.on_next_frame(|window, _| window.refresh());
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
+impl Music {
+    pub(in crate::app) fn up_next_layout(&self) -> UpNextLayout {
+        UpNextLayout {
+            queued: self.library.queue.tracks.len(),
+            chips: self.autoplay_chips.len(),
+            autoplay: self.autoplay_tracks.len(),
+        }
+    }
+
+    pub(in crate::app) fn up_next(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.follow_current_row();
+        let rows = self.up_next_layout().rows();
+        self.scroll_areas.page = Some(Scroller::from(&self.player_page.queue_scroll));
+        let bounds = self.player_page.queue_bounds.clone();
+        // Playing from, Save and Autoplay scroll with the rows on the web, so the
+        // list reserves their height, measured on the last frame, as top padding.
+        let header = self.player_page.queue_header.get();
+        let theme = self.theme;
+        let gutter = if scrolling::scrollbars_always_shown() {
+            px(SCROLLBAR_GUTTER)
+        } else {
+            px(0.)
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(
+                        // The rows' area before scrolling, below the header and beside the
+                        // gutter, less what the stacked page has scrolled out of view.
+                        canvas(
+                            move |rect, window, _| {
+                                bounds.set(rect.intersect(&window.content_mask().bounds));
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .top(header)
+                        .left_0()
+                        .right(gutter)
+                        .bottom_0(),
+                    )
+                    .child(
+                        uniform_list(
+                            "up-next",
+                            rows,
+                            cx.processor(move |view, range: std::ops::Range<usize>, window, cx| {
+                                // music.youtube.com enlarges row text at its large breakpoint.
+                                let text = if window.viewport_size().width >= px(1364.) {
+                                    16.
+                                } else {
+                                    14.
+                                };
+                                let layout = view.up_next_layout();
+                                view.queue_focus
+                                    .retain(range.clone(), window, |stop| layout.stop_row(stop));
+                                range
+                                    .map(|row| {
+                                        let element = view.up_next_list_row(row, text, cx);
+                                        if row > 0 {
+                                            return element;
+                                        }
+                                        // The header hangs above the first row, in the list's
+                                        // top padding, so it scrolls with the rows and keeps
+                                        // its place before them in Tab order.
+                                        div()
+                                            .relative()
+                                            .child(
+                                                div()
+                                                    .absolute()
+                                                    .bottom_full()
+                                                    .left_0()
+                                                    .right_0()
+                                                    .child(view.up_next_header(cx)),
+                                            )
+                                            .child(element)
+                                            .into_any_element()
+                                    })
+                                    .collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(&self.player_page.queue_scroll)
+                        .pt(header)
+                        .pr(gutter)
+                        .size_full(),
+                    ),
+            )
+            .when_some(
+                self.visible_queue_error().map(str::to_owned),
+                |panel, error| {
+                    let message = StyledText::new(pages::error_summary(&error));
+                    let row = div();
+                    #[cfg(all(test, unix))]
+                    let row = native_tests::layout::observe_queue_error(row, &message);
+                    panel.child(
+                        row.px(px(8.))
+                            .py(px(12.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .text_size(px(14.))
+                            .text_color(theme.muted)
+                            .child(div().flex_1().min_w_0().whitespace_normal().child(message))
+                            .child(
+                                div()
+                                    .id("retry-queue")
+                                    .keyboard_control(theme)
+                                    .flex_shrink_0()
+                                    .px(px(12.))
+                                    .py(px(8.))
+                                    .text_size(px(14.))
+                                    .text_color(theme.text)
+                                    .cursor_pointer()
+                                    .child("Retry")
+                                    .on_click(cx.listener(|view, _, _, cx| view.retry_queue(cx))),
+                            ),
+                    )
+                },
+            )
+            .into_any_element()
+    }
+
+    fn up_next_list_row(&mut self, row: usize, text: f32, cx: &mut Context<Self>) -> AnyElement {
+        let layout = self.up_next_layout();
+        match layout.row(row) {
+            UpNextRow::Queued(row) => self.queue_row(row, text, cx),
+            // The web spaces the label and filters further apart than a row;
+            // these two rows place them as it does, 22 px shorter overall.
+            UpNextRow::AutoplayLabel => div()
+                .w_full()
+                .h(px(ROW_HEIGHT))
+                .px(px(12.))
+                .pt(px(22.))
+                .text_size(px(text))
+                .line_height(px(20.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(gpui::white().opacity(0.5))
+                .child("Autoplay is on")
+                .into_any_element(),
+            UpNextRow::AutoplayChips => {
+                let stops = (0..self.autoplay_chips.len())
+                    .map(|chip| self.queue_focus.handle(layout.chip_stop(chip), cx))
+                    .collect();
+                div()
+                    .w_full()
+                    .h(px(ROW_HEIGHT))
+                    .pt(px(14.))
+                    .child(
+                        self.queue_chips(ChipSection::Autoplay, cx)
+                            .focus_handles(stops),
+                    )
+                    .into_any_element()
+            }
+            UpNextRow::Autoplay(index) => self.autoplay_row(index, text, cx),
+        }
+    }
+
+    fn up_next_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .child(measure_height(self.player_page.queue_header.clone()))
+            .child(
+                div()
+                    .pt(px(16.))
+                    .pb(px(16.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(div().flex_1().min_w_0().flex().flex_col().when_some(
+                        self.library.queue.playing_from.clone(),
+                        |header, source| {
+                            header
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .line_height(px(18.))
+                                        .text_color(gpui::white().opacity(0.7))
+                                        .child("Playing from"),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(14.))
+                                        .line_height(px(20.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(left_to_right(source)),
+                                )
+                        },
+                    ))
+                    .child(
+                        div()
+                            .id("save-queue")
+                            .keyboard_control(theme)
+                            .h(px(32.))
+                            .w(px(90.))
+                            .pl(px(12.))
+                            .pr(px(8.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .rounded_full()
+                            .bg(theme.text)
+                            .text_color(rgb(0x030303))
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .cursor_pointer()
+                            .child(icon("menu-save-playlist", 24., rgb(0x030303).into()))
+                            .child("Save")
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                if view.account.is_none() {
+                                    view.connect_account(window, cx);
+                                    return;
+                                }
+                                let tracks = view.library.queue.tracks.to_vec();
+                                view.playlist_picker(tracks, window, cx);
+                            })),
+                    ),
+            )
+            // A mix plays on without autoplay, so the web shows its filters instead.
+            .map(|header| {
+                if self.library.queue.chips.is_empty() {
+                    header.child(self.autoplay_switch(cx))
+                } else {
+                    // The web's 83 px chip cloud: 18 px above the chips and 33 px
+                    // below, which include its horizontal scrollbar. The chip
+                    // row's own focus-ring room adds 8 px below.
+                    header.child(
+                        div()
+                            .pt(px(18.))
+                            .pb(px(25.))
+                            .child(self.queue_chips(ChipSection::Queue, cx)),
+                    )
+                }
+            })
+            .into_any_element()
+    }
+
+    /// A mix's filters, as the web's 32 px chips.
+    fn queue_chips(&self, section: ChipSection, cx: &mut Context<Self>) -> ChipRow {
+        let (id, chips) = match section {
+            ChipSection::Queue => ("queue-chip", &self.library.queue.chips),
+            ChipSection::Autoplay => ("autoplay-chip", &self.autoplay_chips),
+        };
+        chip_row(id, self.theme)
+            .without_arrows()
+            .children(chips.iter().enumerate().map(|(index, chip)| {
+                filter_chip((id, index), chip.label.clone(), chip.selected, self.theme)
+                    .h(px(32.))
+                    .when(!chip.selected, |chip| chip.bg(gpui::white().opacity(0.1)))
+                    .on_click(
+                        cx.listener(move |view, _, _, cx| {
+                            view.select_queue_chip(section, index, cx)
+                        }),
+                    )
+            }))
+    }
+
+    fn autoplay_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let on = self.library.autoplay;
+        let blue = rgb(0x3ea6ff);
+        div()
+            .id("autoplay-toggle")
+            .keyboard_control(self.theme)
+            .border_0()
+            .min_h(px(50.))
+            .flex_shrink_0()
+            .mb(px(12.))
+            .py(px(4.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .cursor_pointer()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .line_height(px(20.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("Autoplay"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(18.))
+                            .text_color(rgb(SECONDARY))
+                            .child("Add similar content to the end of the queue"),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(36.))
+                    .h(px(14.))
+                    .mr(px(11.))
+                    .relative()
+                    .rounded_full()
+                    .bg(if on {
+                        Hsla::from(blue).opacity(0.5)
+                    } else {
+                        gpui::white().opacity(0.3)
+                    })
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(-3.))
+                            .left(px(if on { 16. } else { 0. }))
+                            .size(px(20.))
+                            .rounded_full()
+                            .bg(if on { blue } else { rgb(0xf1f1f1) }),
+                    ),
+            )
+            .on_click(cx.listener(|view, _, _, cx| view.toggle_autoplay(cx)))
+    }
+
+    fn queue_row(&mut self, row: usize, text: f32, cx: &mut Context<Self>) -> AnyElement {
+        let reorder = self.player_page.reorder;
+        let index = reorder.map_or(row, |reorder| reorder.source(row));
+        // A press only drags once it moves; until then it is a click.
+        let dragged =
+            self.player_page.press.is_none() && reorder.is_some_and(|reorder| reorder.to == row);
+        let Some(mut track) = self.library.queue.tracks.get(index).cloned() else {
+            return div().h(px(ROW_HEIGHT)).into_any_element();
+        };
+        let active = self.library.queue.index == Some(index);
+        if active && track.duration.is_none() {
+            track.duration = self
+                .current_watch()
+                .and_then(|watch| watch.current.as_ref()?.duration);
+        }
+        let playing = active && self.transport().status == media_controls::PlaybackStatus::Playing;
+        // As on the web, the hover handle takes its own 24 px slot and 8 px gap before
+        // the thumbnail, pushing the rest of the row aside. It only shows that the row
+        // moves: a press anywhere on the row can drag it.
+        let show_handle = dragged || self.player_page.hovered_row == Some(index);
+        let handle = show_handle.then(|| {
+            div()
+                .id(("queue-handle", index))
+                .size(px(24.))
+                .mr(px(8.))
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .cursor_grab()
+                .child(icon("drag-handle", 24., rgb(0xf1f1f1).into()))
+        });
+        let row_focus = self.queue_focus.handle(row * 2, cx);
+        let menu_focus = self.queue_focus.handle(row * 2 + 1, cx);
+        let menu = self.row_menu(
+            ("queue-menu", index),
+            menu_focus,
+            cx,
+            move |view, window, cx| {
+                view.open_queue_menu(index, window, cx);
+            },
+        );
+        self.track_row(
+            ("queue-row", index),
+            &track,
+            text,
+            active.then_some(playing),
+            dragged,
+            handle,
+            menu,
+            cx,
+        )
+        .track_focus(&row_focus)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, event: &MouseDownEvent, _, _| {
+                view.player_page.reorder = Some(Reorder {
+                    from: index,
+                    to: index,
+                });
+                view.player_page.drag_pointer = event.position;
+                view.player_page.press = Some(event.position);
+                view.drag = Some(Drag::Queue);
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |view, _, window, cx| {
+                cx.stop_propagation();
+                view.open_queue_menu(index, window, cx);
+            }),
+        )
+        .on_hover(cx.listener(move |view, hovered: &bool, _, cx| {
+            let hovered_row = &mut view.player_page.hovered_row;
+            if *hovered && *hovered_row != Some(index) {
+                *hovered_row = Some(index);
+                cx.notify();
+            } else if !*hovered && *hovered_row == Some(index) {
+                *hovered_row = None;
+                cx.notify();
+            }
+        }))
+        .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
+            // A press that moved, or whose drag was cancelled, is no longer a click.
+            if matches!(event, ClickEvent::Mouse(_)) && view.player_page.press.is_none() {
+                return;
+            }
+            view.play_queue_row(index, cx);
+        }))
+        .into_any_element()
+    }
+
+    fn play_queue_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.library.queue.index == Some(index) {
+            self.toggle_play(cx);
+        } else {
+            self.library.queue.select(index);
+            self.play_current(cx);
+        }
+    }
+
+    pub(in crate::app) fn open_queue_menu(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(track) = self.library.queue.tracks.get(index).cloned() else {
+            return;
+        };
+        self.open_track_menu(track, None, window, cx);
+        if let Some(Overlay::Track { queue_entry, .. }) = &mut self.overlay {
+            *queue_entry = Some(dialogs::QueueMenuEntry {
+                index,
+                tracks: Arc::downgrade(&self.library.queue.tracks),
+            });
+        }
+    }
+
+    fn autoplay_row(&mut self, index: usize, text: f32, cx: &mut Context<Self>) -> AnyElement {
+        let Some(track) = self.autoplay_tracks.get(index).cloned() else {
+            return div().h(px(ROW_HEIGHT)).into_any_element();
+        };
+        let stop = self.up_next_layout().autoplay_stop(index);
+        let row_focus = self.queue_focus.handle(stop, cx);
+        let menu_focus = self.queue_focus.handle(stop + 1, cx);
+        let menu_track = track.clone();
+        let menu = self.row_menu(
+            ("autoplay-menu", index),
+            menu_focus,
+            cx,
+            move |view, window, cx| view.open_track_menu(menu_track.clone(), None, window, cx),
+        );
+        let context_track = track.clone();
+        self.track_row(
+            ("autoplay-row", index),
+            &track,
+            text,
+            None,
+            false,
+            None,
+            menu,
+            cx,
+        )
+        .track_focus(&row_focus)
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |view, _, window, cx| {
+                cx.stop_propagation();
+                view.open_track_menu(context_track.clone(), None, window, cx);
+            }),
+        )
+        .on_click(cx.listener(move |view, _, _, cx| view.play_recommendation(index, cx)))
+        .into_any_element()
+    }
+
+    /// The shared row: thumbnail with its play state, title, artist and duration.
+    #[allow(clippy::too_many_arguments)]
+    fn track_row(
+        &mut self,
+        id: (&'static str, usize),
+        track: &Track,
+        text: f32,
+        // `Some(playing)` for the current track.
+        current: Option<bool>,
+        dragged: bool,
+        handle: Option<Stateful<Div>>,
+        menu: AnyElement,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let active = current.is_some();
+        let playing = current == Some(true);
+        let art = self.art(track.thumbnail.as_deref(), 32., ArtworkShape::Square);
+        let overlay = |name: &'static str| {
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gpui::black().opacity(0.8))
+                .child(icon(name, 24., gpui::white()))
+        };
+        let duration = track
+            .duration
+            .map(|seconds| clock(seconds as f64))
+            .unwrap_or_default();
+        div()
+            .id(id)
+            .keyboard_control(self.theme)
+            .border_0()
+            .group("up-next-row")
+            .relative()
+            .w_full()
+            .h(px(ROW_HEIGHT))
+            .pl(px(8.))
+            .pr(px(8.))
+            .flex()
+            .items_center()
+            .text_size(px(text))
+            .line_height(px(text * 1.2))
+            .cursor_pointer()
+            .when(active, |row| row.bg(gpui::white().opacity(0.1)))
+            // The web darkens the row being dragged.
+            .when(dragged, |row| row.bg(gpui::black().opacity(0.3)))
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(1.))
+                    .bg(gpui::white().opacity(0.1)),
+            )
+            .children(handle)
+            .child(
+                div()
+                    .relative()
+                    .size(px(32.))
+                    .flex_shrink_0()
+                    .child(art)
+                    .when(active, |thumb| {
+                        thumb
+                            .child(
+                                overlay(if playing { "volume" } else { "play" })
+                                    .group_hover("up-next-row", |overlay| overlay.invisible()),
+                            )
+                            .child(
+                                overlay(if playing { "pause" } else { "play" })
+                                    .invisible()
+                                    .group_hover("up-next-row", |overlay| overlay.visible()),
+                            )
+                    })
+                    .when(!active, |thumb| {
+                        thumb.child(
+                            overlay("play")
+                                .invisible()
+                                .group_hover("up-next-row", |overlay| overlay.visible()),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .ml(px(16.))
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(full_text(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(left_to_right(track.title.clone())),
+                        track.title.clone(),
+                        self.theme,
+                    ))
+                    .child(
+                        self.byline(
+                            track.details.explicit,
+                            vec![CreditRun::Plain(track.artist.clone())],
+                            text,
+                            cx,
+                        )
+                        .text_color(rgb(SECONDARY)),
+                    ),
+            )
+            .child(
+                div()
+                    .ml(px(16.))
+                    .w(px(35.))
+                    .h(px(36.))
+                    .flex_shrink_0()
+                    .relative()
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .text_color(rgb(SECONDARY))
+                            .group_hover("up-next-row", |duration| duration.invisible())
+                            .child(duration),
+                    )
+                    .child(div().absolute().top_0().right_0().child(menu)),
+            )
+    }
+
+    /// The hover menu button that replaces the duration, as on the web. Keyboard focus
+    /// reveals it too, over the duration it would cover.
+    fn row_menu(
+        &self,
+        id: (&'static str, usize),
+        focus: FocusHandle,
+        cx: &mut Context<Self>,
+        open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let theme = self.theme;
+        self.menu_button(id, cx, open)
+            .track_focus(&focus)
+            // The menu stays a button: pressing it never starts dragging its row.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .size(px(36.))
+            .opacity(0.)
+            .group_hover("up-next-row", |menu| menu.opacity(1.))
+            .keyboard_focus_style(theme, move |menu| menu.opacity(1.).bg(theme.raised))
+            .into_any_element()
+    }
+
+    /// Follow the pointer while reordering, scrolling the list when it nears either edge.
+    pub(in crate::app) fn drag_queue_row(
+        &mut self,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.player_page.reorder.is_none() {
+            return;
+        }
+        if let Some(press) = self.player_page.press {
+            let moved = position - press;
+            // The web starts dragging a row once the pointer has moved more than 2px.
+            if f32::from(moved.x).hypot(f32::from(moved.y)) <= 2. {
+                return;
+            }
+            self.player_page.press = None;
+            cx.notify();
+        }
+        self.player_page.drag_pointer = position;
+        self.retarget_queue_row(cx);
+        if self.queue_edge_speed() != 0. && !self.player_page.autoscrolling {
+            self.player_page.autoscrolling = true;
+            cx.spawn(async move |view, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(16))
+                        .await;
+                    let scrolling = view
+                        .update(cx, |view, cx| view.autoscroll_queue(cx))
+                        .unwrap_or(false);
+                    if !scrolling {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+    }
+
+    /// Pixels per frame to scroll Up next: negative near the top edge, positive near the bottom.
+    fn queue_edge_speed(&self) -> f32 {
+        const EDGE: f32 = 48.;
+        const FASTEST: f32 = 12.;
+        let bounds = self.player_page.queue_bounds.get();
+        let y = self.player_page.drag_pointer.y;
+        let above = f32::from(y - bounds.top());
+        let below = f32::from(bounds.bottom() - y);
+        if above < EDGE {
+            -FASTEST * (1. - above.max(0.) / EDGE)
+        } else if below < EDGE {
+            FASTEST * (1. - below.max(0.) / EDGE)
+        } else {
+            0.
+        }
+    }
+
+    /// When another song starts, music.youtube.com centers its row if the row is out
+    /// of view and leaves the list alone otherwise, even after the list was scrolled away.
+    fn follow_current_row(&mut self) {
+        let queue = &self.library.queue;
+        let (Some(index), Some(current)) = (queue.index, queue.current()) else {
+            return;
+        };
+        let followed = &mut self.player_page.followed;
+        if followed
+            .as_ref()
+            .is_some_and(|(row, id)| *row == index && *id == current.id)
+        {
+            return;
+        }
+        *followed = Some((index, current.id.clone()));
+        let scroll = self.player_page.queue_scroll.0.borrow();
+        // A scroll asked for this frame, such as opening the page or moving focus, wins.
+        // The stacked page, which scrolls as a whole on the web, doesn't follow at all.
+        if scroll.deferred_scroll_to_item.is_some() || self.player_page.stacked {
+            return;
+        }
+        let Some(size) = scroll.last_item_size else {
+            drop(scroll);
+            self.player_page
+                .queue_scroll
+                .scroll_to_item(index, ScrollStrategy::Center);
+            return;
+        };
+        // Rows start below the header, which scrolls away with them, so the web's
+        // viewport is the header plus GPUI's padded list area.
+        let header = self.player_page.queue_header.get();
+        let below_header = size.item.height;
+        let row = px(ROW_HEIGHT);
+        let row_top = row * index as f32;
+        let offset = scroll.base_handle.offset();
+        let top = -offset.y;
+        if row_top >= top - header && row_top + row <= top + below_header {
+            return;
+        }
+        let end = (row * self.up_next_layout().rows() as f32 - below_header).max(px(0.));
+        let centered = row_top + (row + header - below_header) / 2.;
+        scroll
+            .base_handle
+            .set_offset(point(offset.x, -centered.clamp(px(0.), end)));
+    }
+
+    fn autoscroll_queue(&mut self, cx: &mut Context<Self>) -> bool {
+        let speed = self.queue_edge_speed();
+        if self.player_page.reorder.is_none() || speed == 0. {
+            self.player_page.autoscrolling = false;
+            return false;
+        }
+        {
+            let state = self.player_page.queue_scroll.0.borrow();
+            let handle = &state.base_handle;
+            let offset = handle.offset();
+            let bottom = -handle.max_offset().y;
+            let y = (offset.y - px(speed)).clamp(bottom.min(px(0.)), px(0.));
+            if y == offset.y {
+                drop(state);
+                self.player_page.autoscrolling = false;
+                return false;
+            }
+            handle.set_offset(point(offset.x, y));
+        }
+        self.retarget_queue_row(cx);
+        cx.notify();
+        true
+    }
+
+    fn retarget_queue_row(&mut self, cx: &mut Context<Self>) {
+        let position = self.player_page.drag_pointer;
+        let bounds = self.player_page.queue_bounds.get();
+        let scrolled = self
+            .player_page
+            .queue_scroll
+            .0
+            .borrow()
+            .base_handle
+            .offset()
+            .y;
+        let row = f32::from(position.y - bounds.top() - scrolled) / ROW_HEIGHT;
+        let last = self.library.queue.tracks.len().saturating_sub(1);
+        let to = (row.max(0.) as usize).min(last);
+        let Some(reorder) = &mut self.player_page.reorder else {
+            return;
+        };
+        if reorder.to != to {
+            reorder.to = to;
+            cx.notify();
+        }
+    }
+
+    pub(in crate::app) fn drop_queue_row(&mut self, cx: &mut Context<Self>) {
+        let Some(Reorder { from, to }) = self.player_page.reorder.take() else {
+            return;
+        };
+        // A press that never became a drag was the row's click.
+        if self.player_page.press.take().is_some() {
+            return;
+        }
+        if self.library.queue.move_track(from, to) {
+            self.queue_changed(cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Reorder, UpNextLayout, UpNextRow};
+    use crate::{catalog::Track, library::Queue};
+
+    #[test]
+    fn keyboard_stops_reach_autoplay_filters_between_the_queue_and_its_songs() {
+        let layout = UpNextLayout {
+            queued: 2,
+            chips: 3,
+            autoplay: 2,
+        };
+        assert_eq!(layout.rows(), 2 + 1 + 1 + 2);
+        assert!(matches!(layout.row(3), UpNextRow::AutoplayChips));
+        assert!(matches!(layout.row(4), UpNextRow::Autoplay(0)));
+        assert_eq!(layout.stops(), 2 * 2 + 3 + 2 * 2);
+        // Each queued row and menu, the three filters, then each autoplay row and menu.
+        let rows: Vec<_> = (0..layout.stops())
+            .map(|stop| layout.stop_row(stop))
+            .collect();
+        assert_eq!(rows, [0, 0, 1, 1, 3, 3, 3, 4, 4, 5, 5]);
+        assert_eq!(layout.chip_stop(0), 4);
+        assert_eq!(layout.autoplay_stop(1), 9);
+    }
+
+    #[test]
+    fn dragged_rows_preview_exactly_the_order_they_drop_into() {
+        let ids = ["a", "b", "c", "d", "e"];
+        for from in 0..ids.len() {
+            for to in 0..ids.len() {
+                let mut queue = Queue {
+                    tracks: ids
+                        .iter()
+                        .map(|id| Track {
+                            id: (*id).into(),
+                            title: String::new(),
+                            artist: String::new(),
+                            album: None,
+                            duration: None,
+                            thumbnail: None,
+                            details: Default::default(),
+                        })
+                        .collect::<Vec<_>>()
+                        .into(),
+                    ..Default::default()
+                };
+                queue.move_track(from, to);
+                let dropped = queue.tracks.iter().map(|track| track.id.as_str());
+                let preview = (0..ids.len()).map(|row| ids[Reorder { from, to }.source(row)]);
+                assert!(preview.eq(dropped), "moving {from} to {to}");
+            }
+        }
+    }
+}

@@ -1,0 +1,1399 @@
+//! Shared artwork, icons, buttons, sliders, and time formatting.
+
+use super::*;
+
+pub(in crate::app) fn primary_text_links<T: 'static>(
+    id: impl Into<ElementId>,
+    text: StyledText,
+    links: Vec<(std::ops::Range<usize>, T)>,
+    follow: impl Fn(&T, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let id = id.into();
+    let hovered = window.use_keyed_state(id.clone(), cx, |_, _| false);
+    let pointing = *hovered.read(cx);
+    let set_hovered = move |over_link, cx: &mut App| {
+        if *hovered.read(cx) != over_link {
+            hovered.update(cx, |hovered, cx| {
+                *hovered = over_link;
+                cx.notify();
+            });
+        }
+    };
+    let leave = set_hovered.clone();
+    let layout = text.layout().clone();
+    let hit_test = layout.clone();
+    let links = Rc::new(links);
+    let hover_links = links.clone();
+    div()
+        .id(id)
+        .when(pointing, |text| text.cursor_pointer())
+        .child(text)
+        .on_mouse_move(move |event, _, cx| {
+            let over_link = layout
+                .index_for_position(event.position)
+                .is_ok_and(|index| hover_links.iter().any(|(range, _)| range.contains(&index)));
+            set_hovered(over_link, cx);
+        })
+        .on_hover(move |inside, _, cx| {
+            if !inside {
+                leave(false, cx);
+            }
+        })
+        .on_click(move |click, _, cx| {
+            let ClickEvent::Mouse(mouse) = click else {
+                return;
+            };
+            if click.standard_click()
+                && let Ok(down) = hit_test.index_for_position(mouse.down.position)
+                && let Ok(up) = hit_test.index_for_position(mouse.up.position)
+                && let Some((_, destination)) = links
+                    .iter()
+                    .find(|(range, _)| range.contains(&down) && range.contains(&up))
+            {
+                follow(destination, cx);
+            }
+        })
+}
+
+pub(in crate::app) trait KeyboardControl:
+    StatefulInteractiveElement + Styled + Sized
+{
+    fn keyboard_control(self, theme: Theme) -> Self {
+        self.tab_index(0).keyboard_focus_style(theme, |style| style)
+    }
+
+    /// The web's keyboard focus for an icon button: its circle filled with white at 10%,
+    /// the same fill a press shows, and no ring.
+    fn icon_keyboard_control(self) -> Self {
+        self.tab_index(0)
+            .focus_visible(|style| style.bg(gpui::white().opacity(0.1)))
+    }
+
+    /// The web's keyboard focus for a guide entry: a square 2px white border inside it.
+    fn guide_keyboard_control(self, theme: Theme) -> Self {
+        self.tab_index(0).focus_visible(move |style| {
+            style.rounded(px(0.)).shadow(vec![
+                BoxShadow::new(px(0.), px(0.), theme.text)
+                    .spread_radius(px(2.))
+                    .inset(),
+            ])
+        })
+    }
+
+    /// A ring along the inside of the control, for one whose container clips at
+    /// its edges, such as a tab in a scrolling strip.
+    fn inset_keyboard_control(self, theme: Theme) -> Self {
+        self.tab_index(0).focus_visible(move |style| {
+            style.shadow(vec![
+                BoxShadow::new(px(0.), px(0.), theme.text)
+                    .spread_radius(px(2.))
+                    .inset(),
+            ])
+        })
+    }
+
+    fn keyboard_focus_style(
+        self,
+        theme: Theme,
+        update: impl FnOnce(StyleRefinement) -> StyleRefinement,
+    ) -> Self {
+        self.focus_visible(move |style| {
+            // Chrome's focus ring, which the web uses for links and buttons: a 2px
+            // #3ea6ff band centered on the edge with a 1px white line outside it.
+            // Shadows leave inline text and control sizes unchanged, and the inner
+            // half stays visible when an ancestor clips the outer ring. GPUI fills
+            // outer shadows edge to edge, so the page color covers the blue under
+            // a transparent control.
+            let blue: Hsla = rgb(0x3ea6ff).into();
+            update(style).shadow(vec![
+                BoxShadow::new(px(0.), px(0.), theme.text).spread_radius(px(2.)),
+                BoxShadow::new(px(0.), px(0.), blue).spread_radius(px(1.)),
+                BoxShadow::new(px(0.), px(0.), theme.bg),
+                BoxShadow::new(px(0.), px(0.), blue)
+                    .spread_radius(px(1.))
+                    .inset(),
+            ])
+        })
+    }
+}
+
+impl<T: StatefulInteractiveElement + Styled> KeyboardControl for T {}
+
+#[derive(Default)]
+struct ChipRowFocus {
+    scroll: ScrollHandle,
+    controls: Vec<FocusHandle>,
+    focused: Option<usize>,
+    arrows: Option<(bool, bool)>,
+}
+
+/// Horizontal filters reveal each chip when it receives keyboard focus.
+#[derive(IntoElement)]
+pub(in crate::app) struct ChipRow {
+    id: ElementId,
+    style: StyleRefinement,
+    chips: Vec<Stateful<Div>>,
+    handles: Option<Vec<FocusHandle>>,
+    arrows: bool,
+    theme: Theme,
+}
+
+pub(in crate::app) fn chip_row(id: impl Into<ElementId>, theme: Theme) -> ChipRow {
+    ChipRow {
+        id: id.into(),
+        style: StyleRefinement::default(),
+        chips: Vec::new(),
+        handles: None,
+        arrows: true,
+        theme,
+    }
+}
+
+impl Styled for ChipRow {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl ChipRow {
+    pub(in crate::app) fn child(mut self, chip: Stateful<Div>) -> Self {
+        self.chips.push(chip);
+        self
+    }
+
+    pub(in crate::app) fn children(
+        mut self,
+        chips: impl IntoIterator<Item = Stateful<Div>>,
+    ) -> Self {
+        self.chips.extend(chips);
+        self
+    }
+
+    /// Scroll only, without arrows, like the web's filters in Up next.
+    pub(in crate::app) fn without_arrows(mut self) -> Self {
+        self.arrows = false;
+        self
+    }
+
+    /// Chips inside a virtual list take their keyboard stops from it.
+    pub(in crate::app) fn focus_handles(mut self, handles: Vec<FocusHandle>) -> Self {
+        self.handles = Some(handles);
+        self
+    }
+}
+
+impl RenderOnce for ChipRow {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = window.use_keyed_state(self.id.clone(), cx, |_, _| ChipRowFocus::default());
+        let (scroll, chips, arrows) = focus.update(cx, |focus, cx| {
+            if let Some(handles) = self.handles {
+                focus.controls = handles;
+            }
+            focus.controls.truncate(self.chips.len());
+            let chips = self
+                .chips
+                .into_iter()
+                .enumerate()
+                .map(|(index, chip)| {
+                    if focus.controls.len() <= index {
+                        focus
+                            .controls
+                            .push(cx.focus_handle().tab_index(0).tab_stop(true));
+                    }
+                    chip.track_focus(&focus.controls[index])
+                })
+                .collect::<Vec<_>>();
+            let focused = focus
+                .controls
+                .iter()
+                .position(|handle| handle.is_focused(window));
+            if focused != focus.focused {
+                if let Some(index) = focused {
+                    reveal_with_ring(&focus.scroll, index);
+                }
+                focus.focused = focused;
+            }
+            #[cfg(all(test, unix))]
+            if self.id == ElementId::from("home-filters") {
+                super::native_tests::layout::observe_home_chips(&focus.scroll, &focus.controls, cx);
+            }
+            (focus.scroll.clone(), chips, focus.arrows)
+        });
+        let (back, forward) = arrows.unwrap_or_default();
+        let row = div()
+            .id("chips")
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .gap(px(12.))
+            .overflow_x_scroll()
+            .restrict_scroll_to_axis()
+            .track_scroll(&scroll)
+            // The ring extends outside a chip. Keep its room outside layout flow, so the
+            // first chip lines up with the page and still shows its whole ring. Beside an
+            // arrow the room stays inside the row, so no sliver of the next chip shows.
+            .p(FOCUS_RING)
+            .my(-FOCUS_RING)
+            .when(!back, |row| row.ml(-FOCUS_RING))
+            .when(!forward, |row| row.mr(-FOCUS_RING))
+            .children(chips);
+        let edge = px(32.);
+        let theme = self.theme;
+        let arrow = |id, glyph, label: &'static str, direction: f32| {
+            let handle = scroll.clone();
+            // Tab already reveals each chip, so the arrows serve the mouse alone.
+            icon_button(id, icon(glyph, 24., theme.text), theme.raised, theme)
+                .size(edge)
+                .tab_stop(false)
+                .hint(label, theme)
+                .on_click(move |_, window, _| {
+                    let step = (handle.bounds().size.width - edge).max(edge);
+                    let offset = (handle.offset().x + step * direction)
+                        .clamp(-handle.max_offset().x, px(0.));
+                    handle.set_offset(point(offset, px(0.)));
+                    window.refresh();
+                })
+        };
+        let measured = scroll.clone();
+        let show_arrows = self.arrows;
+        let container = div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .on_children_prepainted(move |_, window, _| {
+                if !show_arrows {
+                    return;
+                }
+                // The row still overflows without the arrows only if its excess
+                // is wider than the space the shown arrows already take.
+                let shown = arrows.map_or(0, |(back, forward)| {
+                    usize::from(back) + usize::from(forward)
+                });
+                let reserved = (edge + FOCUS_RING) * shown as f32;
+                let max = measured.max_offset().x;
+                let offset = -measured.offset().x;
+                let tolerance = px(0.5);
+                let next = (max > reserved + tolerance)
+                    .then_some((offset > tolerance, offset + tolerance < max));
+                if next != arrows {
+                    // The back arrow moves the row's left edge by its width and the ring
+                    // room, so scroll by the same amount to keep every chip where the
+                    // reader saw it.
+                    let back = |arrows: Option<(bool, bool)>| arrows.is_some_and(|(back, _)| back);
+                    let shift = match (back(arrows), back(next)) {
+                        (false, true) => -(edge + FOCUS_RING),
+                        (true, false) => edge + FOCUS_RING,
+                        _ => px(0.),
+                    };
+                    let focus = focus.clone();
+                    let handle = measured.clone();
+                    window.on_next_frame(move |window, cx| {
+                        focus.update(cx, |focus, _| focus.arrows = next);
+                        handle.set_offset(handle.offset() + point(shift, px(0.)));
+                        window.refresh();
+                    });
+                }
+            })
+            .id(self.id);
+        // Like the web's chips, a row at rest lines up with the page. An arrow
+        // shows only while more filters lie that way.
+        let mut container = container
+            .when(back, |row| {
+                row.child(arrow("scroll-chips-back", "back", "Previous filters", 1.))
+            })
+            .child(row)
+            .when(forward, |row| {
+                row.child(arrow(
+                    "scroll-chips-forward",
+                    "forward",
+                    "More filters",
+                    -1.,
+                ))
+            });
+        container.style().refine(&self.style);
+        container
+    }
+}
+
+/// Room kept around a chip for its keyboard focus ring, which reaches 2px outside it.
+const FOCUS_RING: Pixels = px(4.);
+
+/// Scroll the least that shows a chip with its whole focus ring. `scroll_to_item`
+/// stops with the chip flush against the strip's edge, which clips the ring.
+fn reveal_with_ring(scroll: &ScrollHandle, index: usize) {
+    let Some(chip) = scroll.bounds_for_item(index) else {
+        return;
+    };
+    let strip = scroll.bounds();
+    let mut offset = scroll.offset();
+    if chip.left() - FOCUS_RING + offset.x < strip.left() {
+        offset.x = strip.left() - chip.left() + FOCUS_RING;
+    } else if chip.right() + FOCUS_RING + offset.x > strip.right() {
+        offset.x = strip.right() - chip.right() - FOCUS_RING;
+    }
+    scroll.set_offset(point(
+        offset.x.clamp(-scroll.max_offset().x, px(0.)),
+        offset.y,
+    ));
+}
+
+/// Keep handles for rendered controls and the next keyboard target. Tab creates its handle before
+/// scrolling it into the virtualized tree, without constructing offscreen rows.
+pub(in crate::app) struct VirtualListFocus<K = usize> {
+    handles: HashMap<K, FocusHandle>,
+    revealing: Option<(K, Rc<Cell<bool>>)>,
+}
+
+impl<K> Default for VirtualListFocus<K> {
+    fn default() -> Self {
+        Self {
+            handles: HashMap::new(),
+            revealing: None,
+        }
+    }
+}
+
+impl<K: Clone + Eq + std::hash::Hash> VirtualListFocus<K> {
+    pub(in crate::app) fn handle(&mut self, key: K, cx: &App) -> FocusHandle {
+        self.handles
+            .entry(key)
+            .or_insert_with(|| cx.focus_handle().tab_index(0).tab_stop(true))
+            .clone()
+    }
+
+    pub(in crate::app) fn retain_visible(
+        &mut self,
+        window: &Window,
+        is_visible: impl Fn(&K) -> bool,
+    ) {
+        if self
+            .revealing
+            .as_ref()
+            .is_some_and(|(key, _)| is_visible(key))
+        {
+            self.revealing = None;
+        }
+        self.handles
+            .retain(|key, handle| is_visible(key) || handle.is_focused(window));
+    }
+
+    pub(in crate::app) fn focused(&self, window: &Window) -> Option<K> {
+        self.handles
+            .iter()
+            .find(|(_, handle)| handle.is_focused(window))
+            .map(|(key, _)| key.clone())
+    }
+
+    pub(in crate::app) fn reveal_pending(&self, window: &Window) -> bool {
+        self.revealing.as_ref().is_some_and(|(index, pending)| {
+            pending.get()
+                && self
+                    .handles
+                    .get(index)
+                    .is_some_and(|handle| handle.is_focused(window))
+        })
+    }
+
+    pub(in crate::app) fn focus(&mut self, key: K, window: &mut Window, cx: &mut App) {
+        let pending = Rc::new(Cell::new(true));
+        self.revealing = Some((key.clone(), pending.clone()));
+        window.focus(&self.handle(key, cx), cx);
+        // The measurement pass can be the only 0..1 range in a one-row list.
+        // Expire protection after presentation even when retain cannot clear it.
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |_, _| pending.set(false));
+        });
+    }
+}
+
+impl VirtualListFocus {
+    pub(in crate::app) fn retain(
+        &mut self,
+        rows: std::ops::Range<usize>,
+        window: &Window,
+        row_for: impl Fn(usize) -> usize,
+    ) {
+        // UniformList can request row zero for measurement before the viewport.
+        if rows != (0..1) {
+            self.retain_visible(window, |index| rows.contains(&row_for(*index)));
+        }
+    }
+
+    fn advance(&mut self, reverse: bool, count: usize, window: &mut Window, cx: &mut App) -> bool {
+        let Some(current) = self.focused(window) else {
+            return false;
+        };
+        if current >= count {
+            return false;
+        }
+        let next = if reverse {
+            current.checked_sub(1)
+        } else {
+            current.checked_add(1).filter(|next| *next < count)
+        };
+        let Some(next) = next else {
+            return false;
+        };
+        self.focus(next, window, cx);
+        true
+    }
+}
+
+pub(super) struct PendingDetailTabs {
+    list_id: usize,
+    focus: FocusHandle,
+    directions: VecDeque<bool>,
+    reveal: Option<usize>,
+}
+
+impl PendingDetailTabs {
+    fn is_current(&self, list_id: usize, window: &Window) -> bool {
+        self.list_id == list_id && self.focus.is_focused(window)
+    }
+}
+
+impl Music {
+    pub(super) fn move_keyboard_focus(
+        &mut self,
+        reverse: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pending) = &mut self.pending_detail_tabs
+            && pending.is_current(self.list_id, window)
+        {
+            pending.directions.push_back(reverse);
+            return;
+        }
+        let Some(item) = self.detail_list.hidden_focus(window, cx) else {
+            self.step_keyboard_focus(reverse, window, cx);
+            return;
+        };
+        let Some(focus) = window.focused(cx) else {
+            return;
+        };
+        // Another key can open a dialog or leave the page before the next frame.
+        if self.pending_detail_tabs.is_none() {
+            Self::schedule_detail_tab(window, cx);
+        }
+        self.pending_detail_tabs = Some(PendingDetailTabs {
+            list_id: self.list_id,
+            focus,
+            directions: VecDeque::from([reverse]),
+            reveal: Some(item),
+        });
+    }
+
+    fn schedule_detail_tab(window: &Window, cx: &Context<Self>) {
+        let view = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            let _ = view.update(cx, |view, cx| view.advance_detail_tab(window, cx));
+        });
+    }
+
+    fn advance_detail_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut pending) = self.pending_detail_tabs.take() else {
+            return;
+        };
+        if self.overlay.is_some() || !pending.is_current(self.list_id, window) {
+            return;
+        }
+        let Some(&reverse) = pending.directions.front() else {
+            return;
+        };
+        if let Some(item) = pending.reveal.take() {
+            self.reveal_detail_tab_origin(item, reverse);
+            cx.notify();
+        } else {
+            pending.directions.pop_front();
+            self.step_keyboard_focus(reverse, window, cx);
+            if pending.directions.is_empty() {
+                return;
+            }
+            let Some(focus) = window.focused(cx) else {
+                return;
+            };
+            pending.focus = focus;
+            pending.reveal = self.detail_list.hidden_focus(window, cx);
+        }
+        // Draw the revealed rows, or the newly focused row's controls, before the next step.
+        self.pending_detail_tabs = Some(pending);
+        Self::schedule_detail_tab(window, cx);
+    }
+
+    fn reveal_detail_tab_origin(&self, item: usize, reverse: bool) {
+        // GPUI paints a focused row that has scrolled away after the visible ones. Bring
+        // it and its neighbour back into the rendered Tab order before moving focus.
+        let list = &self.detail_list.state;
+        list.scroll_to_reveal_item(item);
+        let adjacent = if reverse {
+            item.checked_sub(1)
+        } else {
+            (item + 1 < list.item_count()).then_some(item + 1)
+        };
+        let visible = |index| {
+            list.bounds_for_item(index)
+                .is_some_and(|bounds| bounds.intersects(&list.viewport_bounds()))
+        };
+        if let Some(adjacent) = adjacent.filter(|index| !visible(*index)) {
+            let origin = list.logical_scroll_top();
+            list.scroll_to_reveal_item(adjacent);
+            if !visible(item) {
+                list.scroll_to(origin);
+            }
+        }
+    }
+
+    fn step_keyboard_focus(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.move_comments_focus(reverse, window, cx) {
+            return;
+        }
+        if self.move_suggestions_focus(reverse, window, cx)
+            || (self.route.is_podcast_show() && self.move_episode_focus(reverse, window, cx))
+        {
+            return;
+        }
+        let sidebar_count = if self.account.is_some() {
+            self.sidebar_playlists.len()
+        } else {
+            self.library.saved.len()
+        };
+        let up_next = self.up_next_layout();
+        let queue_count = up_next.stops();
+        let advanced = self
+            .sidebar_focus
+            .advance(reverse, sidebar_count, window, cx)
+            || self.queue_focus.advance(reverse, queue_count, window, cx);
+        if !advanced {
+            if self.focus_scope(window) == &self.guide_focus {
+                self.move_overlay_focus(reverse, window, cx);
+            } else if reverse {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+        }
+        if let Some(mut index) = self
+            .sidebar_focus
+            .focused(window)
+            .filter(|index| *index < sidebar_count)
+        {
+            if !advanced {
+                index = if reverse { sidebar_count - 1 } else { 0 };
+                self.sidebar_focus.focus(index, window, cx);
+            }
+            self.sidebar_scroll
+                .scroll_to_item(index, ScrollStrategy::Nearest);
+            cx.notify();
+        }
+        if let Some(mut index) = self
+            .queue_focus
+            .focused(window)
+            .filter(|index| *index < queue_count)
+        {
+            if !advanced {
+                index = if reverse { queue_count - 1 } else { 0 };
+                self.queue_focus.focus(index, window, cx);
+            }
+            // On the stacked page, focus scrolls the media and tabs away first.
+            if self.player_page.stacked {
+                let page = &self.player_page.page_scroll;
+                page.set_offset(point(px(0.), -page.max_offset().y));
+            }
+            self.player_page
+                .queue_scroll
+                .scroll_to_item(up_next.stop_row(index), ScrollStrategy::Nearest);
+            cx.notify();
+        }
+        if self.route.is_podcast_show() {
+            self.reveal_episode_focus(window, cx);
+        }
+        // As on the web, the page follows focus onto a row it had scrolled past.
+        if let Some(item) = self.detail_list.hidden_focus(window, cx) {
+            self.detail_list.state.scroll_to_reveal_item(item);
+            cx.notify();
+        }
+        // GPUI reports the field's blur only in an active window, and not when
+        // focus leaves from the clear button.
+        if self.search_open && !self.search.read(cx).has_focus(window, cx) {
+            self.close_narrow_search(cx);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::app) enum ArtworkShape {
+    Square,
+    Circle,
+}
+
+impl Music {
+    pub(in crate::app) fn art(
+        &mut self,
+        url: Option<&str>,
+        edge: f32,
+        shape: ArtworkShape,
+    ) -> AnyElement {
+        let radius = match shape {
+            ArtworkShape::Square => 5.,
+            ArtworkShape::Circle => edge / 2.,
+        };
+        let image = url.and_then(|url| self.artwork.get(url, size(px(edge), px(edge))));
+        let mut element = div()
+            .size(px(edge))
+            .flex_shrink_0()
+            .rounded(px(radius))
+            .overflow_hidden()
+            .bg(self.theme.raised);
+        element = if let Some(image) = image {
+            element.child(
+                img(image)
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .rounded(px(radius)),
+            )
+        } else {
+            element.flex().items_center().justify_center().child(
+                icon("music", edge.min(32.) * 0.6, self.theme.muted).text_color(self.theme.muted),
+            )
+        };
+        element.into_any_element()
+    }
+}
+
+pub(crate) fn icon(name: &'static str, edge: f32, color: Hsla) -> Svg {
+    svg().path(name).size(px(edge)).text_color(color)
+}
+/// The window bounds of the control a tooltip describes, measured as it paints.
+pub(crate) type HintAnchor = Rc<Cell<Bounds<Pixels>>>;
+
+pub(crate) trait Hinted: Sized {
+    /// Show `build`'s view as this control's tooltip, placed by [`HintPlacement`].
+    fn anchored_tooltip<V: Render>(self, build: impl Fn(HintAnchor) -> V + 'static) -> Self;
+
+    fn hint(self, text: impl Into<SharedString>, theme: Theme) -> Self {
+        let text = text.into();
+        self.anchored_tooltip(move |anchor| Hint {
+            text: text.clone(),
+            theme,
+            anchor,
+        })
+    }
+}
+
+impl Hinted for Stateful<Div> {
+    fn anchored_tooltip<V: Render>(self, build: impl Fn(HintAnchor) -> V + 'static) -> Self {
+        let anchor = HintAnchor::default();
+        let measured = anchor.clone();
+        self.child(
+            canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {})
+                .absolute()
+                .inset_0(),
+        )
+        .tooltip(move |_, cx| {
+            let anchor = anchor.clone();
+            cx.new(|_| build(anchor)).into()
+        })
+    }
+}
+
+struct Hint {
+    text: SharedString,
+    theme: Theme,
+    anchor: HintAnchor,
+}
+impl Render for Hint {
+    fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(all(test, unix))]
+        crate::app::native_tests::layout::observe_hint(&self.text, _cx);
+        HintPlacement::new(
+            &self.anchor,
+            div()
+                .max_w(px(480.))
+                .px(px(10.))
+                .py(px(7.))
+                .rounded(px(5.))
+                .bg(self.theme.raised)
+                .text_color(self.theme.text)
+                .text_size(px(12.))
+                .child(self.text.clone()),
+        )
+    }
+}
+
+/// Like the web's tooltips: centered below the control, above it when the
+/// window's bottom edge leaves no room, and shifted sideways to stay inside
+/// the window. GPUI places tooltips at the pointer, where they can cover the
+/// control or its neighbor.
+pub(in crate::app) struct HintPlacement {
+    anchor: Bounds<Pixels>,
+    child: AnyElement,
+}
+
+impl HintPlacement {
+    const GAP: Pixels = px(8.);
+    const MARGIN: Pixels = px(8.);
+
+    pub(in crate::app) fn new(anchor: &HintAnchor, child: impl IntoElement) -> Self {
+        Self {
+            anchor: anchor.get(),
+            // GPUI lays tooltips out outside the window's element tree, so they
+            // don't inherit its font and would draw in the system font.
+            child: div().font_family("Roboto").child(child).into_any_element(),
+        }
+    }
+
+    fn place(anchor: Bounds<Pixels>, size: Size<Pixels>, viewport: Size<Pixels>) -> Point<Pixels> {
+        let x = (anchor.center().x - size.width / 2.)
+            .min(viewport.width - Self::MARGIN - size.width)
+            .max(Self::MARGIN);
+        let below = anchor.bottom() + Self::GAP;
+        let above = anchor.top() - Self::GAP - size.height;
+        let y = if below + size.height <= viewport.height - Self::MARGIN || above < Self::MARGIN {
+            below
+        } else {
+            above
+        };
+        point(x, y)
+    }
+}
+
+impl IntoElement for HintPlacement {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for HintPlacement {
+    type RequestLayoutState = LayoutId;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, LayoutId) {
+        let child = self.child.request_layout(window, cx);
+        let style = Style {
+            position: Position::Absolute,
+            ..Style::default()
+        };
+        (window.request_layout(style, [child], cx), child)
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        child: &mut LayoutId,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let size = window.layout_bounds(*child).size;
+        let origin = Self::place(self.anchor, size, window.viewport_size());
+        #[cfg(all(test, unix))]
+        crate::app::native_tests::layout::observe_hint_bounds(
+            self.anchor,
+            Bounds::new(origin, size),
+            cx,
+        );
+        let offset = origin - bounds.origin;
+        window.with_element_offset(point(offset.x.round(), offset.y.round()), |window| {
+            self.child.prepaint(window, cx)
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut LayoutId,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
+}
+
+/// Text for display, led by a left-to-right mark when its first strong letter reads
+/// right to left, as Arabic and Hebrew do. The web lays every title and byline out
+/// left to right, but CoreText and cosmic-text take a line's direction from that
+/// letter, which moves the trailing "Lyrics" of "מילים - Lyrics" to the left end.
+/// Never store the result: the mark must not reach a saved name, Now Playing or the
+/// window title.
+pub(crate) fn left_to_right(text: impl Into<SharedString>) -> SharedString {
+    let text = text.into();
+    match ltr_mark(&text) {
+        "" => text,
+        mark => format!("{mark}{text}").into(),
+    }
+}
+
+/// The left-to-right mark that text needs in front, if any. See [`left_to_right`].
+pub(in crate::app) fn ltr_mark(text: &str) -> &'static str {
+    if unicode_bidi::get_base_direction(text) == unicode_bidi::Direction::Rtl {
+        "\u{200E}"
+    } else {
+        ""
+    }
+}
+
+/// Like the web's title attribute: hovering a line that may be cut short shows all of it.
+/// Lines with the same text share an ID, which only shares the same tooltip.
+pub(in crate::app) fn full_text(
+    line: Div,
+    text: impl Into<SharedString>,
+    theme: Theme,
+) -> Stateful<Div> {
+    let text = text.into();
+    line.id(ElementId::Name(text.clone()))
+        .when(!text.trim().is_empty(), |line| line.hint(text, theme))
+}
+/// A round icon button. Its tooltip names what it does, which the icon alone can't:
+/// one icon serves several controls, and one control swaps icons with its state.
+pub(in crate::app) fn button(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    label: impl Into<SharedString>,
+    theme: Theme,
+) -> Stateful<Div> {
+    tinted_button(id, name, label, theme.text, theme)
+}
+/// An icon button drawn in `color`, such as the web's grey for inactive player controls.
+pub(in crate::app) fn tinted_button(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    label: impl Into<SharedString>,
+    color: impl Into<Hsla>,
+    theme: Theme,
+) -> Stateful<Div> {
+    tinted_button_with_hover(id, name, label, color, theme.raised, theme)
+}
+
+pub(in crate::app) fn tinted_button_with_hover(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    label: impl Into<SharedString>,
+    color: impl Into<Hsla>,
+    hover: Hsla,
+    theme: Theme,
+) -> Stateful<Div> {
+    let label = label.into();
+    // Like the web's empty title, an empty label shows no tooltip.
+    icon_button(id, icon(name, 24., color.into()), hover, theme)
+        .when(!label.is_empty(), |button| button.hint(label, theme))
+}
+
+/// A round icon button without a tooltip.
+pub(in crate::app) fn icon_button(
+    id: impl Into<ElementId>,
+    glyph: Svg,
+    hover: Hsla,
+    theme: Theme,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .icon_keyboard_control()
+        .relative()
+        .size(px(40.))
+        .flex_shrink_0()
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(theme.text)
+        .cursor_pointer()
+        .hover(move |d| d.bg(hover))
+        .child(glyph)
+        .child(PressFeedback)
+}
+
+/// How long a released icon button's press fill and ring take to fade, as on the web.
+const PRESS_FADE: Duration = Duration::from_millis(400);
+
+#[derive(Clone, Copy, Default)]
+enum Press {
+    #[default]
+    Idle,
+    Down,
+    Released(Instant),
+}
+
+/// music.youtube.com's press feedback for icon buttons (its `yt-interaction`): a white
+/// fill at 10% covers the circle while the pointer is down. On release the fill fades out
+/// and a 1px white ring flashes at 20% and fades with it. Frames are requested only
+/// while the fade runs.
+pub(in crate::app) struct PressFeedback;
+
+impl IntoElement for PressFeedback {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for PressFeedback {
+    type RequestLayoutState = ();
+    type PrepaintState = Hitbox;
+
+    fn id(&self) -> Option<ElementId> {
+        Some("press-feedback".into())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let style = Style {
+            position: Position::Absolute,
+            inset: Edges::all(px(0.).into()),
+            size: Size::full(),
+            ..Default::default()
+        };
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        _: &mut App,
+    ) -> Hitbox {
+        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        hitbox: &mut Hitbox,
+        window: &mut Window,
+        _: &mut App,
+    ) {
+        let Some(id) = id else {
+            return;
+        };
+        let press = window.with_element_state(id, |press: Option<Rc<Cell<Press>>>, _| {
+            let press = press.unwrap_or_default();
+            (press.clone(), press)
+        });
+        let view = window.current_view();
+        let hitbox = hitbox.clone();
+        let down = press.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase.bubble() && event.button == MouseButton::Left && hitbox.is_hovered(window) {
+                down.set(Press::Down);
+                cx.notify(view);
+            }
+        });
+        let up = press.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+            if phase.bubble()
+                && event.button == MouseButton::Left
+                && matches!(up.get(), Press::Down)
+            {
+                up.set(Press::Released(Instant::now()));
+                cx.notify(view);
+            }
+        });
+        let (fill, ring) = match press.get() {
+            Press::Idle => return,
+            Press::Down => (0.1, 0.),
+            Press::Released(at) => {
+                let progress = at.elapsed().as_secs_f32() / PRESS_FADE.as_secs_f32();
+                if progress >= 1. {
+                    press.set(Press::Idle);
+                    return;
+                }
+                window.request_animation_frame();
+                (
+                    0.1 * (1. - cubic_bezier(0.05, 0., 0., 1., progress)),
+                    0.2 * (1. - cubic_bezier(0.2, 0., 0.6, 1., progress)),
+                )
+            }
+        };
+        let radius = bounds.size.width.min(bounds.size.height) / 2.;
+        window.paint_quad(quad(
+            bounds,
+            radius,
+            gpui::white().opacity(fill),
+            px(1.),
+            gpui::white().opacity(ring),
+            BorderStyle::Solid,
+        ));
+    }
+}
+
+impl Music {
+    /// A "More options" button whose menu opens against the button, as on the web. Its
+    /// tooltip is withheld while a menu is open, since GPUI keeps an occluded tooltip visible.
+    pub(in crate::app) fn menu_button(
+        &self,
+        id: impl Into<ElementId>,
+        cx: &Context<Self>,
+        open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let menu_open = matches!(
+            self.overlay,
+            Some(Overlay::Track { .. } | Overlay::Collection(_) | Overlay::Selection)
+        );
+        let theme = self.theme;
+        self.menu_trigger(id, theme.raised, cx, open)
+            .when(!menu_open, |button| button.hint("More options", theme))
+    }
+
+    /// [`Self::menu_button`] without a tooltip, hovering in `hover`, as the web's player bar draws it.
+    pub(in crate::app) fn menu_trigger(
+        &self,
+        id: impl Into<ElementId>,
+        hover: Hsla,
+        cx: &Context<Self>,
+        open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let bounds = Rc::new(Cell::new(Bounds::default()));
+        let measured = bounds.clone();
+        let theme = self.theme;
+        icon_button(id, icon("more", 24., theme.text), hover, theme)
+            .child(
+                canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            )
+            .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                // A pointer click returns focus to the app when the menu closes; a keyboard
+                // activation returns it to this button.
+                if !matches!(event, ClickEvent::Keyboard(_)) {
+                    window.focus(&view.focus, cx);
+                }
+                open(view, window, cx);
+                if view.overlay.is_some() {
+                    view.overlay_button = Some(bounds.get());
+                }
+            }))
+    }
+}
+pub(in crate::app) fn filter_chip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    theme: Theme,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .keyboard_control(theme)
+        .h(px(36.))
+        .px(px(12.))
+        .flex_shrink_0()
+        .rounded(px(8.))
+        .flex()
+        .items_center()
+        .bg(if selected {
+            theme.text
+        } else {
+            gpui::white().opacity(0.1)
+        })
+        .text_color(if selected { theme.bg } else { theme.text })
+        .text_size(px(14.))
+        .cursor_pointer()
+        .hover(move |style| {
+            style.bg(if selected {
+                theme.text
+            } else {
+                gpui::white().opacity(0.2)
+            })
+        })
+        .child(label.into())
+}
+/// The web's translucent pill that opens a menu, such as Library's sort and
+/// the Charts country.
+pub(in crate::app) fn menu_chip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    theme: Theme,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .keyboard_control(theme)
+        .h(px(38.))
+        .pl(px(16.))
+        .pr(px(12.))
+        .flex_shrink_0()
+        .rounded_full()
+        .border_1()
+        .border_color(gpui::white().opacity(0.1))
+        .bg(gpui::white().opacity(0.1))
+        .hover(|button| button.bg(gpui::white().opacity(0.2)))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .text_size(px(14.))
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .child(label.into())
+        .child(icon("expand-more", 18., theme.text))
+}
+/// The volume slider, drawn as the web's: a 2 px track inset 16 px on each
+/// side of its 100 px box, grey with a white fill, and a 12 px round knob
+/// that grows by half while `dragging`. `bounds` receives the track, so drags
+/// map onto the painted width.
+pub(in crate::app) fn slider(
+    ratio: f32,
+    dragging: bool,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+) -> impl IntoElement {
+    let knob = if dragging { 18. } else { 12. };
+    div().size_full().px(px(16.)).child(
+        div()
+            .size_full()
+            .relative()
+            .child(
+                canvas(move |rect, _, _| bounds.set(rect), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(relative(0.5))
+                    .mt(px(-1.))
+                    .h(px(2.))
+                    .bg(rgb(0x909090))
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .h_full()
+                            .w(relative(ratio))
+                            .bg(gpui::white()),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(relative(0.5))
+                    .mt(px(-knob / 2.))
+                    .left(relative(ratio))
+                    .ml(px(-knob / 2.))
+                    .size(px(knob))
+                    .rounded_full()
+                    .bg(gpui::white()),
+            ),
+    )
+}
+/// The time the seek bar previews at a fraction of its width. Like the web,
+/// it counts whole elapsed seconds.
+pub(in crate::app) fn seek_label(at: f32, duration: f64) -> String {
+    clock((f64::from(at) * duration).floor())
+}
+
+/// The player bar's progress line: 2 px at rest, 4 px while hovered or
+/// dragged. The buffered range shows in a lighter grey, and `preview`, set
+/// while the pointer is on the bar, floats the time under it above the bar. Like the
+/// web's, its 32 px hit area is centered on the line's top edge.
+pub(in crate::app) fn seek_bar(
+    ratio: f32,
+    buffered: f32,
+    preview: Option<(f32, String)>,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    dragging: bool,
+    theme: Theme,
+) -> impl IntoElement {
+    let active = preview.is_some() || dragging;
+    // The web shows a 12 px knob while the pointer is anywhere on the player
+    // bar, 14 px on the seek bar, and scales that by 1.5 while dragging.
+    let knob = if dragging {
+        21.
+    } else if active {
+        14.
+    } else {
+        12.
+    };
+    let track = || div().absolute().top_0().left_0().h_full();
+    div()
+        .size_full()
+        .relative()
+        .child(
+            canvas(move |rect, _, _| bounds.set(rect), |_, _, _, _| {})
+                .absolute()
+                .inset_0(),
+        )
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(15.))
+                .h(px(2.))
+                .bg(gpui::white().opacity(0.1))
+                .when(active, |track| track.top(px(14.)).h(px(4.)))
+                .child(track().w(relative(buffered)).bg(gpui::white().opacity(0.1)))
+                .child(track().w(relative(ratio)).bg(linear_gradient(
+                    90.,
+                    linear_color_stop(theme.accent, 0.8),
+                    linear_color_stop(rgb(0xff2791), 1.),
+                ))),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(px(16. - knob / 2.))
+                .left(relative(ratio))
+                .ml(px(-knob / 2.))
+                .size(px(knob))
+                .rounded_full()
+                .bg(theme.accent)
+                .when(!active, |knob| {
+                    knob.invisible()
+                        .group_hover("player-bar", |knob| knob.visible())
+                }),
+        )
+        .when_some(preview, |bar, (at, label)| {
+            // A zero-width anchor at the pointer centers the label on it.
+            bar.child(
+                div()
+                    .absolute()
+                    .bottom(px(25.))
+                    .left(relative(at))
+                    .w_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(px(8.))
+                            .py(px(4.))
+                            .rounded(px(2.))
+                            .bg(rgb(0x212121))
+                            .text_size(px(12.))
+                            .line_height(px(14.4))
+                            .text_color(gpui::white())
+                            .whitespace_nowrap()
+                            .child(label),
+                    ),
+            )
+        })
+}
+/// Formats a time the way music.youtube.com does. A partial second rounds up,
+/// as the web does for a video's measured length (230.1 s reads 3:51), so
+/// pass elapsed times through `floor` first.
+pub(in crate::app) fn clock(seconds: f64) -> String {
+    let seconds = seconds.max(0.).ceil() as u64;
+    if seconds >= 3600 {
+        format!(
+            "{}:{:02}:{:02}",
+            seconds / 3600,
+            (seconds / 60) % 60,
+            seconds % 60
+        )
+    } else {
+        format!("{}:{:02}", seconds / 60, seconds % 60)
+    }
+}
+
+/// CSS's `cubic-bezier(x1, y1, x2, y2)` timing function at progress `x`.
+pub(in crate::app) fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
+    let at = |t: f32, a: f32, b: f32| {
+        3. * a * t * (1. - t).powi(2) + 3. * b * t * t * (1. - t) + t.powi(3)
+    };
+    // x(t) rises monotonically from 0 to 1, so bisect for the t that reaches x.
+    let (mut low, mut high) = (0f32, 1f32);
+    for _ in 0..24 {
+        let mid = (low + high) / 2.;
+        if at(mid, x1, x2) < x {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    at((low + high) / 2., y1, y2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HintPlacement;
+    use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn titles_led_by_arabic_or_hebrew_read_left_to_right_like_the_web() {
+        use super::left_to_right;
+        assert_eq!(
+            left_to_right("מילים - Lyrics").as_ref(),
+            "\u{200E}מילים - Lyrics"
+        );
+        assert_eq!(
+            left_to_right("2024 حفلة").as_ref(),
+            "\u{200E}2024 حفلة",
+            "Digits don't set a direction, so the Arabic after them does"
+        );
+        assert_eq!(left_to_right("Mazzika - مزيكا").as_ref(), "Mazzika - مزيكا");
+    }
+
+    #[test]
+    fn hints_sit_under_their_control_and_stay_inside_the_window() {
+        let viewport = size(px(1000.), px(700.));
+        let hint = size(px(100.), px(30.));
+        let place = |x: f32, y: f32| {
+            let control = Bounds::new(point(px(x), px(y)), size(px(40.), px(40.)));
+            (
+                control,
+                Bounds::new(HintPlacement::place(control, hint, viewport), hint),
+            )
+        };
+
+        let (control, shown) = place(400., 300.);
+        assert_eq!(shown.center().x, control.center().x, "centered");
+        assert_eq!(shown.top(), control.bottom() + px(8.), "below");
+
+        let (control, shown) = place(400., 650.);
+        assert_eq!(
+            shown.bottom(),
+            control.top() - px(8.),
+            "above at the bottom edge"
+        );
+
+        let (control, shown) = place(955., 0.);
+        assert_eq!(shown.right(), px(992.), "shifted left at the right edge");
+        assert_eq!(
+            shown.top(),
+            control.bottom() + px(8.),
+            "below at the top edge"
+        );
+
+        let (_, shown) = place(0., 300.);
+        assert_eq!(shown.left(), px(8.), "shifted right at the left edge");
+    }
+}

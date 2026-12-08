@@ -1,0 +1,109 @@
+The native text input in src/input.rs is adapted from the GPUI input example.
+Copyright Zed Industries. Licensed under Apache License 2.0, included in
+LICENSE-APACHE. GPUI and its platform implementation retain their own notices.
+
+native/viewporter.xml and its generated protocol bindings are from
+wayland-protocols. Copyright 2013-2016 Collabora, Ltd. Their MIT license is
+included in LICENSE-VIEWPORTER.
+
+assets/fonts/Roboto-Regular.ttf, Roboto-Medium.ttf and Roboto-Bold.ttf are Roboto,
+Copyright 2011 The Roboto Project Authors. Licensed under the SIL Open Font
+License 1.1, included in assets/fonts/OFL.txt. They are the web/static fonts of
+https://github.com/googlefonts/roboto-3-classic/releases/tag/v3.015.
+
+assets/fonts/RobotoMono-Bold.ttf is Roboto Mono Bold, Copyright 2015 The Roboto
+Mono Project Authors. Licensed under the SIL Open Font License 1.1, included in
+assets/fonts/OFL.txt. It is fonts/ttf/RobotoMono-Bold.ttf of
+https://github.com/googlefonts/RobotoMono/tree/v3.001.
+
+The YouTube Music wordmark and symbol in assets/icons/brand.svg and
+assets/icons/wordmark.svg are from
+https://music.youtube.com/img/on_platform_logo_dark.svg.
+YouTube and YouTube Music are trademarks of Google LLC.
+The combined header logo in assets/icons/logo.svg is from
+https://music.youtube.com/img/on_platform_logo_dark.svg.
+Only its intrinsic size is changed to 71 by 24 pixels.
+
+Icons in assets/icons from Google Material Icons, Copyright Google LLC,
+licensed under Apache License 2.0 (LICENSE-APACHE).
+Source: https://github.com/google/material-design-icons
+  Unmodified: album, description, link, playlist-add, playlist-pin ("push_pin"), radio and play-next
+  (Material "playlist_play").
+  Adapted: menu, person, thumb-up and thumb-up-filled (Material "thumb_up"),
+  and thumb-down (thumb-up rotated).
+
+Icons in assets/icons from Google Material Icons, Copyright Google LLC,
+licensed under Apache License 2.0 (LICENSE-APACHE).
+Source: https://github.com/google/material-design-icons
+  Unmodified: home-filled ("home"), home-outlined (outlined "home"),
+  explore-filled ("explore") and explore-outlined (outlined "explore").
+  Also unmodified: explicit, new-releases (outlined "new_releases"),
+  trending-up ("trending_up") and mood (outlined "mood").
+  From Material Symbols, unmodified: podcasts ("podcasts") and mix
+  ("sensors").
+
+Icons in assets/icons adapted from Feather, Copyright 2013-2023 Cole Bemis,
+licensed under the MIT License (LICENSE-FEATHER).
+Source: https://github.com/feathericons/feather
+  heart and heart-filled ("heart"), music, fullscreen ("maximize"),
+  exit-fullscreen ("minimize"), next ("skip-forward"), previous
+  ("skip-back"), home, more ("more-vertical"),
+  mute ("volume-x") and volume ("volume-2").
+
+assets/icons/repeat.svg and repeat-one.svg are adapted from Lucide's "repeat"
+and "repeat-1", Copyright Lucide
+Icons and Contributors, licensed under the ISC License (LICENSE-LUCIDE).
+Source: https://github.com/lucide-icons/lucide
+
+The remaining icons in assets/icons were drawn for this project and are
+covered by its MIT license (LICENSE).
+
+assets/icons/bookmark.svg and bookmark-filled.svg are unmodified Google Material
+Icons (bookmark_border and bookmark), Copyright Google LLC, Apache License 2.0.
+Source: https://github.com/google/material-design-icons/tree/master/src/action
+
+assets/icons/thumb-down-filled.svg is adapted from Google Material Icons
+("thumb_up", rotated), Copyright Google LLC, Apache License 2.0.
+The menu-* icons in assets/icons were drawn for this project and are covered
+by its MIT license (LICENSE).
+
+assets/icons/check.svg and expand-more.svg are unmodified Google Material Icons
+("check" and "expand_more"), Copyright Google LLC, Apache License 2.0.
+Source: https://github.com/google/material-design-icons/tree/master/src/navigation
+
+Icons in assets/icons from Google Material Symbols (Rounded), Copyright Google
+LLC, licensed under Apache License 2.0 (LICENSE-APACHE), with their viewBox
+scaled to the glyph sizes music.youtube.com draws.
+Source: https://github.com/google/material-design-icons
+  home-outlined and home-filled ("home"), explore-outlined and explore-filled
+  ("explore"), bookmark and bookmark-filled ("bookmark"), previous
+  ("skip_previous"), next ("skip_next"), play ("play_arrow"), pause ("pause"),
+  thumb-up and thumb-up-filled ("thumb_up"), and thumb-down and
+  thumb-down-filled ("thumb_down"). new-releases combines the "new_releases"
+  badge outline with a scaled "music_note".
+  These entries replace any earlier source listed above for the same files.
+  Also from Material Symbols (Rounded), unmodified at weight 400 and their
+  original viewBox: settings ("settings"), help ("help"), logout ("logout"),
+  switch-account ("switch_account"), arrow-back ("arrow_back"), premium
+  ("smart_display"), policy ("policy") and feedback ("feedback").
+  Scaled to the web's glyph size: captions (outlined "closed_caption") and
+  captions-on (filled "closed_caption").
+
+The rounded voting glyphs in assets/icons/thumb-up.svg, thumb-down.svg and
+thumb-up-filled.svg are from the icons rendered by https://music.youtube.com/.
+Copyright Google LLC. thumb-down-filled.svg rotates the filled thumb-up glyph.
+These replace the earlier Material Symbols source listed for those four files.
+The player glyphs in assets/icons/play.svg, pause.svg, previous.svg, next.svg,
+volume.svg, mute.svg, repeat.svg, repeat-one.svg, shuffle.svg, more.svg,
+explicit.svg and collapse.svg are from the icons rendered by
+https://music.youtube.com/. Copyright Google LLC. expand.svg rotates the
+collapse caret. These replace the earlier sources listed above for those files.
+The account menu glyphs in assets/icons/premium.svg, settings.svg, policy.svg,
+help.svg and feedback.svg are from the icons rendered by
+https://music.youtube.com/. Copyright Google LLC. These replace the earlier
+Material Symbols source listed above for those files.
+The back.svg and forward.svg chevrons are project-drawn, sized to the web's
+8x12px carousel glyphs.
+
+assets/icons/sign-in.svg is the guide's sign-in glyph rendered by
+https://music.youtube.com/. Copyright Google LLC.
