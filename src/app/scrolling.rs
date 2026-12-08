@@ -58,6 +58,9 @@ pub(in crate::app) struct ScrollAreas {
 pub(in crate::app) enum Scroller {
     List(ListState),
     Div(ScrollHandle),
+    /// The stacked player page, which scrolls its media and tabs away, then its open tab,
+    /// so the two move as the web's single page scroll does.
+    Stacked(ScrollHandle, Box<Scroller>),
 }
 
 impl From<&UniformListScrollHandle> for Scroller {
@@ -70,32 +73,107 @@ impl Scroller {
     fn bounds(&self) -> Bounds<Pixels> {
         match self {
             Self::List(list) => list.viewport_bounds(),
-            Self::Div(handle) => handle.bounds(),
+            Self::Div(handle) | Self::Stacked(handle, _) => handle.bounds(),
         }
     }
 
     /// Moves at once, like the app's other programmatic scrolls. The next frame renders the
     /// rows now in view, which loads the next page just as the wheel does.
     pub(in crate::app) fn scroll(&self, step: Step) {
-        let distance = step.distance(self.bounds().size.height);
-        match self {
-            Self::Div(handle) => {
-                let offset = handle.offset();
-                let end = -handle.max_offset().y.max(px(0.));
-                let y = match step {
-                    Step::Top => px(0.),
-                    Step::Bottom => end,
-                    _ => (offset.y - distance).clamp(end, px(0.)),
-                };
-                handle.set_offset(point(offset.x, y));
-            }
-            Self::List(list) => match step {
-                Step::Top => list.scroll_to(ListOffset::default()),
-                Step::Bottom => list.scroll_to_end(),
-                _ => scroll_list(list, distance),
-            },
+        match step {
+            Step::Top => self.scroll_to_end(false),
+            Step::Bottom => self.scroll_to_end(true),
+            _ => self.scroll_lines(step.distance(self.bounds().size.height)),
         }
     }
+
+    fn scroll_to_end(&self, bottom: bool) {
+        match self {
+            Self::Div(handle) => {
+                let y = if bottom {
+                    -handle.max_offset().y.max(px(0.))
+                } else {
+                    px(0.)
+                };
+                handle.set_offset(point(handle.offset().x, y));
+            }
+            Self::List(list) if bottom => list.scroll_to_end(),
+            Self::List(list) => list.scroll_to(ListOffset::default()),
+            Self::Stacked(page, tab) => {
+                Self::Div(page.clone()).scroll_to_end(bottom);
+                tab.scroll_to_end(bottom);
+            }
+        }
+    }
+
+    /// A line or page step, `distance` down (negative is up).
+    fn scroll_lines(&self, distance: Pixels) {
+        match self {
+            Self::Div(handle) => move_div(handle, distance),
+            Self::List(list) => scroll_list(list, distance),
+            Self::Stacked(page, tab) => {
+                let (page_move, tab_move) = split_stacked(page, tab, distance);
+                move_div(page, page_move);
+                if tab_move != px(0.) {
+                    tab.scroll_lines(tab_move);
+                }
+            }
+        }
+    }
+}
+
+fn move_div(handle: &ScrollHandle, distance: Pixels) {
+    let offset = handle.offset();
+    let end = -handle.max_offset().y.max(px(0.));
+    handle.set_offset(point(offset.x, (offset.y - distance).clamp(end, px(0.))));
+}
+
+/// Splits a move `distance` down between the stacked page and its open tab.
+fn split_stacked(page: &ScrollHandle, tab: &Scroller, distance: Pixels) -> (Pixels, Pixels) {
+    let page_max = page.max_offset().y.max(px(0.));
+    split(-page.offset().y, page_max, tab.position().0, distance)
+}
+
+/// How one scroll over the stacked page and its tab moves each: down scrolls the page
+/// until the tab fills it, then the tab; up scrolls the tab back to its top, then the
+/// page. Takes the page's and tab's scroll positions and returns their moves.
+fn split(page: Pixels, page_max: Pixels, tab: Pixels, distance: Pixels) -> (Pixels, Pixels) {
+    if distance > px(0.) {
+        let page_move = distance.min((page_max - page).max(px(0.)));
+        return (page_move, distance - page_move);
+    }
+    let tab_move = distance.max(-tab);
+    ((distance - tab_move).max(-page), tab_move)
+}
+
+/// Takes the wheel over the stacked player page before its scrollers do, which would
+/// each move by the whole wheel step, and scrolls the page and its tab as one.
+pub(in crate::app) fn stacked_wheel(
+    scroller: Scroller,
+    music: WeakEntity<Music>,
+) -> impl IntoElement {
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
+                    return;
+                }
+                let delta = event.delta.pixel_delta(window.line_height());
+                // Sideways moves belong to the tab strip and Related's carousels.
+                if delta.y.abs() <= delta.x.abs() {
+                    return;
+                }
+                scroller.scroll_by_px(-delta.y);
+                cx.stop_propagation();
+                notify(&music, cx);
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 /// GPUI's list counts a row it has not laid out as zero pixels tall, and lays out only the
@@ -268,6 +346,13 @@ impl Scroller {
                 list.max_offset_for_scrollbar().y,
             ),
             Self::Div(handle) => (-handle.offset().y, handle.max_offset().y),
+            Self::Stacked(page, tab) => {
+                let (scrolled, max) = tab.position();
+                (
+                    scrolled - page.offset().y,
+                    max + page.max_offset().y.max(px(0.)),
+                )
+            }
         }
     }
 
@@ -275,6 +360,11 @@ impl Scroller {
         match self {
             Self::List(list) => list.set_offset_from_scrollbar(point(px(0.), -y)),
             Self::Div(handle) => handle.set_offset(point(handle.offset().x, -y)),
+            Self::Stacked(page, tab) => {
+                let page_max = page.max_offset().y.max(px(0.));
+                page.set_offset(point(page.offset().x, -y.min(page_max)));
+                tab.scroll_to_px((y - page_max).max(px(0.)));
+            }
         }
     }
 
@@ -284,18 +374,24 @@ impl Scroller {
             // The list's estimated rows make pixel moves land where the thumb says.
             Self::List(list) => list.scroll_by((offset + distance).clamp(px(0.), max) - offset),
             Self::Div(_) => self.scroll_to_px((offset + distance).clamp(px(0.), max)),
+            Self::Stacked(page, tab) => {
+                let (page_move, tab_move) = split_stacked(page, tab, distance);
+                move_div(page, page_move);
+                if tab_move != px(0.) {
+                    tab.scroll_by_px(tab_move);
+                }
+            }
         }
     }
 
     fn set_dragging(&self, dragging: bool) {
         // Keeps the list's height fixed while rows below are measured, so the thumb stays
         // under the pointer.
-        if let Self::List(list) = self {
-            if dragging {
-                list.scrollbar_drag_started();
-            } else {
-                list.scrollbar_drag_ended();
-            }
+        match self {
+            Self::List(list) if dragging => list.scrollbar_drag_started(),
+            Self::List(list) => list.scrollbar_drag_ended(),
+            Self::Div(_) => {}
+            Self::Stacked(_, tab) => tab.set_dragging(dragging),
         }
     }
 }
@@ -758,9 +854,23 @@ impl Music {
 #[cfg(test)]
 mod tests {
     use super::{
-        BarState, FADE, HIDE_AFTER, Instant, ListOffset, Step, THUMB_INSET, px, rows_above,
+        BarState, FADE, HIDE_AFTER, Instant, ListOffset, Step, THUMB_INSET, px, rows_above, split,
         thumb_extent,
     };
+
+    /// The stacked player page and its tab scroll as the web's one page: the media and tabs
+    /// leave before the queue moves, and come back only once the queue is at its top.
+    #[test]
+    fn the_stacked_page_scrolls_away_before_its_tab_and_back_after_it() {
+        let split = |page: f32, tab: f32, distance: f32| {
+            let (page, tab) = split(px(page), px(200.), px(tab), px(distance));
+            (f32::from(page), f32::from(tab))
+        };
+        assert_eq!(split(0., 0., 150.), (150., 0.));
+        assert_eq!(split(150., 0., 100.), (50., 50.));
+        assert_eq!(split(200., 30., -100.), (-70., -30.));
+        assert_eq!(split(20., 0., -100.), (-20., 0.));
+    }
 
     #[test]
     fn always_shown_thumbs_stay_without_a_scroll_while_overlays_fade_after_one() {

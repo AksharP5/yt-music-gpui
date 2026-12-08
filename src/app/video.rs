@@ -47,7 +47,24 @@ impl Music {
                 canvas(
                     move |bounds, window, cx| {
                         hole.set(Some(bounds));
+                        // The parts the stacked page has scrolled under the header or the
+                        // player bar, which X11, drawing the video above the window, cuts out.
+                        let shown = window.content_mask().bounds;
+                        let clip = [
+                            Bounds::from_corners(
+                                bounds.origin,
+                                point(bounds.right(), shown.top().min(bounds.bottom())),
+                            ),
+                            Bounds::from_corners(
+                                point(bounds.left(), shown.bottom().max(bounds.top())),
+                                bounds.bottom_right(),
+                            ),
+                        ]
+                        .into_iter()
+                        .filter(|part| part.size.height > px(0.))
+                        .collect();
                         view.update(cx, |view, cx| {
+                            *view.player_page.video_clip.borrow_mut() = clip;
                             if !native {
                                 return false;
                             }
@@ -58,6 +75,9 @@ impl Music {
                                 view.video_error = Some(error.to_string());
                                 cx.notify();
                                 return false;
+                            }
+                            if view.overlay.is_none() {
+                                video.set_cutouts(&view.player_page.video_clip.borrow(), window);
                             }
                             video.status() == VideoStatus::Ready
                         })

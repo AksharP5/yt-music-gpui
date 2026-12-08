@@ -144,13 +144,19 @@ impl Music {
                     .min_h_0()
                     .relative()
                     .child(
-                        // The rows' area before scrolling, below the header and beside the gutter.
-                        canvas(move |rect, _, _| bounds.set(rect), |_, _, _, _| {})
-                            .absolute()
-                            .top(header)
-                            .left_0()
-                            .right(gutter)
-                            .bottom_0(),
+                        // The rows' area before scrolling, below the header and beside the
+                        // gutter, less what the stacked page has scrolled out of view.
+                        canvas(
+                            move |rect, window, _| {
+                                bounds.set(rect.intersect(&window.content_mask().bounds));
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .top(header)
+                        .left_0()
+                        .right(gutter)
+                        .bottom_0(),
                     )
                     .child(
                         uniform_list(
@@ -213,8 +219,6 @@ impl Music {
                             .gap(px(12.))
                             .text_size(px(14.))
                             .text_color(theme.muted)
-                            .relative()
-                            .child(measure_height(self.player_page.queue_error_height.clone()))
                             .child(div().flex_1().min_w_0().whitespace_normal().child(message))
                             .child(
                                 div()
@@ -821,7 +825,8 @@ impl Music {
         *followed = Some((index, current.id.clone()));
         let scroll = self.player_page.queue_scroll.0.borrow();
         // A scroll asked for this frame, such as opening the page or moving focus, wins.
-        if scroll.deferred_scroll_to_item.is_some() {
+        // The stacked page, which scrolls as a whole on the web, doesn't follow at all.
+        if scroll.deferred_scroll_to_item.is_some() || self.player_page.stacked {
             return;
         }
         let Some(size) = scroll.last_item_size else {

@@ -96,7 +96,6 @@ pub(in crate::app) struct PlayerPage {
     pub(in crate::app) queue_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Up next's Playing from and Autoplay header, measured on the last frame.
     pub(in crate::app) queue_header: Rc<Cell<Pixels>>,
-    pub(in crate::app) queue_error_height: Rc<Cell<Pixels>>,
     pub(in crate::app) reorder: Option<Reorder>,
     pub(in crate::app) hovered_row: Option<usize>,
     /// The pointer while reordering Up next, kept for edge auto-scroll between moves.
@@ -111,6 +110,13 @@ pub(in crate::app) struct PlayerPage {
     /// slide up as a sheet over the controls.
     pub(in crate::app) sheet_open: bool,
     sheet_slide: Option<Slide>,
+    /// The parts of the video the stacked page has scrolled under the header or the
+    /// player bar, as of its last frame.
+    pub(in crate::app) video_clip: Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>,
+    /// Whether the last frame stacked the media over the tabs, below 936 px.
+    pub(in crate::app) stacked: bool,
+    /// How far the stacked page has scrolled its media and tabs away.
+    pub(in crate::app) page_scroll: ScrollHandle,
 }
 
 impl PlayerPage {
@@ -164,7 +170,6 @@ impl PlayerPage {
             followed: None,
             queue_bounds: Rc::new(Cell::new(Bounds::default())),
             queue_header: Rc::new(Cell::new(px(132.))),
-            queue_error_height: Default::default(),
             reorder: None,
             hovered_row: None,
             drag_pointer: Point::default(),
@@ -174,6 +179,9 @@ impl PlayerPage {
             video_covers: Rc::default(),
             sheet_open: false,
             sheet_slide: None,
+            video_clip: Rc::default(),
+            stacked: false,
+            page_scroll: ScrollHandle::new(),
         }
     }
 
@@ -248,6 +256,10 @@ impl Spacing {
 }
 
 const TOGGLE_HEIGHT: f32 = 56.;
+/// The tab strip and its 1 px rule.
+const TABS_HEIGHT: f32 = 49.;
+/// The stacked web page leaves this much above and below the 16:9 player.
+const STACKED_MEDIA_MARGIN: f32 = 38.25;
 
 /// What the page shows for the song: the age check in place of the media, the video
 /// rather than the art, and whether the Song/Video switch shows.
@@ -291,7 +303,13 @@ impl Music {
             self.close_player_page();
         } else if self.library.queue.current().is_some() {
             self.player_open = true;
-            if let Some(index) = self.library.queue.index {
+            // The stacked page opens at its top, with the queue from its first row.
+            self.player_page.page_scroll.set_offset(Point::default());
+            if self.player_page.stacked {
+                self.player_page
+                    .queue_scroll
+                    .scroll_to_item(0, ScrollStrategy::Top);
+            } else if let Some(index) = self.library.queue.index {
                 self.player_page
                     .queue_scroll
                     .scroll_to_item(index, ScrollStrategy::Top);
@@ -384,12 +402,8 @@ impl Music {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let media = self.page_media();
-        let PageMedia {
-            age_check,
-            video,
-            toggle: show_toggle,
-        } = media;
-        if video && window.is_fullscreen() {
+        self.player_page.stacked = (MOBILE_BELOW..936.).contains(&width);
+        if media.video && window.is_fullscreen() {
             return self
                 .video_viewport(window, cx)
                 .size_full()
@@ -398,92 +412,26 @@ impl Music {
         if width < MOBILE_BELOW {
             return self.mobile_player_page(width, height, media, window, cx);
         }
-        let toggle_height = if show_toggle { TOGGLE_HEIGHT } else { 0. };
         let spacing = Spacing::for_width(width);
         let inner = width - sidebar - spacing.horizontal * 2.;
-        // Below 936 px, music.youtube.com sets `--ytmusic-player-page-content-gap`
-        // to 64 px (32 px below 616 px) as top margin on the stacked side panel.
-        let stacked_gap = if width < 616. { 32. } else { 64. };
-        // Stacking reserves room for the gap above the tabs, the tabs, queue header,
-        // Autoplay and a song row.
-        let room_above_queue = height - spacing.vertical - stacked_gap - 256.;
-        let stacked_height = (width * 0.5625)
-            .min(height * 0.5)
-            .min(room_above_queue.max(toggle_height));
-        // Short windows can have enough width for both panes even when stacking
-        // leaves almost no room for artwork or video above the queue.
-        let stacked = width < 936. && (inner < 560. || stacked_height - toggle_height >= 96.);
-        let side = if stacked { inner } else { inner * spacing.side };
-        let main_width = if stacked {
-            inner
-        } else {
-            inner - side - spacing.gap
-        };
-        let main_height = if stacked && self.visible_queue_error().is_some() {
-            let footer = f32::from(self.player_page.queue_error_height.get());
-            stacked_height.min((room_above_queue - footer).max(toggle_height))
-        } else if stacked {
-            stacked_height
-        } else {
-            height - spacing.vertical * 2.
-        };
-        let media_height = main_height - toggle_height;
-        let media = if age_check {
-            self.age_check(main_width.min(media_height * 16. / 9.).max(0.), cx)
-        } else if video {
-            let video_width = main_width.min(media_height * 16. / 9.).max(0.);
-            self.video_viewport(window, cx)
-                .w(px(video_width))
-                .h(px(video_width * 9. / 16.))
-                .flex_shrink_0()
-                .into_any_element()
-        } else {
-            let edge = main_width.min(media_height).clamp(0., 800.);
-            self.player_artwork(edge)
-        };
+        if self.player_page.stacked {
+            return self.stacked_player_page(width, inner, height, media, window, cx);
+        }
+        let toggle_height = if media.toggle { TOGGLE_HEIGHT } else { 0. };
+        let side = inner * spacing.side;
+        let main_width = inner - side - spacing.gap;
+        let main_height = height - spacing.vertical * 2.;
+        let shown = self.player_media(media, main_width, main_height - toggle_height, window, cx);
         let main = div()
             .flex_shrink_0()
             .w(px(main_width))
             .h(px(main_height))
-            .when(!stacked, |main| main.mb(px(spacing.vertical)))
+            .mb(px(spacing.vertical))
             .flex()
             .flex_col()
             .items_center()
-            .children(show_toggle.then(|| self.media_toggle(cx)))
-            .when_some(
-                self.error.as_deref().filter(|error| {
-                    !matches!(self.overlay, Some(Overlay::SignIn { .. }))
-                        && self.visible_queue_error() != Some(*error)
-                }),
-                |main, error| {
-                    main.child(
-                        div()
-                            .w_full()
-                            .pb(px(12.))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(16.))
-                            .text_size(px(14.))
-                            .text_color(rgb(0xf1a6ae))
-                            .child(pages::error_message(error, self.theme).flex_1())
-                            .child(
-                                button(
-                                    "dismiss-player-error",
-                                    "close",
-                                    "Close or remove",
-                                    self.theme,
-                                )
-                                .on_click(cx.listener(
-                                    |view, _, _, cx| {
-                                        view.error = None;
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                    )
-                },
-            )
+            .children(media.toggle.then(|| self.media_toggle(cx)))
+            .children(self.player_error(cx))
             .child(
                 div()
                     .flex_1()
@@ -492,7 +440,7 @@ impl Music {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(media),
+                    .child(shown),
             );
         let tabs = self.player_tabs(side, None, window, cx);
         let body = self.tab_body(width, side, window, cx);
@@ -500,12 +448,104 @@ impl Music {
             .w(px(side))
             .flex_shrink_0()
             .min_h_0()
-            .when(stacked, |side| side.flex_1().mt(px(stacked_gap)))
-            .when(!stacked, |side| side.h_full().ml(px(spacing.gap)))
+            .h_full()
+            .ml(px(spacing.gap))
             .flex()
             .flex_col()
             .child(tabs)
             .child(div().flex_1().min_h_0().flex().flex_col().child(body));
+        self.player_page_frame(media.video)
+            .pt(px(spacing.vertical))
+            .px(px(spacing.horizontal))
+            .flex()
+            .child(main)
+            .child(side_panel)
+            .into_any_element()
+    }
+
+    /// Below 936 px the web stacks a 16:9 player over the tabs and scrolls the whole page,
+    /// whatever the window's height. The open tab keeps its own scroller, a page tall, and
+    /// `Scroller::Stacked` moves the media and tabs away before it, as one scroll.
+    fn stacked_player_page(
+        &mut self,
+        width: f32,
+        inner: f32,
+        height: f32,
+        media: PageMedia,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let spacing = Spacing::for_width(width);
+        // music.youtube.com sets `--ytmusic-player-page-content-gap` to 64 px (32 px
+        // below 616 px) as top margin on the stacked side panel.
+        let gap = if width < 616. { 32. } else { 64. };
+        let slot = inner * 9. / 16.;
+        let shown = self.player_media(media, inner, slot, window, cx);
+        let main = div()
+            .relative()
+            .flex_shrink_0()
+            .py(px(STACKED_MEDIA_MARGIN))
+            .flex()
+            .flex_col()
+            .items_center()
+            .children(self.player_error(cx))
+            .child(
+                div()
+                    .w_full()
+                    .h(px(slot))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(shown),
+            )
+            .children(media.toggle.then(|| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(self.media_toggle(cx))
+            }));
+        let tabs = self.player_tabs(inner, None, window, cx);
+        let body = self.tab_body(width, inner, window, cx);
+        let page = self.player_page.page_scroll.clone();
+        let scroller = match self.scroll_areas.page.take() {
+            Some(tab) => Scroller::Stacked(page.clone(), Box::new(tab)),
+            None => Scroller::Div(page.clone()),
+        };
+        self.scroll_areas.page = Some(scroller.clone());
+        let side_panel = div()
+            .flex_shrink_0()
+            .mt(px(gap))
+            // A page-tall tab under the tabs fills the page once the rest has scrolled away.
+            .h(px(TABS_HEIGHT + height))
+            .flex()
+            .flex_col()
+            .child(tabs)
+            .child(div().flex_1().min_h_0().flex().flex_col().child(body));
+        self.player_page_frame(media.video)
+            .child(
+                div()
+                    .id("player-page-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&page)
+                    .pt(px(spacing.vertical))
+                    .px(px(spacing.horizontal))
+                    .flex()
+                    .flex_col()
+                    .child(main)
+                    .child(side_panel),
+            )
+            .child(scrolling::stacked_wheel(scroller, cx.entity().downgrade()))
+            .into_any_element()
+    }
+
+    /// The page behind the media. Native video shows through a transparent window, so
+    /// the page paints around it.
+    fn player_page_frame(&self, video: bool) -> Stateful<Div> {
         let hole = self.player_page.video_bounds.clone();
         let background = self.theme.bg;
         div()
@@ -514,12 +554,7 @@ impl Music {
             .min_w_0()
             .h_full()
             .relative()
-            .pt(px(spacing.vertical))
-            .px(px(spacing.horizontal))
-            .flex()
-            .when(stacked, |page| page.flex_col())
             .when(video, |page| {
-                // Native video shows through a transparent window, so paint the page around it.
                 page.child(
                     canvas(
                         |_, _, _| {},
@@ -534,9 +569,62 @@ impl Music {
                 )
             })
             .when(!video, |page| page.bg(background))
-            .child(main)
-            .child(side_panel)
-            .into_any_element()
+    }
+
+    /// The age check, video or artwork, as large as fits in `width` by `height`.
+    fn player_media(
+        &mut self,
+        media: PageMedia,
+        width: f32,
+        height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let video_width = width.min(height * 16. / 9.).max(0.);
+        if media.age_check {
+            return self.age_check(video_width, cx);
+        }
+        if media.video {
+            return self
+                .video_viewport(window, cx)
+                .w(px(video_width))
+                .h(px(video_width * 9. / 16.))
+                .flex_shrink_0()
+                .into_any_element();
+        }
+        self.player_artwork(width.min(height).clamp(0., 800.))
+    }
+
+    /// A playback error over the media, unless Up next or a dialog already shows it.
+    fn player_error(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let error = self.error.as_deref().filter(|error| {
+            !matches!(self.overlay, Some(Overlay::SignIn { .. }))
+                && self.visible_queue_error() != Some(*error)
+        })?;
+        Some(
+            div()
+                .w_full()
+                .pb(px(12.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .text_size(px(14.))
+                .text_color(rgb(0xf1a6ae))
+                .child(pages::error_message(error, self.theme).flex_1())
+                .child(
+                    button(
+                        "dismiss-player-error",
+                        "close",
+                        "Close or remove",
+                        self.theme,
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.error = None;
+                        cx.notify();
+                    })),
+                ),
+        )
     }
 
     /// The web player's "Sign in to confirm your age" screen, in place of the media.
@@ -832,7 +920,7 @@ impl Music {
             }))
         });
         div()
-            .h(px(if underlined { 49. } else { 48. }))
+            .h(px(if underlined { TABS_HEIGHT } else { 48. }))
             .flex_shrink_0()
             .flex()
             .when(underlined, |strip| {
