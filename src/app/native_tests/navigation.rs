@@ -163,7 +163,7 @@ fn reply_if_loading(view: &mut Music, title: &str, tail: &str, cx: &mut Context<
     }
 }
 
-fn visit_explore(view: &mut Music, cx: &mut Context<Music>) {
+pub(super) fn visit_explore(view: &mut Music, cx: &mut Context<Music>) {
     view.navigate(Route::Explore, cx);
     reply_if_loading(view, "Explore", "explore-tail", cx);
 }
@@ -279,7 +279,7 @@ fn playlist_add_does_not_copy_a_saved_song_from_an_invalidated_page() -> Result<
                     cx,
                 );
                 assert!(
-                    view.rows.is_empty(),
+                    view.page_loading(),
                     "The inactive destination must fail the forward generation check"
                 );
                 assert!(matches!(
@@ -531,7 +531,7 @@ fn liking_a_song_refetches_cached_library_songs() -> Result<()> {
         );
         view.navigate(songs, cx);
         assert!(
-            view.rows.is_empty(),
+            view.page_loading(),
             "A like adds to Library Songs, so its old response must not be served"
         );
         assert!(matches!(
@@ -556,7 +556,7 @@ fn rejected_optimistic_like_does_not_survive_navigation() -> Result<()> {
         let account::Command::Apply { mutation, .. } = pending.try_recv().unwrap() else {
             panic!("Expected an intercepted rating")
         };
-        view.navigate(Route::Explore, cx);
+        visit_explore(view, cx);
         view.account_event(
             account::Event::Applied {
                 session: view.account.as_ref().unwrap().session.clone(),
@@ -569,7 +569,7 @@ fn rejected_optimistic_like_does_not_survive_navigation() -> Result<()> {
         );
         view.navigate(route, cx);
         assert!(
-            view.rows.is_empty(),
+            view.page_loading(),
             "The cached optimistic rating must be discarded after rollback"
         );
         reply(view, page("Playlist after rejection", "fresh-tail"), cx);
@@ -704,7 +704,7 @@ fn guest_likes_and_saves_invalidate_cached_catalog_pages() -> Result<()> {
             }
             view.navigate(Route::Home, cx);
             assert!(
-                view.rows.is_empty(),
+                view.page_loading(),
                 "A guest library edit must discard older catalog pages too"
             );
             reply(view, page("Updated guest Home", "fresh-tail"), cx);
@@ -781,7 +781,7 @@ fn playback_report_invalidates_cached_and_inflight_history_only() -> Result<()> 
                     );
                     view.navigate(route.clone(), cx);
                     assert!(
-                        view.rows.is_empty(),
+                        view.page_loading(),
                         "History from before a successful report must fetch on revisit"
                     );
                     reply(view, page("Fresh History", "fresh-tail"), cx);
@@ -845,7 +845,7 @@ fn continuation_errors_are_not_forward_cached() -> Result<()> {
         view.navigate(Route::Explore, cx);
         view.navigate(route, cx);
         assert!(
-            view.rows.is_empty(),
+            view.page_loading(),
             "A page with a continuation error must fetch on forward navigation"
         );
         assert!(view.sync.page_error.is_none());
@@ -887,7 +887,7 @@ fn edited_loaded_and_inflight_pages_are_not_recached() -> Result<()> {
             if inflight {
                 reply(view, page("Old songs response", "songs-tail"), cx);
             }
-            view.navigate(Route::Explore, cx);
+            visit_explore(view, cx);
             view.go_back(cx);
             assert_eq!(
                 view.rows.len(),
@@ -898,16 +898,16 @@ fn edited_loaded_and_inflight_pages_are_not_recached() -> Result<()> {
                 reply(view, page("Revalidated songs", "songs-tail"), cx),
                 Query::Revalidate(_)
             ));
-            view.navigate(Route::Explore, cx);
+            visit_explore(view, cx);
             view.navigate(songs.clone(), cx);
             assert!(
-                view.rows.is_empty(),
+                view.page_loading(),
                 "An unpatchable active page must not become a forward cached hit after leaving"
             );
             reply(view, page("Songs after save", "songs-tail"), cx);
             // Remove this valid entry before exercising the initial response in flight.
             view.forward_page.as_mut().unwrap().fetched_at = None;
-            view.navigate(Route::Explore, cx);
+            visit_explore(view, cx);
         }
 
         let playlist = Route::Browse(BrowseLink::new("VLmoving", "Moving playlist"));
@@ -933,10 +933,10 @@ fn edited_loaded_and_inflight_pages_are_not_recached() -> Result<()> {
             ),
             cx,
         );
-        view.navigate(Route::Explore, cx);
+        visit_explore(view, cx);
         view.navigate(playlist, cx);
         assert!(
-            view.rows.is_empty(),
+            view.page_loading(),
             "A continuation reply must not make an unpatchable playlist cacheable again"
         );
         reply(view, page("Playlist after move", "fresh-tail"), cx);
@@ -995,9 +995,9 @@ fn native_navigation_reuses_pages_and_preserves_account_isolation() -> Result<()
             window.update(cx, |view, window, cx| {
                 let track = view.page.tracks()[0].clone();
                 confirm(view, window, Mutation::RateSong { track, rating: Rating::Like }, cx);
-                view.navigate(Route::Explore, cx);
+                visit_explore(view, cx);
                 view.navigate(playlist.clone(), cx);
-                assert!(view.rows.is_empty(), "The reply issued before the rating must not be cached");
+                assert!(view.page_loading(), "The reply issued before the rating must not be cached");
                 reply(view, page("Fresh playlist", "fresh-tail"), cx);
                 assert_eq!(view.list_scroll.0.borrow().base_handle.offset().y, px(0.), "Forward navigation resets scroll");
                 view.forward_page.as_mut().unwrap().fetched_at = Some(Instant::now().checked_sub(Duration::from_secs(181)).unwrap());
@@ -1009,14 +1009,14 @@ fn native_navigation_reuses_pages_and_preserves_account_isolation() -> Result<()
                 view.navigate(Route::Explore, cx);
                 confirm(view, window, Mutation::RemoveFromPlaylist { id: "VLcached".into(), set_video_id: "occurrence-0".into(), video_id: "00000000000".into() }, cx);
                 view.navigate(playlist.clone(), cx);
-                assert!(view.rows.is_empty(), "A playlist with invalidated order or continuations must be evicted");
+                assert!(view.page_loading(), "A playlist with invalidated order or continuations must be evicted");
                 assert!(view.catalog_requests.is_loading(CatalogTarget::Page));
                 reply(view, page("After edit", "edit-tail"), cx);
                 view.navigate(Route::Explore, cx);
                 reply(view, page("Explore", "explore-tail"), cx);
                 confirm(view, window, Mutation::DeletePlaylist { id: "VLcached".into() }, cx);
                 view.navigate(playlist, cx);
-                assert!(view.rows.is_empty(), "Deleted playlists must be evicted");
+                assert!(view.page_loading(), "Deleted playlists must be evicted");
                 reply(view, page("Replacement", "replacement-tail"), cx);
 
                 let mut filtered = BrowseLink::new("FEmusic_charts", "Filtered charts");
@@ -1026,7 +1026,7 @@ fn native_navigation_reuses_pages_and_preserves_account_isolation() -> Result<()
                 other.params = Some("relax".into());
                 for (link, title, token) in [(&filtered, "Workout", "workout-tail"), (&other, "Relax", "relax-tail")] {
                     view.navigate(Route::Browse(link.clone()), cx);
-                    assert!(view.rows.is_empty(), "Different browse params must not share content");
+                    assert!(view.page_loading(), "Different browse params must not share content");
                     reply(view, page(title, token), cx);
                 }
                 view.navigate(Route::Browse(filtered.clone()), cx);
@@ -1043,15 +1043,15 @@ fn native_navigation_reuses_pages_and_preserves_account_isolation() -> Result<()
                 assert!(view.catalog_requests.pending.is_empty(), "Display labels and colors must not change the request's cache identity");
                 filtered.chart_country = Some("CA".into());
                 view.navigate(Route::Browse(filtered), cx);
-                assert!(view.rows.is_empty(), "Country filters are part of the route");
+                assert!(view.page_loading(), "Country filters are part of the route");
                 reply(view, page("Canada", "canada-tail"), cx);
                 for filter in [SearchFilter::Songs, SearchFilter::Albums] {
                     view.navigate(Route::Search(Search { query: "same query".into(), filter, scope: SearchScope::Catalog, params: None }), cx);
-                    assert!(view.rows.is_empty(), "Search filters must not collide");
+                    assert!(view.page_loading(), "Search filters must not collide");
                     reply(view, page("Search", "search-tail"), cx);
                 }
                 view.navigate(Route::Search(Search { query: "same query".into(), filter: SearchFilter::Songs, scope: SearchScope::Library, params: None }), cx);
-                assert!(view.rows.is_empty(), "Search scopes must not collide");
+                assert!(view.page_loading(), "Search scopes must not collide");
                 reply(view, page("Library search", "library-tail"), cx);
 
                 view.navigate(Route::Library(Section::Songs), cx);
@@ -1075,7 +1075,7 @@ fn native_navigation_reuses_pages_and_preserves_account_isolation() -> Result<()
                 let collection = serde_json::from_value(serde_json::json!({"id":"MPREnew", "title":"New album", "subtitle":"Album"})).unwrap();
                 confirm(view, window, Mutation::CollectionLibrary { collection, save: true }, cx);
                 view.navigate(Route::Saved, cx);
-                assert!(view.rows.is_empty(), "Unpatchable library membership must be evicted before display");
+                assert!(view.page_loading(), "Unpatchable library membership must be evicted before display");
                 assert!(view.catalog_requests.is_loading(CatalogTarget::Page), "Saving a new collection must invalidate cached library membership");
                 reply(view, page("Updated collections", "updated-tail"), cx);
 
@@ -1083,12 +1083,12 @@ fn native_navigation_reuses_pages_and_preserves_account_isolation() -> Result<()
                 view.clear_account_state(cx);
                 assert!(view.page_cache.is_empty());
                 view.navigate(Route::Home, cx);
-                assert!(view.rows.is_empty(), "Another account must not see the guest or first account's cached Home");
+                assert!(view.page_loading(), "Another account must not see the guest or first account's cached Home");
                 reply(view, page("Second account", "second-tail"), cx);
                 view.account = None;
                 view.clear_account_state(cx);
                 view.navigate(Route::Home, cx);
-                assert!(view.rows.is_empty(), "Sign-out must not restore the account's Home");
+                assert!(view.page_loading(), "Sign-out must not restore the account's Home");
                 reply(view, page("Guest again", "guest-tail"), cx);
 
                 for index in 0..14 {
@@ -1100,7 +1100,7 @@ fn native_navigation_reuses_pages_and_preserves_account_isolation() -> Result<()
                 assert_eq!(view.page.title, "Page 1", "The least recent cached page must survive the outgoing page's insertion");
                 assert!(view.catalog_requests.pending.is_empty());
                 view.navigate(Route::Browse(BrowseLink::new("VLlru0", "LRU")), cx);
-                assert!(view.rows.is_empty(), "The oldest page must be evicted at the cache limit");
+                assert!(view.page_loading(), "The oldest page must be evicted at the cache limit");
                 reply(view, page("Evicted page reloaded", "new-tail"), cx);
             }).unwrap();
             wait_for_presented_frame(window, cx).await;
@@ -1131,7 +1131,7 @@ fn back_owns_each_visits_loaded_page_and_ignores_forward_cache() -> Result<()> {
         let mut second = crate::app::sync::tests::page(50, true);
         second.title = "Second visit".into();
         reply(view, second, cx);
-        view.navigate(Route::Explore, cx);
+        visit_explore(view, cx);
         view.page_cache.clear();
         view.go_back(cx);
         assert_eq!(view.page.title, "Second visit");
@@ -1166,7 +1166,7 @@ fn back_owns_each_visits_loaded_page_and_ignores_forward_cache() -> Result<()> {
             "Signed-in Back always revalidates as on main"
         );
         deliver_page(view, job, Err("Synthetic revalidation error".into()), cx);
-        view.navigate(Route::Explore, cx);
+        visit_explore(view, cx);
         view.go_back(cx);
         assert_eq!(
             view.rows.len(),
@@ -1176,7 +1176,11 @@ fn back_owns_each_visits_loaded_page_and_ignores_forward_cache() -> Result<()> {
 
         let incomplete = Route::Browse(BrowseLink::new("VLincomplete", "Incomplete"));
         view.navigate(incomplete.clone(), cx);
-        view.navigate(Route::Explore, cx);
+        // A visit whose page never arrived leaves Back nothing to restore.
+        let job = take_page_request(view);
+        deliver_page(view, job, Err("Synthetic page failure".into()), cx);
+        assert!(matches!(&view.route, Route::Browse(link) if link.id == "VLincomplete"));
+        visit_explore(view, cx);
         view.page_cache.push_back(crate::app::CachedPage {
             route: incomplete,
             account_revision: view.account_revision,
@@ -1236,13 +1240,14 @@ fn refresh_after_back_supersedes_the_forward_cache_entry() -> Result<()> {
                 }
                 view.navigate(route.clone(), cx);
                 assert!(
-                    view.rows.is_empty(),
+                    view.page_loading(),
                     "A newer Back response supersedes the old forward entry"
                 );
                 assert!(matches!(reply(view, page("Current", "current-tail"), cx),
                     Query::Browse(target) if target == link));
 
                 view.navigate(Route::Home, cx);
+                reply_if_loading(view, "Home", "home-tail", cx);
                 view.navigate(route.clone(), cx);
                 assert_eq!(
                     view.page.title, "Current",
@@ -1401,7 +1406,7 @@ async fn load_song_visit(
     let mut songs: Vec<_> = head.clone().collect();
     let generation = window.update(cx, |view, _, cx| {
         view.navigate(LIBRARY_SONGS, cx);
-        assert!(view.rows.is_empty(), "An older generation cannot supply a new visit");
+        assert!(view.page_loading(), "An older generation cannot supply a new visit");
         let job = take_page_request(view);
         assert!(matches!(job.query, Query::Library(Section::Songs)));
         let generation = job.account_generation;
@@ -1578,16 +1583,16 @@ fn an_earlier_generation_reply_cannot_enter_the_forward_cache() -> Result<()> {
             );
             deliver_page(view, old_read, Ok(data), cx);
             assert_eq!(view.rows.len(), if append { 130 } else { 30 });
-            view.navigate(Route::Explore, cx);
+            visit_explore(view, cx);
             // A separate guard also rejects older generations on lookup.
             assert!(view.page_cache.iter().all(|entry| entry.route != songs));
             view.navigate(songs.clone(), cx);
-            assert!(view.rows.is_empty());
+            assert!(view.page_loading());
             assert!(matches!(
                 take_page_request(view).query,
                 Query::Library(Section::Songs)
             ));
-            view.navigate(Route::Explore, cx);
+            visit_explore(view, cx);
         }
     })
 }
@@ -3624,12 +3629,14 @@ fn a_new_query_searches_every_category_again() -> Result<()> {
                 }),
                 cx,
             );
+            reply(view, page("Daft Punk songs", "songs-tail"), cx);
             view.search.update(cx, |_, cx| {
                 cx.emit(crate::search_box::SearchBoxEvent::Submit("lofi".into()))
             });
         });
         ui.frame().await;
-        ui.update(|view, _, _| {
+        ui.update(|view, _, cx| {
+            reply(view, page("lofi", "lofi-tail"), cx);
             assert!(
                 view.route == Route::Search(Search::new("lofi", SearchScope::Catalog)),
                 "A new query must leave the previous category, as on the web"

@@ -3,7 +3,7 @@
 use super::super::*;
 use super::{EPISODE_CONTROLS, PageLayout};
 use crate::{
-    catalog::{CreditRun, EpisodeContext},
+    catalog::CreditRun,
     input::{InputEvent, SearchInput},
 };
 
@@ -445,13 +445,22 @@ impl Music {
             }
             // Roboto sets about 8% wider than the web's YouTube Sans, so the
             // title gets that much more room to wrap at the same words.
+            // Albums and playlists cap titles at 28px and two lines; podcast
+            // shows and episodes scale with the viewport and allow four lines.
+            let podcast_page = podcast || episode.is_some();
+            let title_size = if podcast_page {
+                layout.heading_size()
+            } else {
+                layout.heading_size().min(28.)
+            };
+            let title_lines = if podcast_page { 4 } else { 2 };
             heading = heading.child(
                 div()
                     .w(relative(1.08))
-                    .text_size(px(layout.heading_size().min(28.)))
+                    .text_size(px(title_size))
                     .line_height(relative(1.2))
                     .font_weight(FontWeight::BOLD)
-                    .line_clamp(2)
+                    .line_clamp(title_lines)
                     .text_ellipsis()
                     .child(title),
             );
@@ -534,7 +543,7 @@ impl Music {
         let mut actions = div()
             .flex()
             .items_center()
-            .flex_wrap()
+            .when(!podcast, |actions| actions.flex_wrap())
             .gap(px(if playlist_shuffle.is_some() || podcast {
                 16.
             } else {
@@ -736,23 +745,40 @@ impl Music {
         row: usize,
         index: usize,
         inset: f32,
+        text_size: f32,
         track: &Track,
-        episode: &EpisodeContext,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let Some(episode) = track.details.episode.as_deref() else {
+            return div().into_any_element();
+        };
         let group = "show-episode";
         let [play_focus, title_focus, menu_focus] = std::array::from_fn(|control| {
             self.detail_list
                 .episode_focus
                 .handle(row * EPISODE_CONTROLS + control, cx)
         });
-        let art = self.row_thumbnail(
-            track.thumbnail.as_deref(),
-            48.,
-            ArtworkShape::Square,
-            true,
-            group,
-        );
+        let image = track
+            .thumbnail
+            .as_deref()
+            .and_then(|url| self.artwork.get(url, size(px(48.), px(27.))));
+        let art = div()
+            .relative()
+            .w(px(48.))
+            .h(px(27.))
+            .flex_shrink_0()
+            .rounded(px(4.))
+            .overflow_hidden()
+            .bg(self.theme.raised)
+            .when_some(image, |frame, image| {
+                frame.child(
+                    img(image)
+                        .size_full()
+                        .rounded(px(4.))
+                        .object_fit(ObjectFit::Cover),
+                )
+            })
+            .child(self.play_scrim(group, 4.));
         let play = div()
             .id(("show-episode-play", index))
             .keyboard_control(self.theme)
@@ -772,6 +798,8 @@ impl Music {
             .min_w_0()
             .line_clamp(2)
             .text_ellipsis()
+            .text_size(px(text_size))
+            .line_height(relative(1.2))
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
             .hover(|title| title.underline())
@@ -810,8 +838,6 @@ impl Music {
                     .flex()
                     .flex_col()
                     .gap(px(8.))
-                    .text_size(px(14.))
-                    .line_height(px(18.))
                     .child(
                         div()
                             .flex()
@@ -827,6 +853,8 @@ impl Music {
                     .when(!episode.description.is_empty(), |row| {
                         row.child(
                             div()
+                                .text_size(px(text_size))
+                                .line_height(relative(1.2))
                                 .line_clamp(2)
                                 .text_ellipsis()
                                 .text_color(self.theme.muted)
@@ -834,7 +862,14 @@ impl Music {
                         )
                     })
                     .when(!byline.is_empty(), |row| {
-                        row.child(div().mt(px(8.)).text_color(self.theme.muted).child(byline))
+                        row.child(
+                            div()
+                                .mt(px(8.))
+                                .text_size(px(14.))
+                                .line_height(px(20.))
+                                .text_color(self.theme.muted)
+                                .child(byline),
+                        )
                     }),
             )
             .into_any_element()
