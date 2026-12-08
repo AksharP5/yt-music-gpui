@@ -1,6 +1,8 @@
 //! Native window checks, run individually in a fresh private guest environment.
 
 mod account;
+#[cfg(target_os = "linux")]
+mod background;
 pub(in crate::app) mod keyboard;
 pub(super) mod layout;
 mod navigation;
