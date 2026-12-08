@@ -110,7 +110,8 @@ impl Music {
         let available = width - sidebar_width;
         let background = self.page_background(compact, width, height, window, cx);
         let header = (!fullscreen).then(|| self.header(compact, width, cx));
-        let sidebar = (!fullscreen).then(|| self.sidebar(compact, false, cx).into_any_element());
+        let sidebar = (!fullscreen && sidebar_width > 0.)
+            .then(|| self.sidebar(compact, false, cx).into_any_element());
         let divider = (!fullscreen).then(|| self.header_divider()).flatten();
         self.scroll_areas = Default::default();
         let content = if player_page {
@@ -178,7 +179,9 @@ impl Music {
     }
 
     pub(in crate::app) fn sidebar_width(&self, width: f32) -> f32 {
-        if self.sidebar_compact(width) {
+        if width < MINI_GUIDE_FROM {
+            0.
+        } else if self.sidebar_compact(width) {
             72.
         } else {
             240.
@@ -394,6 +397,10 @@ impl Network {
     /// "Back Online" stays this long before it slides away.
     const BACK_ONLINE: Duration = Duration::from_millis(2500);
     pub(super) const HEIGHT: f32 = 28.;
+    /// While offline, the app checks the connection after this long, then twice as long
+    /// each time up to `RECHECK_MAX`.
+    const RECHECK_FIRST: Duration = Duration::from_secs(3);
+    const RECHECK_MAX: Duration = Duration::from_secs(30);
 
     /// How much of the banner shows, from 0 to 1, and whether it is still moving.
     pub(super) fn shown(self, now: Instant) -> (f32, bool) {
@@ -414,6 +421,34 @@ impl Network {
                 (1. - eased, moving)
             }
         }
+    }
+}
+
+impl Music {
+    /// The web clears its banner when the connection returns. Reads here only happen when
+    /// the user asks for something, so while offline one cheap read checks again, waiting
+    /// on a timer in between.
+    pub(super) fn recheck_network(&self, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |view, cx| {
+            let mut wait = Network::RECHECK_FIRST;
+            loop {
+                cx.background_executor().timer(wait).await;
+                let reachable = cx
+                    .background_executor()
+                    .spawn(async { crate::catalog::reachable() })
+                    .await;
+                if reachable {
+                    let _ = view.update(cx, |view, cx| {
+                        if matches!(view.network, Network::Offline(_)) {
+                            view.network = Network::BackOnline(Instant::now());
+                            cx.notify();
+                        }
+                    });
+                    return;
+                }
+                wait = (wait * 2).min(Network::RECHECK_MAX);
+            }
+        })
     }
 }
 
