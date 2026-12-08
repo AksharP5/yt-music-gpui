@@ -432,6 +432,53 @@ impl Music {
             )
     }
 
+    /// As on the web, a song row plays only from its title and thumbnail. A click
+    /// anywhere else does nothing and keeps the arrow cursor, while Enter on the
+    /// focused row still plays it.
+    pub(super) fn song_row_click(
+        &self,
+        row: Stateful<Div>,
+        index: usize,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        row.cursor_default()
+            .on_click(cx.listener(move |view, click: &ClickEvent, window, cx| {
+                if !click.is_keyboard() {
+                    return;
+                }
+                window.focus(&view.focus, cx);
+                view.play_item(index, cx);
+            }))
+    }
+
+    /// The part of song row `index` that plays it on click: its thumbnail, or
+    /// its title, which like the web's link reaches only as far as its text.
+    pub(super) fn song_play_target(
+        &self,
+        id: &'static str,
+        index: usize,
+        content: impl IntoElement,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        div()
+            .id(id)
+            .cursor_pointer()
+            .child(content)
+            .on_click(cx.listener(move |view, _, window, cx| {
+                cx.stop_propagation();
+                window.focus(&view.focus, cx);
+                view.play_item(index, cx);
+            }))
+    }
+
+    fn song_title(&self, index: usize, title: SharedString, cx: &Context<Self>) -> Div {
+        div().flex().child(
+            self.song_play_target("song-title", index, title, cx)
+                .min_w_0()
+                .truncate(),
+        )
+    }
+
     pub(super) fn item_row_menu(
         &self,
         name: &'static str,
@@ -450,6 +497,7 @@ impl Music {
     pub(super) fn compact_title(
         &self,
         item: &Item,
+        index: usize,
         text_size: f32,
         explicit: bool,
         cx: &Context<Self>,
@@ -458,14 +506,15 @@ impl Music {
             Some(track) => track.visible_runs(),
             None => self.collection_subtitle_runs(item),
         };
-        row_title(
-            item.title().to_owned(),
-            item.title(),
-            text_size,
-            4.,
-            self.theme,
-        )
-        .child(self.byline(explicit, byline, text_size, cx))
+        let title: SharedString = item.title().to_owned().into();
+        let heading = match item.track() {
+            Some(track) if !track.details.unavailable => {
+                self.song_title(index, title, cx).into_any_element()
+            }
+            _ => title.into_any_element(),
+        };
+        row_title(heading, item.title(), text_size, 4., self.theme)
+            .child(self.byline(explicit, byline, text_size, cx))
     }
 
     pub(in crate::app) fn card(
@@ -489,21 +538,32 @@ impl Music {
                 item.track().is_some_and(|t| t.details.wide_thumbnail),
                 "music-row",
             );
-            return self
+            let song = item.track().is_some_and(|track| !track.details.unavailable);
+            let art = if song {
+                self.song_play_target("song-art", id, art, cx)
+                    .into_any_element()
+            } else {
+                art
+            };
+            let row = self
                 .item_row(div().id(("quick-pick", id)), "music-row", id, cx)
                 .w(px(width))
                 .h(px(48.))
                 .pl(px(8.))
                 .rounded(px(4.))
                 .child(self.ranked(art, item.rank(), text_size))
-                .child(self.compact_title(&item, text_size, item.explicit(), cx))
+                .child(self.compact_title(&item, id, text_size, item.explicit(), cx))
                 .child(
                     // The web gives titles the menu's room until the row is hovered.
                     self.item_row_menu("quick-menu", id, "music-row", cx)
                         .w_0()
                         .group_hover("music-row", |style| style.opacity(1.).w(px(40.)))
                         .keyboard_focus_style(self.theme, |style| style.opacity(1.).w(px(40.))),
-                )
+                );
+            if song {
+                return self.song_row_click(row, id, cx).into_any_element();
+            }
+            return row
                 .on_click(cx.listener(move |view, _, window, cx| {
                     window.focus(&view.focus, cx);
                     view.play_item(id, cx);
@@ -804,6 +864,7 @@ impl Music {
         // A greyed-out song joins no hover group, so it shows no play button
         // or controls, and clicking it does nothing.
         let unavailable = track.is_some_and(|track| track.details.unavailable);
+        let song = track.is_some() && !unavailable;
         let group = if unavailable {
             "unavailable-row"
         } else {
@@ -850,6 +911,12 @@ impl Music {
                 wide,
                 group,
             );
+            let art = if song {
+                self.song_play_target("song-art", index, art, cx)
+                    .into_any_element()
+            } else {
+                art
+            };
             self.ranked(art, item.rank(), text_size)
         };
         let title = item.title().to_owned();
@@ -900,11 +967,16 @@ impl Music {
             .when(active, |d| d.bg(self.theme.selection))
             .when(selected, |d| {
                 d.rounded(px(8.)).bg(gpui::white().opacity(0.2))
-            })
-            .on_click(cx.listener(move |view, _, window, cx| {
+            });
+        row = if song {
+            self.song_row_click(row, index, cx)
+        } else {
+            row.on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);
                 view.play_item(index, cx);
             }))
+        };
+        row = row
             .when_some(track, |row, track| {
                 self.playlist_order_controls(row, index, track, cx)
             })
@@ -942,7 +1014,13 @@ impl Music {
                             .flex_shrink_0()
                             .truncate()
                             .font_weight(FontWeight::MEDIUM)
-                            .child(title.clone()),
+                            .map(|column| {
+                                if song {
+                                    column.child(self.song_title(index, title.clone().into(), cx))
+                                } else {
+                                    column.child(title.clone())
+                                }
+                            }),
                         title,
                         self.theme,
                     ))
@@ -979,6 +1057,9 @@ impl Music {
                         cx.stop_propagation();
                         view.navigate(Route::Browse(link.clone()), cx);
                     }))
+                    .into_any_element()
+            } else if song {
+                self.song_title(index, title.clone().into(), cx)
                     .into_any_element()
             } else {
                 title.clone().into_any_element()
@@ -1021,101 +1102,43 @@ impl Music {
             row = row.child(self.item_row_menu("collection-menu", index, "music-row", cx));
             return wrap_row(row).into_any_element();
         };
-        let liked = self.is_liked(&track);
-        let like_track = track.clone();
         let menu_track = track.clone();
         let artist_table = style.artist();
-        let like = button(
-            ("like", index),
-            if liked { "thumb-up-filled" } else { "thumb-up" },
-            if liked {
-                "Remove from liked music"
-            } else {
-                "Like song"
-            },
-            self.theme,
-        )
-        .size(px(36.))
-        .on_click(cx.listener(move |view, _, _, cx| {
-            cx.stop_propagation();
-            view.toggle_like(&like_track, cx);
-        }));
         let menu = self
             .menu_button(("track-menu", index), cx, move |view, window, cx| {
                 view.open_track_menu(menu_track.clone(), Some(index), window, cx);
             })
             .size(px(36.));
-        if artist_table {
-            // The table leaves the controls their own space at the row's end.
+        if style == RowStyle::Search && self.account.is_none() {
+            // Signed-out search rows on the web show only the action menu on hover.
+            const MENU_WIDTH: f32 = 36.;
             let controls = div()
                 .id(("track-controls", index))
-                .flex()
-                .items_center()
-                .gap(px(2.))
-                .pr(px(8.))
-                .bg(if active {
-                    self.theme.selection
-                } else {
-                    self.theme.bg
-                })
-                .opacity(if keyboard_controls { 1. } else { 0. })
-                .group_hover("music-row", |style| style.opacity(1.))
-                .child(like)
-                .child(menu);
-            row = row.child(controls.absolute().right_0().top_0().h_full());
+                .h(px(36.))
+                .overflow_hidden()
+                .w(px(if keyboard_controls { MENU_WIDTH } else { 0. }))
+                .group_hover("music-row", |style| style.w(px(MENU_WIDTH)))
+                .child(menu.inset_keyboard_control(self.theme));
+            row = row.child(div().flex_shrink_0().flex().items_center().child(controls));
         } else {
-            let duration = (style != RowStyle::Search).then(|| {
-                let duration = track.duration.map(|s| clock(s as f64)).unwrap_or_else(|| {
-                    track
-                        .details
-                        .episode
-                        .as_ref()
-                        .map(|episode| episode.duration_text.clone())
-                        .unwrap_or_default()
-                });
-                // The checkbox takes the duration's place on hover and
-                // while any song is selected.
-                let checkbox = selectable.then(|| {
-                    let song = track.clone();
-                    div()
-                        .id(("select-song", index))
-                        .keyboard_control(self.theme)
-                        .absolute()
-                        .top_0()
-                        .right(px(2.))
-                        .size(px(24.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .when(!selecting && !keyboard_controls, |checkbox| {
-                            checkbox
-                                .invisible()
-                                .group_hover("music-row", |style| style.visible())
-                        })
-                        .child(self.checkbox(selected))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            cx.stop_propagation();
-                            view.toggle_selected(&song, cx);
-                        }))
-                });
-                div()
-                    .relative()
-                    .w(px(58.))
-                    .h(px(24.))
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .text_size(px(text_size))
-                    .text_color(self.theme.muted)
-                    .child(
-                        div()
-                            .when(keyboard_controls || selecting, |text| text.invisible())
-                            .group_hover("music-row", |style| style.invisible())
-                            .child(duration),
-                    )
-                    .children(checkbox)
-            });
+            let liked = self.is_liked(&track);
+            let like_track = track.clone();
+            let dislike_track = track.clone();
+            let like = button(
+                ("like", index),
+                if liked { "thumb-up-filled" } else { "thumb-up" },
+                if liked {
+                    "Remove from liked music"
+                } else {
+                    "Like song"
+                },
+                self.theme,
+            )
+            .size(px(36.))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                cx.stop_propagation();
+                view.toggle_like(&like_track, cx);
+            }));
             let disliked = is_disliked(&self.ratings, &track);
             let dislike = button(
                 ("dislike", index),
@@ -1134,40 +1157,112 @@ impl Music {
             .size(px(36.))
             .on_click(cx.listener(move |view, _, window, cx| {
                 cx.stop_propagation();
-                view.toggle_dislike(&track, window, cx);
+                view.toggle_dislike(&dislike_track, window, cx);
             }));
-            // Like the web, a hovered row shortens its text to make room for
-            // the controls and hides the duration, so the page's backdrop
-            // shows around them. The slot collapses rather than hiding, since
-            // a hidden element skips painting its children.
-            const CONTROLS_WIDTH: f32 = 126.5;
-            let controls = div()
-                .id(("track-controls", index))
-                .h(px(36.))
-                .overflow_hidden()
-                .w(px(if keyboard_controls {
-                    CONTROLS_WIDTH
-                } else {
-                    0.
-                }))
-                .group_hover("music-row", |style| style.w(px(CONTROLS_WIDTH)))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        // The slot clips at the buttons' edges, so their rings sit inside them.
-                        .child(like.inset_keyboard_control(self.theme))
-                        .child(dislike.ml(px(2.5)).inset_keyboard_control(self.theme))
-                        .child(menu.ml(px(16.)).inset_keyboard_control(self.theme)),
-                );
-            row = row.child(
-                div()
-                    .flex_shrink_0()
+            if artist_table {
+                // The table leaves the controls their own space at the row's end.
+                let controls = div()
+                    .id(("track-controls", index))
                     .flex()
                     .items_center()
-                    .child(controls)
-                    .children(duration),
-            );
+                    .pr(px(8.))
+                    .bg(if active {
+                        self.theme.selection
+                    } else {
+                        self.theme.bg
+                    })
+                    .opacity(if keyboard_controls { 1. } else { 0. })
+                    .group_hover("music-row", |style| style.opacity(1.))
+                    .child(like)
+                    .child(dislike.ml(px(2.5)))
+                    .child(menu.ml(px(16.)));
+                row = row.child(controls.absolute().right_0().top_0().h_full());
+            } else {
+                let duration = (style != RowStyle::Search).then(|| {
+                    let duration = track.duration.map(|s| clock(s as f64)).unwrap_or_else(|| {
+                        track
+                            .details
+                            .episode
+                            .as_ref()
+                            .map(|episode| episode.duration_text.clone())
+                            .unwrap_or_default()
+                    });
+                    // The checkbox takes the duration's place on hover and
+                    // while any song is selected.
+                    let checkbox = selectable.then(|| {
+                        let song = track.clone();
+                        div()
+                            .id(("select-song", index))
+                            .keyboard_control(self.theme)
+                            .absolute()
+                            .top_0()
+                            .right(px(2.))
+                            .size(px(24.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .when(!selecting && !keyboard_controls, |checkbox| {
+                                checkbox
+                                    .invisible()
+                                    .group_hover("music-row", |style| style.visible())
+                            })
+                            .child(self.checkbox(selected))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                cx.stop_propagation();
+                                view.toggle_selected(&song, cx);
+                            }))
+                    });
+                    div()
+                        .relative()
+                        .w(px(58.))
+                        .h(px(24.))
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .text_size(px(text_size))
+                        .text_color(self.theme.muted)
+                        .child(
+                            div()
+                                .when(keyboard_controls || selecting, |text| text.invisible())
+                                .group_hover("music-row", |style| style.invisible())
+                                .child(duration),
+                        )
+                        .children(checkbox)
+                });
+                // Like the web, a hovered row shortens its text to make room for
+                // the controls and hides the duration, so the page's backdrop
+                // shows around them. The slot collapses rather than hiding, since
+                // a hidden element skips painting its children.
+                const CONTROLS_WIDTH: f32 = 126.5;
+                let controls = div()
+                    .id(("track-controls", index))
+                    .h(px(36.))
+                    .overflow_hidden()
+                    .w(px(if keyboard_controls {
+                        CONTROLS_WIDTH
+                    } else {
+                        0.
+                    }))
+                    .group_hover("music-row", |style| style.w(px(CONTROLS_WIDTH)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            // The slot clips at the buttons' edges, so their rings sit inside them.
+                            .child(like.inset_keyboard_control(self.theme))
+                            .child(dislike.ml(px(2.5)).inset_keyboard_control(self.theme))
+                            .child(menu.ml(px(16.)).inset_keyboard_control(self.theme)),
+                    );
+                row = row.child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .child(controls)
+                        .children(duration),
+                );
+            }
         }
         wrap_row(row)
             // The web's Find in playlist results sit edge to edge.

@@ -94,12 +94,15 @@ impl Lookup {
         result
     }
 
-    /// Fetch the visitor ID before the first click needs it. A paused lookup
-    /// stays paused, and a cached ID makes this a no-op.
+    /// Fetch the visitor ID before the first click needs it, and open the
+    /// player host's connection so the click skips its TLS handshake. A paused
+    /// lookup stays paused.
     pub(super) fn warm_up(&self) -> Result<()> {
         let epoch = self.epoch()?;
-        self.visitor_data(false, Instant::now() + BUDGET, epoch)
-            .map(drop)
+        let deadline = Instant::now() + BUDGET;
+        self.visitor_data(false, deadline, epoch)?;
+        let empty = reqwest::Url::parse(&self.player)?.join("/generate_204")?;
+        self.send(self.client.head(empty), deadline).map(drop)
     }
 
     /// The current account session, unless a failure paused native lookups.
@@ -1108,7 +1111,7 @@ pub(super) mod tests {
 
     #[test]
     fn warm_up_caches_the_visitor_for_the_first_click_and_waits_out_a_pause() {
-        let (lookup, server) = self::server(vec![homepage(), fixture().to_string()]);
+        let (lookup, server) = self::server(vec![homepage(), String::new(), fixture().to_string()]);
         lookup.warm_up().unwrap();
         // The click sends only the player request. A second page load would get
         // the player response and fail.
@@ -1122,8 +1125,15 @@ pub(super) mod tests {
                 .unwrap()
                 .starts_with("GET / ")
         );
+        // Warming up opens the player host's connection with an empty request.
+        assert!(
+            requests[1]["request"]
+                .as_str()
+                .unwrap()
+                .starts_with("HEAD /generate_204 ")
+        );
         assert_eq!(
-            requests[1]["headers"]["x-goog-visitor-id"],
+            requests[2]["headers"]["x-goog-visitor-id"],
             "SYNTHETIC_VISITOR"
         );
         // During a pause, warming up sends nothing.
