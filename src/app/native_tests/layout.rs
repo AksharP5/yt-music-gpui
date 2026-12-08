@@ -161,6 +161,13 @@ async fn compact_retry_position(
 ) -> Point<Pixels> {
     ui.update(|_, win, _| win.resize(size(px(width), px(height))));
     ui.frame().await;
+    // Below 936 px the queue sits under the player, so scroll the page down to it.
+    ui.update(|view, _, cx| {
+        let page = &view.player_page.page_scroll;
+        page.set_offset(point(px(0.), -page.max_offset().y));
+        cx.notify();
+    });
+    ui.frame().await;
     ui.update(|view, win, cx| {
         assert_eq!(win.viewport_size(), size(px(width), px(height)));
         let QueueError { message, retry } = cx.remove_global::<QueueError>();

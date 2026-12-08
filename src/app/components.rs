@@ -614,6 +614,11 @@ impl Music {
                 index = if reverse { queue_count - 1 } else { 0 };
                 self.queue_focus.focus(index, window, cx);
             }
+            // On the stacked page, focus scrolls the media and tabs away first.
+            if self.player_page.stacked {
+                let page = &self.player_page.page_scroll;
+                page.set_offset(point(px(0.), -page.max_offset().y));
+            }
             self.player_page
                 .queue_scroll
                 .scroll_to_item(up_next.stop_row(index), ScrollStrategy::Nearest);

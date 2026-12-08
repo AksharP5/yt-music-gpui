@@ -2118,9 +2118,9 @@ fn position_samples_only_render_the_player_bar() -> Result<()> {
                         .unwrap();
                     let before = wait_for_quiescence(ui.window, ui.cx).await;
                     let bounds_before = bounds_changes.get();
-                    // A wheel tick over the artwork has no scrolling work to do; Up next
-                    // below it scrolls with its header.
-                    scroll_wheel(&mut ui, 10, 0.54, px(190.), point(px(0.), px(-50.))).await;
+                    // The stacked page is at its top, so wheeling up over the artwork has
+                    // no scrolling work to do.
+                    scroll_wheel(&mut ui, 10, 0.54, px(190.), point(px(0.), px(50.))).await;
                     ui.frame().await;
                     let after = ui.update(|music, _, cx| render_counts(music, cx));
                     if bounds_changes.get() == bounds_before {
@@ -2311,12 +2311,19 @@ fn an_empty_podcast_filter_keeps_the_header_height() -> Result<()> {
 #[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
 fn short_player_window_keeps_video_and_queue_visible() -> Result<()> {
     super::navigation::check_cache_window(async |mut ui| {
-        for (width, height, side_by_side) in [(914., 481., true), (850., 700., false)] {
+        for (width, height) in [(914., 481.), (850., 700.)] {
             resize_for_render(&mut ui, (width, height), |music, _, _| {
                 let songs = music.page.tracks();
                 music.library.queue.replace(songs, 0);
                 music.library.video = true;
                 music.player_open = true;
+            });
+            ui.frame().await;
+            // The stacked page starts Up next below the fold, as the web does.
+            ui.update(|music, _, cx| {
+                let page = &music.player_page.page_scroll;
+                page.set_offset(point(px(0.), -page.max_offset().y));
+                cx.notify();
             });
             ui.frame().await;
             ui.update(|music, window, _| {
@@ -2331,11 +2338,7 @@ fn short_player_window_keeps_video_and_queue_visible() -> Result<()> {
                     queue.size.height >= px(57.),
                     "Up next must show a complete song row: {queue:?}"
                 );
-                if side_by_side {
-                    assert!(video.right() <= queue.left());
-                } else {
-                    assert!(video.bottom() <= queue.top());
-                }
+                assert!(video.bottom() <= queue.top());
             });
         }
     })
