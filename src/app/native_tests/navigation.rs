@@ -65,7 +65,7 @@ pub(super) fn confirm(
             result: Ok(Effect::Changed),
             session_rejected: false,
         },
-        window,
+        Some(window),
         cx,
     );
 }
@@ -226,7 +226,7 @@ fn playlist_add_does_not_copy_a_saved_song_from_an_invalidated_page() -> Result<
                     }),
                     session_rejected: false,
                 },
-                window,
+                Some(window),
                 cx,
             );
             assert!(
@@ -268,7 +268,7 @@ fn playlist_add_does_not_copy_a_saved_song_from_an_invalidated_page() -> Result<
                         }),
                         session_rejected: false,
                     },
-                    window,
+                    Some(window),
                     cx,
                 );
                 let requests:Vec<_> = std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok()).collect();
@@ -564,7 +564,7 @@ fn rejected_optimistic_like_does_not_survive_navigation() -> Result<()> {
                 result: Err("Synthetic rejection".into()),
                 session_rejected: false,
             },
-            window,
+            Some(window),
             cx,
         );
         view.navigate(route, cx);
@@ -748,7 +748,7 @@ fn playback_report_invalidates_cached_and_inflight_history_only() -> Result<()> 
                                 watchtime,
                                 resume_seconds: None,
                             },
-                            window,
+                            Some(window),
                             cx,
                         );
                         assert_eq!(view.history_generation, generation);
@@ -767,7 +767,7 @@ fn playback_report_invalidates_cached_and_inflight_history_only() -> Result<()> 
                             watchtime,
                             resume_seconds: None,
                         },
-                        window,
+                        Some(window),
                         cx,
                     );
                     if inflight {
@@ -1930,7 +1930,7 @@ fn keyboard_reaches_offscreen_save_destinations() -> Result<()> {
                         empty: None,
                     }),
                 ),
-                window,
+                Some(window),
                 cx,
             );
         });
@@ -2027,7 +2027,7 @@ fn refreshing_save_destinations_does_not_retarget_a_mouse_click() -> Result<()> 
                         empty: None,
                     }),
                 ),
-                window,
+                Some(window),
                 cx,
             );
         });
@@ -2260,7 +2260,7 @@ fn save_to_playlist_opens_from_loaded_playlists_and_confirms_with_a_toast() -> R
                         }),
                         session_rejected: false,
                     },
-                    window,
+                    Some(window),
                     cx,
                 );
                 assert_eq!(view.notice, None, "The toast replaces the page notice");
@@ -2340,7 +2340,7 @@ fn playlist_choices_keep_fallback_rows_and_never_toggle_an_existing_like() -> Re
                         empty: None,
                     }),
                 ),
-                window,
+                Some(window),
                 cx,
             );
             assert_eq!(
@@ -2363,7 +2363,7 @@ fn playlist_choices_keep_fallback_rows_and_never_toggle_an_existing_like() -> Re
                             .into(),
                     ),
                 ),
-                window,
+                Some(window),
                 cx,
             );
             assert!(view.catalog_requests.playlist_choices_error.is_some());
@@ -2430,12 +2430,12 @@ fn playlist_choices_ignore_closed_reopened_and_changed_account_responses() -> Re
         view.playlist_picker(tracks.clone(), window, cx);
         let old = playlist_choices_job(view);
         view.close_overlay(window, cx);
-        view.playlist_choices_result(response(old.clone(), "Closed"), window, cx);
+        view.playlist_choices_result(response(old.clone(), "Closed"), Some(window), cx);
         assert!(view.catalog_requests.playlist_choices.is_none());
 
         view.playlist_picker(tracks.clone(), window, cx);
         let current = playlist_choices_job(view);
-        view.playlist_choices_result(response(old, "Reopened"), window, cx);
+        view.playlist_choices_result(response(old, "Reopened"), Some(window), cx);
         assert!(view.catalog_requests.playlist_choices.is_none());
         assert!(
             view.catalog_requests
@@ -2445,16 +2445,20 @@ fn playlist_choices_ignore_closed_reopened_and_changed_account_responses() -> Re
         let mut reversed = current.clone();
         reversed.query =
             Query::PlaylistChoices(tracks.iter().rev().map(|track| track.id.clone()).collect());
-        view.playlist_choices_result(response(reversed, "Wrong song order"), window, cx);
+        view.playlist_choices_result(response(reversed, "Wrong song order"), Some(window), cx);
         assert!(view.catalog_requests.playlist_choices.is_none());
 
         let mut wrong_session = current.clone();
         wrong_session.session = Some(Arc::new((**current.session.as_ref().unwrap()).clone()));
-        view.playlist_choices_result(response(wrong_session, "Different session"), window, cx);
+        view.playlist_choices_result(
+            response(wrong_session, "Different session"),
+            Some(window),
+            cx,
+        );
         assert!(view.catalog_requests.playlist_choices.is_none());
 
         view.account_generation = view.account_generation.wrapping_add(1);
-        view.playlist_choices_result(response(current, "Before another edit"), window, cx);
+        view.playlist_choices_result(response(current, "Before another edit"), Some(window), cx);
         assert!(view.catalog_requests.playlist_choices.is_none());
         let refreshed = playlist_choices_job(view);
         view.account.as_mut().unwrap().session =
@@ -2462,9 +2466,17 @@ fn playlist_choices_ignore_closed_reopened_and_changed_account_responses() -> Re
         view.clear_account_state(cx);
         view.playlist_picker(tracks, window, cx);
         let new_account = playlist_choices_job(view);
-        view.playlist_choices_result(response(refreshed, "Before account refresh"), window, cx);
+        view.playlist_choices_result(
+            response(refreshed, "Before account refresh"),
+            Some(window),
+            cx,
+        );
         assert_eq!(view.playlist_picker_choices().len(), 0);
-        view.playlist_choices_result(response(new_account, "Current destinations"), window, cx);
+        view.playlist_choices_result(
+            response(new_account, "Current destinations"),
+            Some(window),
+            cx,
+        );
         assert_eq!(
             view.playlist_picker_choices().rows(0..1)[0].title,
             "Current destinations"
@@ -2639,7 +2651,7 @@ fn already_added_shows_a_rejected_retry_inside_the_dialog() -> Result<()> {
                     result: Ok(Effect::AlreadyAdded),
                     session_rejected: false,
                 },
-                window,
+                Some(window),
                 cx,
             );
             window.focus(&view.overlay_focus, cx);
@@ -2815,7 +2827,7 @@ fn a_queue_can_create_its_first_playlist_without_losing_songs() -> Result<()> {
                     }),
                     session_rejected: false,
                 },
-                window,
+                Some(window),
                 cx,
             );
             assert!(matches!(&view.route, Route::Browse(link) if link.id == "VLPLcreated"));
@@ -2857,7 +2869,7 @@ fn background_play_next_cannot_retarget_an_open_queue_menu() -> Result<()> {
 
     check_cache_window(async |mut ui| {
         let (complete, pending) = async_channel::bounded(1);
-        let (loaded, inserted) = ui.update(|view, window, cx| {
+        let (loaded, inserted) = ui.update(|view, _, cx| {
             view.account = None;
             let tracks = view.page.tracks();
             let [current, original, last, extra] = &tracks[..4] else {
@@ -2873,7 +2885,7 @@ fn background_play_next_cannot_retarget_an_open_queue_menu() -> Result<()> {
             let load = cx
                 .background_executor()
                 .spawn(async move { Ok(pending.recv().await?) });
-            let loaded = view.apply_collection_tracks(load, window, cx, |view, tracks, _, cx| {
+            let loaded = view.apply_collection_tracks(load, cx, |view, tracks, _, cx| {
                 view.play_next(tracks, cx);
             });
             (loaded, vec![duplicate, extra.clone()])
@@ -3068,11 +3080,12 @@ fn clicking_a_queued_row_plays_it_and_dragging_reorders() -> Result<()> {
                 assert_eq!(order(view), ids, "A click must not reorder the queue");
             });
         }
-        let (start, end) = (row(1, 24.), row(3, 24.));
+        // A row drags from anywhere on it, such as its title, not only from the handle.
+        let (start, end) = (row(1, 120.), row(3, 120.));
 
         ui.hover(start).await;
         ui.press(start).await;
-        ui.drag_to(row(2, 24.)).await;
+        ui.drag_to(row(2, 120.)).await;
         ui.drag_to(end).await;
         ui.release(end);
         ui.frame().await;
@@ -3322,7 +3335,7 @@ fn saving_a_queue_keeps_its_songs_after_playback_changes() -> Result<()> {
                         }),
                         session_rejected: false,
                     },
-                    window,
+                    Some(window),
                     cx,
                 );
                 assert!(Arc::ptr_eq(&view.library.queue.tracks, &saved_queue));
@@ -3345,7 +3358,7 @@ fn saving_a_queue_keeps_its_songs_after_playback_changes() -> Result<()> {
                         toast: None,
                     }),
                     session_rejected: false,
-                }, window, cx);
+                }, Some(window), cx);
                 songs.push(duplicate);
                 let mut stale = playlist(0, false);
                 stale.editable = true;
@@ -3501,7 +3514,7 @@ fn dragging_a_playlist_song_moves_its_occurrence_across_loaded_shelves() -> Resu
                         result: Ok(Effect::Changed),
                         session_rejected: false,
                     },
-                    window,
+                    Some(window),
                     cx,
                 );
                 assert_eq!(

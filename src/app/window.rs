@@ -121,7 +121,7 @@ impl Music {
             if self.route.is_podcast_show() {
                 self.detail_list.retain_episode_focus(window);
             }
-            self.content(width, available, cx)
+            self.content(width, available, window, cx)
         };
         div()
             .size_full()
