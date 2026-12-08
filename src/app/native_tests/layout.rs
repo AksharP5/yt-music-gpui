@@ -323,14 +323,20 @@ fn mouse_reaches_the_last_home_mood() -> anyhow::Result<()> {
         ui.frame().await;
         ui.frame().await;
         let last = labels.len() - 1;
-        let next = ui.update(|_, _, cx| {
+        let strip = ui.update(|_, _, cx| {
             let scroll = &cx.global::<HomeChips>().scroll;
             let strip = scroll.bounds();
             assert!(scroll.bounds_for_item(last).unwrap().left() > strip.right());
-            point(strip.right() + px(16.), strip.center().y)
+            strip
         });
-        ui.hover(next).await;
-        ui.click(next, MouseButton::Left);
+        // Like the web's, the row has no arrows; a sideways swipe over it scrolls it.
+        ui.hover(strip.center()).await;
+        ui.dispatch([PlatformInput::ScrollWheel(ScrollWheelEvent {
+            position: strip.center(),
+            delta: ScrollDelta::Pixels(point(px(-2000.), px(0.))),
+            touch_phase: gpui::TouchPhase::Moved,
+            ..Default::default()
+        })]);
         ui.frame().await;
         let focus = ui.update(|_, _, cx| {
             let scroll = &cx.global::<HomeChips>().scroll;
@@ -411,7 +417,7 @@ fn tab_reveals_the_entire_chip_and_its_ring_without_spending_layout_space_on_it(
                 cx.notify();
             });
             ui.frame().await;
-            // Positions within the row: its left edge moves when the back arrow appears.
+            // Positions within the row, which Tab may scroll.
             let within = |scroll: &ScrollHandle, i| {
                 let chip = scroll.bounds_for_item(i).unwrap();
                 gpui::Bounds::new(chip.origin - scroll.bounds().origin, chip.size)

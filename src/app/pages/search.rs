@@ -516,7 +516,7 @@ impl Music {
                 .collect::<Vec<_>>();
                 let clear = Search::new(search.query.clone(), search.scope);
                 content = content.child(
-                    chip_row("search-filters", self.theme)
+                    chip_row("search-filters")
                         .mx(px(inset))
                         .mt(px(6.))
                         .mb(px(6.))
