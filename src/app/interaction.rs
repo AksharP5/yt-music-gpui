@@ -166,6 +166,9 @@ impl Music {
                     seconds: f64::from(fraction) * self.transport().duration,
                 });
                 self.player_bar.update(cx, |_, cx| cx.notify());
+                if self.mobile_page_shows_progress() {
+                    cx.notify();
+                }
             }
             Some(Drag::Volume) => {
                 let bounds = self.volume_bounds.get();

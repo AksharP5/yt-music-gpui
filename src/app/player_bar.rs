@@ -127,15 +127,13 @@ fn transport_control(
 /// The web draws the volume, repeat and shuffle buttons grey until they are active.
 const INACTIVE: u32 = 0x909090;
 /// Every player bar button, the play button included, hovers with this white circle on the web.
-fn hover_fill() -> Hsla {
+pub(super) fn hover_fill() -> Hsla {
     gpui::white().opacity(0.2)
 }
 /// Below this window width the web folds volume, repeat and shuffle behind one button.
 const COMPACT_BELOW: f32 = 1150.;
 /// Below this window width the web hides time, art and thumbs and shrinks both bar sides.
 const NARROW_BELOW: f32 = 936.;
-/// Below this window width the web swaps in its mobile bar: art, title, artist, Play and Next.
-const MOBILE_BELOW: f32 = 616.;
 
 fn side_width(width: f32) -> f32 {
     if width < NARROW_BELOW {
@@ -187,6 +185,22 @@ fn track_byline(track: &Track, issued: Option<&Track>) -> Vec<crate::catalog::Cr
 }
 
 impl Music {
+    /// The playing song's artists: the mobile bar and page keep only that part of the
+    /// byline, dropping the album and year, as the web does.
+    pub(in crate::app) fn current_artists(&self) -> String {
+        let Some(track) = self.library.queue.current() else {
+            return String::new();
+        };
+        let issued = self
+            .current_watch()
+            .and_then(|watch| watch.current.as_ref());
+        let byline: String = track_byline(track, issued)
+            .iter()
+            .map(crate::catalog::CreditRun::label)
+            .collect();
+        byline.split(" • ").next().unwrap_or_default().to_owned()
+    }
+
     pub(in crate::app) fn collection_playback(&self) -> Option<&queue_source::CollectionPlayback> {
         match self.pending_playback_query() {
             Some(PlaybackQuery::Collection(collection)) => Some(collection),
@@ -261,7 +275,7 @@ impl Music {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if width < MOBILE_BELOW {
-            return self.mobile_player_bar(cx);
+            return self.mobile_player_bar(false, cx);
         }
         let compact = width < COMPACT_BELOW;
         let narrow = width < NARROW_BELOW;
@@ -667,7 +681,15 @@ impl Music {
 
     /// The web's bar below 616px: the art, the title over the artist, Play and Next, and a
     /// 1px progress line along the top. The whole bar opens the player page.
-    fn mobile_player_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    ///
+    /// With `sheet` it is the bar over the player page's tabs sheet instead: on the page's
+    /// color, without the line or art (the page's own art shrinks into that spot), and a
+    /// click lowers the sheet.
+    pub(in crate::app) fn mobile_player_bar(
+        &mut self,
+        sheet: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = self.theme;
         let transport = self.transport();
         let playing = transport.status == media_controls::PlaybackStatus::Playing;
@@ -714,20 +736,7 @@ impl Music {
                 paused: false,
                 buffering: true,
             } => "Buffering…".to_owned(),
-            // The web keeps only the byline's artists here, dropping the album and year.
-            _ => track
-                .as_ref()
-                .map(|track| {
-                    let issued = self
-                        .current_watch()
-                        .and_then(|watch| watch.current.as_ref());
-                    let byline: String = track_byline(track, issued)
-                        .iter()
-                        .map(crate::catalog::CreditRun::label)
-                        .collect();
-                    byline.split(" • ").next().unwrap_or_default().to_owned()
-                })
-                .unwrap_or_default(),
+            _ => self.current_artists(),
         };
         let title = track.map(|track| track.title).unwrap_or_default();
         let line = |fill: Hsla, width: f32| {
@@ -744,23 +753,29 @@ impl Music {
             .h(px(64.))
             .flex_shrink_0()
             .relative()
-            .bg(theme.panel)
+            .when(!sheet, |bar| bar.bg(theme.panel))
             .cursor_pointer()
-            .on_click(cx.listener(|view, _, window, cx| {
+            .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);
-                view.toggle_player_page(cx);
+                if sheet {
+                    view.set_sheet(false, cx);
+                } else {
+                    view.toggle_player_page(cx);
+                }
             }))
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(1.))
-                    .bg(gpui::white().opacity(0.2))
-                    .child(line(gpui::white().opacity(0.5), buffered))
-                    .child(line(gpui::white(), progress)),
-            )
+            .when(!sheet, |bar| {
+                bar.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(1.))
+                        .bg(gpui::white().opacity(0.2))
+                        .child(line(gpui::white().opacity(0.5), buffered))
+                        .child(line(gpui::white(), progress)),
+                )
+            })
             .child(
                 div()
                     .size_full()
@@ -773,8 +788,7 @@ impl Music {
                             .size(px(48.))
                             .flex_shrink_0()
                             .overflow_hidden()
-                            .bg(gpui::black())
-                            .child(art),
+                            .when(!sheet, |slot| slot.bg(gpui::black()).child(art)),
                     )
                     .child(
                         div()

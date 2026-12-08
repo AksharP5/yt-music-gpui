@@ -91,6 +91,8 @@ pub(crate) const HEADER_HEIGHT: f32 = 64.;
 const GUIDE_DRAWER_BELOW: f32 = 936.;
 /// Below this width the web hides even the mini guide, and pages span the window.
 const MINI_GUIDE_FROM: f32 = 616.;
+/// Below this width the web swaps in its mobile player bar and full-window player page.
+const MOBILE_BELOW: f32 = 616.;
 const CARD_GAP: f32 = 24.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -208,6 +210,9 @@ pub struct Music {
     /// Whether the player page was open at the last frame, to see when it opens or closes.
     player_page_shown: bool,
     player_slide: Option<Slide>,
+    /// Whether the last frame was narrower than [`MOBILE_BELOW`], where the player page
+    /// covers the window and shows the song's progress itself.
+    mobile_layout: bool,
     sort_focus: FocusHandle,
     /// A playlist's Find in playlist bar, which filters its loaded rows.
     playlist_find: Option<pages::PlaylistFind>,
