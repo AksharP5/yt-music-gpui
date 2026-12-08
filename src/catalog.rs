@@ -753,7 +753,8 @@ pub struct PageHeader {
     pub subscription_label: String,
     pub subscriber_count: String,
     pub about_views: String,
-    pub(crate) biography_links: Vec<(std::ops::Range<usize>, reqwest::Url)>,
+    /// Web links in the page description, as byte ranges of its text.
+    pub(crate) description_links: Vec<(std::ops::Range<usize>, reqwest::Url)>,
 }
 
 impl PageHeader {
@@ -2582,10 +2583,7 @@ pub fn parse_page(data: &Value, fallback_title: &str) -> Result<Page> {
                 .and_then(|_| find(data, "musicDescriptionShelfRenderer"))
                 .map(|shelf| text(&shelf["subheader"]))
                 .unwrap_or_default(),
-            biography_links: artist_header
-                .and(description_value)
-                .map(description_links)
-                .unwrap_or_default(),
+            description_links: description_value.map(description_links).unwrap_or_default(),
         }),
         shelves,
         about,
@@ -3381,6 +3379,37 @@ pub(crate) mod tests {
             Some("https://i.ytimg.com/song")
         );
         assert!(page.header.is_none());
+    }
+
+    #[test]
+    fn album_description_keeps_its_attribution_links() -> Result<()> {
+        let response = json!({
+            "contents":{"twoColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[
+                {"musicResponsiveHeaderRenderer":{
+                    "title":{"runs":[{"text":"Thriller"}]},
+                    "description":{"musicDescriptionShelfRenderer":{"description":{"runs":[
+                        {"text":"Thriller is an album.\n\nFrom Wikipedia ("},
+                        {"text":"https://en.wikipedia.org/wiki/Thrille...","navigationEndpoint":{"urlEndpoint":{"url":"https://en.wikipedia.org/wiki/Thriller_(album)"}}},
+                        {"text":")"}
+                    ]}}}
+                }}
+            ]}}}}]}}
+        });
+        let page = parse_page(&response, "Album")?;
+        let header = page.header.context("missing album header")?;
+        let links: Vec<_> = header
+            .description_links
+            .iter()
+            .map(|(range, url)| (page.description.get(range.clone()), url.as_str()))
+            .collect();
+        assert_eq!(
+            links,
+            [(
+                Some("https://en.wikipedia.org/wiki/Thrille..."),
+                "https://en.wikipedia.org/wiki/Thriller_(album)"
+            )]
+        );
+        Ok(())
     }
 
     #[test]
@@ -4274,7 +4303,7 @@ pub(crate) mod tests {
         let page = parse_page(&value, "Artist")?;
         let header = page.header.context("missing artist header")?;
         let links: Vec<_> = header
-            .biography_links
+            .description_links
             .iter()
             .map(|(range, url)| (page.description.get(range.clone()), url.as_str()))
             .collect();
@@ -4297,9 +4326,9 @@ pub(crate) mod tests {
         let header = parse_page(&response, "Artist")?
             .header
             .context("missing artist header")?;
-        assert_eq!(header.biography_links.len(), 1);
+        assert_eq!(header.description_links.len(), 1);
         assert_eq!(
-            header.biography_links[0].1.as_str(),
+            header.description_links[0].1.as_str(),
             "http://creativecommons.org/licenses/by-sa/3.0/legalcode"
         );
         Ok(())
