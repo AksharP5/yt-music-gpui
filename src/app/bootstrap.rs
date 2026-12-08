@@ -10,14 +10,9 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new_with_workers(
-            startup,
-            window,
-            cx,
-            Player::new,
-            account::start,
-            |window, cx| CatalogRequests::start(window, cx, home),
-        )
+        Self::new_with_workers(startup, window, cx, Player::new, account::start, |cx| {
+            CatalogRequests::start(cx, home)
+        })
     }
 
     pub(in crate::app) fn new_with_workers(
@@ -32,7 +27,7 @@ impl Music {
             async_channel::Receiver<account::Event>,
             account::Worker,
         ),
-        start_catalog: impl FnOnce(&mut Window, &mut Context<Self>) -> CatalogRequests,
+        start_catalog: impl FnOnce(&mut Context<Self>) -> CatalogRequests,
     ) -> Self {
         let search = cx.new(|cx| SearchBox::new(window, cx));
         let (store, library, error) = match Store::load() {
@@ -46,10 +41,10 @@ impl Music {
         let position = restored.as_ref().map_or(0., |last| last.seconds);
         let store = store.map(|store| {
             let (writer, errors) = LibraryWriter::new(store);
-            cx.spawn_in(window, async move |view, cx| {
+            cx.spawn(async move |view, cx| {
                 while let Ok(error) = errors.recv().await {
                     if view
-                        .update_in(cx, |view, _, cx| {
+                        .update(cx, |view, cx| {
                             view.error = Some(error);
                             cx.notify();
                         })
@@ -82,11 +77,12 @@ impl Music {
                     AccountOperation::Restoring(operation)
                 }
             });
-        cx.spawn_in(window, async move |view, cx| {
+        cx.spawn(async move |view, cx| {
             while let Ok(event) = account_events.recv().await {
-                if view
-                    .update_in(cx, |view, window, cx| view.account_event(event, window, cx))
-                    .is_err()
+                if Self::update_with_window(&view, cx, |view, window, cx| {
+                    view.account_event(event, window, cx)
+                })
+                .is_err()
                 {
                     break;
                 }
@@ -117,17 +113,17 @@ impl Music {
             .map(|player| player.video_attachment(window, cx));
         let (mut artwork, loaded) = Artwork::new();
         artwork.set_scale(window.scale_factor());
-        let catalog_requests = start_catalog(window, cx);
+        let catalog_requests = start_catalog(cx);
         let PlaybackChannels {
             playback_jobs,
             playback_generation,
             radio_generation,
-        } = PlaybackChannels::start(window, cx);
+        } = PlaybackChannels::start(cx);
         let (queue_source, queue_events) = queue_source::Worker::start();
-        cx.spawn_in(window, async move |view, cx| {
+        cx.spawn(async move |view, cx| {
             while let Ok(event) = queue_events.recv().await {
                 if view
-                    .update_in(cx, |view, _, cx| view.queue_source_result(event, cx))
+                    .update(cx, |view, cx| view.queue_source_result(event, cx))
                     .is_err()
                 {
                     break;
@@ -136,10 +132,10 @@ impl Music {
         })
         .detach();
         let (track_state, track_events) = track_state::Worker::start();
-        cx.spawn_in(window, async move |view, cx| {
+        cx.spawn(async move |view, cx| {
             while let Ok(event) = track_events.recv().await {
                 if view
-                    .update_in(cx, |view, _, cx| {
+                    .update(cx, |view, cx| {
                         let Some(pending) = view
                             .track_state_pending
                             .take_if(|pending| pending.request == event.id)
@@ -182,10 +178,10 @@ impl Music {
         })
         .detach();
         let (song_text, text_events) = song_text::Worker::start();
-        cx.spawn_in(window, async move |view, cx| {
+        cx.spawn(async move |view, cx| {
             while let Ok(event) = text_events.recv().await {
                 if view
-                    .update_in(cx, |view, _, cx| {
+                    .update(cx, |view, cx| {
                         if matches!(&view.overlay, Some(Overlay::SongText { id, .. }) if *id == event.id) {
                             if event.session_rejected { view.refresh_session(false, cx); }
                             if let Some(Overlay::SongText { content, .. }) = &mut view.overlay {
@@ -201,12 +197,12 @@ impl Music {
             }
         })
         .detach();
-        cx.spawn_in(window, async move |view, cx| {
+        cx.spawn(async move |view, cx| {
             while let Ok(loaded) = loaded.recv().await {
                 if view
-                    .update_in(cx, |view, window, cx| {
+                    .update(cx, |view, cx| {
                         for old in view.artwork.insert(loaded) {
-                            cx.drop_image(old, Some(window));
+                            cx.drop_image(old, None);
                         }
                         cx.notify();
                     })
@@ -219,10 +215,10 @@ impl Music {
         .detach();
         if let Some(player) = &player {
             let events = player.events();
-            cx.spawn_in(window, async move |view, cx| {
+            cx.spawn(async move |view, cx| {
                 while let Ok(event) = events.recv().await {
                     if view
-                        .update_in(cx, |view, _, cx| view.player_event(event, cx))
+                        .update(cx, |view, cx| view.player_event(event, cx))
                         .is_err()
                     {
                         break;
@@ -240,14 +236,17 @@ impl Music {
         };
         if let Some(service) = &media_controls {
             let events = service.events();
-            cx.spawn_in(window, async move |view, cx| {
+            cx.spawn(async move |view, cx| {
                 while let Ok(event) = events.recv().await {
-                    if view
-                        .update_in(cx, |view, window, cx| match event {
-                            media_controls::Event::Raise => window.activate_window(),
-                            event => view.desktop_event(event, cx),
-                        })
-                        .is_err()
+                    if Self::update_with_window(&view, cx, |view, window, cx| match event {
+                        media_controls::Event::Raise => {
+                            if let Some(window) = window {
+                                window.activate_window();
+                            }
+                        }
+                        event => view.desktop_event(event, cx),
+                    })
+                    .is_err()
                     {
                         break;
                     }
@@ -480,7 +479,7 @@ impl Music {
                 .and_then(|last| Some((last.track_id.clone(), last.duration?))),
             age_restricted: None,
             buffered: None,
-            player_page: PlayerPage::start(window, cx),
+            player_page: PlayerPage::start(cx),
             overlay: (startup == Startup::Connect).then_some(Overlay::SignIn { error: None }),
             settings_section: SettingsSection::General,
             overlay_anchor: None,
@@ -498,6 +497,7 @@ impl Music {
             drag: None,
             seek_bounds: Rc::new(Cell::new(Bounds::default())),
             volume_bounds: Rc::new(Cell::new(Bounds::default())),
+            window_handle: window.window_handle(),
             _subscriptions: vec![
                 subscription,
                 activation,
@@ -515,6 +515,24 @@ impl Music {
             view.request(Query::Home, cx);
         }
         view
+    }
+
+    /// Applies a worker reply, with the window while it is open. The worker loops run on
+    /// the app rather than the window, so a reply that needs no window never waits for one.
+    pub(in crate::app) fn update_with_window<R>(
+        view: &WeakEntity<Self>,
+        cx: &mut AsyncApp,
+        update: impl FnOnce(&mut Self, Option<&mut Window>, &mut Context<Self>) -> R,
+    ) -> anyhow::Result<R> {
+        let handle = view.read_with(cx, |music, cx| {
+            Some(music.window_handle).filter(|handle| cx.windows().contains(handle))
+        })?;
+        match handle {
+            Some(handle) => handle.update(cx, |_, window, cx| {
+                view.update(cx, |music, cx| update(music, Some(window), cx))
+            })?,
+            None => view.update(cx, |music, cx| update(music, None, cx)),
+        }
     }
 }
 

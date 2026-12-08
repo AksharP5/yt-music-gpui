@@ -295,17 +295,19 @@ impl SearchBox {
         &mut self,
         previous: Option<&Arc<Session>>,
         next: Arc<Session>,
-        window: &mut Window,
+        window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
         let waiting = !self.typed.trim().is_empty() && self.answered != self.typed.trim();
         let retry = waiting
             && previous.is_some_and(|previous| {
                 same_session(self.session.as_ref(), Some(previous)) && !Arc::ptr_eq(previous, &next)
-            })
-            && self.focus_handle(cx).is_focused(window);
+            });
         self.set_session(Some(next), cx);
-        if retry {
+        if let Some(window) = window
+            && retry
+            && self.focus_handle(cx).is_focused(window)
+        {
             self.request_suggestions(window, cx);
         }
     }
