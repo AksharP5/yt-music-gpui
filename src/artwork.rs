@@ -5,7 +5,7 @@ use std::{
     fs::{self, File},
     io::{Read, Write},
     path::PathBuf,
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError},
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -15,8 +15,19 @@ const DISK_BYTES: u64 = 256 * 1024 * 1024;
 const DOWNLOAD_BYTES: u64 = 4 * 1024 * 1024;
 const DISK_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const CACHE_BYTES: usize = 40 * 1024 * 1024;
-const WORKERS: usize = 3;
+const WORKERS: usize = 8;
 const REPLAY_TIMEOUT: Duration = Duration::from_secs(3);
+// The workers share one client, and so one HTTP/2 connection and TLS handshake
+// per image host. Streams are cheap on that connection, so 8 workers load a page
+// of artwork faster than 3 without opening more sockets.
+static CLIENT: LazyLock<Option<reqwest::blocking::Client>> = LazyLock::new(|| {
+    reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(12))
+        .build()
+        .ok()
+});
 /// Device-pixel sizes that downloads and decodes step up to. GPUI samples
 /// textures without mipmaps, so an image drawn at under half its pixel size
 /// aliases; the steps keep that ratio under 1.5 while a window resize reuses
@@ -116,15 +127,9 @@ impl Artwork {
             thread::Builder::new()
                 .name(format!("artwork-{n}"))
                 .spawn(move || {
-                    let client = reqwest::blocking::Client::builder()
-                        .redirect(reqwest::redirect::Policy::none())
-                        .connect_timeout(Duration::from_secs(5))
-                        .timeout(Duration::from_secs(12))
-                        .build();
+                    let client = CLIENT.as_ref();
                     while let Ok(request) = receiver.recv_blocking() {
                         let image = client
-                            .as_ref()
-                            .ok()
                             .and_then(|client| {
                                 load(
                                     client,
