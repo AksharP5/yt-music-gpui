@@ -1386,6 +1386,56 @@ fn tab_reveals_links_in_long_episode_notes() -> anyhow::Result<()> {
     })
 }
 
+/// Like the web's, the description dialog's Tab order runs through its close button and
+/// then each link, and stays inside the dialog.
+#[test]
+#[ignore = "requires a private native desktop and D-Bus"]
+fn tab_reaches_each_link_in_the_description_dialog() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let links = ui.update(|music, window, cx| {
+            let text = "From Wikipedia (https://en.wikipedia.org) under CC-BY-SA \
+                        (https://creativecommons.org)"
+                .to_owned();
+            let links: Vec<_> = ["https://en.wikipedia.org", "https://creativecommons.org"]
+                .into_iter()
+                .map(|url| {
+                    let start = text.find(url).unwrap();
+                    (
+                        start..start + url.len(),
+                        url.parse().unwrap(),
+                        cx.focus_handle().tab_stop(true),
+                    )
+                })
+                .collect();
+            let handles: Vec<_> = links.iter().map(|(_, _, focus)| focus.clone()).collect();
+            music.open_overlay(Overlay::Description { text, links }, window, cx);
+            handles
+        });
+        ui.frame().await;
+        let focused = |ui: &mut super::NativeWindow<'_>| {
+            ui.update(|music, window, cx| {
+                assert!(
+                    music.overlay_focus.contains_focused(window, cx),
+                    "Focus must stay in the dialog"
+                );
+                links.iter().position(|link| link.is_focused(window))
+            })
+        };
+        for expected in [None, Some(0), Some(1), None, Some(0)] {
+            ui.key("tab").await;
+            ui.frame().await;
+            assert_eq!(focused(&mut ui), expected);
+        }
+        ui.key("shift-tab").await;
+        ui.frame().await;
+        assert_eq!(
+            focused(&mut ui),
+            None,
+            "Shift+Tab goes back to the close button"
+        );
+    })
+}
+
 /// The last comment text drawn with links, recorded only while a test asks.
 #[derive(Default)]
 pub(in crate::app) struct CommentTextLayout(pub(in crate::app) Option<gpui::TextLayout>);
