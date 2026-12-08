@@ -652,8 +652,7 @@ impl Music {
             .map_err(|error| format!("{error:#}"));
         self.active_id = None;
         self.playback = Playback::Stopped;
-        self.navigate(Route::Home, cx);
-        self.back.clear();
+        self.open_account_home(cx);
         self.list_scroll = UniformListScrollHandle::new();
         self.detail_list = DetailList::new();
         self.shelf_scroll.clear();
@@ -1030,9 +1029,8 @@ impl Music {
                                         } else {
                                             view.clear_account_state(cx);
                                             window.focus(&view.focus, cx);
-                                            view.navigate(Route::Home, cx);
+                                            view.open_account_home(cx);
                                             view.request(Query::SidebarPlaylists, cx);
-                                            view.back.clear();
                                             view.notice = (!restoring).then_some(label);
                                             view.refresh_current_account(cx);
                                         }

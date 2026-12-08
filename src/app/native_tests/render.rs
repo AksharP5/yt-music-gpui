@@ -572,6 +572,7 @@ async fn inline_links_follow_row_order(ui: &mut NativeWindow<'_>) {
                 music.overlay = None;
                 music.back.clear();
                 music.catalog_requests = CatalogRequests::new();
+                music.pending_navigation = None;
                 music.route = Route::Browse(BrowseLink::new("VLkeyboard", "Keyboard playlist"));
                 music.page = crate::app::sync::tests::page(2, false);
                 music.page.header = crate::catalog::parse_page(&serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{"title":{"simpleText":"Keyboard playlist"}}},"contents":[]}), "Keyboard playlist").unwrap().header;
@@ -678,7 +679,7 @@ async fn inline_links_follow_row_order(ui: &mut NativeWindow<'_>) {
             ui.key("enter").await;
             ui.update(|music, _, _| {
                 assert!(
-                    music.route == Route::Browse(expected.clone()),
+                    *super::keyboard::destination(music) == Route::Browse(expected.clone()),
                     "Enter must open the inline link in text order, reverse={reverse} index={index}"
                 );
                 assert_eq!(
@@ -1061,8 +1062,12 @@ async fn scrolled_artist_survives_tab(ui: &mut NativeWindow<'_>, bounds_changes:
                 capture(window, &format!("artist-{paused}-focus-{step}"))
             });
             assert_page_retained(&baseline, &focused);
+            // The header's right end is left out: like the web, a focused Sign in pill
+            // turns clear inside its ring, which is meant to darken it. Other focus
+            // styles move a few percent of a region's bright pixels; an erased region
+            // loses most of them.
             for (region, x0, y0, x1, y1) in [
-                ("header", 0, 0, baseline.width(), 64),
+                ("header", 0, 0, baseline.width() - 240, 64),
                 ("sidebar", 0, 64, 240, 400),
             ] {
                 let bright = |image: &image::RgbaImage| {
@@ -1080,7 +1085,7 @@ async fn scrolled_artist_survives_tab(ui: &mut NativeWindow<'_>, bounds_changes:
                     after as f64 / area
                 );
                 assert!(
-                    before > 100 && after as f64 >= before as f64 * 0.98,
+                    before > 100 && after as f64 >= before as f64 * 0.9,
                     "Tab erased {region}"
                 );
             }
@@ -1206,8 +1211,8 @@ async fn artist_revisit_shows_hero(ui: &mut NativeWindow<'_>) {
         music.catalog_result(CatalogResult::fixture(job, Ok(home)), cx);
     });
     ui.frame().await;
-    // Five header controls and six expanded sidebar controls precede the artist link.
-    for _ in 0..12 {
+    // Six header controls and six expanded sidebar controls precede the artist link.
+    for _ in 0..13 {
         ui.key("tab").await;
     }
     capture_frame(ui.window, ui.cx, "artist-revisit-link-focused");
@@ -1284,6 +1289,8 @@ fn set_responsive_page(music: &mut Music, route: Route, page: crate::catalog::Pa
     music.sidebar_collapsed = compact;
     music.account = None;
     music.catalog_requests = crate::app::CatalogRequests::new();
+    music.pending_navigation = None;
+    music.list_scroll = gpui::UniformListScrollHandle::new();
     music.player_open = false;
     music.library.queue = Default::default();
     music.route = route;

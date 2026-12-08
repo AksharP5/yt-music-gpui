@@ -885,12 +885,22 @@ pub(crate) struct PlaylistSuggestions {
     pub auto_reload_when_empty: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DescriptionSection {
+    pub title: String,
+    pub subheader: Option<String>,
+    pub description: String,
+    pub footer: Option<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Page {
     pub title: String,
     pub header: Option<PageHeader>,
     pub background: Option<String>,
     pub shelves: Vec<Shelf>,
+    /// Standalone text section, such as "About the artist" on the player page's Related tab.
+    pub about: Option<DescriptionSection>,
     pub continuation: Option<Continuation>,
     /// A revalidation kept a tail from an earlier browse. It may have moved or missing rows.
     pub(crate) retained_previous_tail: bool,
@@ -920,13 +930,16 @@ pub(crate) struct PlaylistEdits {
     pub removals: Vec<String>,
 }
 
-/// A library page's filter chips, sort menu and empty state.
+/// A library or discography page's filter chips, sort menu and empty state.
 #[derive(Clone, Debug, Default)]
 pub struct LibraryFilters {
     /// The icon-only chip that returns to the library landing page.
     pub clear: Option<BrowseLink>,
     /// Each chip targets its own page, or its deselected page when selected.
     pub chips: Vec<BrowseChoice>,
+    /// Reload-based filter chips, such as an artist discography's Albums and
+    /// Singles & EPs filters.
+    pub reload_chips: Vec<SortChoice>,
     pub sort: Vec<SortChoice>,
     /// The service's title and explanation for an empty page.
     pub empty: Option<(String, String)>,
@@ -1119,12 +1132,24 @@ impl Catalog {
     }
 
     pub fn more(&self, continuation: &Continuation) -> Result<Page> {
+        self.continuation(continuation, "More music")
+    }
+
+    pub fn reload(&self, continuation: &Continuation) -> Result<Page> {
+        self.continuation(continuation, "")
+    }
+
+    fn continuation(&self, continuation: &Continuation, fallback_title: &str) -> Result<Page> {
         let data = self.request_with_continuation(
             "browse",
             json!({"continuation": continuation.token()}),
             Some(continuation),
         )?;
-        self.bind_page(parse_page(&data, "More music")?, &data, Some(continuation))
+        self.bind_page(
+            parse_page(&data, fallback_title)?,
+            &data,
+            Some(continuation),
+        )
     }
 
     pub(crate) fn playlist_suggestions(
@@ -1149,7 +1174,7 @@ impl Catalog {
         let sorts = page
             .library
             .iter_mut()
-            .flat_map(|filters| &mut filters.sort)
+            .flat_map(|filters| filters.sort.iter_mut().chain(&mut filters.reload_chips))
             .chain(&mut page.playlist_sort)
             .chain(
                 page.podcast
@@ -2415,6 +2440,23 @@ pub fn parse_page(data: &Value, fallback_title: &str) -> Result<Page> {
         || (playlist_sort(data, playlist_shelf), None),
         |(sort, filters)| (sort, Some(filters)),
     );
+    let about = entries(&data["contents"]["sectionListRenderer"]["contents"])
+        .find_map(|section| section.get("musicDescriptionShelfRenderer"))
+        .and_then(|shelf| {
+            let description = text(&shelf["description"]);
+            if description.trim().is_empty() {
+                return None;
+            }
+            let title = text(&shelf["header"]);
+            let subheader = Some(text(&shelf["subheader"])).filter(|s| !s.trim().is_empty());
+            let footer = Some(text(&shelf["footer"])).filter(|s| !s.trim().is_empty());
+            Some(DescriptionSection {
+                title,
+                subheader,
+                description,
+                footer,
+            })
+        });
     let mut page = Page {
         title,
         header: header.map(|header| PageHeader {
@@ -2532,6 +2574,7 @@ pub fn parse_page(data: &Value, fallback_title: &str) -> Result<Page> {
                 .unwrap_or_default(),
         }),
         shelves,
+        about,
         continuation,
         editable: editable_header.is_some(),
         description,
@@ -2646,6 +2689,18 @@ fn library_filters(data: &Value) -> Option<LibraryFilters> {
                 label,
                 selected,
                 target,
+            });
+        } else if let Some(token) = command
+            .pointer(
+                "/browseSectionListReloadEndpoint/continuation/reloadContinuationData/continuation",
+            )
+            .and_then(Value::as_str)
+            .filter(|token| !token.is_empty())
+        {
+            filters.reload_chips.push(SortChoice {
+                label,
+                selected,
+                reload: Continuation::new(token),
             });
         }
     }
@@ -5429,6 +5484,74 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn discography_reload_chips_parse_and_bind_visitor() {
+        let chip = |label, selected, nav, deselect| {
+            json!({
+                "chipCloudChipRenderer": {
+                    "text": {"runs": [{"text": label}]},
+                    "isSelected": selected,
+                    "navigationEndpoint": {
+                        "browseSectionListReloadEndpoint": {
+                            "continuation": {"reloadContinuationData": {"continuation": nav}}
+                        }
+                    },
+                    "onDeselectedCommand": {
+                        "browseSectionListReloadEndpoint": {
+                            "continuation": {"reloadContinuationData": {"continuation": deselect}}
+                        }
+                    }
+                }
+            })
+        };
+        let response = json!({
+            "responseContext": {"visitorData": "discog-visitor"},
+            "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "header": {
+                                        "musicSideAlignedItemRenderer": {
+                                            "startItems": [{
+                                                "chipCloudRenderer": {
+                                                    "chips": [
+                                                        chip("Albums", true, "albums-token", "all-token"),
+                                                        chip("Singles & EPs", false, "singles-token", "all-token"),
+                                                    ]
+                                                }
+                                            }]
+                                        }
+                                    },
+                                    "contents": []
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let catalog = Catalog::new().unwrap();
+        let filters = bind_first_page(&catalog, &response, "Daft Punk")
+            .unwrap()
+            .library
+            .unwrap();
+        assert!(filters.chips.is_empty());
+        assert_eq!(filters.reload_chips.len(), 2);
+        assert_eq!(filters.reload_chips[0].label, "Albums");
+        assert!(filters.reload_chips[0].selected);
+        assert_eq!(filters.reload_chips[0].reload.token(), "all-token");
+        assert_eq!(filters.reload_chips[1].label, "Singles & EPs");
+        assert!(!filters.reload_chips[1].selected);
+        assert_eq!(filters.reload_chips[1].reload.token(), "singles-token");
+        assert!(
+            catalog
+                .page_request("browse", json!({}), Some(&filters.reload_chips[1].reload))
+                .is_ok()
+        );
+    }
+
+    #[test]
     fn invalid_page_visitors_fail_without_disclosing_the_value() {
         let catalog = Catalog::new().unwrap();
         for visitor in [
@@ -6723,6 +6846,36 @@ pub(crate) mod tests {
         println!(
             "Home: {} chips; select and reset confirmed",
             home.chips.len()
+        );
+    }
+
+    #[test]
+    fn related_page_keeps_about_the_artist_description_section() {
+        let response = json!({
+            "contents": {
+                "sectionListRenderer": {
+                    "contents": [
+                        {
+                            "musicDescriptionShelfRenderer": {
+                                "header": {"runs": [{"text": "About the artist"}]},
+                                "subheader": {"runs": [{"text": "80M monthly audience"}]},
+                                "description": {"runs": [{"text": "Biography text."}]},
+                                "footer": {"runs": [{"text": "Source: Wikipedia"}]}
+                            }
+                        }
+                    ]
+                }
+            }
+        });
+        let page = parse_page(&response, "Related").unwrap();
+        assert_eq!(
+            page.about,
+            Some(DescriptionSection {
+                title: "About the artist".into(),
+                subheader: Some("80M monthly audience".into()),
+                description: "Biography text.".into(),
+                footer: Some("Source: Wikipedia".into()),
+            })
         );
     }
 }
