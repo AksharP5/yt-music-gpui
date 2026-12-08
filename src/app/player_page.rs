@@ -1195,7 +1195,7 @@ impl Music {
                                     .line_height(px(heading_size * 1.2))
                                     .font_weight(FontWeight::BOLD)
                                     .line_clamp(2)
-                                    .child(title),
+                                    .child(left_to_right(title)),
                             ),
                     )
                     .child(
@@ -1327,7 +1327,7 @@ impl Music {
                         div()
                             .truncate()
                             .font_weight(FontWeight::MEDIUM)
-                            .child(item.title().to_owned()),
+                            .child(left_to_right(item.title().to_owned())),
                         item.title().to_owned(),
                         self.theme,
                     ))
@@ -1559,13 +1559,13 @@ impl Music {
                         div()
                             .font_weight(FontWeight::MEDIUM)
                             .line_clamp(2)
-                            .child(item.title().to_owned()),
+                            .child(left_to_right(item.title().to_owned())),
                     )
                     .child(
                         div()
                             .text_color(gpui::white().opacity(0.7))
                             .line_clamp(2)
-                            .child(item.subtitle().to_owned()),
+                            .child(left_to_right(item.subtitle().to_owned())),
                     ),
             )
             .on_mouse_down(
@@ -1605,7 +1605,7 @@ impl Music {
                         .text_size(px(heading_size))
                         .line_height(px(heading_size * 1.2))
                         .font_weight(FontWeight::BOLD)
-                        .child(about.title.clone()),
+                        .child(left_to_right(about.title.clone())),
                 )
             })
             .when_some(about.subheader.clone(), |section, subheader| {

@@ -263,7 +263,7 @@ impl Music {
                     .text_size(px(if stacked { 20. } else { 24. }))
                     .line_height(relative(1.2))
                     .font_weight(FontWeight::BOLD)
-                    .child(title.clone()),
+                    .child(left_to_right(title.clone())),
                 title,
                 self.theme,
             ))
