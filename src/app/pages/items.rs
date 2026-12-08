@@ -226,7 +226,7 @@ impl Music {
     }
 
     /// A chart row's thumbnail followed by its movement arrow and position.
-    fn ranked(&self, art: AnyElement, rank: Option<&ChartRank>) -> AnyElement {
+    fn ranked(&self, art: AnyElement, rank: Option<&ChartRank>, text_size: f32) -> AnyElement {
         let Some(rank) = rank else {
             return art;
         };
@@ -251,8 +251,8 @@ impl Music {
                             .w(px(28.))
                             .pl(px(4.))
                             .flex_shrink_0()
-                            .text_size(px(14.))
-                            .line_height(px(16.8))
+                            .text_size(px(text_size))
+                            .line_height(px(text_size * 1.2))
                             .font_weight(FontWeight::MEDIUM)
                             .child(rank.position.clone()),
                     ),
@@ -551,7 +551,7 @@ impl Music {
                 .h(px(48.))
                 .pl(px(8.))
                 .rounded(px(4.))
-                .child(self.ranked(art, item.rank()))
+                .child(self.ranked(art, item.rank(), text_size))
                 .child(self.compact_title(&item, id, text_size, item.explicit(), cx))
                 .child(
                     // The web gives titles the menu's room until the row is hovered.
@@ -917,7 +917,7 @@ impl Music {
             } else {
                 art
             };
-            self.ranked(art, item.rank())
+            self.ranked(art, item.rank(), text_size)
         };
         let title = item.title().to_owned();
         let plays = track.and_then(|track| track.details.plays.clone());
