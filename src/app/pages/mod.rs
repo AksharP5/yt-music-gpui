@@ -426,9 +426,11 @@ impl PageLayout {
     /// grid of albums or playlists: columns, gap, card edge, and the layout
     /// its cards use. The web keeps these cards' text at 14px.
     pub(in crate::app) fn small_grid(self) -> (usize, f32, f32, Self) {
-        // The web's library column count and small-card margin, for windows
-        // at least as wide as the app's 850px minimum.
+        // The web's library column count and small-card margin.
         let (columns, gap) = match self.tier {
+            Tier::Narrow if self.window < 440. => (2, 16.),
+            Tier::Narrow if self.window < 616. => (3, 16.),
+            Tier::Narrow if self.window < 760. => (4, 16.),
             Tier::Narrow | Tier::Medium => (5, 16.),
             Tier::Wide => (6, 16.),
             Tier::Large => (7, 24.),
@@ -444,9 +446,10 @@ impl PageLayout {
     }
 
     pub(in crate::app) fn video_grid(self) -> (usize, f32, f32, Self) {
-        // Measured on music.youtube.com/new_releases/videos: 2 columns when
-        // narrow, 4 on medium/wide/large, 5 on huge, all with a 24px gap.
+        // Measured on music.youtube.com/new_releases/videos: 1 column below 616px,
+        // 2 when narrow, 4 on medium/wide/large, 5 on huge, all with a 24px gap.
         let (columns, gap) = match self.tier {
+            Tier::Narrow if self.window < 616. => (1, 24.),
             Tier::Narrow => (2, 24.),
             Tier::Medium | Tier::Wide | Tier::Large => (4, 24.),
             Tier::Huge => (5, 24.),
@@ -458,6 +461,7 @@ impl PageLayout {
     /// Mood and genre buttons per row in the web's Moods & genres grid.
     pub(in crate::app) fn mood_columns(self) -> usize {
         match self.tier {
+            Tier::Narrow if self.window < 616. => 2,
             Tier::Narrow => 3,
             Tier::Medium | Tier::Wide | Tier::Large => 4,
             Tier::Huge => 5,
