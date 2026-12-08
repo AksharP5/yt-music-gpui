@@ -464,6 +464,7 @@ impl Music {
             selected_songs: Vec::new(),
             video_fullscreen: false,
             video_transparent: false,
+            window_title: "YouTube Music".into(),
             video_error: None,
             video_click: None,
             active_id: None,

@@ -8,6 +8,7 @@ impl Music {
         &mut self,
         mut content: Div,
         inset: f32,
+        below_heading: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let Some(filters) = self.page.library.clone() else {
@@ -51,13 +52,16 @@ impl Music {
                 cx,
             )
         });
-        // Measured on the web: chips sit 32px under the header and the grid
-        // starts 42px below them.
+        // Measured on the web: on Library (no heading), chips sit 32px under
+        // the header with 42px before the grid; under a browse heading (such as
+        // an artist's discography), they sit 16px below the title (handled by
+        // browse_heading's py(16)) with 22px before the grid.
+        let (top, bottom) = if below_heading { (0., 22.) } else { (29., 39.) };
         content = content.child(
             div()
                 .mx(px(inset))
-                .mt(px(29.))
-                .mb(px(39.))
+                .mt(px(top))
+                .mb(px(bottom))
                 .h(px(38.))
                 .flex_shrink_0()
                 .flex()
