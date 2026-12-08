@@ -313,7 +313,11 @@ impl Music {
                     })
                     .children(columns),
             );
-        let header_height = (heading_size * 1.2).max(36.);
+        // Below 500px the web shrinks the arrows to 24px, 8px apart, and below
+        // 480px its More and Play all buttons to 24px with 12px text.
+        let small_arrows = page.window < 500.;
+        let small_more = page.window < 480.;
+        let header_height = (heading_size * 1.2).max(if small_more { 24. } else { 36. });
         let arrow = |name, glyph, label, disabled: bool, step: Pixels| {
             let scroll = scroll.clone();
             let hover = if disabled {
@@ -329,7 +333,7 @@ impl Music {
                 hover,
                 self.theme,
             )
-            .size(px(36.))
+            .size(px(if small_arrows { 24. } else { 36. }))
             .tab_stop(!disabled)
             .border_1()
             .border_color(gpui::white().opacity(0.2))
@@ -355,7 +359,8 @@ impl Music {
         let heading_title = {
             let text = div()
                 .max_w_full()
-                .truncate()
+                // The web wraps long titles to a second line, then clips them.
+                .line_clamp(2)
                 .text_size(px(heading_size))
                 .line_height(relative(1.2))
                 .font_weight(FontWeight::BOLD)
@@ -421,20 +426,20 @@ impl Music {
                     .child(
                         div()
                             .flex()
-                            .gap(px(16.))
+                            .gap(px(if small_arrows { 8. } else { 16. }))
                             .children(more.map(|more| {
                                 div()
                                     .id(("carousel-more", index))
                                     .keyboard_control(self.theme)
-                                    .mr(px(8.))
-                                    .h(px(36.))
-                                    .px(px(15.))
+                                    .mr(px(if small_arrows { 0. } else { 8. }))
+                                    .h(px(if small_more { 24. } else { 36. }))
+                                    .px(px(if small_more { 7. } else { 15. }))
                                     .rounded_full()
                                     .border_1()
                                     .border_color(gpui::white().opacity(0.2))
                                     .flex()
                                     .items_center()
-                                    .text_size(px(14.))
+                                    .text_size(px(if small_more { 12. } else { 14. }))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(0xf1f1f1))
                                     .cursor_pointer()
