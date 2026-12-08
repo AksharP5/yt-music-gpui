@@ -153,6 +153,7 @@ pub(in crate::app) struct DetailList {
     /// frame are `None` until `attach_focus` gives them one.
     focus: Vec<Option<FocusHandle>>,
     needs_focus_handles: bool,
+    estimate: RowEstimate,
 }
 impl DetailList {
     pub(in crate::app) fn new() -> Self {
@@ -162,6 +163,7 @@ impl DetailList {
             episode_focus: VirtualListFocus::default(),
             focus: Vec::new(),
             needs_focus_handles: false,
+            estimate: RowEstimate::default(),
         }
     }
 
@@ -169,12 +171,14 @@ impl DetailList {
         self.state.reset(items);
         self.focus = vec![None; items];
         self.needs_focus_handles = items != 0;
+        self.estimate.invalidate();
     }
 
     pub(in crate::app) fn splice(&mut self, range: std::ops::Range<usize>, items: usize) {
         self.state.splice(range.clone(), items);
         self.focus.splice(range, std::iter::repeat_n(None, items));
         self.needs_focus_handles |= items != 0;
+        self.estimate.invalidate();
     }
 
     /// Gives the items added since the last frame their focus handles, keeping the scroll
@@ -652,6 +656,7 @@ impl Music {
         render: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) -> AnyElement + 'static,
     ) -> List {
         self.detail_list.attach_focus(cx);
+        self.detail_list.estimate.apply(&self.detail_list.state);
         self.scroll_areas.page = Some(Scroller::List(self.detail_list.state.clone()));
         list(
             self.detail_list.state.clone(),
@@ -975,22 +980,10 @@ impl Music {
                     .child(notice.clone()),
             );
         }
-        if self.rows.is_empty()
-            && (self.catalog_requests.is_loading(CatalogTarget::Page)
-                || matches!(
-                    self.account_operation,
-                    Some(AccountOperation::Restoring(_) | AccountOperation::Activating { .. })
-                ))
-        {
-            return content
-                .child(
-                    div()
-                        .px(px(inset))
-                        .py(px(24.))
-                        .text_color(self.theme.muted)
-                        .child("Loading music…"),
-                )
-                .into_any_element();
+        // Like the web, a page with nothing to show yet stays empty under the
+        // loading bar.
+        if self.page_blank() {
+            return content.into_any_element();
         }
         let (header_width, list_width, cover) = layout.collection_columns();
         // Stacked pages scroll from anywhere in the page, like the web's document: the
@@ -1258,7 +1251,9 @@ impl Music {
                     .child(list)
             };
         }
-        if self.page.continuation.is_some() && self.catalog_requests.is_loading(CatalogTarget::Page)
+        if self.page.continuation.is_some()
+            && self.pending_navigation.is_none()
+            && self.catalog_requests.is_loading(CatalogTarget::Page)
         {
             content = content.child(
                 div()

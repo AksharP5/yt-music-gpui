@@ -367,6 +367,7 @@ impl Render for Music {
                 cx.listener(|view, _, _, cx| view.end_drag(cx)),
             )
             .child(content)
+            .child(self.page_progress.clone())
             .children(slide)
             .children(player)
             .child(self.network_banner.clone())
@@ -374,6 +375,7 @@ impl Render for Music {
             .children(selection)
             .children(overlay)
             .children(toast)
+            .child(self.scrollbars.clone())
     }
 }
 
@@ -519,6 +521,128 @@ impl Render for PlayerSlide {
         self.music
             .update(cx, |music, cx| music.render_slide(window, cx))
             .unwrap_or_else(|_| div().into_any_element())
+    }
+}
+
+/// YouTube Music's page loading bar, a 2px line along the top of the window. It is
+/// its own view, so each frame of it redraws only the bar, not the page under it.
+pub(super) struct PageProgress {
+    music: WeakEntity<Music>,
+    run: Option<ProgressRun>,
+    _subscription: Subscription,
+}
+
+impl PageProgress {
+    pub(super) fn new(music: Entity<Music>, cx: &mut Context<Self>) -> Self {
+        // Music's changes start and finish the bar, which otherwise draws only its own frames.
+        let subscription = cx.observe(&music, |_, _, cx| cx.notify());
+        Self {
+            music: music.downgrade(),
+            run: None,
+            _subscription: subscription,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ProgressRun {
+    start: Instant,
+    done: Option<Instant>,
+}
+
+impl ProgressRun {
+    /// The web adds 1% a frame at 60 frames a second, and waits at 80% for the page.
+    const RATE: f32 = 0.6;
+    const WAIT: f32 = 0.8;
+    /// Once the page arrives, the web fills the bar with `transform 0.08s ease` and
+    /// hides it soon after.
+    const FILL: Duration = Duration::from_millis(80);
+    const HIDE: Duration = Duration::from_millis(130);
+
+    /// The bar's width as a fraction of the window's.
+    fn width(self, now: Instant) -> f32 {
+        let creep = |at: Instant| {
+            (at.duration_since(self.start).as_secs_f32() * Self::RATE).min(Self::WAIT)
+        };
+        let Some(done) = self.done else {
+            return creep(now);
+        };
+        let from = creep(done);
+        let fill = now.duration_since(done).as_secs_f32() / Self::FILL.as_secs_f32();
+        from + (1. - from) * fill.min(1.)
+    }
+}
+
+impl Render for PageProgress {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(music) = self.music.upgrade() else {
+            return div();
+        };
+        let music = music.read(cx);
+        let now = Instant::now();
+        let loading = music.page_loading();
+        match &mut self.run {
+            Some(run) if loading && run.done.is_some() => {
+                *run = ProgressRun {
+                    start: now,
+                    done: None,
+                }
+            }
+            Some(run) if !loading && run.done.is_none() => run.done = Some(now),
+            None if loading => {
+                self.run = Some(ProgressRun {
+                    start: now,
+                    done: None,
+                })
+            }
+            _ => {}
+        }
+        let Some(run) = self.run else {
+            return div();
+        };
+        if run
+            .done
+            .is_some_and(|done| now.duration_since(done) >= ProgressRun::HIDE)
+        {
+            self.run = None;
+            return div();
+        }
+        let width = run.width(now);
+        if run.done.is_some() || width < ProgressRun::WAIT {
+            window.request_animation_frame();
+        }
+        // The web draws the bar under its header, which hides it once the page has
+        // scrolled, and over an expanded guide, where the header has its own background.
+        if music.player_open || music.page_scrolled() {
+            return div();
+        }
+        let window_width: f32 = window.viewport_size().width.into();
+        let left = if music.sidebar_compact(window_width) {
+            0.
+        } else {
+            240.
+        };
+        div()
+            .absolute()
+            .top_0()
+            .left(px(left))
+            .right_0()
+            .h(px(2.))
+            .overflow_hidden()
+            .bg(music.theme.bg)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(-left))
+                    .h_full()
+                    .w(px(window_width * width))
+                    .bg(linear_gradient(
+                        90.,
+                        linear_color_stop(music.theme.accent, 0.8),
+                        linear_color_stop(rgb(0xff2791), 1.),
+                    )),
+            )
     }
 }
 
