@@ -43,7 +43,8 @@ enum UpNextRow {
 
 /// Up next's rows: the queued songs, then, while autoplay has songs or
 /// filters, its label, its filters and its songs. Keyboard stops follow the
-/// same order: each song's row and menu, and each filter.
+/// same order: each queued song's row and menu, each filter, then each
+/// autoplay song, which has no menu button on the web.
 #[derive(Clone, Copy)]
 pub(in crate::app) struct UpNextLayout {
     queued: usize,
@@ -75,7 +76,7 @@ impl UpNextLayout {
     }
 
     pub(in crate::app) fn stops(self) -> usize {
-        (self.queued + self.autoplay) * 2 + self.chips
+        self.queued * 2 + self.chips + self.autoplay
     }
 
     /// The row that holds a keyboard stop.
@@ -86,7 +87,7 @@ impl UpNextLayout {
         if after < self.chips {
             return self.queued + 1;
         }
-        self.queued + 1 + self.chip_rows() + (after - self.chips) / 2
+        self.queued + 1 + self.chip_rows() + (after - self.chips)
     }
 
     fn chip_stop(self, chip: usize) -> usize {
@@ -94,7 +95,7 @@ impl UpNextLayout {
     }
 
     fn autoplay_stop(self, index: usize) -> usize {
-        self.queued * 2 + self.chips + index * 2
+        self.queued * 2 + self.chips + index
     }
 }
 
@@ -499,7 +500,7 @@ impl Music {
             active.then_some(playing),
             dragged,
             handle,
-            menu,
+            Some(menu),
             cx,
         )
         .track_focus(&row_focus)
@@ -575,15 +576,9 @@ impl Music {
         };
         let stop = self.up_next_layout().autoplay_stop(index);
         let row_focus = self.queue_focus.handle(stop, cx);
-        let menu_focus = self.queue_focus.handle(stop + 1, cx);
-        let menu_track = track.clone();
-        let menu = self.row_menu(
-            ("autoplay-menu", index),
-            menu_focus,
-            cx,
-            move |view, window, cx| view.open_track_menu(menu_track.clone(), None, window, cx),
-        );
         let context_track = track.clone();
+        // The web keeps an autoplay song's duration on hover, with no menu button;
+        // a right-click still opens its menu.
         self.track_row(
             ("autoplay-row", index),
             &track,
@@ -591,7 +586,7 @@ impl Music {
             None,
             false,
             None,
-            menu,
+            None,
             cx,
         )
         .track_focus(&row_focus)
@@ -617,7 +612,7 @@ impl Music {
         current: Option<bool>,
         dragged: bool,
         handle: Option<Stateful<Div>>,
-        menu: AnyElement,
+        menu: Option<AnyElement>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let active = current.is_some();
@@ -740,10 +735,12 @@ impl Music {
                             .items_center()
                             .justify_end()
                             .text_color(rgb(SECONDARY))
-                            .group_hover("up-next-row", |duration| duration.invisible())
+                            .when(menu.is_some(), |duration| {
+                                duration.group_hover("up-next-row", |duration| duration.invisible())
+                            })
                             .child(duration),
                     )
-                    .child(div().absolute().top_0().right_0().child(menu)),
+                    .children(menu.map(|menu| div().absolute().top_0().right_0().child(menu))),
             )
     }
 
@@ -946,14 +943,14 @@ mod tests {
         assert_eq!(layout.rows(), 2 + 1 + 1 + 2);
         assert!(matches!(layout.row(3), UpNextRow::AutoplayChips));
         assert!(matches!(layout.row(4), UpNextRow::Autoplay(0)));
-        assert_eq!(layout.stops(), 2 * 2 + 3 + 2 * 2);
-        // Each queued row and menu, the three filters, then each autoplay row and menu.
+        assert_eq!(layout.stops(), 2 * 2 + 3 + 2);
+        // Each queued row and menu, the three filters, then each autoplay row.
         let rows: Vec<_> = (0..layout.stops())
             .map(|stop| layout.stop_row(stop))
             .collect();
-        assert_eq!(rows, [0, 0, 1, 1, 3, 3, 3, 4, 4, 5, 5]);
+        assert_eq!(rows, [0, 0, 1, 1, 3, 3, 3, 4, 5]);
         assert_eq!(layout.chip_stop(0), 4);
-        assert_eq!(layout.autoplay_stop(1), 9);
+        assert_eq!(layout.autoplay_stop(1), 8);
     }
 
     #[test]
