@@ -33,7 +33,7 @@ mod track_state;
 mod video;
 mod watch;
 
-use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use gpui::App;
 use std::io::{self, Write};
 
 fn print_cli(output: std::fmt::Arguments<'_>) {
@@ -169,46 +169,25 @@ fn main() {
     });
     // Before the window opens, which takes hundreds of milliseconds.
     let home = app::HomePrefetch::start(startup);
-    gpui_platform::application()
-        .with_assets(assets::Assets)
-        .run(move |cx: &mut App| {
-            if let Err(error) = assets::load_fonts(cx) {
-                eprintln!("Could not load the interface font: {error:#}");
-            }
-            input::init(cx);
-            #[cfg(target_os = "macos")]
-            app_menu::init(cx);
-            if let Err(error) = shutdown_on_signal(cx) {
-                eprintln!("Could not install shutdown signal handlers: {error}");
-                std::process::exit(1);
-            }
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-            let bounds = Bounds::centered(None, size(px(1320.), px(860.)), cx);
-            let window = cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(850.), px(560.))),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("YouTube Music".into()),
-                        ..Default::default()
-                    }),
-                    app_id: Some("yt-music-gpui".into()),
-                    ..Default::default()
-                },
-                |window, cx| cx.new(|cx| app::Music::new(startup, home, window, cx)),
-            );
-            if let Err(error) = window {
-                eprintln!("Could not open the window: {error:#}");
-                cx.quit();
-                return;
-            }
-            cx.activate(true);
-        });
+    let application = gpui_platform::application().with_assets(assets::Assets);
+    #[cfg(target_os = "macos")]
+    application.on_reopen(app::reopen);
+    application.run(move |cx: &mut App| {
+        if let Err(error) = assets::load_fonts(cx) {
+            eprintln!("Could not load the interface font: {error:#}");
+        }
+        input::init(cx);
+        #[cfg(target_os = "macos")]
+        app_menu::init(cx);
+        if let Err(error) = shutdown_on_signal(cx) {
+            eprintln!("Could not install shutdown signal handlers: {error}");
+            std::process::exit(1);
+        }
+        if let Err(error) = app::launch(startup, home, cx) {
+            eprintln!("Could not open the window: {error:#}");
+            cx.quit();
+        }
+    });
 }
 
 #[cfg(all(test, unix))]

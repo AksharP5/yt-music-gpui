@@ -44,6 +44,7 @@ mod dialogs;
 mod header;
 mod interaction;
 mod library_actions;
+mod lifecycle;
 mod navigation;
 mod pages;
 mod playback;
@@ -65,6 +66,12 @@ use dialogs::settings::{SettingMenu, SettingsSection};
 use dialogs::*;
 use interaction::Drag;
 use library_actions::is_disliked;
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+pub(crate) use lifecycle::close_window;
+pub use lifecycle::launch;
+#[cfg(target_os = "macos")]
+pub use lifecycle::reopen;
+use lifecycle::{show_window, window_should_close};
 pub use navigation::HomePrefetch;
 use navigation::*;
 #[cfg(test)]
@@ -246,8 +253,13 @@ pub struct Music {
     drag: Option<Drag>,
     seek_bounds: Rc<Cell<Bounds<Pixels>>>,
     volume_bounds: Rc<Cell<Bounds<Pixels>>>,
-    /// The window showing this view.
-    window_handle: AnyWindowHandle,
+    /// The window showing Music. Music outlives it: on macOS and Linux, closing the
+    /// window keeps playing, and the next window shows the same state.
+    window_handle: Option<AnyWindowHandle>,
+    /// Where the last window was, for the next one.
+    window_bounds: Option<WindowBounds>,
+    /// Quits a windowless app that has stopped playing; see `lifecycle`.
+    idle_quit: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
