@@ -20,7 +20,7 @@ impl Music {
         };
         if !self.page.chips.is_empty() {
             content = content.child(
-                chip_row("home-filters", self.theme)
+                chip_row("home-filters")
                     .mx(px(layout.inset))
                     .mt(px(above))
                     .mb(px(below))
