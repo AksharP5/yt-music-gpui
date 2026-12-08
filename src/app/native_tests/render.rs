@@ -1508,6 +1508,7 @@ async fn responsive_explore(ui: &mut NativeWindow<'_>) {
         },
     );
     for (width, left, top, tile_width, height) in [
+        (400., 16, 88, 176, 88),
         (935., 134, 96, 361, 88),
         (936., 302, 96, 131, 103),
         (956., 302, 96, 136, 103),
