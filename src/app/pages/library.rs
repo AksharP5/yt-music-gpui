@@ -8,6 +8,7 @@ impl Music {
         &mut self,
         mut content: Div,
         inset: f32,
+        below_heading: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let Some(filters) = self.page.library.clone() else {
@@ -51,13 +52,16 @@ impl Music {
                 cx,
             )
         });
-        // Measured on the web: chips sit 32px under the header and the grid
-        // starts 42px below them.
+        // Measured on the web: on Library (no heading), chips sit 32px under
+        // the header with 42px before the grid; under a browse heading (such as
+        // an artist's discography), they sit 16px below the title (handled by
+        // browse_heading's py(16)) with 22px before the grid.
+        let (top, bottom) = if below_heading { (0., 22.) } else { (29., 39.) };
         content = content.child(
             div()
                 .mx(px(inset))
-                .mt(px(29.))
-                .mb(px(39.))
+                .mt(px(top))
+                .mb(px(bottom))
                 .h(px(38.))
                 .flex_shrink_0()
                 .flex()
@@ -81,5 +85,99 @@ impl Music {
             detail,
             self.theme.muted,
         ))
+    }
+
+    /// Whether this empty page should show the web's signed-out sign-in prompt
+    /// instead of a local heading, filter chips, or plain empty message.
+    pub(in crate::app) fn guest_empty_prompt(&self) -> bool {
+        if self.account.is_some() || !self.rows.is_empty() {
+            return false;
+        }
+        match self.route {
+            Route::Recent | Route::Library(Section::History) => true,
+            Route::Saved | Route::Library(_) => self.library.saved.is_empty(),
+            _ => false,
+        }
+    }
+
+    /// The web's signed-out Library and History prompts.
+    pub(in crate::app) fn guest_empty_state(
+        &self,
+        layout: super::PageLayout,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.guest_empty_prompt() {
+            return None;
+        }
+        let history = matches!(self.route, Route::Recent | Route::Library(Section::History));
+        let (glyph, title, detail) = if history {
+            (
+                Some("history"),
+                "Sign in to view your history",
+                "Revisit old favorites and discover new songs",
+            )
+        } else {
+            (
+                None,
+                "Explore your favorites",
+                "Sign in to access tracks that you liked or saved",
+            )
+        };
+        let sign_in = div()
+            .id("guest-empty-sign-in")
+            .keyboard_control(self.theme)
+            .mt(px(24.))
+            .h(px(36.))
+            .min_w(px(88.))
+            .px(px(15.))
+            .rounded_full()
+            .border_1()
+            .border_color(gpui::white().opacity(0.2))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(14.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(0xf1f1f1))
+            .cursor_pointer()
+            .hover(|button| button.bg(gpui::white().opacity(0.1)))
+            .child("Sign in")
+            .on_click(cx.listener(|view, _, window, cx| view.connect_account(window, cx)));
+        Some(
+            div()
+                .flex_1()
+                .w_full()
+                .pt(px(140.))
+                .px(px(layout.inset))
+                .flex()
+                .flex_col()
+                .items_center()
+                .text_center()
+                .when_some(glyph, |empty, glyph| {
+                    empty.child(
+                        div()
+                            .mb(px(40.))
+                            .child(icon(glyph, 120., rgb(0xaaaaaa).into())),
+                    )
+                })
+                .child(
+                    div()
+                        .text_size(px(20.))
+                        .line_height(px(24.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(self.theme.text)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .mt(px(8.))
+                        .text_size(px(layout.text_size()))
+                        .line_height(relative(1.2))
+                        .text_color(self.theme.muted)
+                        .child(detail),
+                )
+                .child(sign_in)
+                .into_any_element(),
+        )
     }
 }

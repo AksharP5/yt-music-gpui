@@ -447,20 +447,19 @@ impl Music {
                 .and_then(|watch| watch.current.as_ref()?.duration);
         }
         let playing = active && self.transport().status == media_controls::PlaybackStatus::Playing;
-        // The hover handle overlays the thumbnail instead of reserving a gutter.
+        // As on the web, the hover handle takes its own 24 px slot and 8 px gap before
+        // the thumbnail, pushing the rest of the row aside.
         let show_handle = dragged || self.player_page.hovered_row == Some(index);
         let handle = show_handle.then(|| {
             div()
                 .id(("queue-handle", index))
-                .absolute()
-                .left(px(8.))
-                .size(px(32.))
+                .size(px(24.))
+                .mr(px(8.))
                 .flex()
                 .flex_shrink_0()
                 .items_center()
                 .justify_center()
                 .cursor_grab()
-                .bg(self.theme.bg)
                 .child(icon("drag-handle", 24., rgb(0xf1f1f1).into()))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -630,7 +629,8 @@ impl Music {
             .line_height(px(text * 1.2))
             .cursor_pointer()
             .when(active, |row| row.bg(gpui::white().opacity(0.1)))
-            .when(dragged, |row| row.bg(self.theme.raised).shadow_lg())
+            // The web darkens the row being dragged.
+            .when(dragged, |row| row.bg(gpui::black().opacity(0.3)))
             .child(
                 div()
                     .absolute()
@@ -640,6 +640,7 @@ impl Music {
                     .h(px(1.))
                     .bg(gpui::white().opacity(0.1)),
             )
+            .children(handle)
             .child(
                 div()
                     .relative()
@@ -712,7 +713,6 @@ impl Music {
                     )
                     .child(div().absolute().top_0().right_0().child(menu)),
             )
-            .children(handle)
     }
 
     /// The hover menu button that replaces the duration, as on the web. Keyboard focus
@@ -884,7 +884,7 @@ impl Music {
         let Some(Reorder { from, to }) = self.player_page.reorder.take() else {
             return;
         };
-        // The handle covers the artwork, so a press that never became a drag is a click.
+        // The handle is part of the row, so a press that never became a drag is a click.
         if self.player_page.press.take().is_some() {
             self.play_queue_row(from, cx);
             return;

@@ -1,11 +1,17 @@
 //! Keyboard input must act on the visible dialog rather than a background control.
 
-use super::navigation::check_cache_window;
+use super::navigation::{check_cache_window, reply};
 use super::render::{key, wait_for_presented_frame};
 use crate::app::{Overlay, Route};
 use crate::catalog::{BrowseChoice, BrowseLink};
 use crate::media_controls;
 use gpui::{AppContext, MouseMoveEvent, PlatformInput, point};
+
+/// Where the app is going: a navigation from a page on screen waits for its read, so
+/// the route changes only when the page arrives.
+pub(super) fn destination(music: &crate::app::Music) -> &Route {
+    music.pending_navigation.as_ref().unwrap_or(&music.route)
+}
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
@@ -16,9 +22,8 @@ fn tab_reaches_a_stacked_playlist_header_before_its_songs() -> anyhow::Result<()
         ui.update(|view, window, cx| {
             window.resize(gpui::size(gpui::px(1470.), gpui::px(760.)));
             view.sidebar_collapsed = true;
-            view.navigate(Route::Browse(BrowseLink::new("VLtest", "Playlist")), cx);
-            view.page = page(40, false);
-            view.page.header = crate::catalog::parse_page(
+            let mut playlist = page(40, false);
+            playlist.header = crate::catalog::parse_page(
                 &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
                         "title":{"simpleText":"Playlist"}
                     }},"contents":[]}),
@@ -26,8 +31,8 @@ fn tab_reaches_a_stacked_playlist_header_before_its_songs() -> anyhow::Result<()
             )
             .unwrap()
             .header;
-            view.rebuild_rows();
-            cx.notify();
+            view.navigate(Route::Browse(BrowseLink::new("VLtest", "Playlist")), cx);
+            reply(view, playlist, cx);
         });
         ui.frame().await;
         ui.update(|view, window, cx| {
@@ -784,6 +789,26 @@ fn mute_preserves_the_chosen_volume_and_slider_changes_unmute() -> anyhow::Resul
             expect_volume(20.);
         });
         super::render::capture_frame(window, ui.cx, "volume-unmuted-from-zero");
+
+        // As on the web, every wheel event over the slider steps by 10, whatever
+        // its size, and a muted slider steps from the volume it would unmute to.
+        ui.key("m").await;
+        expect_volume(0.);
+        hover_slider(ui.cx).await;
+        for (delta, volume) in [(4., 30.), (-400., 20.)] {
+            ui.dispatch([PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+                position: slider,
+                delta: gpui::ScrollDelta::Pixels(point(gpui::px(0.), gpui::px(delta))),
+                touch_phase: gpui::TouchPhase::Moved,
+                ..Default::default()
+            })]);
+            ui.frame().await;
+            ui.update(|music, _, _| {
+                assert!(!music.library.muted);
+                assert_eq!(music.library.volume, volume);
+            });
+            expect_volume(volume);
+        }
     })
 }
 
@@ -814,7 +839,7 @@ fn help_blocks_background_keyboard_clicks_and_restores_focus() -> anyhow::Result
             ui.update(|music, _, _| {
                 assert!(matches!(music.overlay, Some(Overlay::Help)));
                 assert!(
-                    music.route == Route::Explore,
+                    *destination(music) == Route::Explore,
                     "Keyboard activation inside Help must not open the background playlist"
                 );
             });
@@ -827,7 +852,7 @@ fn help_blocks_background_keyboard_clicks_and_restores_focus() -> anyhow::Result
         });
         ui.key("enter").await;
         ui.update(|music, _, _| {
-            assert!(matches!(&music.route, Route::Browse(link) if link.id == "VLkeyboard"));
+            assert!(matches!(destination(music), Route::Browse(link) if link.id == "VLkeyboard"));
         });
     })
 }
@@ -907,7 +932,7 @@ fn country_arrows_choose_the_highlighted_country_after_tabbing_into_rows() -> an
         ui.update(|music, _, _| {
             assert!(music.overlay.is_none());
             assert_eq!(
-                match &music.route {
+                match destination(music) {
                     Route::Browse(link) => Some(link.id.as_str()),
                     _ => None,
                 },
@@ -1046,7 +1071,7 @@ fn album_card_menu_queues_and_goes_to_its_artist() -> anyhow::Result<()> {
         ui.key("enter").await;
         ui.update(|view, _, _| {
             assert!(view.overlay.is_none());
-            assert!(view.route == Route::Browse(artist.clone()));
+            assert!(*destination(view) == Route::Browse(artist.clone()));
         });
     })
 }
@@ -1248,6 +1273,7 @@ fn back_and_forward_close_the_guide_drawer() -> anyhow::Result<()> {
             music.account = None;
             window.resize(size(px(900.), px(800.)));
             music.navigate(Route::Home, cx);
+            reply(music, crate::app::sync::tests::page(1, false), cx);
             window.focus(&music.focus, cx);
         });
         ui.frame().await;
@@ -1633,9 +1659,8 @@ fn tab_carries_on_from_a_focused_row_that_scrolled_away() -> anyhow::Result<()> 
         ui.update(|view, window, cx| {
             window.resize(gpui::size(gpui::px(1470.), gpui::px(760.)));
             view.sidebar_collapsed = true;
-            view.navigate(Route::Browse(BrowseLink::new("VLtest", "Playlist")), cx);
-            view.page = page(60, false);
-            view.page.header = crate::catalog::parse_page(
+            let mut playlist = page(60, false);
+            playlist.header = crate::catalog::parse_page(
                 &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
                         "title":{"simpleText":"Playlist"}
                     }},"contents":[]}),
@@ -1643,9 +1668,8 @@ fn tab_carries_on_from_a_focused_row_that_scrolled_away() -> anyhow::Result<()> 
             )
             .unwrap()
             .header;
-            view.catalog_requests
-                .cancel(crate::app::CatalogTarget::Page);
-            view.rebuild_rows();
+            view.navigate(Route::Browse(BrowseLink::new("VLtest", "Playlist")), cx);
+            reply(view, playlist, cx);
         });
         ui.frame().await;
         find(ui.cx).await;

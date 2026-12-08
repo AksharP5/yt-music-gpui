@@ -170,7 +170,8 @@ impl Music {
                                                 .items_center()
                                                 .justify_center()
                                                 .hover(|button| button.bg(self.theme.raised))
-                                                .child(icon("search", 18., self.theme.text)),
+                                                .child(icon("search", 18., self.theme.text))
+                                                .child(PressFeedback),
                                         )
                                         .on_click(cx.listener(|view, _, window, cx| {
                                             view.open_search(window, cx)
