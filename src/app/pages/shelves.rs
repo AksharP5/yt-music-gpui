@@ -318,6 +318,7 @@ impl Music {
         // 480px its More and Play all buttons to 24px with 12px text.
         let small_arrows = page.window < 500.;
         let small_more = page.window < 480.;
+        let title_at_bottom = more.is_some() && !compact_shelf_heading;
         let header_height = (heading_size * 1.2).max(if small_more { 24. } else { 36. });
         let arrow = |name, glyph, label, disabled: bool, step: Pixels| {
             let scroll = scroll.clone();
@@ -418,6 +419,9 @@ impl Music {
                         div()
                             .flex_1()
                             .min_w_0()
+                            // The web centers a short title beside the arrows, but lines it up
+                            // with a More button's bottom on Home and Explore.
+                            .when(!title_at_bottom, |heading| heading.self_center())
                             .when(!strapline.is_empty(), |heading| {
                                 let size = page.text_size();
                                 heading.child(

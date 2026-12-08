@@ -542,7 +542,19 @@ impl Music {
                             .page
                             .header
                             .as_ref()
-                            .map(|header| header.description_links.clone())
+                            .map(|header| {
+                                header
+                                    .description_links
+                                    .iter()
+                                    .map(|(range, url)| {
+                                        (
+                                            range.clone(),
+                                            url.clone(),
+                                            cx.focus_handle().tab_stop(true),
+                                        )
+                                    })
+                                    .collect()
+                            })
                             .unwrap_or_default(),
                     };
                     view.open_overlay(description, window, cx);
