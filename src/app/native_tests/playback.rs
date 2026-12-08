@@ -542,7 +542,7 @@ fn play_requests_use_the_latest_listening_position() -> Result<()> {
                     result: Ok(Some(super::account::connection(session.clone()))),
                     save_session: false,
                 },
-                window,
+                Some(window),
                 cx,
             );
             assert_eq!(
@@ -580,7 +580,7 @@ fn play_requests_use_the_latest_listening_position() -> Result<()> {
                     watchtime: false,
                     resume_seconds: Some(61.),
                 },
-                window,
+                Some(window),
                 cx,
             );
             let Some(crate::app::AccountOperation::Activating { resume, .. }) =
@@ -1535,7 +1535,7 @@ fn account_changes_cancel_pending_shuffle_in_desktop_controls() -> Result<()> {
                             )))),
                             save_session: false,
                         },
-                        window,
+                        Some(window),
                         cx,
                     );
                     assert!(matches!(
@@ -1551,7 +1551,7 @@ fn account_changes_cancel_pending_shuffle_in_desktop_controls() -> Result<()> {
                             result: Err("Synthetic refresh failure".into()),
                             save_session: false,
                         },
-                        window,
+                        Some(window),
                         cx,
                     );
                     assert!(matches!(
@@ -1594,7 +1594,7 @@ fn account_changes_cancel_pending_shuffle_in_desktop_controls() -> Result<()> {
                             operation,
                             result: Ok(()),
                         },
-                        window,
+                        Some(window),
                         cx,
                     );
                 }
@@ -1699,7 +1699,7 @@ fn collection_shuffle_refreshes_actions_only_when_the_account_changes() -> Resul
                 });
                 view.account_event(crate::account::Event::Connected {
                     operation, result:Ok(Some(super::account::connection(next.clone()))), save_session:false,
-                },window,cx);
+                },Some(window),cx);
                 assert!(matches!(view.account_operation, Some(AccountOperation::Activating { .. })));
                 view.shuffle_queue(cx);
                 assert!(view.playback_jobs.captured().is_empty());
@@ -2311,7 +2311,7 @@ fn check_older_watch_reply_after_song_menu_edit(library: bool, refresh: bool) ->
                     result: Ok(Effect::Changed),
                     session_rejected: false,
                 },
-                window,
+                Some(window),
                 cx,
             );
             let current = view.library.queue.current().unwrap();
