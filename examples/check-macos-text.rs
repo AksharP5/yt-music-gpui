@@ -9,6 +9,7 @@ fn main() -> Result<()> {
         Cow::Borrowed(include_bytes!("../assets/fonts/Roboto-Regular.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/Roboto-Medium.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/Roboto-Bold.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/RobotoMono-Bold.ttf")),
     ])?;
     let font_id = text.font_id(&font("Roboto"))?;
     for letter in "Home".chars() {
@@ -47,6 +48,22 @@ fn main() -> Result<()> {
     ensure!(
         regular != medium && medium != bold && regular != bold,
         "Roboto weights share a face: H advances {regular}, {medium}, {bold}"
+    );
+    // The shortcut sheet draws its keys in Roboto Mono, as the web does.
+    let mono = text.font_id(&Font {
+        weight: FontWeight::BOLD,
+        ..font("Roboto Mono")
+    })?;
+    let mono_advance = |letter| -> Result<f32> {
+        let glyph = text
+            .glyph_for_char(mono, letter)
+            .context("missing mono glyph")?;
+        Ok(text.advance(mono, glyph)?.width)
+    };
+    let (narrow, wide) = (mono_advance('i')?, mono_advance('M')?);
+    ensure!(
+        narrow == wide,
+        "Roboto Mono fell back to a proportional face: i {narrow}, M {wide}"
     );
     Ok(())
 }

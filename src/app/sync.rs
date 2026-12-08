@@ -1276,6 +1276,10 @@ impl Music {
     }
 
     pub(super) fn revalidate_page(&mut self, cx: &mut Context<Self>) {
+        // The page on screen is about to give way, and a read now would drop the navigation.
+        if self.pending_navigation.is_some() {
+            return;
+        }
         let query = self.route.page_query(&self.page);
         self.request(Query::Revalidate(Box::new(query)), cx);
     }
