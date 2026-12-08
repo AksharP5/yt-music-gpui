@@ -363,6 +363,7 @@ impl Music {
         let player_slide_view = cx.new(|_| PlayerSlide::new(music.downgrade()));
         let network_banner = cx.new(|cx| NetworkBanner::new(music.clone(), cx));
         let page_progress = cx.new(|cx| PageProgress::new(music.clone(), cx));
+        let scrollbars = cx.new(|_| Scrollbars::new(music.downgrade()));
         let mut view = Self {
             #[cfg(test)]
             renders: 0,
@@ -373,6 +374,7 @@ impl Music {
             player_slide_view,
             network_banner,
             page_progress,
+            scrollbars,
             theme: Theme::load(),
             session,
             account: None,

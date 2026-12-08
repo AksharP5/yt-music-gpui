@@ -375,6 +375,7 @@ impl Render for Music {
             .children(selection)
             .children(overlay)
             .children(toast)
+            .child(self.scrollbars.clone())
     }
 }
 

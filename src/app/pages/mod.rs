@@ -153,6 +153,7 @@ pub(in crate::app) struct DetailList {
     /// frame are `None` until `attach_focus` gives them one.
     focus: Vec<Option<FocusHandle>>,
     needs_focus_handles: bool,
+    estimate: RowEstimate,
 }
 impl DetailList {
     pub(in crate::app) fn new() -> Self {
@@ -162,6 +163,7 @@ impl DetailList {
             episode_focus: VirtualListFocus::default(),
             focus: Vec::new(),
             needs_focus_handles: false,
+            estimate: RowEstimate::default(),
         }
     }
 
@@ -169,12 +171,14 @@ impl DetailList {
         self.state.reset(items);
         self.focus = vec![None; items];
         self.needs_focus_handles = items != 0;
+        self.estimate.invalidate();
     }
 
     pub(in crate::app) fn splice(&mut self, range: std::ops::Range<usize>, items: usize) {
         self.state.splice(range.clone(), items);
         self.focus.splice(range, std::iter::repeat_n(None, items));
         self.needs_focus_handles |= items != 0;
+        self.estimate.invalidate();
     }
 
     /// Gives the items added since the last frame their focus handles, keeping the scroll
@@ -439,6 +443,18 @@ impl PageLayout {
         (columns, gap, width, cards)
     }
 
+    pub(in crate::app) fn video_grid(self) -> (usize, f32, f32, Self) {
+        // Measured on music.youtube.com/new_releases/videos: 2 columns when
+        // narrow, 4 on medium/wide/large, 5 on huge, all with a 24px gap.
+        let (columns, gap) = match self.tier {
+            Tier::Narrow => (2, 24.),
+            Tier::Medium | Tier::Wide | Tier::Large => (4, 24.),
+            Tier::Huge => (5, 24.),
+        };
+        let width = (self.column - (columns - 1) as f32 * gap) / columns as f32;
+        (columns, gap, width, self)
+    }
+
     /// Mood and genre buttons per row in the web's Moods & genres grid.
     pub(in crate::app) fn mood_columns(self) -> usize {
         match self.tier {
@@ -645,6 +661,16 @@ impl Music {
                 .all(|item| matches!(item, Item::Collection(_)))
     }
 
+    /// A page that is one grid of 16:9 videos, such as New releases' Music videos.
+    pub(in crate::app) fn video_grid(&self) -> bool {
+        !self.route.is_home()
+            && !matches!(self.route, Route::Explore | Route::Search(_))
+            && !self.grouped_rows()
+            && !self.rows.is_empty()
+            && self.page.shelves.len() == 1
+            && self.page.shelves[0].layout == ShelfLayout::Videos
+    }
+
     /// Gives the page scroller and each focusable row the same virtual list.
     fn page_list(
         &mut self,
@@ -652,6 +678,7 @@ impl Music {
         render: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) -> AnyElement + 'static,
     ) -> List {
         self.detail_list.attach_focus(cx);
+        self.detail_list.estimate.apply(&self.detail_list.state);
         self.scroll_areas.page = Some(Scroller::List(self.detail_list.state.clone()));
         list(
             self.detail_list.state.clone(),
@@ -779,13 +806,21 @@ impl Music {
                             .id(("shelf-more", index))
                             .keyboard_control(self.theme)
                             .h(px(36.))
-                            .px(px(16.))
+                            .px(px(15.))
                             .rounded_full()
                             .border_1()
-                            .border_color(self.theme.border)
+                            .border_color(gpui::white().opacity(0.2))
                             .flex()
                             .items_center()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(0xf1f1f1))
                             .cursor_pointer()
+                            .hover(|button| {
+                                button
+                                    .bg(gpui::white().opacity(0.2))
+                                    .border_color(gpui::transparent_black())
+                            })
                             .child(link.title.clone())
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.navigate(Route::Browse(link.clone()), cx);
@@ -865,7 +900,8 @@ impl Music {
         // back button, and their title scrolls away with the page.
         let guest_empty = self.guest_empty_prompt();
         let titled = !home && !search && !collection && !library && !guest_empty;
-        let title_scrolls = titled && (self.grouped_rows() || self.collection_grid());
+        let title_scrolls =
+            titled && (self.grouped_rows() || self.collection_grid() || self.video_grid());
         if titled && !title_scrolls {
             content = content.child(self.browse_heading(inset, cx));
         }
@@ -1146,10 +1182,20 @@ impl Music {
                         view.prefetch_page(range.end, view.rows.len().div_ceil(columns), 2, cx);
                         range
                             .map(|row| {
-                                view.card_row(row, columns, card_width, gap, layout, cx)
-                                    .h(px(row_height))
-                                    .px(px(inset))
-                                    .into_any_element()
+                                view.card_row(
+                                    row,
+                                    CardGrid {
+                                        columns,
+                                        width: card_width,
+                                        gap,
+                                        layout,
+                                        shelf: ShelfLayout::Cards,
+                                    },
+                                    cx,
+                                )
+                                .h(px(row_height))
+                                .px(px(inset))
+                                .into_any_element()
                             })
                             .collect::<Vec<_>>()
                     }),
@@ -1159,9 +1205,23 @@ impl Music {
                 .min_h_0()
                 .into_any_element()
             } else if title_scrolls {
-                // A grid page such as Albums & singles: its title scrolls with
-                // the rows, so one list row holds one row of cards.
-                let (columns, gap, card_width, cards) = layout.small_grid();
+                // A grid page such as Albums & singles or Music videos: its
+                // title scrolls with the rows, so one list row holds one row
+                // of cards.
+                let (columns, gap, card_width, cards, shelf) = if self.video_grid() {
+                    let (columns, gap, card_width, cards) = layout.video_grid();
+                    (columns, gap, card_width, cards, ShelfLayout::Videos)
+                } else {
+                    let (columns, gap, card_width, cards) = layout.small_grid();
+                    (columns, gap, card_width, cards, ShelfLayout::Cards)
+                };
+                let grid = CardGrid {
+                    columns,
+                    width: card_width,
+                    gap,
+                    layout: cards,
+                    shelf,
+                };
                 let rows = self.rows.len().div_ceil(columns);
                 self.detail_list.set_inline_header(true);
                 self.detail_list.set_rows(rows);
@@ -1177,8 +1237,8 @@ impl Music {
                             .into_any_element();
                     };
                     view.prefetch_page(row + 1, rows, 2, cx);
-                    // The web's library grid leaves 40px between rows.
-                    view.card_row(row, columns, card_width, gap, cards, cx)
+                    // The web's grid pages leave 40px between rows.
+                    view.card_row(row, grid, cx)
                         .px(px(inset))
                         .pb(px(40.))
                         .into_any_element()
@@ -1267,29 +1327,28 @@ impl Music {
 
 impl Music {
     /// One row of a collection grid's cards.
-    fn card_row(
-        &mut self,
-        row: usize,
-        columns: usize,
-        width: f32,
-        gap: f32,
-        layout: PageLayout,
-        cx: &Context<Self>,
-    ) -> Div {
-        let first = row * columns;
+    fn card_row(&mut self, row: usize, grid: CardGrid, cx: &Context<Self>) -> Div {
+        let first = row * grid.columns;
         let items = self
             .rows
             .iter()
             .skip(first)
-            .take(columns)
+            .take(grid.columns)
             .cloned()
             .collect::<Vec<_>>();
-        div().flex().items_start().gap(px(gap)).children(
+        div().flex().items_start().gap(px(grid.gap)).children(
             items
                 .into_iter()
                 .enumerate()
                 .map(|(column, item)| {
-                    self.card(item, first + column, width, ShelfLayout::Cards, layout, cx)
+                    self.card(
+                        item,
+                        first + column,
+                        grid.width,
+                        grid.shelf,
+                        grid.layout,
+                        cx,
+                    )
                 })
                 .collect::<Vec<_>>(),
         )
@@ -1321,4 +1380,13 @@ impl Music {
             );
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct CardGrid {
+    columns: usize,
+    width: f32,
+    gap: f32,
+    layout: PageLayout,
+    shelf: ShelfLayout,
 }

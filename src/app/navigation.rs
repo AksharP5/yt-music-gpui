@@ -1239,7 +1239,11 @@ impl Music {
         }
         match result.result {
             Ok(mut page) => {
-                // A playlist sorted in place arrives without its header.
+                // A page reloaded in place (sort, filter chip, or podcast filter)
+                // arrives without its header or title.
+                if !append && page.title.is_empty() {
+                    page.title = self.page.title.clone();
+                }
                 if !append
                     && page.header.is_none()
                     && !page.playlist_sort.is_empty()
@@ -1496,7 +1500,7 @@ impl CatalogRequests {
                                 Query::SidebarPlaylists => catalog.library(Section::Playlists),
                                 Query::SidebarMore(token) => catalog.more(token),
                                 Query::Reload(token) => {
-                                    catalog.more(token).map(|page| page.with_reload(token))
+                                    catalog.reload(token).map(|page| page.with_reload(token))
                                 }
                                 Query::Revalidate(_) => Err(anyhow::anyhow!("Nested revalidation")),
                                 Query::PlaylistChoices(_) => {
@@ -1621,11 +1625,11 @@ fn local_library_filters(selected: Option<Section>) -> LibraryFilters {
         Some(section) => LibraryFilters {
             clear: Some(landing.clone()),
             chips: vec![chip(section)],
-            sort: Vec::new(),
             empty: Some((
                 format!("No {} yet", section.title().to_lowercase()),
                 format!("{} you save will show here", section.title()),
             )),
+            ..LibraryFilters::default()
         },
         None => LibraryFilters {
             chips: LOCAL_SECTIONS.into_iter().map(chip).collect(),

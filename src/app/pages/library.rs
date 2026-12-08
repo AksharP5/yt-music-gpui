@@ -43,6 +43,24 @@ impl Music {
                             view.navigate(Route::library_chip(target.clone()), cx)
                         }))
                     }),
+            )
+            .children(
+                filters
+                    .reload_chips
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, choice)| {
+                        let reload = choice.reload;
+                        search_chip(
+                            ("library-reload-chip", index),
+                            Some(choice.label.into()),
+                            choice.selected,
+                            self.theme,
+                        )
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.request(Query::Reload(reload.clone()), cx)
+                        }))
+                    }),
             );
         let sort = self.page.selected_sort().map(|current| {
             self.page_sort_menu(
@@ -54,8 +72,9 @@ impl Music {
         });
         // Measured on the web: on Library (no heading), chips sit 32px under
         // the header with 42px before the grid; under a browse heading (such as
-        // an artist's discography), they sit 16px below the title (handled by
-        // browse_heading's py(16)) with 22px before the grid.
+        // an artist's discography), the 38px sort menu starts 16px below the
+        // title (browse_heading's py(16)) and the 32px chips align to its bottom
+        // (+6px, 22px below the title) with 22px before the grid.
         let (top, bottom) = if below_heading { (0., 22.) } else { (29., 39.) };
         content = content.child(
             div()
@@ -65,7 +84,8 @@ impl Music {
                 .h(px(38.))
                 .flex_shrink_0()
                 .flex()
-                .items_center()
+                .when(below_heading, |row| row.items_end())
+                .when(!below_heading, |row| row.items_center())
                 .gap(px(24.))
                 .child(chips)
                 .children(sort),
