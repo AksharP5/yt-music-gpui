@@ -938,7 +938,7 @@ async fn scrolled_artist_survives_tab(ui: &mut NativeWindow<'_>, bounds_changes:
             subscription_label: String::new(),
             subscriber_count: String::new(),
             about_views: String::new(),
-            biography_links: Vec::new(),
+            description_links: Vec::new(),
         });
         for title in ["Albums", "Singles & EPs", "Videos"] {
             music.page.shelves.push(Shelf {
@@ -3421,7 +3421,7 @@ fn artist_biography_reveals_links_and_ignores_secondary_clicks() -> anyhow::Resu
             .unwrap()
             .header;
             artist.description = format!("{prefix}{first_label}\n{second_label}");
-            artist.header.as_mut().unwrap().biography_links = vec![
+            artist.header.as_mut().unwrap().description_links = vec![
                 (first..first + first_label.len(), wiki.clone()),
                 (second..second + second_label.len(), license.clone()),
             ];
