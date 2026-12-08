@@ -947,6 +947,38 @@ fn player_error_does_not_paint_over_the_side_panel() -> anyhow::Result<()> {
     })
 }
 
+/// Below 616 wide the player page fills the window like the web's phone layout. Its tabs
+/// wait 68px above the bottom and raise a sheet; the bar that replaces the controls lowers it.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn the_mobile_player_page_raises_and_lowers_its_sheet() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let (width, height) = (400., 800.);
+        ui.update(|view, win, cx| {
+            win.resize(size(px(width), px(height)));
+            view.library.queue.replace(page(1, false).tracks(), 0);
+            view.player_open = true;
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.click(point(px(40.), px(height - 44.)), MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| assert!(view.player_page.sheet_open, "Up next raises the sheet"));
+        ui.click(point(px(width / 2.), px(32.)), MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(
+                !view.player_page.sheet_open,
+                "the bar above the sheet lowers it"
+            );
+            assert!(view.player_open);
+        });
+        ui.click(point(px(44.), px(32.)), MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| assert!(!view.player_open, "the chevron closes the page"));
+    })
+}
+
 // Both the glyph and its background must be visible inside the button's circular edge.
 async fn glyph_after_move(
     ui: &mut NativeWindow<'_>,

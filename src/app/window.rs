@@ -105,6 +105,9 @@ impl Music {
         let viewport = window.viewport_size();
         let width: f32 = viewport.width.into();
         let height: f32 = viewport.height.into();
+        if player_page && width < MOBILE_BELOW {
+            return self.player_page(width, 0., height, window, cx);
+        }
         let compact = self.sidebar_compact(width);
         let sidebar_width = self.sidebar_width(width);
         let available = width - sidebar_width;
@@ -166,7 +169,12 @@ impl Music {
         let width: f32 = viewport.width.into();
         let height: f32 = viewport.height.into();
         let sidebar = self.sidebar_width(width);
-        let body = height - player_bar_height(width) - HEADER_HEIGHT;
+        // Below 616px the page covers the whole window, player bar included.
+        let body = if width < MOBILE_BELOW {
+            height
+        } else {
+            height - player_bar_height(width) - HEADER_HEIGHT
+        };
         // The web starts the page a full window height down, behind the player bar.
         let page = div()
             .absolute()
@@ -260,7 +268,11 @@ impl Render for Music {
         }
         let width: f32 = window.viewport_size().width.into();
         let height: f32 = window.viewport_size().height.into();
-        let has_player = self.library.queue.current().is_some();
+        let mobile = width < MOBILE_BELOW;
+        self.mobile_layout = mobile;
+        // Below 616px the open page covers the player bar, so the bar goes once it settles.
+        let has_player = self.library.queue.current().is_some()
+            && !(mobile && page_open && self.player_slide.is_none());
         let player_height = if has_player {
             player_bar_height(width)
         } else {
@@ -276,17 +288,24 @@ impl Render for Music {
         });
         // The web's player page sits below the header and beside the guide, and slides
         // up from behind the player bar.
+        // Below 616px it covers the whole window and slides over the player bar.
         let slide = self.player_slide.is_some().then(|| {
-            let left = self.sidebar_width(width);
+            let (top, left) = if mobile {
+                (0., 0.)
+            } else {
+                (HEADER_HEIGHT, self.sidebar_width(width))
+            };
+            let bottom = if mobile { 0. } else { player_height };
             div()
                 .absolute()
-                .top(px(HEADER_HEIGHT))
+                .top(px(top))
                 .left(px(left))
                 .w(px(width - left))
-                .h(px((height - player_height - HEADER_HEIGHT).max(0.)))
+                .h(px((height - bottom - top).max(0.)))
                 .overflow_hidden()
                 .child(self.player_slide_view.clone())
         });
+        let (slide_under_bar, slide_over_bar) = if mobile { (None, slide) } else { (slide, None) };
         // Like the web, the network banner lifts the player bar as it slides in.
         let (banner, _) = self.network.shown(Instant::now());
         let player = has_player.then(|| {
@@ -371,8 +390,9 @@ impl Render for Music {
             )
             .child(content)
             .child(self.page_progress.clone())
-            .children(slide)
+            .children(slide_under_bar)
             .children(player)
+            .children(slide_over_bar)
             .child(self.network_banner.clone())
             .children(drawer)
             .children(selection)
@@ -526,6 +546,13 @@ impl Slide {
     /// The web moves the page with `transform 0.3s`. Tests skip the slide.
     const DURATION: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 300 });
 
+    pub(super) fn new(opening: bool) -> Self {
+        Self {
+            start: Instant::now(),
+            opening,
+        }
+    }
+
     /// The elapsed fraction of the slide, reaching 1 when it settles.
     pub(super) fn progress(self) -> f32 {
         (self.start.elapsed().as_secs_f32() / Self::DURATION.as_secs_f32()).min(1.)
@@ -533,7 +560,7 @@ impl Slide {
 
     /// How far open the page is: the web's `cubic-bezier(0.2, 0, 0.6, 1)` applied to
     /// the progress, counting down while the page closes.
-    fn openness(self) -> f32 {
+    pub(super) fn openness(self) -> f32 {
         let eased = cubic_bezier(0.2, 0., 0.6, 1., self.progress());
         if self.opening { eased } else { 1. - eased }
     }
