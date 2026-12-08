@@ -496,6 +496,9 @@ impl Music {
     ) {
         // Focus returns to the replaced overlay's opener, so it is this overlay's opener too.
         self.close_overlay(window, cx);
+        if matches!(overlay, Overlay::Settings) {
+            self.settings_listed = true;
+        }
         let first_item = matches!(
             overlay,
             Overlay::Track { .. }

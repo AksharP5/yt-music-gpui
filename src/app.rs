@@ -228,6 +228,8 @@ pub struct Music {
     player_page: PlayerPage,
     overlay: Option<Overlay>,
     settings_section: SettingsSection,
+    /// Below 616px Settings opens on its list of sections, as on the web, until one is picked.
+    settings_listed: bool,
     overlay_anchor: Option<Point<Pixels>>,
     /// The "More options" button whose menu is open, so the menu can align to it.
     overlay_button: Option<Bounds<Pixels>>,
