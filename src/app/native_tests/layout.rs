@@ -1,4 +1,5 @@
 //! Input and geometry regressions for horizontally clipped controls and collection pages.
+use super::keyboard::destination;
 use super::navigation::check_cache_window;
 use super::{
     NativeWindow,
@@ -103,7 +104,7 @@ fn tab_and_enter_follow_each_linked_card_subtitle_run() -> anyhow::Result<()> {
         assert!(focused(ui.cx, 1), "Tab must reach the second subtitle link");
         ui.key("enter").await;
         ui.update(|view, _, _| {
-            assert!(matches!(&view.route, Route::Browse(link) if link == &creator));
+            assert!(matches!(destination(view), Route::Browse(link) if link == &creator));
         });
     })
 }
@@ -333,7 +334,7 @@ fn mouse_reaches_the_last_home_mood() -> anyhow::Result<()> {
         ui.hover(focus).await;
         ui.click(focus, MouseButton::Left);
         ui.update(|view, _, _| {
-            assert!(matches!(&view.route, Route::Browse(link) if link.title == "Focus"));
+            assert!(matches!(destination(view), Route::Browse(link) if link.title == "Focus"));
         });
     })
 }
@@ -417,7 +418,7 @@ fn tab_reveals_the_entire_chip_and_its_ring_without_spending_layout_space_on_it(
             }
             key(ui.window, ui.cx, "enter").await;
             ui.update(|view, _, _| {
-                assert!(matches!(&view.route, Route::Browse(link) if link.id == "VLtest0"))
+                assert!(matches!(destination(view), Route::Browse(link) if link.id == "VLtest0"))
             });
         }
     })
@@ -496,10 +497,13 @@ fn collection_columns_share_extra_width_and_scroll_from_either_side() -> anyhow:
             ui.update(|view, win, cx| {
                 win.resize(size(px(width), px(760.)));
                 view.sidebar_collapsed = true;
-                view.navigate(Route::Browse(BrowseLink::new(id, "Collection")), cx);
-                view.page = page(80, false);
-                view.page.header = header.clone();
-                view.rebuild_rows();
+                let mut collection = page(80, false);
+                collection.header = header.clone();
+                view.navigate_with_page(
+                    Route::Browse(BrowseLink::new(id, "Collection")),
+                    Some(collection),
+                    cx,
+                );
                 match i % 3 {
                     0 => view.error = Some("Unable to load more songs".into()),
                     1 => view.sync.page_error = Some("More songs unavailable".into()),
@@ -662,20 +666,23 @@ fn hovering_a_cut_short_song_title_shows_all_of_it() -> anyhow::Result<()> {
             cx.set_global(PlacedHint::default());
             win.resize(size(px(1470.), px(760.)));
             view.sidebar_collapsed = true;
-            view.navigate(Route::Browse(BrowseLink::new("VLPLtooltip", "Playlist")), cx);
-            view.page = page(8, false);
-            view.page.header = crate::catalog::parse_page(
+            let mut playlist = page(8, false);
+            playlist.header = crate::catalog::parse_page(
                 &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{"title":{"simpleText":"Playlist"}}},"contents":[]}),
                 "Playlist",
             )
             .unwrap()
             .header;
-            for item in &mut view.page.shelves[0].items {
+            for item in &mut playlist.shelves[0].items {
                 if let crate::catalog::Item::Track(track) = item {
                     track.title = title.clone();
                 }
             }
-            view.rebuild_rows();
+            view.navigate_with_page(
+                Route::Browse(BrowseLink::new("VLPLtooltip", "Playlist")),
+                Some(playlist),
+                cx,
+            );
             cx.notify();
         });
         ui.frame().await;
@@ -745,15 +752,18 @@ fn account_edits_confirm_with_a_toast_without_moving_a_stacked_header() -> anyho
             win.resize(size(px(1470.), px(760.)));
             view.sidebar_collapsed = true;
             view.account_commands = commands;
-            view.navigate(Route::Browse(BrowseLink::new("MPREbstacked", "Album")), cx);
-            view.page = page(40, false);
-            view.page.header = crate::catalog::parse_page(
+            let mut album = page(40, false);
+            album.header = crate::catalog::parse_page(
                 &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{"title":{"simpleText":"Album"}}},"contents":[]}),
                 "Album",
             )
             .unwrap()
             .header;
-            view.rebuild_rows();
+            view.navigate_with_page(
+                Route::Browse(BrowseLink::new("MPREbstacked", "Album")),
+                Some(album),
+                cx,
+            );
             cx.notify();
         });
         ui.frame().await;

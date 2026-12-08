@@ -88,6 +88,7 @@ impl Music {
             let id = index + offset;
             let item = self.rows[id].clone();
             let track = item.track();
+            let song = track.is_some_and(|track| !track.details.unavailable);
             let art = self.row_thumbnail(
                 item.thumbnail(),
                 56.,
@@ -95,8 +96,15 @@ impl Music {
                 track.is_some_and(|track| track.details.wide_thumbnail),
                 "featured-row",
             );
+            let art = if song {
+                self.song_play_target("song-art", id, art, cx)
+                    .into_any_element()
+            } else {
+                art
+            };
             let text = self.compact_title(
                 &item,
+                id,
                 14.,
                 track.is_some_and(|track| track.details.explicit),
                 cx,
@@ -107,17 +115,20 @@ impl Music {
                 .absolute()
                 .top(px(18.))
                 .right(px(-18.));
-            related.push(
-                self.item_row(div().id(("featured-related", id)), "featured-row", id, cx)
-                    .relative()
-                    .w_full()
-                    .h(px(72.))
-                    .hover(|style| style.bg(gpui::white().opacity(0.1)))
-                    .child(art)
-                    .child(text.mr(px(14.)))
-                    .child(menu)
-                    .on_click(cx.listener(move |view, _, _, cx| view.play_item(id, cx))),
-            );
+            let row = self
+                .item_row(div().id(("featured-related", id)), "featured-row", id, cx)
+                .relative()
+                .w_full()
+                .h(px(72.))
+                .hover(|style| style.bg(gpui::white().opacity(0.1)))
+                .child(art)
+                .child(text.mr(px(14.)))
+                .child(menu);
+            related.push(if song {
+                self.song_row_click(row, id, cx)
+            } else {
+                row.on_click(cx.listener(move |view, _, _, cx| view.play_item(id, cx)))
+            });
         }
         // Without related songs the web lays the card out as one 132px row:
         // art, text, then the actions and the end control.
