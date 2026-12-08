@@ -2,7 +2,7 @@
 
 use super::navigation::{check_cache_window, reply};
 use super::render::{key, wait_for_presented_frame};
-use crate::app::{Overlay, Route};
+use crate::app::{Overlay, PendingNavigation, Route};
 use crate::catalog::{BrowseChoice, BrowseLink};
 use crate::media_controls;
 use gpui::{AppContext, MouseMoveEvent, PlatformInput, point};
@@ -10,7 +10,10 @@ use gpui::{AppContext, MouseMoveEvent, PlatformInput, point};
 /// Where the app is going: a navigation from a page on screen waits for its read, so
 /// the route changes only when the page arrives.
 pub(super) fn destination(music: &crate::app::Music) -> &Route {
-    music.pending_navigation.as_ref().unwrap_or(&music.route)
+    match &music.pending_navigation {
+        Some(PendingNavigation::Opening(route)) => route,
+        _ => &music.route,
+    }
 }
 
 #[test]
