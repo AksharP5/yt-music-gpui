@@ -709,7 +709,9 @@ impl Music {
         // Like the web, Find in playlist searches only the songs already loaded.
         if self.playlist_find.is_none() {
             let playlist_end = self.playlist_rows_end();
-            self.prefetch_page(index.min(playlist_end), playlist_end, 8, cx);
+            // Like the web, ask for the next page while about 3,000 px (39 rows) of
+            // loaded songs remain below the view, so a quick scroll doesn't stall.
+            self.prefetch_page(index.min(playlist_end), playlist_end, 39, cx);
             if index + 1 == playlist_end && !self.catalog_requests.is_loading(CatalogTarget::Page) {
                 self.prefetch_related(cx);
             }
