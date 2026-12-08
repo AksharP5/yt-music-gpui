@@ -622,6 +622,8 @@ impl Music {
 pub(in crate::app) enum ArtworkShape {
     Square,
     Circle,
+    /// A square with corners of this radius.
+    Rounded(f32),
 }
 
 impl Music {
@@ -634,6 +636,7 @@ impl Music {
         let radius = match shape {
             ArtworkShape::Square => 5.,
             ArtworkShape::Circle => edge / 2.,
+            ArtworkShape::Rounded(radius) => radius,
         };
         let image = url.and_then(|url| self.artwork.get(url, size(px(edge), px(edge))));
         let mut element = div()

@@ -182,6 +182,7 @@ impl Music {
         let radius = match shape {
             ArtworkShape::Square => 4.,
             ArtworkShape::Circle => edge / 2.,
+            ArtworkShape::Rounded(radius) => radius,
         };
         let frame = div()
             .size(px(edge))
