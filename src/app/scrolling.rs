@@ -164,9 +164,12 @@ pub(in crate::app) fn stacked_wheel(
                 if delta.y.abs() <= delta.x.abs() {
                     return;
                 }
+                let before = scroller.position();
                 scroller.scroll_by_px(-delta.y);
                 cx.stop_propagation();
-                notify(&music, cx);
+                if scroller.position() != before {
+                    notify(&music, cx);
+                }
             });
         },
     )
