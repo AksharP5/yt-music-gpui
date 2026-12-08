@@ -315,7 +315,8 @@ impl Music {
                     (ScrollHandle::new(), focus)
                 })
                 .collect();
-            self.player_page.related_list.reset(controls.len());
+            let count = controls.len() + usize::from(page.about.is_some());
+            self.player_page.related_list.reset(count);
             self.player_page.related_controls = controls;
         }
         if rejected {
@@ -1056,6 +1057,13 @@ impl Music {
         else {
             return div().into_any_element();
         };
+        if index == page.shelves.len() {
+            return page
+                .about
+                .as_ref()
+                .map(|about| Self::related_about(about, width))
+                .unwrap_or_else(|| div().into_any_element());
+        }
         let Some(shelf) = page
             .shelves
             .get(index)
@@ -1452,6 +1460,52 @@ impl Music {
                 window.focus(&view.focus, cx);
                 view.open_related(&target, cx)
             }))
+            .into_any_element()
+    }
+
+    fn related_about(about: &crate::catalog::DescriptionSection, width: f32) -> AnyElement {
+        let heading_size = if width >= 1364. { 24. } else { 20. };
+        div()
+            .w_full()
+            .pt(px(32.))
+            .pb(px(48.))
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .when(!about.title.is_empty(), |section| {
+                section.child(
+                    div()
+                        .text_size(px(heading_size))
+                        .line_height(px(heading_size * 1.2))
+                        .font_weight(FontWeight::BOLD)
+                        .child(about.title.clone()),
+                )
+            })
+            .when_some(about.subheader.clone(), |section, subheader| {
+                section.child(
+                    div()
+                        .text_size(px(14.))
+                        .line_height(px(19.6))
+                        .text_color(rgb(0xaaaaaa))
+                        .child(subheader),
+                )
+            })
+            .child(
+                div()
+                    .whitespace_normal()
+                    .text_size(px(14.))
+                    .line_height(px(19.6))
+                    .child(about.description.clone()),
+            )
+            .when_some(about.footer.clone(), |section, footer| {
+                section.child(
+                    div()
+                        .text_size(px(14.))
+                        .line_height(px(19.6))
+                        .text_color(rgb(0xaaaaaa))
+                        .child(footer),
+                )
+            })
             .into_any_element()
     }
 
