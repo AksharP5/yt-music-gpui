@@ -412,12 +412,17 @@ fn related_playlist_cards_open_the_rendered_collection() -> Result<()> {
                 }
                 ui.frame().await;
             }
-            ui.update(|view, _, _| {
+            ui.update(|view, _, cx| {
                 assert!(
-                    matches!(&view.route, Route::Browse(link) if link.id == "VLPLrelated"),
+                    matches!(super::keyboard::destination(view), Route::Browse(link) if link.id == "VLPLrelated"),
                     "Related card must open on {}",
                     if keyboard { "Enter" } else { "click" }
                 );
+                // The pointer pass leaves this playlist in the page cache, so it may open at once.
+                if view.pending_navigation.is_some() {
+                    reply(view, playlist(view, 0), cx);
+                }
+                assert!(matches!(&view.route, Route::Browse(link) if link.id == "VLPLrelated"));
                 let original = view.back.last().unwrap().page.as_ref().unwrap();
                 assert_eq!(original.tracks().len(), if keyboard { 3 } else { 4 });
             });

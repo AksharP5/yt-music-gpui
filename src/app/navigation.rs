@@ -90,6 +90,31 @@ impl Route {
         matches!(self, Self::Home)
             || matches!(self, Self::Browse(link) if link.id == "FEmusic_home")
     }
+
+    /// The read for this route's first page, or None for a guest's local library.
+    fn first_query(&self, signed_in: bool) -> Option<Query> {
+        Some(match self {
+            Self::Home => Query::Home,
+            Self::Explore => Query::Explore,
+            Self::Search(search) => Query::Search(search.clone()),
+            Self::Browse(link) => Query::Browse(link.clone()),
+            _ if signed_in => Query::Library(self.library_section()?),
+            _ => return None,
+        })
+    }
+
+    fn loading_title(&self) -> String {
+        match self {
+            Self::Home => "Home".into(),
+            Self::Explore => "Explore".into(),
+            Self::Search(search) => format!("Results for \"{}\"", search.query),
+            Self::Browse(link) => link.title.clone(),
+            _ => self
+                .library_section()
+                .map(|section| section.title().into())
+                .unwrap_or_default(),
+        }
+    }
 }
 #[derive(Clone)]
 pub(in crate::app) enum Query {
@@ -492,6 +517,8 @@ impl Music {
             self.sync.sidebar_changes.clear();
         }
         if target == CatalogTarget::Page {
+            // A newer read for the page replaces a navigation still on its way.
+            self.pending_navigation = None;
             if let Some(page) = &mut self.forward_page
                 && page.list_id == self.list_id
                 && matches!(&query, Query::Reload(_))
@@ -553,6 +580,15 @@ impl Music {
         self.navigate_with_page(route, None, cx);
     }
 
+    /// Opens Home at once after an account change: the last account's page must not stay
+    /// on screen, or reach Back, while Home loads.
+    pub(in crate::app) fn open_account_home(&mut self, cx: &mut Context<Self>) {
+        self.pending_navigation = None;
+        self.leave_page(&Route::Home);
+        self.back.clear();
+        self.load_route(Route::Home, None, cx);
+    }
+
     pub(super) fn navigate_with_page(
         &mut self,
         route: Route,
@@ -569,37 +605,38 @@ impl Music {
         };
         // Like the web, clicking the page you're on loads it again.
         let reopening = self.route.same_page(&route);
-        if let Some(active) = &self.forward_page
-            && active.list_id == self.list_id
-            && let Some(fetched_at) = active.fetched_at
-            && self.sync.page_error.is_none()
-            && self.page_is_current(
-                active.account_generation,
-                active.history_generation,
-                &self.route,
-            )
-        {
-            self.page_cache.push_back(CachedPage {
-                route: self.route.clone(),
-                account_revision: self.account_revision,
-                account_generation: active.account_generation,
-                history_generation: active.history_generation,
-                page: self.page.clone(),
-                fetched_at,
-                coverage: self.sync.page_coverage,
+        let cached = !reopening
+            && self.page_cache.iter().any(|entry| {
+                entry.account_revision == self.account_revision
+                    && entry.route.same_page(&route)
+                    && self.page_is_current(
+                        entry.account_generation,
+                        entry.history_generation,
+                        &route,
+                    )
             });
-        }
-        self.clear_suggestions();
-        self.playlist_find = None;
-        self.selected_songs.clear();
-        if self.route != route {
-            self.forward.clear();
-            let state = self.take_navigation_state();
-            self.back.push(state);
-            if self.back.len() > 12 {
-                self.back.remove(0);
+        // Like the web, the page on screen stays up, and keeps working, until the
+        // next one arrives. Only then does the route change.
+        if page.is_none()
+            && !cached
+            && !self.page_blank()
+            && self.catalog_requests.restoring.is_none()
+            && let Some(query) = route.first_query(self.account.is_some())
+        {
+            self.close_player_page();
+            self.error = None;
+            self.notice = None;
+            // The read is for the next page. The page on screen keeps its own error,
+            // so Back still refetches a page that failed.
+            let page_error = self.sync.page_error.clone();
+            self.request(query, cx);
+            if self.catalog_requests.is_loading(CatalogTarget::Page) {
+                self.pending_navigation = Some(route);
+                self.sync.page_error = page_error;
             }
+            return;
         }
+        self.leave_page(&route);
         let cached = self
             .page_cache
             .iter()
@@ -635,12 +672,78 @@ impl Music {
         if self.page_cache.len() > PAGE_CACHE_LIMIT {
             self.page_cache.pop_front();
         }
+        self.load_route(route, cached, cx);
+    }
+
+    /// Whether the page is still waiting for its first content, with nothing to show.
+    pub(in crate::app) fn page_blank(&self) -> bool {
+        self.rows.is_empty()
+            && self.pending_navigation.is_none()
+            && (self.catalog_requests.is_loading(CatalogTarget::Page)
+                || matches!(
+                    self.account_operation,
+                    Some(AccountOperation::Restoring(_) | AccountOperation::Activating { .. })
+                ))
+    }
+
+    /// Whether a page is on its way, either for a navigation or to fill a blank page.
+    pub(in crate::app) fn page_loading(&self) -> bool {
+        self.page_blank()
+            || (self.pending_navigation.is_some()
+                && self.catalog_requests.is_loading(CatalogTarget::Page))
+    }
+
+    /// Keeps the page on screen for Back and the page cache, as it gives way to `route`.
+    fn leave_page(&mut self, route: &Route) {
+        if let Some(active) = &self.forward_page
+            && active.list_id == self.list_id
+            && let Some(fetched_at) = active.fetched_at
+            && self.sync.page_error.is_none()
+            && self.page_is_current(
+                active.account_generation,
+                active.history_generation,
+                &self.route,
+            )
+        {
+            self.page_cache.push_back(CachedPage {
+                route: self.route.clone(),
+                account_revision: self.account_revision,
+                account_generation: active.account_generation,
+                history_generation: active.history_generation,
+                page: self.page.clone(),
+                fetched_at,
+                coverage: self.sync.page_coverage,
+            });
+        }
+        self.clear_suggestions();
+        self.playlist_find = None;
+        self.selected_songs.clear();
+        if self.route != *route {
+            self.forward.clear();
+            let state = self.take_navigation_state();
+            self.back.push(state);
+            if self.back.len() > 12 {
+                self.back.remove(0);
+            }
+        }
         self.forward_page = Some(ForwardPage::new(
             self.list_id.wrapping_add(1),
             self.account_generation,
             self.history_generation,
         ));
-        self.load_route(route, cached, cx);
+    }
+
+    /// Moves to the page a waiting navigation asked for, now that its read is back.
+    fn finish_navigation(&mut self, route: Route, cx: &mut Context<Self>) {
+        // What went wrong or changed while the page was on its way is still news.
+        let (error, notice) = (self.error.take(), self.notice.take());
+        self.leave_page(&route);
+        if self.page_cache.len() > PAGE_CACHE_LIMIT {
+            self.page_cache.pop_front();
+        }
+        self.show_route(route, cx);
+        self.error = error;
+        self.notice = notice;
     }
 
     fn take_navigation_state(&mut self) -> NavigationState {
@@ -659,7 +762,9 @@ impl Music {
         }
     }
 
-    fn load_route(&mut self, route: Route, cached: Option<CachedPage>, cx: &mut Context<Self>) {
+    /// Clears the page for `route`, leaving only its title until its content arrives.
+    fn show_route(&mut self, route: Route, cx: &mut Context<Self>) {
+        self.pending_navigation = None;
         self.focus_after_navigation(cx);
         self.artwork.cancel_pending();
         self.close_player_page();
@@ -667,30 +772,36 @@ impl Music {
         self.list_scroll = UniformListScrollHandle::new();
         self.detail_list = DetailList::new();
         self.shelf_scroll.clear();
-        self.route = route.clone();
         self.sync.page_fetched_at = None;
         self.sync.page_reload = None;
         self.sync.page_coverage = sync::PageCoverage::default();
         self.sync.page_error = None;
         self.error = None;
         self.notice = None;
-        self.page = Page::default();
+        self.page = Page {
+            title: route.loading_title(),
+            ..Page::default()
+        };
         if self.overlay.as_ref().is_some_and(Overlay::in_page) {
             self.drop_overlay(cx);
         }
         self.rows.clear();
         self.list_rows.clear();
-        if !matches!(route, Route::Search(_)) {
-            // Like the web, the search box only keeps a query on its results.
-            self.search
-                .update(cx, |input, cx| input.set_query(String::new(), cx));
-        }
+        // Like the web, the search box only keeps a query on its results.
+        let query = match &route {
+            Route::Search(search) => search.query.clone(),
+            _ => String::new(),
+        };
+        self.search
+            .update(cx, |input, cx| input.set_query(query, cx));
+        self.route = route;
+    }
+
+    fn load_route(&mut self, route: Route, cached: Option<CachedPage>, cx: &mut Context<Self>) {
+        let query = route.first_query(self.account.is_some());
+        self.show_route(route, cx);
         if let Some(entry) = cached {
             self.catalog_requests.cancel(CatalogTarget::Page);
-            if let Route::Search(search) = &route {
-                self.search
-                    .update(cx, |input, cx| input.set_query(search.query.clone(), cx));
-            }
             self.page = entry.page;
             self.sync.page_fetched_at = Some(entry.fetched_at);
             self.sync.page_coverage = entry.coverage;
@@ -711,32 +822,9 @@ impl Music {
             cx.notify();
             return;
         }
-        match route {
-            Route::Home => {
-                self.page.title = "Home".into();
-                self.request(Query::Home, cx);
-            }
-            Route::Explore => {
-                self.page.title = "Explore".into();
-                self.request(Query::Explore, cx);
-            }
-            Route::Search(search) => {
-                self.page.title = format!("Results for \"{}\"", search.query);
-                self.search
-                    .update(cx, |input, cx| input.set_query(search.query.clone(), cx));
-                self.request(Query::Search(search), cx);
-            }
-            Route::Browse(link) => {
-                self.page.title = link.title.clone();
-                self.request(Query::Browse(link), cx);
-            }
-            _ if self.account.is_some()
-                && let Some(section) = route.library_section() =>
-            {
-                self.page.title = section.title().into();
-                self.request(Query::Library(section), cx);
-            }
-            _ => {
+        match query {
+            Some(query) => self.request(query, cx),
+            None => {
                 self.catalog_requests.cancel(CatalogTarget::Page);
                 self.refresh_local();
                 cx.notify();
@@ -931,6 +1019,10 @@ impl Music {
             NavigationDirection::Forward => self.forward.pop(),
         };
         let Some(state) = state else { return };
+        // History moves from the page on screen, dropping a navigation that hasn't arrived.
+        if self.pending_navigation.take().is_some() {
+            self.catalog_requests.cancel(CatalogTarget::Page);
+        }
         // Like the web's drawer, the guide closes once it has taken you somewhere.
         self.guide_drawer = false;
         self.focus_after_navigation(cx);
@@ -1070,6 +1162,14 @@ impl Music {
         cx: &mut Context<Self>,
     ) {
         let target = result.job.query.target();
+        // Like the web, a banner along the bottom says when YouTube Music can't be reached.
+        self.network = match (&result.result, self.network) {
+            (Err(error), Network::Online | Network::BackOnline(_)) if pages::is_offline(error) => {
+                Network::Offline(Instant::now())
+            }
+            (Ok(_), Network::Offline(_)) => Network::BackOnline(Instant::now()),
+            (_, network) => network,
+        };
         // Quarantine early responses before finish(), refresh, ratings, page/cache,
         // or sidebar state can observe them. Activation consumes each held request.
         if let Some(restoring) = &mut self.catalog_requests.restoring
@@ -1115,6 +1215,14 @@ impl Music {
             }
             cx.notify();
             return;
+        }
+        // Any newer page read drops the waiting navigation, so this is its own read.
+        if target == CatalogTarget::Page
+            && !append
+            && !revalidate
+            && let Some(route) = self.pending_navigation.take()
+        {
+            self.finish_navigation(route, cx);
         }
         if !self.startup_settled && result.result.is_ok() {
             // Startup is done with the network. Prepare the song Play would start,
