@@ -33,6 +33,14 @@ static CLIENT: LazyLock<Result<Client, String>> = LazyLock::new(|| {
         .map_err(|error| format!("{error:#}"))
 });
 
+/// Whether YouTube Music answers at all. Its empty 204 page checks the connection
+/// without loading anything.
+pub(crate) fn reachable() -> bool {
+    CLIENT
+        .as_ref()
+        .is_ok_and(|client| client.get(format!("{ORIGIN}/generate_204")).send().is_ok())
+}
+
 #[derive(Clone)]
 pub struct Account {
     pub name: String,

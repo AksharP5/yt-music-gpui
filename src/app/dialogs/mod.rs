@@ -485,6 +485,23 @@ impl Music {
         true
     }
 
+    /// Opens a dialog an account reply asks for. With the window closed it waits, unfocused,
+    /// for the window to open again.
+    pub(in crate::app) fn show_overlay(
+        &mut self,
+        overlay: Overlay,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        match window {
+            Some(window) => self.open_overlay(overlay, window, cx),
+            None => {
+                self.overlay = Some(overlay);
+                cx.notify();
+            }
+        }
+    }
+
     /// Each top-level dialog, menu and popover opens here. It takes keyboard focus, Tab stays inside
     /// it (`move_overlay_focus`), and `close_overlay` or `drop_overlay` returns focus to the
     /// control focused now, or to the page when that control has gone.
@@ -1085,11 +1102,10 @@ impl Music {
                         ("menu-enqueue", "Add to queue")
                     };
                     let collection = collection.clone();
-                    Some(self.menu_action(id, label, cx, move |view, window, cx| {
+                    Some(self.menu_action(id, label, cx, move |view, _, cx| {
                         view.with_collection_tracks(
                             &collection,
                             CollectionTrackSource::ReusePage,
-                            window,
                             cx,
                             move |view, tracks, _, cx| {
                                 if next {
@@ -1130,9 +1146,12 @@ impl Music {
                             view.with_collection_tracks(
                                 &saved,
                                 CollectionTrackSource::Browse,
-                                window,
                                 cx,
-                                |view, tracks, window, cx| view.playlist_picker(tracks, window, cx),
+                                |view, tracks, window, cx| {
+                                    if let Some(window) = window {
+                                        view.playlist_picker(tracks, window, cx);
+                                    }
+                                },
                             )
                         },
                     ))

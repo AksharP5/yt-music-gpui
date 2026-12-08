@@ -88,6 +88,8 @@ For shortcuts marked CTRL/CMD, use Command on macOS and Ctrl on Linux or Windows
 
 On macOS, CMD + h hides the app, CMD + m minimizes the window and CMD + w closes it, as in the menu bar.
 
+Closing the window keeps the music playing. On macOS the app stays in the Dock: click its icon to open the window again, and press CMD + q to quit. On Linux the app keeps playing without a window while a song plays, and media keys and desktop media controls still work. Launch it again to bring the window back. Closing while nothing plays quits, and so does 30 minutes without playing once the window is closed. On Windows, closing the window quits.
+
 In the search box, playlist Find and the playlist dialog, CTRL/CMD + z undoes an edit and CTRL/CMD + SHIFT + z redoes it.
 
 In the playlist description, ENTER starts a new line and CTRL/CMD + ENTER saves.
