@@ -95,6 +95,18 @@ impl Music {
         cx.notify();
     }
 
+    /// The player bar's Dislike and its keyboard shortcut.
+    pub(in crate::app) fn dislike_playing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(track) = self.library.queue.current().cloned() else {
+            return;
+        };
+        if self.account.is_none() {
+            self.open_overlay(Overlay::SignInPrompt(SignInPrompt::Dislike), window, cx);
+            return;
+        }
+        self.toggle_dislike(&track, window, cx);
+    }
+
     pub(in crate::app) fn toggle_dislike(
         &mut self,
         track: &Track,
