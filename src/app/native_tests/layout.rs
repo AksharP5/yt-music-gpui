@@ -955,7 +955,8 @@ fn player_error_does_not_paint_over_the_side_panel() -> anyhow::Result<()> {
 }
 
 /// Below 616 wide the player page fills the window like the web's phone layout. Its tabs
-/// wait 68px above the bottom and raise a sheet; the bar that replaces the controls lowers it.
+/// wait 68px above the bottom and raise a sheet of 64px Up next rows; the bar that replaces
+/// the controls lowers it.
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn the_mobile_player_page_raises_and_lowers_its_sheet() -> anyhow::Result<()> {
@@ -971,6 +972,12 @@ fn the_mobile_player_page_raises_and_lowers_its_sheet() -> anyhow::Result<()> {
         ui.click(point(px(40.), px(height - 44.)), MouseButton::Left);
         ui.frame().await;
         ui.update(|view, _, _| assert!(view.player_page.sheet_open, "Up next raises the sheet"));
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            let list = view.player_page.queue_scroll.0.borrow().last_item_size;
+            let rows = view.up_next_layout().rows() as f32;
+            assert_eq!(list.map(|size| size.contents.height / rows), Some(px(64.)));
+        });
         ui.click(point(px(width / 2.), px(32.)), MouseButton::Left);
         ui.frame().await;
         ui.update(|view, _, _| {

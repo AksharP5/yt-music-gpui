@@ -1496,6 +1496,7 @@ impl Music {
                 .group_hover("related-row", |style| style.opacity(1.).w(px(40.)))
                 .keyboard_focus_style(self.theme, |style| style.opacity(1.).w(px(40.)))
             })
+            .page_link(Route::of_item(&target), cx)
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);
                 view.open_related(&target, cx)
@@ -1724,6 +1725,7 @@ impl Music {
                     view.open_related_menu(&menu_target, window, cx);
                 }),
             )
+            .page_link(Route::of_item(&target), cx)
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);
                 view.open_related(&target, cx)
@@ -1786,13 +1788,10 @@ impl Music {
     }
 
     fn open_related(&mut self, item: &Item, cx: &mut Context<Self>) {
-        match item.clone() {
-            Item::Track(track) => self.play_track(track, cx),
-            Item::Collection(collection) => self.navigate(
-                Route::Browse(BrowseLink::new(collection.id, collection.title)),
-                cx,
-            ),
-            Item::Navigation(link) => self.navigate(Route::Browse(link), cx),
+        if let Some(route) = Route::of_item(item) {
+            self.navigate(route, cx);
+        } else if let Item::Track(track) = item {
+            self.play_track(track.clone(), cx);
         }
     }
 }
