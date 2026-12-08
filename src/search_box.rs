@@ -1,5 +1,5 @@
 use crate::{
-    app::{HEADER_HEIGHT, Hinted, icon},
+    app::{HEADER_HEIGHT, Hinted, icon, left_to_right},
     auth::{self, Session},
     catalog::{Catalog, Item, Rating, Track},
     input::{InputEvent, SearchInput},
@@ -715,7 +715,7 @@ impl SearchBox {
                                     .truncate()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.text)
-                                    .child(title),
+                                    .child(left_to_right(title)),
                             )
                             .child({
                                 let muted = gpui::white().opacity(0.7);
@@ -726,10 +726,14 @@ impl SearchBox {
                                             .gap(px(4.))
                                             .child(icon("explicit", 16., muted).flex_shrink_0())
                                             .child(
-                                                div().flex_1().min_w_0().truncate().child(subtitle),
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .child(left_to_right(subtitle.clone())),
                                             )
                                     } else {
-                                        line.truncate().child(subtitle)
+                                        line.truncate().child(left_to_right(subtitle.clone()))
                                     }
                                 })
                             }),

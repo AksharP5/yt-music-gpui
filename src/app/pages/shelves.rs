@@ -349,7 +349,7 @@ impl Music {
                 .text_size(px(heading_size))
                 .line_height(relative(1.2))
                 .font_weight(FontWeight::BOLD)
-                .child(title);
+                .child(left_to_right(title));
             if let Some(link) = title_link {
                 div()
                     .flex()
@@ -540,7 +540,7 @@ impl Music {
                         .text_size(px(if narrow { 20. } else { 24. }))
                         .line_height(relative(1.2))
                         .font_weight(FontWeight::BOLD)
-                        .child(title),
+                        .child(left_to_right(title)),
                 )
             })
             .child(
@@ -624,7 +624,7 @@ impl Music {
             .font_weight(FontWeight::MEDIUM)
             .line_clamp(2)
             .text_ellipsis()
-            .child(track.title.clone());
+            .child(left_to_right(track.title.clone()));
         let title = if let Some(link) = episode.and_then(|episode| episode.page_link.clone()) {
             title
                 .id(("episode-row-title", id))
@@ -673,7 +673,12 @@ impl Music {
                     .gap(px(4.))
                     .text_size(px(14.))
                     .line_height(px(16.8))
-                    .child(div().truncate().text_color(self.theme.muted).child(stats))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_color(self.theme.muted)
+                            .child(left_to_right(stats)),
+                    )
                     .child(title)
                     .child(
                         div()
