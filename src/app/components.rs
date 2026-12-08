@@ -734,7 +734,9 @@ impl HintPlacement {
     pub(in crate::app) fn new(anchor: &HintAnchor, child: impl IntoElement) -> Self {
         Self {
             anchor: anchor.get(),
-            child: child.into_any_element(),
+            // GPUI lays tooltips out outside the window's element tree, so they
+            // don't inherit its font and would draw in the system font.
+            child: div().font_family("Roboto").child(child).into_any_element(),
         }
     }
 

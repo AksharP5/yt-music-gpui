@@ -407,19 +407,17 @@ impl PageLayout {
         (self.column + 2. * self.inset - self.search_width()) / 2.
     }
 
-    /// The web narrows search results to a centered column.
+    /// The web narrows search results, and the header's field above them, to a centered
+    /// column at most 112px narrower than the page.
     pub(in crate::app) fn search_width(self) -> f32 {
-        match self.tier {
-            Tier::Narrow if self.window < 616. => self.column,
+        let page = self.column + 2. * self.inset - SCROLLBAR_WIDTH;
+        let width: f32 = match self.tier {
+            Tier::Narrow if self.window < 616. => return self.column,
             Tier::Narrow => 560.,
             Tier::Medium => 720.,
             _ => 860.,
-        }
-        .min(if self.tier < Tier::Wide {
-            self.column
-        } else {
-            self.column + 2. * self.inset - 32.
-        })
+        };
+        width.min(page - 112.)
     }
 
     /// The small-card grid of the library and of pages that are a single
@@ -833,11 +831,12 @@ impl Music {
 
     pub(in crate::app) fn content(
         &mut self,
-        window: f32,
+        width: f32,
         available: f32,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let layout = PageLayout::new(window, available);
+        let layout = PageLayout::new(width, available);
         let search = matches!(self.route, Route::Search(_));
         let home = self.route.is_home() || matches!(self.route, Route::Explore);
         let collection = !home && self.page.header.is_some();
@@ -1033,7 +1032,7 @@ impl Music {
                 .child(div().w(px(list_width)).child(row))
                 .into_any_element()
         };
-        let heading = (collection && stacked).then(|| self.page_heading(cover, layout, cx));
+        let heading = (collection && stacked).then(|| self.page_heading(cover, layout, window, cx));
         if self.rows.is_empty()
             && !collection
             && let Some(empty) = self
@@ -1115,7 +1114,7 @@ impl Music {
                         } else {
                             200.
                         };
-                        let heading = view.page_heading(cover, layout, cx);
+                        let heading = view.page_heading(cover, layout, window, cx);
                         let header = div()
                             .w_full()
                             .px(px(inset))

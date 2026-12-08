@@ -116,12 +116,12 @@ impl PlayerPage {
         });
     }
 
-    pub(in crate::app) fn start(window: &mut Window, cx: &mut Context<Music>) -> Self {
+    pub(in crate::app) fn start(cx: &mut Context<Music>) -> Self {
         let (worker, events) = song_text::Worker::start();
-        cx.spawn_in(window, async move |view, cx| {
+        cx.spawn(async move |view, cx| {
             while let Ok(event) = events.recv().await {
                 if view
-                    .update_in(cx, |view, _, cx| view.player_details_loaded(event, cx))
+                    .update(cx, |view, cx| view.player_details_loaded(event, cx))
                     .is_err()
                 {
                     break;
@@ -1389,31 +1389,34 @@ impl Music {
                     .width,
             )
         };
-        // The line gaps 4 px between the columns, and after a badge.
-        let width = width - 4. - if explicit { 20. } else { 0. };
+        // The explicit badge takes 16 px plus a 4 px right margin.
+        let width = width - if explicit { 20. } else { 0. };
         let first = artist_column(width, measure(&artist), measure(&album));
         let full = label(&artist) + &label(&album);
         let line = div()
             .flex()
             .items_center()
-            .gap(px(4.))
             .text_size(px(text_size))
             .line_height(relative(1.2))
             .text_color(self.theme.muted)
             .when(explicit, |line| {
-                line.child(icon("explicit", 16., self.theme.muted).flex_shrink_0())
+                line.child(
+                    icon("explicit", 16., self.theme.muted)
+                        .mr(px(4.))
+                        .flex_shrink_0(),
+                )
             })
             .child(
                 div()
-                    .w(px(first))
-                    .flex_shrink_0()
+                    .max_w(px(first))
+                    .min_w_0()
                     .truncate()
                     .child(self.linked_text(artist, cx)),
             )
             .child(
                 div()
-                    .w(px(width - first))
-                    .flex_shrink_0()
+                    .flex_1()
+                    .min_w_0()
                     .truncate()
                     .child(self.linked_text(album, cx)),
             );
