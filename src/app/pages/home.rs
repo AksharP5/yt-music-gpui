@@ -20,7 +20,7 @@ impl Music {
         };
         if !self.page.chips.is_empty() {
             content = content.child(
-                chip_row("home-filters", self.theme)
+                chip_row("home-filters")
                     .mx(px(layout.inset))
                     .mt(px(above))
                     .mb(px(below))
@@ -42,10 +42,12 @@ impl Music {
                     })),
             );
         } else if home {
-            let above = if matches!(self.route, Route::Explore) && layout.window >= 1800. {
-                40.
-            } else {
-                32.
+            let explore = matches!(self.route, Route::Explore);
+            let above = match layout.window {
+                width if explore && width >= 1800. => 40.,
+                // Below 616 px the web starts Explore's grid 24 px under the header.
+                width if explore && width < 616. => 24.,
+                _ => 32.,
             };
             content = content.child(div().h(px(above)).flex_shrink_0());
         }

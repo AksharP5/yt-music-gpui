@@ -143,28 +143,24 @@ struct ChipRowFocus {
     scroll: ScrollHandle,
     controls: Vec<FocusHandle>,
     focused: Option<usize>,
-    arrows: Option<(bool, bool)>,
 }
 
-/// Horizontal filters reveal each chip when it receives keyboard focus.
+/// Horizontal filters reveal each chip when it receives keyboard focus. Like the web's, the row
+/// has no arrows: a sideways wheel or swipe scrolls it.
 #[derive(IntoElement)]
 pub(in crate::app) struct ChipRow {
     id: ElementId,
     style: StyleRefinement,
     chips: Vec<Stateful<Div>>,
     handles: Option<Vec<FocusHandle>>,
-    arrows: bool,
-    theme: Theme,
 }
 
-pub(in crate::app) fn chip_row(id: impl Into<ElementId>, theme: Theme) -> ChipRow {
+pub(in crate::app) fn chip_row(id: impl Into<ElementId>) -> ChipRow {
     ChipRow {
         id: id.into(),
         style: StyleRefinement::default(),
         chips: Vec::new(),
         handles: None,
-        arrows: true,
-        theme,
     }
 }
 
@@ -188,12 +184,6 @@ impl ChipRow {
         self
     }
 
-    /// Scroll only, without arrows, like the web's filters in Up next.
-    pub(in crate::app) fn without_arrows(mut self) -> Self {
-        self.arrows = false;
-        self
-    }
-
     /// Chips inside a virtual list take their keyboard stops from it.
     pub(in crate::app) fn focus_handles(mut self, handles: Vec<FocusHandle>) -> Self {
         self.handles = Some(handles);
@@ -204,7 +194,7 @@ impl ChipRow {
 impl RenderOnce for ChipRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus = window.use_keyed_state(self.id.clone(), cx, |_, _| ChipRowFocus::default());
-        let (scroll, chips, arrows) = focus.update(cx, |focus, cx| {
+        let (scroll, chips) = focus.update(cx, |focus, cx| {
             if let Some(handles) = self.handles {
                 focus.controls = handles;
             }
@@ -236,9 +226,8 @@ impl RenderOnce for ChipRow {
             if self.id == ElementId::from("home-filters") {
                 super::native_tests::layout::observe_home_chips(&focus.scroll, &focus.controls, cx);
             }
-            (focus.scroll.clone(), chips, focus.arrows)
+            (focus.scroll.clone(), chips)
         });
-        let (back, forward) = arrows.unwrap_or_default();
         let row = div()
             .id("chips")
             .flex_1()
@@ -249,86 +238,11 @@ impl RenderOnce for ChipRow {
             .restrict_scroll_to_axis()
             .track_scroll(&scroll)
             // The ring extends outside a chip. Keep its room outside layout flow, so the
-            // first chip lines up with the page and still shows its whole ring. Beside an
-            // arrow the room stays inside the row, so no sliver of the next chip shows.
+            // first chip lines up with the page and still shows its whole ring.
             .p(FOCUS_RING)
-            .my(-FOCUS_RING)
-            .when(!back, |row| row.ml(-FOCUS_RING))
-            .when(!forward, |row| row.mr(-FOCUS_RING))
+            .m(-FOCUS_RING)
             .children(chips);
-        let edge = px(32.);
-        let theme = self.theme;
-        let arrow = |id, glyph, label: &'static str, direction: f32| {
-            let handle = scroll.clone();
-            // Tab already reveals each chip, so the arrows serve the mouse alone.
-            icon_button(id, icon(glyph, 24., theme.text), theme.raised, theme)
-                .size(edge)
-                .tab_stop(false)
-                .hint(label, theme)
-                .on_click(move |_, window, _| {
-                    let step = (handle.bounds().size.width - edge).max(edge);
-                    let offset = (handle.offset().x + step * direction)
-                        .clamp(-handle.max_offset().x, px(0.));
-                    handle.set_offset(point(offset, px(0.)));
-                    window.refresh();
-                })
-        };
-        let measured = scroll.clone();
-        let show_arrows = self.arrows;
-        let container = div()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .on_children_prepainted(move |_, window, _| {
-                if !show_arrows {
-                    return;
-                }
-                // The row still overflows without the arrows only if its excess
-                // is wider than the space the shown arrows already take.
-                let shown = arrows.map_or(0, |(back, forward)| {
-                    usize::from(back) + usize::from(forward)
-                });
-                let reserved = (edge + FOCUS_RING) * shown as f32;
-                let max = measured.max_offset().x;
-                let offset = -measured.offset().x;
-                let tolerance = px(0.5);
-                let next = (max > reserved + tolerance)
-                    .then_some((offset > tolerance, offset + tolerance < max));
-                if next != arrows {
-                    // The back arrow moves the row's left edge by its width and the ring
-                    // room, so scroll by the same amount to keep every chip where the
-                    // reader saw it.
-                    let back = |arrows: Option<(bool, bool)>| arrows.is_some_and(|(back, _)| back);
-                    let shift = match (back(arrows), back(next)) {
-                        (false, true) => -(edge + FOCUS_RING),
-                        (true, false) => edge + FOCUS_RING,
-                        _ => px(0.),
-                    };
-                    let focus = focus.clone();
-                    let handle = measured.clone();
-                    window.on_next_frame(move |window, cx| {
-                        focus.update(cx, |focus, _| focus.arrows = next);
-                        handle.set_offset(handle.offset() + point(shift, px(0.)));
-                        window.refresh();
-                    });
-                }
-            })
-            .id(self.id);
-        // Like the web's chips, a row at rest lines up with the page. An arrow
-        // shows only while more filters lie that way.
-        let mut container = container
-            .when(back, |row| {
-                row.child(arrow("scroll-chips-back", "back", "Previous filters", 1.))
-            })
-            .child(row)
-            .when(forward, |row| {
-                row.child(arrow(
-                    "scroll-chips-forward",
-                    "forward",
-                    "More filters",
-                    -1.,
-                ))
-            });
+        let mut container = div().id(self.id).min_w_0().flex().items_center().child(row);
         container.style().refine(&self.style);
         container
     }
