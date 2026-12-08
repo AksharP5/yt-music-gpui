@@ -1,0 +1,731 @@
+//! Virtualized shelves, carousel navigation, and discovery links.
+
+use super::super::*;
+use super::{PageLayout, SCROLLBAR_WIDTH, Tier};
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct ShelfSize {
+    width: f32,
+    text_size: f32,
+    pub(super) subtitle_lines: usize,
+    pub(super) art_height: f32,
+}
+
+impl ShelfSize {
+    pub(super) fn new(width: f32, text_size: f32, layout: ShelfLayout, route: &Route) -> Self {
+        let album = matches!(route, Route::Browse(link) if link.id.starts_with("MPRE"));
+        Self {
+            width,
+            text_size,
+            subtitle_lines: if album && layout == ShelfLayout::Cards {
+                1
+            } else {
+                2
+            },
+            art_height: if layout == ShelfLayout::Videos {
+                width * 9. / 16.
+            } else {
+                width
+            },
+        }
+    }
+}
+
+pub(in crate::app) struct ShelfHeight {
+    size: ShelfSize,
+    height: f32,
+}
+
+fn measure_shelf_height(shelf: &Shelf, size: ShelfSize, window: &Window) -> f32 {
+    let line_height = size.text_size * 1.2;
+    let text_height = |text: &str, width: f32, weight, clamp| {
+        let run = TextRun {
+            len: text.len(),
+            font: Font {
+                weight,
+                ..font("Roboto")
+            },
+            ..Default::default()
+        };
+        match window.text_system().shape_text(
+            text.to_owned().into(),
+            px(size.text_size),
+            &[run],
+            Some(px(width)),
+            Some(clamp),
+        ) {
+            Ok(lines) => lines
+                .iter()
+                .map(|line| f32::from(line.size(px(line_height)).height))
+                .sum::<f32>(),
+            Err(error) => {
+                eprintln!("Could not measure shelf text: {error:#}");
+                line_height * clamp as f32
+            }
+        }
+    };
+    shelf
+        .items
+        .iter()
+        .map(|item| {
+            let title = text_height(item.title(), size.width, FontWeight::MEDIUM, 2);
+            let subtitle = text_height(
+                item.card_subtitle(),
+                size.width - if item.explicit() { 20. } else { 0. },
+                FontWeight::NORMAL,
+                size.subtitle_lines,
+            );
+            size.art_height + 19. + title + subtitle
+        })
+        .fold(0., f32::max)
+}
+
+impl Music {
+    pub(in crate::app) fn display_shelf(&self, index: usize) -> Option<&Shelf> {
+        self.page.shelves.get(index).or_else(|| {
+            self.suggestions
+                .as_ref()?
+                .related
+                .get(index.checked_sub(self.page.shelves.len())?)
+        })
+    }
+    pub(in crate::app) fn navigation(
+        &self,
+        link: BrowseLink,
+        id: impl Into<ElementId>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        div()
+            .id(id)
+            .keyboard_control(self.theme)
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_size(px(15.))
+            .cursor_pointer()
+            .hover(|d| d.text_color(self.theme.accent).bg(self.theme.raised))
+            .child(div().flex_1().child(link.title.clone()))
+            .child(icon("forward", 17., self.theme.muted))
+            .on_click(cx.listener(move |view, _, window, cx| {
+                window.focus(&view.focus, cx);
+                view.navigate(Route::Browse(link.clone()), cx);
+            }))
+    }
+
+    pub(in crate::app) fn shelf(
+        &mut self,
+        index: usize,
+        inset: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        #[cfg(test)]
+        let started = Instant::now();
+        let Some(shelf) = self.display_shelf(index) else {
+            return div().into_any_element();
+        };
+        if shelf.layout == ShelfLayout::Grid {
+            return self.grid_shelf(index, inset, window, cx);
+        }
+        let strapline = shelf.strapline.clone();
+        let title = shelf.title.clone();
+        let more = shelf.more.clone();
+        let layout = shelf.layout;
+        let start = self.first_item(index);
+        let navigation = shelf
+            .items
+            .iter()
+            .all(|item| matches!(item, Item::Navigation(_)));
+        let page = self.page_layout(window);
+        let album = matches!(&self.route, Route::Browse(link) if link.id.starts_with("MPRE"));
+        let related = index >= self.page.shelves.len();
+        let available = if (album || related) && page.tier >= Tier::Wide {
+            page.collection_columns().1
+        } else {
+            page.column
+        };
+        let (width, gap) = if album && layout == ShelfLayout::SmallCards {
+            (160., if page.tier >= Tier::Large { 24. } else { 16. })
+        } else if (album || (related && page.tier >= Tier::Wide)) && layout == ShelfLayout::Cards {
+            let cards = if page.tier >= Tier::Large { 5. } else { 4. };
+            ((available - (cards - 1.) * 24.) / cards, 24.)
+        } else {
+            (page.shelf_width(layout), page.card_gap())
+        };
+        let rows = shelf
+            .rows_per_column
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(match layout {
+                _ if navigation => 4,
+                ShelfLayout::Songs => 4,
+                ShelfLayout::Episodes => 3,
+                _ => 1,
+            })
+            .min(shelf.items.len().max(1));
+        let row_gap = if rows > 1 { 16. } else { 0. };
+        // Include offscreen text when sizing the carousel so its height stays
+        // steady when a longer title scrolls out of the rendered columns.
+        let count = shelf.items.len().div_ceil(rows);
+        let card_height =
+            if !navigation && !matches!(layout, ShelfLayout::Songs | ShelfLayout::Episodes) {
+                let size = ShelfSize::new(width, page.text_size(), layout, &self.route);
+                if let Some(cached) = self.shelf_heights.get(index).and_then(Option::as_ref)
+                    && cached.size == size
+                {
+                    cached.height
+                } else {
+                    let height = measure_shelf_height(shelf, size, window);
+                    if self.shelf_heights.len() <= index {
+                        self.shelf_heights.resize_with(index + 1, || None);
+                    }
+                    self.shelf_heights[index] = Some(ShelfHeight { size, height });
+                    height
+                }
+            } else {
+                0.
+            };
+        let scroll = if let Some(index) = index.checked_sub(self.page.shelves.len())
+            && let Some(suggestions) = &mut self.suggestions
+        {
+            suggestions.related_scroll.entry(index).or_default().clone()
+        } else {
+            self.shelf_scroll.entry(index).or_default().clone()
+        };
+        // Below 936px the web lets cards scroll under the page margins, out to the
+        // window's edge, with 56px leading padding on the first card so four whole
+        // cards fit at 900px.
+        let lead = if page.tier == Tier::Narrow && !related {
+            inset
+        } else {
+            0.
+        };
+        // Below 616px the cards line up with the 16px page margin instead. A song
+        // row's own 8px padding gives way to the lead, so its art lines up too.
+        let card_lead = if page.window < 616. {
+            lead
+        } else {
+            (lead - SCROLLBAR_WIDTH / 2.).max(0.)
+        } - if layout == ShelfLayout::Songs && lead > 0. {
+            8.
+        } else {
+            0.
+        };
+        let viewport = available + 2. * lead;
+        let stride = width + gap;
+        let row_width = (count as f32 * stride - gap).max(0.) + 2. * card_lead;
+        let offset = -f32::from(scroll.offset().x);
+        let range = visible_cards(count, offset - card_lead, viewport, stride);
+        let overflows = row_width > viewport + 1.;
+        let at_start = offset < 1.;
+        let at_end = offset + viewport + 1. >= row_width;
+        let page_step = px(carousel_page(viewport, width, gap));
+        let end = px((row_width - viewport).max(0.));
+        // The web scales shelf titles with the window on Home, Explore,
+        // Podcasts and album pages; artist, Charts, New releases and genre
+        // pages keep them at 24px (20px when narrow), and playlists stop at 28px.
+        let compact_shelf_heading = self.route.is_artist()
+            || matches!(
+                &self.route,
+                Route::Browse(link)
+                    if matches!(
+                        link.id.as_str(),
+                        "FEmusic_charts"
+                            | "FEmusic_new_releases"
+                            | "FEmusic_moods_and_genres_category"
+                    )
+            );
+        let heading_size = match &self.route {
+            _ if compact_shelf_heading => {
+                if page.tier >= Tier::Wide {
+                    24.
+                } else {
+                    20.
+                }
+            }
+            Route::Browse(_) if self.page.header.is_some() && !album => {
+                page.heading_size().min(28.)
+            }
+            _ => page.heading_size(),
+        };
+        let first = range.start * rows;
+        let visible = self
+            .display_shelf(index)
+            .map(|shelf| {
+                shelf
+                    .items
+                    .iter()
+                    .skip(first)
+                    .take(range.len() * rows)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let mut cards = visible.into_iter().enumerate().map(|(offset, item)| {
+            let id = start + first + offset;
+            if layout == ShelfLayout::Episodes {
+                self.episode_row(item, id, width, page, cx)
+            } else {
+                let card = self.card(item, id, width, layout, page, cx);
+                if rows > 1 && card_height > 0. {
+                    div().min_h(px(card_height)).child(card).into_any_element()
+                } else {
+                    card
+                }
+            }
+        });
+        let columns = range
+            .clone()
+            .map(|_| {
+                div()
+                    .w(px(width))
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(row_gap))
+                    .children(cards.by_ref().take(rows))
+            })
+            .collect::<Vec<_>>();
+        let contents = div()
+            .id(("carousel", index))
+            .w(px(viewport + 8.))
+            .min_w_0()
+            .p(px(4.))
+            .m(px(-4.))
+            .ml(px(-4. - lead))
+            .flex()
+            .overflow_x_scroll()
+            .restrict_scroll_to_axis()
+            .track_scroll(&scroll)
+            .child(
+                div()
+                    .flex()
+                    .gap(px(gap))
+                    .flex_shrink_0()
+                    .w(px(row_width))
+                    .px(px(card_lead))
+                    .min_h(px(card_height * rows as f32 + row_gap * (rows - 1) as f32))
+                    .when(range.start > 0, |row| {
+                        row.child(
+                            div()
+                                .w(px(range.start as f32 * stride - gap))
+                                .flex_shrink_0(),
+                        )
+                    })
+                    .children(columns),
+            );
+        // Below 500px the web shrinks the arrows to 24px, 8px apart, and below
+        // 480px its More and Play all buttons to 24px with 12px text.
+        let small_arrows = page.window < 500.;
+        let small_more = page.window < 480.;
+        let header_height = (heading_size * 1.2).max(if small_more { 24. } else { 36. });
+        let arrow = |name, glyph, label, disabled: bool, step: Pixels| {
+            let scroll = scroll.clone();
+            let hover = if disabled {
+                gpui::transparent_black()
+            } else {
+                gpui::white().opacity(0.1)
+            };
+            tinted_button_with_hover(
+                (name, index),
+                glyph,
+                label,
+                self.theme.text,
+                hover,
+                self.theme,
+            )
+            .size(px(if small_arrows { 24. } else { 36. }))
+            .tab_stop(!disabled)
+            .border_1()
+            .border_color(gpui::white().opacity(0.2))
+            .opacity(if disabled { 0.4 } else { 1. })
+            .when(disabled, |button| button.cursor_default())
+            .when(!disabled, |button| {
+                button.on_click(cx.listener(move |_, _, _, cx| {
+                    let offset = scroll.offset();
+                    let x = if step > px(0.) {
+                        (offset.x + step).min(px(0.))
+                    } else {
+                        (offset.x + step).max(-end)
+                    };
+                    scroll.set_offset(point(x, offset.y));
+                    cx.notify();
+                }))
+            })
+        };
+        let title_link = match &more {
+            Some(ShelfMore::Browse(link)) => Some(link.clone()),
+            _ => None,
+        };
+        let heading_title = {
+            let text = div()
+                .max_w_full()
+                // The web wraps long titles to a second line, then clips them.
+                .line_clamp(2)
+                .text_size(px(heading_size))
+                .line_height(relative(1.2))
+                .font_weight(FontWeight::BOLD)
+                .child(title);
+            if let Some(link) = title_link {
+                div()
+                    .flex()
+                    .min_w_0()
+                    .child(
+                        text.id(("shelf-title", index))
+                            .role(Role::Link)
+                            .tab_index(0)
+                            .focus_visible(|style| style.underline())
+                            .cursor_pointer()
+                            .hover(|title| title.underline())
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                window.focus(&view.focus, cx);
+                                view.navigate(Route::Browse(link.clone()), cx);
+                            })),
+                    )
+                    .into_any_element()
+            } else {
+                text.into_any_element()
+            }
+        };
+        let element = div()
+            .id(("shelf", index))
+            .w_full()
+            .min_w_0()
+            .px(px(inset))
+            .pt(px(if page.tier < Tier::Wide { 16. } else { 32. }))
+            // The web spaces shelves 8px closer below 616px.
+            .pb(px(if page.window < 616. { 40. } else { 48. }))
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child(
+                div()
+                    .min_h(px(header_height))
+                    .flex()
+                    .items_end()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .when(!strapline.is_empty(), |heading| {
+                                let size = page.text_size();
+                                heading.child(
+                                    div()
+                                        .mb(px(2.))
+                                        .truncate()
+                                        .text_size(px(size))
+                                        // Chrome's normal line box for Roboto at 14 and 16px.
+                                        .line_height(px(if size >= 16. { 19. } else { 16. }))
+                                        .text_color(rgb(0xaaaaaa))
+                                        .child(strapline),
+                                )
+                            })
+                            .child(heading_title),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(if small_arrows { 8. } else { 16. }))
+                            .children(more.map(|more| {
+                                div()
+                                    .id(("carousel-more", index))
+                                    .keyboard_control(self.theme)
+                                    .mr(px(if small_arrows { 0. } else { 8. }))
+                                    .h(px(if small_more { 24. } else { 36. }))
+                                    .px(px(if small_more { 7. } else { 15. }))
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(gpui::white().opacity(0.2))
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(if small_more { 12. } else { 14. }))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(0xf1f1f1))
+                                    .cursor_pointer()
+                                    .hover(|button| {
+                                        button
+                                            .bg(gpui::white().opacity(0.2))
+                                            .border_color(gpui::transparent_black())
+                                    })
+                                    .child(more.title().to_owned())
+                                    .on_click(cx.listener(move |view, _, _, cx| match &more {
+                                        ShelfMore::Browse(link) => {
+                                            view.navigate(Route::Browse(link.clone()), cx)
+                                        }
+                                        ShelfMore::Play { watch, .. } => {
+                                            view.play_shelf(index, watch.clone(), cx)
+                                        }
+                                    }))
+                            }))
+                            .when(overflows, |controls| {
+                                controls
+                                    .child(arrow(
+                                        "shelf-previous",
+                                        "back",
+                                        "Previous",
+                                        at_start,
+                                        page_step,
+                                    ))
+                                    .child(arrow(
+                                        "shelf-next",
+                                        "forward",
+                                        "Next",
+                                        at_end,
+                                        -page_step,
+                                    ))
+                            }),
+                    ),
+            )
+            .child(contents)
+            .into_any_element();
+        #[cfg(test)]
+        if index == 0 {
+            self.shelf_render_times.push(started.elapsed());
+        }
+        element
+    }
+}
+
+impl Music {
+    /// The page-wide index of a shelf's first item.
+    fn first_item(&self, index: usize) -> usize {
+        self.page.shelves[..index.min(self.page.shelves.len())]
+            .iter()
+            .map(|shelf| shelf.items.len())
+            .sum()
+    }
+
+    /// Play all queues the shelf's songs through the service's own playlist,
+    /// starting from the song it names.
+    fn play_shelf(&mut self, index: usize, watch: Arc<WatchTarget>, cx: &mut Context<Self>) {
+        let first = self.display_shelf(index).and_then(|shelf| {
+            shelf.items.iter().find_map(|item| {
+                item.playable_track()
+                    .filter(|track| watch.video_id() == Some(track.id.as_str()))
+                    .cloned()
+            })
+        });
+        let Some(mut track) = first else {
+            return;
+        };
+        track.details.watch = Some(watch);
+        self.play_track(track, cx);
+    }
+
+    /// A shelf the web lays out in rows that wrap: Moods & genres' buttons,
+    /// or the cards that open New releases.
+    fn grid_shelf(
+        &mut self,
+        index: usize,
+        inset: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(shelf) = self.display_shelf(index) else {
+            return div().into_any_element();
+        };
+        let title = shelf.title.clone();
+        let items = shelf.items.clone();
+        let start = self.first_item(index);
+        let page = self.page_layout(window);
+        let (columns, width, gap) = if items.iter().all(|item| matches!(item, Item::Navigation(_)))
+        {
+            let columns = page.mood_columns();
+            let width = (page.column - (columns - 1) as f32 * 16.) / columns as f32;
+            (columns, width, 16.)
+        } else {
+            let (width, gap) = (page.card_width(), page.card_gap());
+            let columns = ((page.column + gap) / (width + gap)).floor().max(1.) as usize;
+            (columns, width, gap)
+        };
+        let rows = items.len().div_ceil(columns);
+        let mut cards = items.into_iter().enumerate().map(|(offset, item)| {
+            self.card(item, start + offset, width, ShelfLayout::Cards, page, cx)
+        });
+        let narrow = page.tier == Tier::Narrow;
+        div()
+            .id(("grid-shelf", index))
+            .w_full()
+            .px(px(inset))
+            .pb(px(if narrow { 38. } else { 56. }))
+            .when(!title.is_empty(), |grid| {
+                grid.child(
+                    div()
+                        .mb(px(24.))
+                        .text_size(px(if narrow { 20. } else { 24. }))
+                        .line_height(relative(1.2))
+                        .font_weight(FontWeight::BOLD)
+                        .child(title),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(gap))
+                    .children((0..rows).map(|_| {
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap(px(gap))
+                            .children(cards.by_ref().take(columns))
+                    })),
+            )
+            .into_any_element()
+    }
+}
+
+/// Explore's episode rows: a 120x68 frame beside three lines of text.
+const EPISODE_ROW: f32 = 120.;
+
+impl Music {
+    fn episode_row(
+        &mut self,
+        item: Item,
+        id: usize,
+        width: f32,
+        page: PageLayout,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let Item::Track(track) = item else {
+            return self.card(item, id, width, ShelfLayout::Cards, page, cx);
+        };
+        let stats = [
+            track.details.byline.clone().unwrap_or_default(),
+            track
+                .details
+                .episode
+                .as_ref()
+                .map(|episode| episode.duration_text.clone())
+                .unwrap_or_default(),
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" • ");
+        let image = track
+            .thumbnail
+            .as_deref()
+            .and_then(|url| self.artwork.get(url, size(px(120.), px(68.))));
+        let play = div()
+            .id(("episode-row-play", id))
+            .keyboard_control(self.theme)
+            .role(Role::Button)
+            .aria_label(format!("Play {}", track.title))
+            .cursor_pointer()
+            .relative()
+            .group("episode-row-play")
+            .w(px(120.))
+            .h(px(68.))
+            .flex_shrink_0()
+            .rounded(px(4.))
+            .overflow_hidden()
+            .bg(self.theme.raised)
+            .when_some(image, |frame, image| {
+                frame.child(
+                    img(image)
+                        .size_full()
+                        .rounded(px(4.))
+                        .object_fit(ObjectFit::Cover),
+                )
+            })
+            .child(self.play_scrim("episode-row-play", 4.))
+            .on_click(cx.listener(move |view, _, window, cx| {
+                window.focus(&view.focus, cx);
+                view.play_item(id, cx);
+            }));
+        let episode = track.details.episode.as_deref();
+        let title = div()
+            .font_weight(FontWeight::MEDIUM)
+            .line_clamp(2)
+            .text_ellipsis()
+            .child(track.title.clone());
+        let title = if let Some(link) = episode.and_then(|episode| episode.page_link.clone()) {
+            title
+                .id(("episode-row-title", id))
+                .keyboard_control(self.theme)
+                .role(Role::Link)
+                .cursor_pointer()
+                .hover(|title| title.underline())
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.navigate(Route::Browse(link.clone()), cx);
+                }))
+                .into_any_element()
+        } else {
+            title.into_any_element()
+        };
+        let show = episode
+            .and_then(|episode| episode.show_link.clone())
+            .map_or_else(
+                || crate::catalog::CreditRun::Plain(track.artist.clone()),
+                crate::catalog::CreditRun::Link,
+            );
+        div()
+            .id(("episode-row", id))
+            .relative()
+            .group("episode-row")
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |view, _, window, cx| {
+                    cx.stop_propagation();
+                    view.open_item_menu(id, window, cx);
+                }),
+            )
+            .flex()
+            .items_center()
+            .gap(px(16.))
+            .w(px(width))
+            .h(px(EPISODE_ROW))
+            .px(px(8.))
+            .rounded(px(4.))
+            .child(play)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .text_size(px(14.))
+                    .line_height(px(16.8))
+                    .child(div().truncate().text_color(self.theme.muted).child(stats))
+                    .child(title)
+                    .child(
+                        div()
+                            .text_color(self.theme.muted)
+                            .child(self.linked_text(vec![show], cx)),
+                    ),
+            )
+            .child(
+                self.item_row_menu("episode-row-menu", id, "episode-row", cx)
+                    .absolute()
+                    .right(px(8.))
+                    .top(px(8.)),
+            )
+            .into_any_element()
+    }
+}
+
+/// How far Previous and Next move a carousel: every card that fits in its
+/// viewport, as the web pages its shelves.
+pub(in crate::app) fn carousel_page(viewport: f32, width: f32, gap: f32) -> f32 {
+    let stride = width + gap;
+    // A viewport holding exactly five cards and their gaps can land a hair under
+    // five strides in floating point.
+    ((viewport + gap) / stride + 0.001).floor().max(1.) * stride
+}
+
+pub(in crate::app) fn visible_cards(
+    count: usize,
+    offset: f32,
+    viewport: f32,
+    stride: f32,
+) -> std::ops::Range<usize> {
+    let offset = offset
+        .max(0.)
+        .min((count as f32 * stride - CARD_GAP - viewport).max(0.));
+    let start = (offset / stride) as usize;
+    let end = ((offset + viewport) / stride).ceil() as usize + 1;
+    start.min(count)..end.min(count)
+}

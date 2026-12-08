@@ -1,0 +1,1151 @@
+//! Player entity and its progress, transport, track, and volume controls.
+
+use super::*;
+use gpui::SharedString;
+
+pub(super) struct PlayerBar {
+    music: WeakEntity<Music>,
+    pub(super) controls_expanded: bool,
+    controls_focus: FocusHandle,
+    /// Where the pointer rests on the seek bar, as a fraction of its width.
+    seek_hover: Option<f32>,
+    volume_fade: VolumeFade,
+    #[cfg(test)]
+    pub(super) renders: usize,
+}
+
+/// The volume slider fading in or out as the pointer enters or leaves the volume control,
+/// with the web's `transition: opacity 0.2s`.
+struct VolumeFade {
+    start: Instant,
+    from: f32,
+    to: f32,
+}
+
+impl VolumeFade {
+    const DURATION: Duration = Duration::from_millis(200);
+
+    fn progress(&self) -> f32 {
+        (self.start.elapsed().as_secs_f32() / Self::DURATION.as_secs_f32()).min(1.)
+    }
+
+    fn opacity(&self) -> f32 {
+        // CSS's default `ease`.
+        self.from + (self.to - self.from) * cubic_bezier(0.25, 0.1, 0.25, 1., self.progress())
+    }
+
+    /// Head for `to` from wherever the fade is now, as a CSS transition does.
+    fn retarget(&mut self, to: f32) {
+        *self = Self {
+            start: Instant::now(),
+            from: self.opacity(),
+            to,
+        };
+    }
+}
+
+impl PlayerBar {
+    pub(super) fn new(music: WeakEntity<Music>, cx: &Context<Self>) -> Self {
+        Self {
+            music,
+            controls_expanded: false,
+            controls_focus: cx.focus_handle(),
+            seek_hover: None,
+            volume_fade: VolumeFade {
+                start: Instant::now(),
+                from: 0.,
+                to: 0.,
+            },
+            #[cfg(test)]
+            renders: 0,
+        }
+    }
+}
+
+impl Render for PlayerBar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.renders += 1;
+        }
+        let width = window.viewport_size().width.into();
+        if width >= COMPACT_BELOW {
+            self.controls_expanded = false;
+        }
+        let expanded = self.controls_expanded && width < COMPACT_BELOW;
+        let focus = self.controls_focus.clone();
+        let hover = self.seek_hover;
+        if self.volume_fade.progress() < 1. {
+            window.request_animation_frame();
+        }
+        let volume = self.volume_fade.opacity();
+        self.music
+            .update(cx, |music, cx| {
+                music.player_bar(width, expanded, focus, hover, volume, cx)
+            })
+            .unwrap_or_else(|_| div().into_any_element())
+    }
+}
+
+/// A bar button that keeps its click from also toggling the player page.
+fn control(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    label: impl Into<SharedString>,
+    theme: Theme,
+    cx: &mut Context<Music>,
+    action: impl Fn(&mut Music, &mut Window, &mut Context<Music>) + 'static,
+) -> Stateful<Div> {
+    tinted_control(id, name, label, theme.text, theme, cx, action)
+}
+
+fn transport_control(
+    name: &'static str,
+    label: &'static str,
+    available: bool,
+    theme: Theme,
+    cx: &mut Context<Music>,
+    action: fn(&mut Music, &mut Context<Music>),
+) -> Stateful<Div> {
+    if available {
+        return control(name, name, label, theme, cx, move |view, _, cx| {
+            action(view, cx)
+        });
+    }
+    div()
+        .id(name)
+        .size(px(36.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor(CursorStyle::Arrow)
+        .child(icon(name, 24., theme.muted))
+        .on_click(|_, _, cx| cx.stop_propagation())
+}
+
+/// The web draws the volume, repeat and shuffle buttons grey until they are active.
+const INACTIVE: u32 = 0x909090;
+/// Every player bar button, the play button included, hovers with this white circle on the web.
+fn hover_fill() -> Hsla {
+    gpui::white().opacity(0.2)
+}
+/// Below this window width the web folds volume, repeat and shuffle behind one button.
+const COMPACT_BELOW: f32 = 1150.;
+/// Below this window width the web hides time, art and thumbs and shrinks both bar sides.
+const NARROW_BELOW: f32 = 936.;
+/// Below this window width the web swaps in its mobile bar: art, title, artist, Play and Next.
+const MOBILE_BELOW: f32 = 616.;
+
+fn side_width(width: f32) -> f32 {
+    if width < NARROW_BELOW {
+        148.
+    } else if width < COMPACT_BELOW {
+        241.
+    } else {
+        280.
+    }
+}
+
+fn tinted_control(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    label: impl Into<SharedString>,
+    color: impl Into<Hsla>,
+    theme: Theme,
+    cx: &mut Context<Music>,
+    action: impl Fn(&mut Music, &mut Window, &mut Context<Music>) + 'static,
+) -> Stateful<Div> {
+    tinted_button_with_hover(id, name, label, color, hover_fill(), theme)
+        .size(px(36.))
+        .on_click(cx.listener(move |view, _, window, cx| {
+            cx.stop_propagation();
+            action(view, window, cx);
+        }))
+}
+
+/// The bar's second line and the artist and album links in it. Once the
+/// watch response for the current song loads, its byline shows as the web
+/// shows it: "Artist • Album • Year" for a song, "Artist • 1.1B views •
+/// 8.8M likes" for a video. Until then, and for a queue restored at launch,
+/// the line is built from the queued track, whose search or chart row can
+/// omit the album.
+fn track_byline(track: &Track, issued: Option<&Track>) -> Vec<crate::catalog::CreditRun> {
+    if let Some(watch) = issued.filter(|t| t.details.byline.is_some()) {
+        return watch.visible_runs();
+    }
+    let album = track.album.as_deref().or_else(|| issued?.album.as_deref());
+    let year = issued.and_then(|t| t.details.year.as_deref());
+    let source = issued.unwrap_or(track);
+    crate::catalog::CreditRun::join(
+        track.artist_runs(),
+        [
+            album.map(|title| source.album_run(title)),
+            year.map(|y| crate::catalog::CreditRun::Plain(y.into())),
+        ],
+    )
+}
+
+impl Music {
+    pub(in crate::app) fn collection_playback(&self) -> Option<&queue_source::CollectionPlayback> {
+        match self.pending_playback_query() {
+            Some(PlaybackQuery::Collection(collection)) => Some(collection),
+            None
+            | Some(PlaybackQuery::Watch {
+                mode: WatchMode::Details,
+                ..
+            }) => self.library.queue.collection.as_ref(),
+            Some(_) => None,
+        }
+    }
+
+    pub(in crate::app) fn shuffle_queue(&mut self, cx: &mut Context<Self>) {
+        self.cancel_queue_drag();
+        if let Some(collection) = self.collection_playback() {
+            // The web reloads the queue in the new order but stays on the current page.
+            self.start_queue_with_pause(PlaybackQuery::Collection(collection.toggled()), false, cx);
+            return;
+        }
+        let session = self.account.as_ref().map(|account| &account.session);
+        match self.queue_source.shuffle(&mut self.library.queue, session) {
+            Ok(()) => self.show_toast("Upcoming songs shuffled", cx),
+            Err(error) => self.error = Some(error),
+        }
+        self.save();
+        self.notify_playback(cx);
+    }
+
+    /// Off, all, one, as the repeat button cycles on the web.
+    pub(in crate::app) fn cycle_repeat(&mut self, cx: &mut Context<Self>) {
+        self.library.repeat = self.library.repeat.next();
+        self.save_preferences();
+        self.notify_playback(cx);
+    }
+
+    pub(in crate::app) fn toggle_captions(&mut self, cx: &mut Context<Self>) {
+        self.library.captions = !self.library.captions;
+        let captions = self.library.captions;
+        self.player_command(|player| player.set_captions(captions));
+        self.save_preferences();
+        self.notify_playback(cx);
+    }
+
+    /// The web shows its CC button only for a video with caption tracks.
+    fn has_captions(&self) -> bool {
+        self.library.video && self.captions_track.is_some() && self.captions_track == self.active_id
+    }
+
+    pub(in crate::app) fn toggle_mute(&mut self, cx: &mut Context<Self>) {
+        if self.library.effective_volume() == 0. {
+            self.library.muted = false;
+            if self.library.volume == 0. {
+                // YouTube Music unmutes to 20% when the slider was at zero.
+                self.library.volume = 20.;
+            }
+        } else {
+            self.library.muted = true;
+        }
+        let volume = self.library.effective_volume();
+        self.player_command(|player| player.set_volume(volume));
+        self.notify_playback(cx);
+        self.save_preferences();
+    }
+
+    pub(in crate::app) fn player_bar(
+        &mut self,
+        width: f32,
+        expanded: bool,
+        controls_focus: FocusHandle,
+        seek_hover: Option<f32>,
+        volume_opacity: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if width < MOBILE_BELOW {
+            return self.mobile_player_bar(cx);
+        }
+        let compact = width < COMPACT_BELOW;
+        let narrow = width < NARROW_BELOW;
+        let side = side_width(width);
+        let theme = self.theme;
+        let captions_width = if self.has_captions() { 48. } else { 0. };
+        let current = self.library.queue.current().cloned();
+        let seek_position = self.seek_drag_position();
+        // A drag previews its time above the bar; the time beside the
+        // controls keeps showing where playback is, as on the web.
+        let position = self.playback_position();
+        let transport = self.transport();
+        let fraction = |seconds: f64| {
+            if transport.duration > 0. {
+                (seconds / transport.duration).clamp(0., 1.) as f32
+            } else {
+                0.
+            }
+        };
+        let progress = fraction(seek_position.unwrap_or(position));
+        let buffered = fraction(
+            self.buffered
+                .filter(|(id, _)| Some(*id) == self.active_id)
+                .map_or(0., |(_, seconds)| seconds),
+        );
+        // As on the web, the time shows only while the pointer is on the bar, even mid-drag.
+        let preview = seek_hover
+            .filter(|_| transport.duration > 0.)
+            .map(|at| (at, seek_label(at, transport.duration)));
+        let playing = transport.status == media_controls::PlaybackStatus::Playing;
+        let previous = transport_control(
+            "previous",
+            "Previous",
+            transport.can_go_previous,
+            theme,
+            cx,
+            Music::previous,
+        );
+        let next = transport_control(
+            "next",
+            "Next",
+            transport.can_go_next,
+            theme,
+            cx,
+            Music::skip_next,
+        );
+        // Sized to its content and centered, so the rating buttons follow the title as on the web.
+        let mut details = div().min_w_0().max_w(px(660.)).flex().items_center();
+        if let Some(track) = current {
+            let wide = track.details.wide_thumbnail
+                || self
+                    .current_watch()
+                    .and_then(|watch| watch.current.as_ref())
+                    .is_some_and(|issued| issued.details.wide_thumbnail);
+            // A video's frame keeps its 16:9 shape, 71 × 40 on the web.
+            let art_size = if wide {
+                size(px(40. * 16. / 9.), px(40.))
+            } else {
+                size(px(40.), px(40.))
+            };
+            // The web rounds the bar's art by only 2px.
+            let art = match self
+                .current_thumbnail()
+                .and_then(|url| self.artwork.get(&url, art_size))
+            {
+                Some(image) => img(image)
+                    .w(art_size.width)
+                    .h(art_size.height)
+                    .flex_shrink_0()
+                    .rounded(px(2.))
+                    .object_fit(ObjectFit::Cover)
+                    .into_any_element(),
+                None => div()
+                    .w(art_size.width)
+                    .h(art_size.height)
+                    .flex_shrink_0()
+                    .rounded(px(2.))
+                    .bg(theme.raised)
+                    .into_any_element(),
+            };
+            let liked = self.is_liked(&track);
+            let disliked = is_disliked(&self.ratings, &track);
+            let mut explicit = false;
+            let runs = match self.playback {
+                Playback::Loading { .. } => {
+                    vec![crate::catalog::CreditRun::Plain("Loading track…".into())]
+                }
+                Playback::Loaded {
+                    paused: false,
+                    buffering: true,
+                } => vec![crate::catalog::CreditRun::Plain("Buffering…".into())],
+                _ => {
+                    let issued = self
+                        .current_watch()
+                        .and_then(|watch| watch.current.as_ref());
+                    explicit = track.details.explicit || issued.is_some_and(|t| t.details.explicit);
+                    track_byline(&track, issued)
+                }
+            };
+            let byline: String = runs.iter().map(crate::catalog::CreditRun::label).collect();
+            let subtitle = self.linked_text(runs, cx);
+            // music.youtube.com switches the bar text to 16 px at its large breakpoint.
+            let text_size = if width >= 1364. { 16. } else { 14. };
+            let like_track = track.clone();
+            let dislike_track = track.clone();
+            // The web hides the art below its 936 px breakpoint, as it does the time and thumbs.
+            details = details
+                .when(width >= 936., |details| details.child(art))
+                .child(
+                    div()
+                        .ml(px(16.))
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .text_size(px(text_size))
+                        .line_height(px(text_size * 1.2))
+                        .child(full_text(
+                            div()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(track.title.clone()),
+                            track.title,
+                            self.theme,
+                        ))
+                        .child(full_text(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .text_color(gpui::white().opacity(0.7))
+                                .when(explicit, |line| {
+                                    line.child(
+                                        icon("explicit", 16., rgb(INACTIVE).into()).flex_shrink_0(),
+                                    )
+                                })
+                                .child(div().min_w_0().truncate().child(subtitle)),
+                            byline,
+                            self.theme,
+                        )),
+                )
+                .child(
+                    div()
+                        .ml(px(8.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(3.))
+                        // The web gives the rating and menu buttons here an empty title: no tooltip.
+                        .when(width >= 936., |d| {
+                            d.child(control(
+                                "like-current",
+                                if liked { "thumb-up-filled" } else { "thumb-up" },
+                                "",
+                                theme,
+                                cx,
+                                move |view, _, cx| view.toggle_like(&like_track, cx),
+                            ))
+                            .child(control(
+                                "dislike-current",
+                                if disliked {
+                                    "thumb-down-filled"
+                                } else {
+                                    "thumb-down"
+                                },
+                                "",
+                                theme,
+                                cx,
+                                move |view, window, cx| {
+                                    view.toggle_dislike(&dislike_track, window, cx)
+                                },
+                            ))
+                        })
+                        .child(
+                            self.menu_trigger(
+                                "current-song-menu",
+                                hover_fill(),
+                                cx,
+                                |view, window, cx| {
+                                    // As on the web, the playing song can be removed from the queue.
+                                    if let Some(playing) = view.library.queue.index {
+                                        view.open_queue_menu(playing, window, cx);
+                                    }
+                                },
+                            )
+                            .size(px(36.))
+                            .ml(px(13.))
+                            .mr(px(16.)),
+                        ),
+                );
+        }
+        let seek_bounds = self.seek_bounds.clone();
+        div()
+            .id("player-bar")
+            .group("player-bar")
+            .h(px(if width < 936. { 64. } else { 72. }))
+            .flex_shrink_0()
+            .relative()
+            .bg(theme.panel)
+            .cursor_pointer()
+            .on_click(cx.listener(|view, _, window, cx| {
+                window.focus(&view.focus, cx);
+                view.toggle_player_page(cx);
+            }))
+            .child(
+                div()
+                    .id("seek-track")
+                    .absolute()
+                    .top(px(-15.))
+                    .left_0()
+                    .right_0()
+                    .h(px(32.))
+                    // Like the web's slider, the strip above the bar takes hover from the page under it.
+                    .occlude()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|view, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            view.start_seek_drag(event.position, cx);
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
+                        let bounds = view.seek_bounds.get();
+                        let at =
+                            ((event.position.x - bounds.left()) / bounds.size.width).clamp(0., 1.);
+                        view.player_bar.update(cx, |bar, cx| {
+                            bar.seek_hover = Some(at);
+                            cx.notify();
+                        });
+                    }))
+                    .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+                        if !hovered {
+                            view.player_bar.update(cx, |bar, cx| {
+                                bar.seek_hover = None;
+                                cx.notify();
+                            });
+                        }
+                    }))
+                    .child(seek_bar(
+                        progress,
+                        buffered,
+                        preview,
+                        seek_bounds,
+                        seek_position.is_some(),
+                        theme,
+                    )),
+            )
+            .child(
+                div()
+                    .size_full()
+                    .pr(px(16.))
+                    .flex()
+                    .items_center()
+                    .gap(px(if compact { 0. } else { 32. }))
+                    .child({
+                        // An hour-long track's time needs more than the web's
+                        // width, so it widens the controls instead of covering the artwork.
+                        let controls = div()
+                            .min_w(px(side))
+                            .pl(px(8.))
+                            .pr(px(if narrow { 8. } else { 16. }))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(if narrow { 4. } else { 12. }));
+                        #[cfg(all(test, unix))]
+                        let controls = native_tests::layout::observe_bar_time(controls);
+                        controls
+                            .child(previous)
+                            .child(
+                                div()
+                                    .id("play-pause")
+                                    .icon_keyboard_control()
+                                    .size(px(52.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_full()
+                                    .hover(|d| d.bg(hover_fill()))
+                                    .hint(if playing { "Pause" } else { "Play" }, theme)
+                                    .child(icon(
+                                        if playing { "pause" } else { "play" },
+                                        40.,
+                                        theme.text,
+                                    ))
+                                    .child(PressFeedback)
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        cx.stop_propagation();
+                                        view.toggle_play(cx);
+                                    })),
+                            )
+                            .child(next)
+                            .when(width >= 936., |d| {
+                                d.child(div().text_size(px(12.)).text_color(rgb(0xaaaaaa)).child(
+                                    format!(
+                                        "{} / {}",
+                                        clock(position.floor()),
+                                        clock(transport.duration)
+                                    ),
+                                ))
+                            })
+                    })
+                    .child(div().flex_1().min_w_0().flex().justify_center().child({
+                        #[cfg(all(test, unix))]
+                        let details = native_tests::layout::observe_bar_art(details);
+                        details
+                    }))
+                    .child(
+                        div()
+                            .w(px(if compact { side } else { side + captions_width }))
+                            .relative()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(12.))
+                            .on_key_down(cx.listener(
+                                move |view, event: &KeyDownEvent, window, cx| {
+                                    if expanded && event.keystroke.key == "escape" {
+                                        view.player_bar.update(cx, |bar, cx| {
+                                            bar.controls_expanded = false;
+                                            window.focus(&bar.controls_focus, cx);
+                                            cx.notify();
+                                        });
+                                        cx.stop_propagation();
+                                    }
+                                },
+                            ))
+                            .when(!compact, |group| {
+                                group.child(self.player_controls(false, volume_opacity, cx))
+                            })
+                            .when(compact, |group| {
+                                group.child(
+                                    tinted_control(
+                                        "more-player-controls",
+                                        "player-controls",
+                                        "More player controls",
+                                        rgb(INACTIVE),
+                                        theme,
+                                        cx,
+                                        |view, window, cx| {
+                                            view.player_bar.update(cx, |bar, cx| {
+                                                bar.controls_expanded = !bar.controls_expanded;
+                                                window.focus(&bar.controls_focus, cx);
+                                                cx.notify();
+                                            });
+                                        },
+                                    )
+                                    .track_focus(&controls_focus),
+                                )
+                            })
+                            .when(expanded, |group| {
+                                group.child(
+                                    div()
+                                        .id("expanded-player-controls")
+                                        .absolute()
+                                        .right(px(36.))
+                                        .w(px(260. + captions_width))
+                                        .h(px(36.))
+                                        .px(px(12.))
+                                        .bg(theme.panel)
+                                        .child(self.player_controls(true, 1., cx))
+                                        .occlude()
+                                        .on_click(|_, _, cx| cx.stop_propagation())
+                                        .on_mouse_down_out(cx.listener(|view, _, _, cx| {
+                                            view.player_bar.update(cx, |bar, cx| {
+                                                bar.controls_expanded = false;
+                                                cx.notify();
+                                            });
+                                        })),
+                                )
+                            })
+                            .child(
+                                icon_button(
+                                    "player-page-toggle",
+                                    icon("collapse", 24., theme.text).with_transformation(
+                                        Transformation::rotate(radians(
+                                            std::f32::consts::PI * self.toggle_turn(),
+                                        )),
+                                    ),
+                                    hover_fill(),
+                                    theme,
+                                )
+                                .size(px(36.))
+                                .hint(
+                                    if self.player_open {
+                                        "Close player page"
+                                    } else {
+                                        "Open player page"
+                                    },
+                                    theme,
+                                )
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    cx.stop_propagation();
+                                    window.focus(&view.focus, cx);
+                                    view.toggle_player_page(cx);
+                                }))
+                                .ml(px(-4.)),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// The web's bar below 616px: the art, the title over the artist, Play and Next, and a
+    /// 1px progress line along the top. The whole bar opens the player page.
+    fn mobile_player_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let transport = self.transport();
+        let playing = transport.status == media_controls::PlaybackStatus::Playing;
+        let fraction = |seconds: f64| {
+            if transport.duration > 0. {
+                (seconds / transport.duration).clamp(0., 1.) as f32
+            } else {
+                0.
+            }
+        };
+        let progress = fraction(self.playback_position());
+        let buffered = fraction(
+            self.buffered
+                .filter(|(id, _)| Some(*id) == self.active_id)
+                .map_or(0., |(_, seconds)| seconds),
+        );
+        let track = self.library.queue.current().cloned();
+        let wide = track
+            .as_ref()
+            .is_some_and(|track| track.details.wide_thumbnail)
+            || self
+                .current_watch()
+                .and_then(|watch| watch.current.as_ref())
+                .is_some_and(|issued| issued.details.wide_thumbnail);
+        let edge = size(px(48.), px(48.));
+        let art = match self
+            .current_thumbnail()
+            .and_then(|url| self.artwork.get(&url, edge))
+        {
+            // A video's frame keeps its shape inside the square, as the web's video does.
+            Some(image) => img(image)
+                .size_full()
+                .object_fit(if wide {
+                    ObjectFit::Contain
+                } else {
+                    ObjectFit::Cover
+                })
+                .into_any_element(),
+            None => div().into_any_element(),
+        };
+        let byline = match self.playback {
+            Playback::Loading { .. } => "Loading track…".to_owned(),
+            Playback::Loaded {
+                paused: false,
+                buffering: true,
+            } => "Buffering…".to_owned(),
+            // The web keeps only the byline's artists here, dropping the album and year.
+            _ => track
+                .as_ref()
+                .map(|track| {
+                    let issued = self
+                        .current_watch()
+                        .and_then(|watch| watch.current.as_ref());
+                    let byline: String = track_byline(track, issued)
+                        .iter()
+                        .map(crate::catalog::CreditRun::label)
+                        .collect();
+                    byline.split(" • ").next().unwrap_or_default().to_owned()
+                })
+                .unwrap_or_default(),
+        };
+        let title = track.map(|track| track.title).unwrap_or_default();
+        let line = |fill: Hsla, width: f32| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .h_full()
+                .w(relative(width))
+                .bg(fill)
+        };
+        div()
+            .id("player-bar")
+            .h(px(64.))
+            .flex_shrink_0()
+            .relative()
+            .bg(theme.panel)
+            .cursor_pointer()
+            .on_click(cx.listener(|view, _, window, cx| {
+                window.focus(&view.focus, cx);
+                view.toggle_player_page(cx);
+            }))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(1.))
+                    .bg(gpui::white().opacity(0.2))
+                    .child(line(gpui::white().opacity(0.5), buffered))
+                    .child(line(gpui::white(), progress)),
+            )
+            .child(
+                div()
+                    .size_full()
+                    .pl(px(16.))
+                    .pr(px(4.))
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .size(px(48.))
+                            .flex_shrink_0()
+                            .overflow_hidden()
+                            .bg(gpui::black())
+                            .child(art),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .ml(px(16.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .text_size(px(14.))
+                            .line_height(px(16.8))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_color(gpui::white().opacity(0.7))
+                                    .child(byline),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("play-pause")
+                            .icon_keyboard_control()
+                            .size(px(56.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .hint(if playing { "Pause" } else { "Play" }, theme)
+                            .child(icon(
+                                if playing { "pause" } else { "play" },
+                                24.,
+                                theme.text,
+                            ))
+                            .child(PressFeedback)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                cx.stop_propagation();
+                                view.toggle_play(cx);
+                            })),
+                    )
+                    .child(
+                        transport_control(
+                            "next",
+                            "Next",
+                            transport.can_go_next,
+                            theme,
+                            cx,
+                            Music::skip_next,
+                        )
+                        .size(px(48.)),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// `volume_opacity` is how far the volume slider has faded in.
+    fn player_controls(
+        &self,
+        expanded: bool,
+        volume_opacity: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        let volume_bounds = self.volume_bounds.clone();
+        let adjusting_volume = self.drag == Some(Drag::Volume);
+        let repeat = self.library.repeat;
+        let captions = self.has_captions();
+        div()
+            .w(px(if captions { 284. } else { 236. }))
+            .h(px(36.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(
+                div()
+                    .id("volume")
+                    .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+                        let to = if *hovered { 1. } else { 0. };
+                        view.player_bar.update(cx, |bar, cx| {
+                            bar.volume_fade.retarget(to);
+                            cx.notify();
+                        });
+                    }))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .id("volume-track")
+                            .hint("Volume", theme)
+                            .w(px(100.))
+                            .h(px(32.))
+                            .when(!expanded && !adjusting_volume, |d| {
+                                if volume_opacity == 0. {
+                                    d.invisible()
+                                } else {
+                                    d.opacity(volume_opacity)
+                                }
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|view, event: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    view.drag = Some(Drag::Volume);
+                                    view.drag_to(event.position, cx);
+                                }),
+                            )
+                            .on_scroll_wheel(cx.listener(
+                                |view, event: &ScrollWheelEvent, _, cx| {
+                                    // Like the web, each wheel event steps the volume by 10, whatever its size.
+                                    let delta = event.delta.pixel_delta(px(1.));
+                                    let step = if delta.y != px(0.) { delta.y } else { delta.x };
+                                    if step != px(0.) {
+                                        cx.stop_propagation();
+                                        // A muted slider steps from the volume it will unmute to.
+                                        if view.set_volume(
+                                            view.library.volume + 10. * f64::from(step.signum()),
+                                            cx,
+                                        ) {
+                                            view.save_preferences();
+                                        }
+                                    }
+                                },
+                            ))
+                            // A muted slider sits at zero, as on the web.
+                            .child(slider(
+                                (self.library.effective_volume() / 100.) as f32,
+                                adjusting_volume,
+                                volume_bounds,
+                            )),
+                    )
+                    .child(tinted_control(
+                        "mute-toggle",
+                        if self.library.effective_volume() == 0. {
+                            "mute"
+                        } else {
+                            "volume"
+                        },
+                        if self.library.effective_volume() == 0. {
+                            "Unmute"
+                        } else {
+                            "Mute"
+                        },
+                        rgb(INACTIVE),
+                        theme,
+                        cx,
+                        |view, _, cx| view.toggle_mute(cx),
+                    )),
+            )
+            .when(captions, |controls| {
+                controls.child(tinted_control(
+                    "captions",
+                    if self.library.captions {
+                        "captions-on"
+                    } else {
+                        "captions"
+                    },
+                    if self.library.captions {
+                        "Captions • On"
+                    } else {
+                        "Captions"
+                    },
+                    rgb(INACTIVE),
+                    theme,
+                    cx,
+                    |view, _, cx| view.toggle_captions(cx),
+                ))
+            })
+            .child(tinted_control(
+                "repeat",
+                if repeat == Repeat::One {
+                    "repeat-one"
+                } else {
+                    "repeat"
+                },
+                match repeat {
+                    Repeat::Off => "Repeat off",
+                    Repeat::All => "Repeat all",
+                    Repeat::One => "Repeat one",
+                },
+                if repeat == Repeat::Off {
+                    rgb(INACTIVE).into()
+                } else {
+                    theme.text
+                },
+                theme,
+                cx,
+                |view, _, cx| view.cycle_repeat(cx),
+            ))
+            .child(tinted_control(
+                "shuffle",
+                "shuffle",
+                "Shuffle",
+                if self
+                    .collection_playback()
+                    .is_some_and(|collection| collection.order == PlaybackOrder::Shuffled)
+                {
+                    theme.text
+                } else {
+                    rgb(INACTIVE).into()
+                },
+                theme,
+                cx,
+                |view, _, cx| view.shuffle_queue(cx),
+            ))
+    }
+}
+
+impl Music {
+    /// Half turns of the player page toggle's chevron, which points down while the page is
+    /// open and up while it is closed. It turns with the web's `transform 0.3s ease-in-out`.
+    fn toggle_turn(&self) -> f32 {
+        let Some(slide) = self.player_slide else {
+            return if self.player_page_shown { 0. } else { 1. };
+        };
+        let eased = cubic_bezier(0.42, 0., 0.58, 1., slide.progress());
+        if slide.opening { 1. - eased } else { eased }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::track_byline;
+    use crate::catalog::{BrowseLink, Track};
+
+    #[test]
+    fn current_track_links_each_artist_and_the_album_once_details_load() {
+        let artists = [
+            BrowseLink::new("UCshawn", "Shawn Mendes"),
+            BrowseLink::new("UCcamila", "Camila Cabello"),
+        ];
+        // A search row names both artists but not the album.
+        let mut searched = Track {
+            id: "abcdefghijk".into(),
+            title: "Señorita".into(),
+            artist: "Shawn Mendes & Camila Cabello".into(),
+            album: None,
+            duration: None,
+            thumbnail: None,
+            details: Default::default(),
+        };
+        searched.details.links = artists.to_vec();
+        let mut issued = searched.clone();
+        issued.album = Some("Señorita".into());
+        issued.details.year = Some("2019".into());
+        issued.details.links =
+            [&artists[..], &[BrowseLink::new("MPREsenorita", "Señorita")]].concat();
+
+        let targets = |track: &Track, issued: Option<&Track>| {
+            track_byline(track, issued)
+                .iter()
+                .map(|r| (r.label().to_owned(), r.link().map(|l| l.id.clone())))
+                .collect::<Vec<_>>()
+        };
+        let link = |text: &str, id: Option<&str>| (text.to_owned(), id.map(str::to_owned));
+        assert_eq!(
+            targets(&searched, Some(&issued)),
+            [
+                link("Shawn Mendes", Some("UCshawn")),
+                link(" & ", None),
+                link("Camila Cabello", Some("UCcamila")),
+                link(" • ", None),
+                link("Señorita", Some("MPREsenorita")),
+                link(" • ", None),
+                link("2019", None),
+            ]
+        );
+
+        // A video's watch byline carries its views and likes instead of an album.
+        let mut video = issued.clone();
+        let column = serde_json::json!({"runs":[{"text":"Shawn Mendes","navigationEndpoint":{"browseEndpoint":{"browseId":"UCshawn"}}},{"text":" & "},{"text":"Camila Cabello","navigationEndpoint":{"browseEndpoint":{"browseId":"UCcamila"}}},{"text":" • 2B views • 22M likes"}]});
+        video.details.credits = Some(crate::catalog::Credits::parse(&[&column], true));
+        video.details.byline = Some(crate::catalog::text(&column));
+        assert_eq!(
+            targets(&searched, Some(&video)),
+            [
+                link("Shawn Mendes", Some("UCshawn")),
+                link(" & ", None),
+                link("Camila Cabello", Some("UCcamila")),
+                link(" • ", None),
+                link("2B views", None),
+                link(" • ", None),
+                link("22M likes", None),
+            ]
+        );
+
+        // A queue restored at launch has no watch details until it plays.
+        let restored: Track =
+            serde_json::from_str(&serde_json::to_string(&searched).unwrap()).unwrap();
+        assert_eq!(
+            targets(&restored, None),
+            [
+                link("Shawn Mendes", Some("UCshawn")),
+                link(" & ", None),
+                link("Camila Cabello", Some("UCcamila")),
+            ]
+        );
+    }
+    #[test]
+    fn a_single_saved_link_cannot_choose_between_identical_credits() {
+        let track: Track = serde_json::from_value(serde_json::json!({
+            "id":"abcdefghijk","title":"Fixture","artist":"Alex & Alex","album":"Album",
+            "details":{"links":[{"id":"UCb","title":"Alex"},{"id":"MPREdisc","title":"Album"}]}
+        }))
+        .unwrap();
+        let spans = track_byline(&track, None);
+        assert_eq!(
+            spans
+                .iter()
+                .filter_map(|run| run.link().map(|l| l.id.as_str()))
+                .collect::<Vec<_>>(),
+            ["MPREdisc"]
+        );
+    }
+    #[test]
+    fn restored_links_belong_to_the_artist_or_album_field() {
+        use serde_json::json;
+        for (artist, album, links, expected) in [
+            (
+                "Beyoncé",
+                Some("Bey"),
+                json!([{"id":"UCbey","title":"Bey"},{"id":"MPREdisc","title":"Bey"}]),
+                vec![("Bey", "MPREdisc")],
+            ),
+            (
+                "Other",
+                Some("Alex"),
+                json!([{"id":"UCalex","title":"Alex"},{"id":"MPREdisc","title":"Alex"}]),
+                vec![("Alex", "MPREdisc")],
+            ),
+            (
+                "Björk feat. Arca",
+                None,
+                json!([{"id":"UCone","title":"Björk"},{"id":"UCtwo","title":"Arca"}]),
+                vec![("Björk", "UCone"), ("Arca", "UCtwo")],
+            ),
+        ] {
+            let saved: Track = serde_json::from_value(json!({"id":"abcdefghijk","title":"Song","artist":artist,"album":album,"details":{"links":links}})).unwrap();
+            let runs = track_byline(&saved, None);
+            let text: String = runs.iter().map(|r| r.label()).collect();
+            assert_eq!(
+                text,
+                [Some(artist), album]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" • ")
+            );
+            let targets: Vec<_> = runs
+                .iter()
+                .filter_map(|r| r.link())
+                .map(|l| (l.title.as_str(), l.id.as_str()))
+                .collect();
+            assert_eq!(targets, expected);
+        }
+    }
+
+    #[test]
+    fn side_width_matches_youtube_music_breakpoints() {
+        assert_eq!(super::side_width(850.), 148.);
+        assert_eq!(super::side_width(935.), 148.);
+        assert_eq!(super::side_width(936.), 241.);
+        assert_eq!(super::side_width(1149.), 241.);
+        assert_eq!(super::side_width(1150.), 280.);
+    }
+}

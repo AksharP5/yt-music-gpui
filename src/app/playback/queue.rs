@@ -1,0 +1,1896 @@
+//! Watch workers, queue changes, autoplay, and track advancement.
+
+use super::super::*;
+use super::transport::{PREVIOUS_RESTART_SECONDS, skip_playback};
+
+fn prefetch_queue_source(
+    queue: &mut Queue,
+    source: &mut queue_source::Worker,
+    ratings: &HashMap<String, Rating>,
+    session: Option<&Arc<Session>>,
+) -> Result<(), String> {
+    // Request another page when at most three playable songs remain.
+    let start = queue.index.map_or(0, |index| index + 1);
+    if !queue.incomplete
+        || queue
+            .tracks
+            .iter()
+            .skip(start)
+            .filter(|track| !is_disliked(ratings, track))
+            .nth(3)
+            .is_some()
+    {
+        return Ok(());
+    }
+    source.restore(queue, session);
+    source.load(session, false).map(|_| ())
+}
+
+impl Music {
+    pub(in crate::app) fn start_queue(&mut self, query: PlaybackQuery, cx: &mut Context<Self>) {
+        self.player_open = true;
+        self.start_queue_with_pause(query, false, cx);
+    }
+
+    pub(in crate::app) fn start_queue_with_pause(
+        &mut self,
+        query: PlaybackQuery,
+        paused: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let loading = Playback::loading(paused);
+        if let Some(resume) = self
+            .account_operation
+            .as_mut()
+            .and_then(AccountOperation::pending_playback)
+        {
+            *resume = Some(PlaybackIntent::Queue {
+                query,
+                paused,
+                advance: None,
+            });
+            self.playback = loading;
+            self.notice = Some("Loading music…".into());
+            self.stop_stream();
+            self.cancel_playback_lookup();
+            self.finish_deferred_playback_input(cx);
+            return;
+        }
+
+        self.finish_listening(false);
+        self.reset_radio();
+        self.stop_stream();
+        self.position = 0.;
+        self.playback = loading;
+        self.now_playing = None;
+        self.media_pair = None;
+        self.queue_source.cancel();
+        self.queue_waiting = None;
+        self.notice = Some("Loading music…".into());
+        self.playback_request(query, cx);
+    }
+
+    pub(in crate::app) fn playback_request(
+        &mut self,
+        query: PlaybackQuery,
+        cx: &mut Context<Self>,
+    ) {
+        let id = if matches!(query, PlaybackQuery::More(_)) {
+            if !self.playback_jobs.is_empty() || self.radio_loading {
+                return;
+            }
+            self.radio_loading = true;
+            self.radio_generation.fetch_add(1, Ordering::Relaxed) + 1
+        } else {
+            self.discard_pending_playback();
+            self.watch_pending = Some(PendingSongRead::new(query.clone()));
+            self.playback_generation.fetch_add(1, Ordering::Relaxed) + 1
+        };
+        let session = self
+            .account
+            .as_ref()
+            .map(|connection| connection.session.clone());
+        if !self.playback_jobs.submit(PlaybackJob {
+            id,
+            account_revision: self.account_revision,
+            query,
+            session,
+        }) {
+            self.radio_loading = false;
+            self.watch_pending = None;
+            self.autoplay_waiting = None;
+            if self.active_id.is_none() {
+                self.playback = Playback::Stopped;
+                self.notice = None;
+            }
+            self.error = Some(
+                "The playback details connection stopped. Restart the app to reconnect.".into(),
+            );
+        }
+        self.notify_playback(cx);
+    }
+
+    pub(in crate::app) fn cancel_playback_lookup(&mut self) {
+        self.playback_generation.fetch_add(1, Ordering::Relaxed);
+        self.watch_pending = None;
+        self.discard_pending_playback();
+    }
+
+    pub(in crate::app) fn discard_pending_playback(&mut self) {
+        if let Some(PlaybackJob {
+            query: PlaybackQuery::More(_),
+            ..
+        }) = self.playback_jobs.discard_pending()
+        {
+            self.radio_loading = false;
+        }
+    }
+
+    pub(in crate::app) fn reset_radio(&mut self) {
+        self.radio_generation.fetch_add(1, Ordering::Relaxed);
+        self.radio = None;
+        self.radio_loading = false;
+        self.autoplay_seeded = false;
+        self.autoplay_waiting = None;
+        self.autoplay_tracks.clear();
+        self.autoplay_chips.clear();
+    }
+
+    pub(in crate::app) fn extend_autoplay(&mut self, cx: &mut Context<Self>) {
+        if !self.library.music_autoplay() {
+            return;
+        }
+        if self.autoplay_tracks.len() > 3 {
+            return;
+        }
+        let Some(index) = self.library.queue.index else {
+            return;
+        };
+        // Once Next or a track end has exhausted the playable queue, even a
+        // long tail of disliked rows needs its first recommendation now.
+        if self.autoplay_waiting.is_none()
+            && self.library.queue.tracks.len().saturating_sub(index + 1) > 3
+        {
+            return;
+        }
+        if let Some(continuation) = self.radio.clone() {
+            self.playback_request(PlaybackQuery::More(continuation), cx);
+            return;
+        }
+        if self.autoplay_seeded {
+            return;
+        }
+        let Some(watch) = &self.now_playing else {
+            return;
+        };
+        if !watch.current.as_ref().is_some_and(|track| {
+            self.library
+                .queue
+                .current()
+                .is_some_and(|current| current.id == track.id)
+        }) {
+            return;
+        }
+        self.autoplay_seeded = true;
+        self.autoplay_chips = watch.chips.clone();
+        if let Some(current) = watch.current_index {
+            append_recommendations(
+                &self.library.queue,
+                &mut self.autoplay_tracks,
+                watch.queue.iter().skip(current + 1).cloned(),
+            );
+            self.radio = watch.continuation.clone();
+        }
+    }
+
+    pub(in crate::app) fn resume_autoplay(&mut self, cx: &mut Context<Self>) {
+        let Some(intent) = self.autoplay_waiting else {
+            return;
+        };
+        let autoplay = self.library.music_autoplay();
+        if self.library.queue.advance_with_autoplay(
+            self.library.repeat,
+            intent.natural,
+            autoplay,
+            &mut self.autoplay_tracks,
+            |track| is_disliked(&self.ratings, track),
+        ) {
+            self.autoplay_waiting = None;
+            self.follow_queue_selection(intent.playback, cx);
+            return;
+        }
+        // A page of only disliked recommendations moves on to the next page.
+        if !self.radio_loading && self.watch_pending.is_none() && self.radio.is_some() {
+            self.extend_autoplay(cx);
+        }
+        if self.radio_loading || self.watch_pending.is_some() {
+            self.playback = intent.waiting_playback();
+        } else {
+            self.autoplay_waiting = None;
+            self.playback = Playback::Stopped;
+        }
+    }
+
+    pub(in crate::app) fn playback_result(
+        &mut self,
+        result: PlaybackResult,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            PlaybackResult::Watch {
+                id,
+                account_revision,
+                update,
+                mut collection,
+                result,
+                session_rejected,
+            } => {
+                if id != self.playback_generation.load(Ordering::Relaxed) {
+                    return;
+                }
+                if session_rejected && account_revision == self.account_revision {
+                    self.refresh_session(false, cx);
+                    if matches!(
+                        self.account_operation,
+                        Some(AccountOperation::Refreshing { .. })
+                    ) {
+                        self.watch_pending = None;
+                        self.notify_playback(cx);
+                        return;
+                    }
+                }
+                let pending = self.watch_pending.take();
+                let advance = if update != QueueUpdate::Preserve {
+                    self.queue_waiting.take()
+                } else {
+                    None
+                };
+                match result {
+                    Ok(watch) => {
+                        let mut watch = *watch;
+                        let fresh = account_revision == self.account_revision;
+                        for track in watch.current.iter_mut().chain(&mut watch.queue) {
+                            if !fresh {
+                                track.details.clear_account_state();
+                            } else {
+                                if let Some(pending) = &pending {
+                                    pending.replay_library_edit(track);
+                                }
+                                if self.sync.rating_edits.contains_key(&track.id)
+                                    || pending
+                                        .as_ref()
+                                        .is_some_and(|pending| pending.protects_rating(&track.id))
+                                {
+                                    track.details.rating = self.ratings.get(&track.id).copied();
+                                }
+                            }
+                        }
+                        if let Some(issued) = &mut watch.current
+                            && let Some(queued) = self
+                                .library
+                                .queue
+                                .current()
+                                .filter(|queued| queued.id == issued.id)
+                        {
+                            retain_artist_links(issued, queued);
+                        }
+                        let replaced =
+                            match adopt_watch_queue(&mut self.library.queue, &watch, update) {
+                                Ok(replaced) => replaced,
+                                Err(error) => {
+                                    if update == QueueUpdate::Replace || self.active_id.is_none() {
+                                        self.playback = Playback::Stopped;
+                                    }
+                                    self.notice = None;
+                                    self.error = Some(error);
+                                    self.notify_playback(cx);
+                                    return;
+                                }
+                            };
+                        if replaced {
+                            self.cancel_queue_drag();
+                            if !fresh && let Some(collection) = &mut collection {
+                                collection.clear_actions();
+                            }
+                            self.library.queue.collection = collection;
+                            self.reset_radio();
+                            let session =
+                                self.account.as_ref().map(|account| account.session.clone());
+                            self.queue_source.attach_watch(
+                                &mut self.library.queue,
+                                &watch,
+                                session,
+                            );
+                            self.queue_waiting = None;
+                            self.autoplay_seeded = true;
+                            self.notice = None;
+                        }
+                        if let Some(track) = &watch.current {
+                            apply_track_details(
+                                self.library.queue.tracks_mut(),
+                                &mut self.ratings,
+                                track,
+                                fresh,
+                            );
+                        }
+                        if self
+                            .library
+                            .queue
+                            .current()
+                            .is_some_and(|track| track.details.episode.is_some())
+                        {
+                            if self.autoplay_waiting.is_some() {
+                                self.playback = Playback::Stopped;
+                            }
+                            self.reset_radio();
+                        }
+                        self.overlay_ratings();
+                        // Save the mix name when watch details arrive after the queue was saved.
+                        if let [only] = self.library.queue.tracks.as_slice()
+                            && self.library.queue.playing_from.is_none()
+                            && watch
+                                .current
+                                .as_ref()
+                                .is_some_and(|issued| issued.id == only.id)
+                            && let Some(source) = &watch.source
+                        {
+                            self.library.queue.playing_from = Some(source.clone());
+                            self.save();
+                        }
+                        self.resume_account_position(cx);
+                        let current = self.library.queue.current();
+                        if watch
+                            .current
+                            .as_ref()
+                            .zip(current)
+                            .is_some_and(|(issued, current)| issued.id == current.id)
+                            && let Some(pair) = &watch.alternatives
+                        {
+                            let mut pair = pair.clone();
+                            pair.song.details.clear_account_state();
+                            pair.video.details.clear_account_state();
+                            self.media_pair = Some(pair);
+                        }
+                        let switch_mode = (update == QueueUpdate::Replace
+                            || self.active_id.is_some())
+                            && current.is_some_and(|current| {
+                                self.media_pair
+                                    .as_ref()
+                                    .and_then(|pair| pair.target(&current.id, self.library.video))
+                                    .is_some_and(|target| target.id != current.id)
+                            });
+                        self.now_playing = Some(watch);
+                        let player_open = self.player_open;
+                        if let Some(intent) = advance {
+                            self.advance_queue(intent, cx);
+                        } else if update == QueueUpdate::Replace {
+                            let paused = self.playback.is_paused();
+                            if switch_mode {
+                                self.set_video_mode(self.library.video, cx);
+                            }
+                            self.play_current_resuming(paused, WatchMode::Details, cx);
+                        } else if switch_mode {
+                            self.set_video_mode(self.library.video, cx);
+                        } else {
+                            self.extend_autoplay(cx);
+                            self.resume_autoplay(cx);
+                            if replaced {
+                                self.prefetch_queue(cx);
+                                self.save();
+                            }
+                        }
+                        self.player_open = player_open;
+                    }
+                    Err(error)
+                        if update != QueueUpdate::Preserve
+                            && (update == QueueUpdate::Replace || self.active_id.is_none()) =>
+                    {
+                        self.playback = Playback::Stopped;
+                        self.notice = None;
+                        self.error = Some(error);
+                    }
+                    Err(error) if update == QueueUpdate::Adopt => {
+                        self.notice = Some(format!(
+                            "Could not load the playlist. Playing the selected song: {error}"
+                        ));
+                    }
+                    Err(error) => {
+                        let waited = self.autoplay_waiting.take().is_some();
+                        if waited {
+                            self.playback = Playback::Stopped;
+                        }
+                        // Details for a song waiting for Play load again when it starts.
+                        if waited || self.active_id.is_some() {
+                            self.notice =
+                                Some(format!("Playback details are unavailable: {error}"));
+                        }
+                    }
+                }
+            }
+            PlaybackResult::More {
+                id,
+                result,
+                session_rejected,
+            } => {
+                if id != self.radio_generation.load(Ordering::Relaxed) {
+                    return;
+                }
+                if session_rejected {
+                    self.refresh_session(false, cx);
+                    if matches!(
+                        self.account_operation,
+                        Some(AccountOperation::Refreshing { .. })
+                    ) {
+                        self.radio_loading = false;
+                        self.notify_playback(cx);
+                        return;
+                    }
+                }
+                self.radio_loading = false;
+                match result {
+                    Ok(page) => {
+                        self.radio = page.continuation;
+                        append_recommendations(
+                            &self.library.queue,
+                            &mut self.autoplay_tracks,
+                            page.queue,
+                        );
+                        if self.autoplay_waiting.is_some() && self.autoplay_tracks.is_empty() {
+                            self.extend_autoplay(cx);
+                        }
+                        self.resume_autoplay(cx);
+                    }
+                    Err(error) => {
+                        if self.autoplay_waiting.take().is_some() {
+                            self.playback = Playback::Stopped;
+                        }
+                        self.error = Some(format!("Could not load more music: {error}"));
+                    }
+                }
+            }
+        }
+        self.notify_playback(cx);
+    }
+
+    pub(in crate::app) fn replace_page_queue(&mut self, selected: usize, cx: &mut Context<Self>) {
+        self.cancel_queue_drag();
+        self.player_open = true;
+        self.queue_waiting = None;
+        self.reset_radio();
+        self.now_playing = None;
+        let request = match &self.route {
+            Route::Search(search) => PageRequest::Search(search.clone()),
+            Route::Browse(link) => PageRequest::for_page(&link.id),
+            _ => PageRequest::Browse,
+        };
+        let session = self.account.as_ref().map(|account| account.session.clone());
+        self.queue_source.replace_queue(
+            &mut self.library.queue,
+            &self.page,
+            selected,
+            request,
+            session,
+        );
+        if let Route::Browse(link) = &self.route {
+            self.library.queue.collection = self.page.header.as_ref().and_then(|header| {
+                queue_source::CollectionPlayback::new(
+                    &link.id,
+                    &header.collection,
+                    PlaybackOrder::Original,
+                )
+            });
+        }
+        self.play_current(cx);
+    }
+
+    pub(in crate::app) fn prefetch_queue(&mut self, cx: &mut Context<Self>) {
+        if self.replacing_queue() {
+            return;
+        }
+        let session = self.account.as_ref().map(|account| &account.session);
+        if let Err(error) = prefetch_queue_source(
+            &mut self.library.queue,
+            &mut self.queue_source,
+            &self.ratings,
+            session,
+        ) {
+            self.error = Some(error);
+            self.notify_playback(cx);
+        }
+    }
+
+    pub(in crate::app) fn queue_source_result(
+        &mut self,
+        event: queue_source::Event,
+        cx: &mut Context<Self>,
+    ) {
+        let session = self.account.as_ref().map(|account| &account.session);
+        let session_rejected = event.rejected_for(session);
+        let previous_len = self.library.queue.tracks.len();
+        let result = self
+            .queue_source
+            .apply(event, &mut self.library.queue, session);
+        // Shuffled continuations can insert songs ahead of existing drag indices.
+        if self.library.queue.shuffled && self.library.queue.tracks.len() > previous_len {
+            self.cancel_queue_drag();
+        }
+        match result {
+            Ok(false) => return,
+            Ok(true) => {
+                if self.library.queue.tracks.is_empty() && !self.library.queue.incomplete {
+                    self.clear_queue(cx);
+                    return;
+                }
+                self.save();
+                if let Some(intent) = self.queue_waiting.take() {
+                    self.advance_queue(intent, cx);
+                } else {
+                    self.prefetch_queue(cx);
+                    self.extend_autoplay(cx);
+                }
+            }
+            Err(error) => {
+                if session_rejected {
+                    self.refresh_session(false, cx);
+                    if matches!(
+                        self.account_operation,
+                        Some(AccountOperation::Refreshing { .. })
+                    ) {
+                        self.notice = Some("Reconnecting account…".into());
+                        self.notify_playback(cx);
+                        return;
+                    }
+                }
+                if self.queue_waiting.is_some() {
+                    self.playback = Playback::Stopped;
+                    self.notice = None;
+                }
+                self.error = Some(error);
+            }
+        }
+        self.notify_playback(cx);
+    }
+
+    pub(in crate::app) fn retry_queue(&mut self, cx: &mut Context<Self>) {
+        if self.account_operation.is_some() {
+            return;
+        }
+        let Some(error) = self.queue_source.error().map(str::to_owned) else {
+            return;
+        };
+        let session = self.account.as_ref().map(|account| &account.session);
+        match self.queue_source.load(session, true) {
+            Ok(true) => {
+                if self.error.as_ref() == Some(&error) {
+                    self.error = None;
+                }
+                if let Some(intent) = self.queue_waiting {
+                    self.playback = intent.waiting_playback();
+                    self.notice = Some("Loading more queued songs".into());
+                }
+            }
+            Ok(false) => {}
+            Err(error) => self.error = Some(error),
+        }
+        self.notify_playback(cx);
+    }
+
+    pub(in crate::app) fn play_recommendation(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(track) = self.autoplay_tracks.remove(index) else {
+            return;
+        };
+        self.autoplay_tracks.drain(..index);
+        let selected = self.library.queue.tracks.len();
+        self.library.queue.tracks_mut().push(track);
+        self.library.queue.select(selected);
+        self.play_current(cx);
+    }
+
+    /// Reload a mix through one of its filters, from the playing song. A mix in
+    /// the queue replaces the songs after the current one, as on the web, and a
+    /// song played on its own replaces its autoplay songs.
+    pub(in crate::app) fn select_queue_chip(
+        &mut self,
+        section: ChipSection,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let chips = match section {
+            ChipSection::Queue => &self.library.queue.chips,
+            ChipSection::Autoplay => &self.autoplay_chips,
+        };
+        let Some(chip) = chips.get(index).filter(|chip| !chip.selected).cloned() else {
+            return;
+        };
+        let Some(current) = self.library.queue.current().cloned() else {
+            return;
+        };
+        // A newer radio request or a reset makes this answer stale.
+        let id = self.radio_generation.fetch_add(1, Ordering::Relaxed) + 1;
+        self.radio_loading = true;
+        let session = self.account.as_ref().map(|account| account.session.clone());
+        let request_session = session.clone();
+        let load = cx.background_executor().spawn(async move {
+            Catalog::new().and_then(|catalog| {
+                catalog
+                    .for_session(request_session)
+                    .watch_chip(&chip, &current)
+            })
+        });
+        cx.spawn(async move |view, cx| {
+            let result = load.await;
+            view.update(cx, |view, cx| {
+                view.queue_chip_loaded(section, index, id, session, result, cx)
+            })
+        })
+        .detach();
+        self.notify_playback(cx);
+    }
+
+    fn queue_chip_loaded(
+        &mut self,
+        section: ChipSection,
+        index: usize,
+        id: u64,
+        session: Option<Arc<Session>>,
+        result: anyhow::Result<Watch>,
+        cx: &mut Context<Self>,
+    ) {
+        if id != self.radio_generation.load(Ordering::Relaxed) {
+            return;
+        }
+        self.radio_loading = false;
+        let current = self.library.queue.current().map(|track| track.id.clone());
+        let same_account = match (&session, &self.account) {
+            (None, None) => true,
+            (Some(requested), Some(account)) => Arc::ptr_eq(requested, &account.session),
+            _ => false,
+        };
+        let watch = match result {
+            Ok(watch)
+                if same_account
+                    && watch.current.as_ref().map(|track| &track.id) == current.as_ref() =>
+            {
+                watch
+            }
+            Ok(_) => {
+                self.resume_autoplay(cx);
+                self.notify_playback(cx);
+                return;
+            }
+            Err(error) => {
+                self.error = Some(format!("Could not load this mix: {error:#}"));
+                self.resume_autoplay(cx);
+                self.notify_playback(cx);
+                return;
+            }
+        };
+        let upcoming = watch
+            .current_index
+            .map_or(&[][..], |current| &watch.queue[current + 1..]);
+        match section {
+            ChipSection::Queue => {
+                self.cancel_queue_drag();
+                self.library.queue.replace_upcoming(upcoming.to_vec());
+                self.queue_source
+                    .attach_watch(&mut self.library.queue, &watch, session);
+                for (position, chip) in self.library.queue.chips.iter_mut().enumerate() {
+                    chip.selected = position == index;
+                }
+                self.queue_changed(cx);
+            }
+            ChipSection::Autoplay => {
+                self.autoplay_tracks.clear();
+                append_recommendations(
+                    &self.library.queue,
+                    &mut self.autoplay_tracks,
+                    upcoming.iter().cloned(),
+                );
+                self.radio = watch.continuation.clone();
+                for (position, chip) in self.autoplay_chips.iter_mut().enumerate() {
+                    chip.selected = position == index;
+                }
+                self.resume_autoplay(cx);
+                self.notify_playback(cx);
+            }
+        }
+    }
+
+    pub(in crate::app) fn clear_queue(&mut self, cx: &mut Context<Self>) {
+        self.close_player_page();
+        self.stop_playback(cx);
+        self.queue_source.cancel();
+        self.track_state.cancel();
+        self.track_state_pending = None;
+        self.library.queue = Default::default();
+        self.media_pair = None;
+        self.save();
+        self.notify_playback(cx);
+    }
+
+    pub(in crate::app) fn toggle_autoplay(&mut self, cx: &mut Context<Self>) {
+        self.library.autoplay = !self.library.autoplay;
+        if self.library.autoplay {
+            self.extend_autoplay(cx);
+        } else {
+            if self.autoplay_waiting.is_some() {
+                self.playback = Playback::Stopped;
+            }
+            self.reset_radio();
+        }
+        self.save_preferences();
+        self.notify_playback(cx);
+    }
+
+    pub(in crate::app) fn play_item(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(item) = self.rows.get(index).cloned() else {
+            return;
+        };
+        match item {
+            Item::Navigation(link) => self.navigate(Route::Browse(link), cx),
+            Item::Collection(collection) => self.navigate(
+                Route::Browse(BrowseLink::new(collection.id, collection.title)),
+                cx,
+            ),
+            Item::Track(track) if track.details.unavailable => {}
+            Item::Track(track) => {
+                let page_queue = match &self.route {
+                    Route::Browse(link) => ["VL", "MPRE", "MPSP", "MPED"]
+                        .iter()
+                        .any(|prefix| link.id.starts_with(prefix)),
+                    Route::Liked | Route::Recent | Route::Saved | Route::Library(_) => true,
+                    _ => false,
+                };
+                if page_queue {
+                    if let Some(selected) = self.page.track_index(index) {
+                        self.replace_page_queue(selected, cx);
+                    }
+                    return;
+                }
+                self.play_track(track, cx);
+            }
+        }
+    }
+
+    /// Play one track as a new queue, keeping its issued playlist when it has one.
+    pub(in crate::app) fn play_track(&mut self, track: Track, cx: &mut Context<Self>) {
+        let mode = if track
+            .details
+            .watch
+            .as_ref()
+            .is_some_and(|target| !target.is_single_video())
+        {
+            WatchMode::Issued
+        } else {
+            WatchMode::Details
+        };
+        self.reset_radio();
+        self.queue_source.cancel();
+        self.queue_waiting = None;
+        self.now_playing = None;
+        self.cancel_queue_drag();
+        self.library.queue.replace(vec![track], 0);
+        self.player_open = true;
+        self.play_current_resuming(false, mode, cx);
+    }
+
+    pub(in crate::app) fn waiting_for_watch(&self) -> bool {
+        self.watch_pending.is_some()
+            && self.active_id.is_none()
+            && matches!(self.playback, Playback::Loading { .. })
+    }
+
+    pub(in crate::app) fn pending_playback_query(&self) -> Option<&PlaybackQuery> {
+        self.watch_pending
+            .as_ref()
+            .map(|pending| &pending.request)
+            .or(match &self.account_operation {
+                Some(
+                    AccountOperation::Refreshing { resume, .. }
+                    | AccountOperation::Activating { resume, .. }
+                    | AccountOperation::RefreshFailed { resume },
+                ) => match resume {
+                    Some(PlaybackIntent::Queue { query, .. }) => Some(query),
+                    _ => None,
+                },
+                _ => None,
+            })
+    }
+
+    fn replacing_queue(&self) -> bool {
+        self.pending_playback_query()
+            .is_some_and(PlaybackQuery::replaces_queue)
+    }
+
+    pub(in crate::app) fn skip_next(&mut self, cx: &mut Context<Self>) {
+        if self.transport().can_go_next {
+            self.next(false, cx);
+        }
+    }
+
+    pub(in crate::app) fn next(&mut self, natural: bool, cx: &mut Context<Self>) {
+        self.finish_listening(natural);
+        let chosen = |playback| {
+            if natural {
+                playback
+            } else {
+                skip_playback(playback)
+            }
+        };
+        let playback = chosen(self.playback);
+        if let Some(resume) = self
+            .account_operation
+            .as_mut()
+            .and_then(AccountOperation::pending_playback)
+        {
+            let intent = QueueAdvance { natural, playback };
+            match resume {
+                Some(PlaybackIntent::Queue { advance, .. }) => *advance = Some(intent),
+                Some(PlaybackIntent::Track(track)) => track.advance = Some(intent),
+                Some(PlaybackIntent::Advance(pending)) => *pending = intent,
+                None => *resume = Some(PlaybackIntent::Advance(intent)),
+            }
+            self.playback = Playback::loading(playback.is_paused());
+            self.stop_stream();
+            self.finish_deferred_playback_input(cx);
+            return;
+        }
+        let playback = self
+            .queue_waiting
+            .take()
+            .or(self.autoplay_waiting.take())
+            .map_or(self.playback, |intent| intent.playback);
+        let playback = chosen(playback);
+        self.advance_queue(QueueAdvance { natural, playback }, cx);
+    }
+
+    pub(in crate::app) fn advance_queue(&mut self, intent: QueueAdvance, cx: &mut Context<Self>) {
+        let autoplay = self.library.music_autoplay();
+        let pending = self.watch_pending.as_ref().map(|pending| &pending.request);
+        let wait_for_queue = pending.is_some_and(PlaybackQuery::replaces_queue)
+            || (matches!(
+                pending,
+                Some(PlaybackQuery::Watch {
+                    mode: WatchMode::Issued,
+                    ..
+                })
+            ) && self
+                .library
+                .queue
+                .next_index(Repeat::Off, false, |track| {
+                    is_disliked(&self.ratings, track)
+                })
+                .is_none());
+        if !wait_for_queue
+            && self.library.queue.advance_with_autoplay(
+                self.library.repeat,
+                intent.natural,
+                autoplay,
+                &mut self.autoplay_tracks,
+                |track| is_disliked(&self.ratings, track),
+            )
+        {
+            self.follow_queue_selection(intent.playback, cx);
+        } else {
+            self.stop_stream();
+            self.playback = Playback::Stopped;
+            self.position = self.transport().duration;
+            self.notice = None;
+            if wait_for_queue {
+                self.queue_waiting = Some(intent);
+                self.playback = intent.waiting_playback();
+                self.notice = Some("Loading more queued songs".into());
+                self.notify_playback(cx);
+                return;
+            }
+            if self.library.queue.incomplete {
+                self.autoplay_waiting = None;
+                let session = self.account.as_ref().map(|account| &account.session);
+                self.queue_source.restore(&mut self.library.queue, session);
+                let error = self.queue_source.error().map(str::to_owned);
+                let retry = !intent.natural || self.queue_source.retryable_failure();
+                match self.queue_source.load(session, retry) {
+                    Ok(true) => {
+                        if self.error == error {
+                            self.error = None;
+                        }
+                        self.queue_waiting = Some(intent);
+                        self.playback = intent.waiting_playback();
+                        self.notice = Some("Loading more queued songs".into());
+                    }
+                    Ok(false) => {
+                        self.error = Some(
+                            "Open the page this queue came from to load the rest of it.".into(),
+                        )
+                    }
+                    Err(error) => self.error = Some(error),
+                }
+                self.notify_playback(cx);
+                return;
+            }
+            if autoplay {
+                self.autoplay_waiting = Some(intent);
+                self.extend_autoplay(cx);
+                self.resume_autoplay(cx);
+            }
+            self.notify_playback(cx);
+        }
+    }
+
+    pub(in crate::app) fn previous(&mut self, cx: &mut Context<Self>) {
+        if !self.transport().can_go_previous {
+            return;
+        }
+        let playback = self
+            .queue_waiting
+            .take()
+            .or(self.autoplay_waiting.take())
+            .map_or(self.playback, |intent| intent.playback);
+        let restart = self.playback_position() > PREVIOUS_RESTART_SECONDS;
+        if self.active_id.is_none() {
+            let playback = if !restart && self.library.queue.previous() {
+                skip_playback(playback)
+            } else {
+                playback
+            };
+            self.follow_queue_selection(playback, cx);
+            return;
+        }
+        if restart {
+            self.seek_current(0., cx);
+        } else if self.library.queue.previous() {
+            self.follow_queue_selection(skip_playback(playback), cx);
+        }
+    }
+
+    pub(in crate::app) fn follow_queue_selection(
+        &mut self,
+        playback: Playback,
+        cx: &mut Context<Self>,
+    ) {
+        if playback != Playback::Stopped {
+            self.play_current_resuming(playback.is_paused(), WatchMode::Details, cx);
+            return;
+        }
+        self.stop_playback(cx);
+        self.load_current_details(cx);
+        self.refresh_current_account(cx);
+        self.prefetch_queue(cx);
+        self.save();
+    }
+
+    /// Fetch the current song's lyrics, comments, related and mix without starting
+    /// it, so a song waiting for Play shows its player page as the web does.
+    pub(in crate::app) fn load_current_details(&mut self, cx: &mut Context<Self>) {
+        let Some(track) = self.library.queue.current() else {
+            return;
+        };
+        if self.current_watch().is_some()
+            || self.watch_pending.as_ref().is_some_and(|pending| {
+                !matches!(
+                    &pending.request,
+                    PlaybackQuery::Watch { track: requested, mode: WatchMode::Details }
+                        if requested.id != track.id
+                )
+            })
+        {
+            return;
+        }
+        self.playback_request(
+            PlaybackQuery::Watch {
+                track: Box::new(track.clone()),
+                mode: WatchMode::Details,
+            },
+            cx,
+        );
+    }
+
+    pub(in crate::app) fn enqueue(&mut self, track: Track, cx: &mut Context<Self>) {
+        let kind = if track.details.episode.is_some() {
+            "Episode"
+        } else {
+            "Song"
+        };
+        self.library.queue.tracks_mut().push(track);
+        self.queue_changed(cx);
+        self.show_toast(format!("{kind} added to queue"), cx);
+    }
+
+    /// Insert songs after the current one, as Play next does.
+    pub(in crate::app) fn play_next(&mut self, tracks: Vec<Track>, cx: &mut Context<Self>) {
+        self.cancel_queue_drag();
+        let index = self.library.queue.index.map_or(0, |i| i + 1);
+        self.library.queue.tracks_mut().splice(index..index, tracks);
+        self.queue_changed(cx);
+    }
+
+    /// Load every song of an album or playlist, as the web does before
+    /// Play next, Add to queue or Save to playlist, then act on them.
+    pub(in crate::app) fn with_collection_tracks(
+        &mut self,
+        collection: &Collection,
+        source: CollectionTrackSource,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Vec<Track>, Option<&mut Window>, &mut Context<Self>) + 'static,
+    ) {
+        let link = BrowseLink::new(collection.id.clone(), collection.title.clone());
+        let displayed = (source == CollectionTrackSource::ReusePage
+            && self.sync.page_fetched_at.is_some()
+            && self.sync.page_error.is_none()
+            && !self.catalog_requests.is_loading(CatalogTarget::Page))
+        .then_some((&self.route, &self.page));
+        let load = collection_track_task(displayed, &link, || {
+            let session = self.account.as_ref().map(|account| account.session.clone());
+            let shared = self.session.clone();
+            let link = link.clone();
+            cx.background_executor().spawn(async move {
+                // Signing out must stop the remaining signed-in page requests. A renewed
+                // session replaces the shared one without signing out.
+                let signed_in =
+                    || session.is_none() || shared.read().is_ok_and(|shared| shared.is_some());
+                Catalog::new().and_then(|catalog| {
+                    catalog
+                        .for_session(session.clone())
+                        .collection_tracks(&link, signed_in)
+                })
+            })
+        });
+        self.apply_collection_tracks(load, cx, then).detach();
+    }
+
+    pub(in crate::app) fn apply_collection_tracks(
+        &self,
+        load: Task<anyhow::Result<Vec<Track>>>,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Vec<Track>, Option<&mut Window>, &mut Context<Self>) + 'static,
+    ) -> Task<()> {
+        let account_revision = self.account_revision;
+        cx.spawn(async move |view, cx| {
+            let tracks = load.await;
+            let _ = Self::update_with_window(&view, cx, |view, window, cx| {
+                if view.account_revision != account_revision {
+                    return;
+                }
+                match tracks {
+                    Ok(tracks) => then(view, tracks, window, cx),
+                    Err(error) => {
+                        view.error = Some(pages::error_summary(&format!("{error:#}")));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+    }
+
+    pub(in crate::app) fn queue_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(intent) = self.queue_waiting.take() {
+            self.advance_queue(intent, cx);
+        } else {
+            self.resume_autoplay(cx);
+        }
+        if self.playback == Playback::Stopped
+            && self.library.queue.current().is_none()
+            && self.library.queue.select(0)
+        {
+            self.position = 0.;
+        }
+        self.prefetch_queue(cx);
+        self.save();
+        self.notify_playback(cx);
+    }
+
+    pub(in crate::app) fn remove_queue_track(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.library.queue.tracks.len() {
+            return;
+        }
+        self.cancel_queue_drag();
+        let removed_current = self.library.queue.remove(index);
+        self.show_toast("Removed from queue", cx);
+        // The visible rows still belong to the old queue. Only Next should
+        // advance past the first song of the pending replacement.
+        if self.replacing_queue() {
+            self.save();
+            self.notify_playback(cx);
+            return;
+        }
+        if self.library.queue.tracks.is_empty() && !self.library.queue.incomplete {
+            self.clear_queue(cx);
+            return;
+        }
+        if removed_current {
+            // Continue from the row before it, as Next would, so the last row
+            // reaches Autoplay or Repeat All instead of replaying the one above.
+            self.library.queue.index = index.checked_sub(1);
+            self.finish_listening(false);
+            let playback = self
+                .queue_waiting
+                .take()
+                .or(self.autoplay_waiting.take())
+                .map_or(self.playback, |intent| intent.playback);
+            self.advance_queue(
+                QueueAdvance {
+                    natural: false,
+                    playback,
+                },
+                cx,
+            );
+        }
+        self.queue_changed(cx);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum CollectionTrackSource {
+    ReusePage,
+    Browse,
+}
+
+fn collection_track_task(
+    displayed: Option<(&Route, &Page)>,
+    target: &BrowseLink,
+    fetch: impl FnOnce() -> Task<anyhow::Result<Vec<Track>>>,
+) -> Task<anyhow::Result<Vec<Track>>> {
+    if let Some((Route::Browse(link), page)) = displayed
+        && link.id == target.id
+        && link.params == target.params
+        && link.chart_country == target.chart_country
+        && page.header.is_some()
+        && page.continuation.is_none()
+        && !page.retained_previous_tail
+        // A fresh collection browse uses the service's default order.
+        && (page.playlist_sort.is_empty()
+            || page.playlist_sort.iter().any(|choice| choice.selected && choice.label == "Default ordering"))
+    {
+        Task::ready(Ok(page.tracks()))
+    } else {
+        fetch()
+    }
+}
+
+#[cfg(test)]
+mod collection_track_requests {
+    use super::{Route, collection_track_task};
+    use crate::{
+        app::sync::tests::page,
+        catalog::{BrowseLink, Continuation, parse_page},
+    };
+    use std::{
+        future::Future,
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+
+    #[test]
+    fn complete_collection_skips_browse_and_partial_or_sorted_pages_fetch() {
+        let fixture =
+            serde_json::from_str(include_str!("../../fixtures/charts/chart_playlist.json"))
+                .unwrap();
+        let mut complete = parse_page(&fixture, "Playlist").unwrap();
+        complete.shelves = page(2, false).shelves;
+        complete.continuation = None;
+        let first = complete.shelves[0].items[0].clone();
+        complete.shelves[0].items.push(first);
+        let playlist = BrowseLink::new("VLPLfixture", "Playlist");
+        let album = BrowseLink::new("MPREb_fixture", "Album");
+        let mut album_page = complete.clone();
+        album_page.playlist_sort.clear();
+        let route = Route::Browse(playlist.clone());
+        let album_route = Route::Browse(album.clone());
+        let full = complete.tracks();
+        let mut partial = complete.clone();
+        partial.continuation =
+            Some(Continuation::from_response("tail", &serde_json::json!({}), None).unwrap());
+        let mut sorted = complete.clone();
+        for choice in &mut sorted.playlist_sort {
+            choice.selected = choice.label == "Title";
+        }
+        let mut merged = complete.clone();
+        merged.retained_previous_tail = true;
+        let mut requests = 0;
+        for (shown, target, expected_requests) in [
+            (Some((&route, &complete)), &playlist, 0),
+            (Some((&album_route, &album_page)), &album, 0),
+            (Some((&route, &partial)), &playlist, 1),
+            (Some((&route, &sorted)), &playlist, 1),
+            (Some((&route, &merged)), &playlist, 1),
+            (Some((&route, &complete)), &album, 1),
+            (None, &playlist, 1),
+        ] {
+            let before = requests;
+            let task = collection_track_task(shown, target, || {
+                requests += 1;
+                gpui::Task::ready(Ok(full.clone()))
+            });
+            assert_eq!(requests - before, expected_requests);
+            let Poll::Ready(Ok(tracks)) = pin!(task).poll(&mut Context::from_waker(Waker::noop()))
+            else {
+                panic!("Expected collection tracks");
+            };
+            assert_eq!(tracks, full);
+        }
+    }
+}
+
+pub(in crate::app) fn append_recommendations(
+    queue: &Queue,
+    recommendations: &mut VecDeque<Track>,
+    tracks: impl IntoIterator<Item = Track>,
+) {
+    let mut seen: HashSet<_> = queue
+        .tracks
+        .iter()
+        .chain(recommendations.iter())
+        .map(|track| track.id.clone())
+        .collect();
+    recommendations.extend(
+        tracks
+            .into_iter()
+            .filter(|track| seen.insert(track.id.clone())),
+    );
+}
+
+fn retain_artist_links(issued: &mut Track, queued: &Track) {
+    if issued.details.artist_id.is_none() {
+        issued
+            .details
+            .artist_id
+            .clone_from(&queued.details.artist_id);
+    }
+    if issued.details.byline.is_none() {
+        issued.artist.clone_from(&queued.artist);
+        issued.details.credits.clone_from(&queued.details.credits);
+        issued.details.links.clone_from(&queued.details.links);
+    } else if let Some(credits) = &mut issued.details.credits {
+        credits.enrich(&queued.artist_runs());
+    }
+}
+
+pub(in crate::app) fn adopt_watch_queue(
+    queue: &mut Queue,
+    watch: &Watch,
+    update: QueueUpdate,
+) -> Result<bool, String> {
+    if update == QueueUpdate::Preserve {
+        return Ok(false);
+    }
+    if update == QueueUpdate::Adopt
+        && (queue.tracks.len() != 1
+            || !queue
+                .current()
+                .zip(watch.current.as_ref())
+                .is_some_and(|(current, issued)| current.id == issued.id))
+    {
+        return Ok(false);
+    }
+    let index = watch
+        .current_index
+        .ok_or("YouTube Music did not include the requested song in its playback queue")?;
+    queue.replace(watch.queue.clone(), index);
+    queue.playing_from = watch.source.clone();
+    queue.chips = watch.chips.clone();
+    Ok(true)
+}
+
+pub(in crate::app) struct PlaybackJobs {
+    background: PlaybackLane,
+    queue_start: PlaybackLane,
+}
+
+#[derive(Clone)]
+struct PlaybackLane {
+    sender: async_channel::Sender<PlaybackJob>,
+    pending: async_channel::Receiver<PlaybackJob>,
+}
+
+impl PlaybackLane {
+    #[expect(
+        clippy::expect_used,
+        reason = "playback workers are required to run the app"
+    )]
+    fn start(
+        name: &str,
+        results: async_channel::Sender<PlaybackResult>,
+        playback_generation: Arc<AtomicU64>,
+        radio_generation: Arc<AtomicU64>,
+        fetch: impl Fn(PlaybackJob) -> PlaybackResult + Send + 'static,
+    ) -> Self {
+        let (sender, pending) = async_channel::bounded::<PlaybackJob>(1);
+        let receiver = pending.clone();
+        thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                while let Ok(job) = receiver.recv_blocking() {
+                    let generation = if matches!(job.query, PlaybackQuery::More(_)) {
+                        &radio_generation
+                    } else {
+                        &playback_generation
+                    };
+                    if job.id == generation.load(Ordering::Relaxed)
+                        && results.send_blocking(fetch(job)).is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .expect("start playback worker");
+        Self { sender, pending }
+    }
+}
+
+impl PlaybackJobs {
+    fn start(
+        playback_generation: &Arc<AtomicU64>,
+        radio_generation: &Arc<AtomicU64>,
+        fetch: impl Fn(PlaybackJob) -> PlaybackResult + Clone + Send + 'static,
+    ) -> (Self, async_channel::Receiver<PlaybackResult>) {
+        let (results, completed) = async_channel::unbounded();
+        let background = PlaybackLane::start(
+            "playback-details",
+            results.clone(),
+            playback_generation.clone(),
+            radio_generation.clone(),
+            fetch.clone(),
+        );
+        let queue_start = PlaybackLane::start(
+            "queue-start",
+            results,
+            playback_generation.clone(),
+            radio_generation.clone(),
+            fetch,
+        );
+        (
+            Self {
+                background,
+                queue_start,
+            },
+            completed,
+        )
+    }
+
+    fn submit(&self, job: PlaybackJob) -> bool {
+        // Queue starts need a catalog result before playback can begin. Song
+        // details and radio continuations run alongside the current song.
+        let lane = if job.query.replaces_queue() {
+            &self.queue_start
+        } else {
+            &self.background
+        };
+        lane.sender.try_send(job).is_ok()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.background.pending.is_empty() && self.queue_start.pending.is_empty()
+    }
+
+    fn discard_pending(&self) -> Option<PlaybackJob> {
+        let background = self.background.pending.try_recv().ok();
+        let _ = self.queue_start.pending.try_recv();
+        background
+    }
+
+    #[cfg(all(test, unix))]
+    pub(in crate::app) fn capture(
+        sender: async_channel::Sender<PlaybackJob>,
+        pending: async_channel::Receiver<PlaybackJob>,
+    ) -> Self {
+        let lane = PlaybackLane { sender, pending };
+        Self {
+            background: lane.clone(),
+            queue_start: lane,
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    pub(in crate::app) fn captured(&self) -> &async_channel::Receiver<PlaybackJob> {
+        &self.background.pending
+    }
+}
+
+fn fetch_playback(mut job: PlaybackJob) -> PlaybackResult {
+    let catalog = Catalog::with_session(job.session.take());
+    let result = match &mut job.query {
+        PlaybackQuery::Watch { track, mode } => {
+            catalog.and_then(|catalog| catalog.watch(track, *mode))
+        }
+        PlaybackQuery::Playlist(target) => {
+            catalog.and_then(|catalog| catalog.watch_playlist(target))
+        }
+        PlaybackQuery::Collection(collection) => {
+            catalog.and_then(|catalog| collection.watch(&catalog))
+        }
+        PlaybackQuery::More(continuation) => {
+            let result = catalog.and_then(|catalog| catalog.watch_more(continuation));
+            return PlaybackResult::More {
+                id: job.id,
+                session_rejected: result.as_ref().is_err_and(auth::session_was_rejected),
+                result: result.map_err(|error| format!("{error:#}")),
+            };
+        }
+    };
+    job.watch_result(result)
+}
+
+pub(in crate::app) struct PlaybackChannels {
+    pub(in crate::app) playback_jobs: PlaybackJobs,
+    pub(in crate::app) playback_generation: Arc<AtomicU64>,
+    pub(in crate::app) radio_generation: Arc<AtomicU64>,
+}
+
+impl PlaybackChannels {
+    pub(in crate::app) fn start(cx: &mut Context<Music>) -> Self {
+        let playback_generation = Arc::new(AtomicU64::new(0));
+        let radio_generation = Arc::new(AtomicU64::new(0));
+        let (playback_jobs, playback_completed) =
+            PlaybackJobs::start(&playback_generation, &radio_generation, fetch_playback);
+        cx.spawn(async move |view, cx| {
+            while let Ok(result) = playback_completed.recv().await {
+                if view
+                    .update(cx, |view, cx| view.playback_result(result, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Self {
+            playback_jobs,
+            playback_generation,
+            radio_generation,
+        }
+    }
+}
+
+#[cfg(test)]
+mod playback_workers {
+    use super::{PlaybackJob, PlaybackJobs, PlaybackQuery, PlaybackResult, QueueUpdate};
+    use crate::{catalog::PlaylistTarget, queue_source::tests::watch, watch::WatchMode};
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering},
+            mpsc,
+        },
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn playlist_start_finishes_while_song_details_are_blocked() {
+        let (requested, requests) = mpsc::channel();
+        let (release, held) = async_channel::bounded::<()>(1);
+        let playback_generation = Arc::new(AtomicU64::new(1));
+        let radio_generation = Arc::new(AtomicU64::new(0));
+        let (jobs, completed) =
+            PlaybackJobs::start(&playback_generation, &radio_generation, move |job| {
+                requested.send(job.id).unwrap();
+                if matches!(job.query, PlaybackQuery::Watch { .. }) {
+                    held.recv_blocking().unwrap();
+                }
+                job.watch_result(Ok(watch(&["abcdefghijk"], None, None)))
+            });
+        let submit = |id, query| {
+            assert!(jobs.submit(PlaybackJob {
+                id,
+                account_revision: 0,
+                query,
+                session: None,
+            }));
+        };
+        let timeout = Duration::from_secs(2);
+        let track = watch(&["abcdefghijk"], None, None).current.unwrap();
+        submit(
+            1,
+            PlaybackQuery::Watch {
+                track: Box::new(track),
+                mode: WatchMode::Details,
+            },
+        );
+        assert_eq!(requests.recv_timeout(timeout).unwrap(), 1);
+        let playlist = PlaylistTarget::from_navigation(&serde_json::json!({
+            "watchPlaylistEndpoint": {"playlistId": "PLfixture"}
+        }))
+        .unwrap();
+        playback_generation.store(2, Ordering::Relaxed);
+        let started = Instant::now();
+        submit(2, PlaybackQuery::Playlist(playlist.into()));
+        let next = requests.recv_timeout(timeout);
+        // Release the stale request even when testing the old shared worker.
+        if next.is_err() {
+            release.send_blocking(()).unwrap();
+        }
+        assert_eq!(next.expect("playlist waited behind song details"), 2);
+        assert!(matches!(
+            completed.recv_blocking().unwrap(),
+            PlaybackResult::Watch {
+                id: 2,
+                update: QueueUpdate::Replace,
+                result: Ok(_),
+                ..
+            }
+        ));
+        eprintln!(
+            "Playlist fixture returned in {:?} while details were held",
+            started.elapsed()
+        );
+        release.send_blocking(()).unwrap();
+        assert!(matches!(
+            completed.recv_blocking().unwrap(),
+            PlaybackResult::Watch { id: 1, .. }
+        ));
+    }
+}
+
+#[cfg(test)]
+pub(in crate::app) mod artist_links {
+    use super::{BrowseLink, Track, retain_artist_links};
+    use serde_json::{Value, json};
+
+    pub(in crate::app) fn run(label: &str, id: &str, params: &str) -> Value {
+        json!({"text":label,"navigationEndpoint":{"browseEndpoint":{"browseId":id,"params":params}}})
+    }
+
+    pub(in crate::app) fn search(runs: &[Value]) -> Track {
+        crate::catalog::parse_page(&json!({"contents":[{"musicShelfRenderer":{"contents":[{
+            "musicResponsiveListItemRenderer":{"title":{"simpleText":"Song"},"playlistItemData":{"videoId":"abcdefghijk"},"subtitle":{"runs":runs}}
+        }]}}]}),"Search").unwrap().tracks().remove(0)
+    }
+
+    pub(in crate::app) fn watch(runs: &[Value]) -> Track {
+        let row = json!({"playlistPanelVideoRenderer":{"videoId":"abcdefghijk","selected":true,"title":{"simpleText":"Song"},"longBylineText":{"runs":runs}}});
+        let tab = json!({"tabRenderer":{"content":{"musicQueueRenderer":{"content":{"playlistPanelRenderer":{"contents":[row]}}}}}});
+        crate::watch::parse_playlist_watch(&json!({"contents":{"singleColumnMusicWatchNextResultsRenderer":{"tabbedRenderer":{"watchNextTabbedResultsRenderer":{"tabs":[tab]}}}}}), json!({"videoId":"abcdefghijk"}), None).unwrap().current.unwrap()
+    }
+
+    // Compare at every displayed byte, including plain separators and metadata.
+    fn destinations(track: &Track) -> Vec<(u8, Option<BrowseLink>)> {
+        track
+            .visible_runs()
+            .iter()
+            .flat_map(|run| run.label().bytes().map(move |b| (b, run.link().cloned())))
+            .collect()
+    }
+
+    #[test]
+    fn each_artist_occurrence_opens_its_own_destination() {
+        let names = ["A", "AB", "Å"];
+        for count in 1..=3 {
+            for mut code in 0..names.len().pow(count) {
+                let labels: Vec<_> = (0..count)
+                    .map(|_| {
+                        let label = names[code % names.len()];
+                        code /= names.len();
+                        label
+                    })
+                    .collect();
+                let runs = |mask: u32, source: &str| {
+                    let mut runs = Vec::new();
+                    for (i, &name) in labels.iter().enumerate() {
+                        if i > 0 {
+                            runs.push(json!({"text":" & "}));
+                        }
+                        runs.push(if mask & (1 << i) == 0 {
+                            json!({"text":name})
+                        } else {
+                            run(name, &format!("UC{source}{i}"), source)
+                        });
+                    }
+                    runs
+                };
+                for queue_mask in 0..1 << count {
+                    let catalog = runs(queue_mask, "queue");
+                    let mut subtitle = vec![json!({"text":"Song"}), json!({"text":" • "})];
+                    subtitle.extend_from_slice(&catalog);
+                    let queued = search(&subtitle);
+                    for watch_mask in 0..1 << count {
+                        let mut playback = runs(watch_mask, "watch");
+                        playback.extend([
+                            json!({"text":" • "}),
+                            run(labels[0], "MPREalbum", "album"),
+                            json!({"text":" • 2024"}),
+                        ]);
+                        let mut issued = watch(&playback);
+                        // The oracle knows the original slot of every input endpoint.
+                        for i in 0..labels.len() {
+                            if watch_mask & (1 << i) == 0 {
+                                playback[2 * i] = catalog[2 * i].clone();
+                            }
+                        }
+                        let expected: Vec<_> = playback
+                            .iter()
+                            .flat_map(|run| {
+                                let label = run["text"].as_str().unwrap();
+                                let endpoint = &run["navigationEndpoint"]["browseEndpoint"];
+                                let target = endpoint["browseId"].as_str().map(|id| {
+                                    let mut link = BrowseLink::new(id, label);
+                                    link.params = endpoint["params"].as_str().map(str::to_owned);
+                                    link
+                                });
+                                label.bytes().map(move |byte| (byte, target.clone()))
+                            })
+                            .collect();
+                        let primary = issued
+                            .details
+                            .artist_id
+                            .clone()
+                            .or_else(|| queued.details.artist_id.clone());
+                        retain_artist_links(&mut issued, &queued);
+                        assert_eq!(issued.details.artist_id, primary);
+                        assert_eq!(
+                            destinations(&issued),
+                            expected,
+                            "{labels:?} queue={queue_mask} watch={watch_mask}"
+                        );
+                        let merged = issued.details.clone();
+                        retain_artist_links(&mut issued, &queued);
+                        assert_eq!(issued.details, merged);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ambiguous_equal_names_keep_the_explicit_run_and_leave_the_other_plain() {
+        let plain = |label| json!({"text":label});
+        let queued = search(&[
+            run("Alex", "UCA", "a"),
+            plain(" & "),
+            run("Alex", "UCB", "b"),
+        ]);
+        let mut issued = watch(&[run("Alex", "UCB", "watch"), plain(" & "), plain("Alex")]);
+        let explicit = destinations(&issued);
+        retain_artist_links(&mut issued, &queued);
+        assert_eq!(destinations(&issued), explicit);
+
+        let mut issued = watch(&[
+            plain("Alex"),
+            plain(", "),
+            plain("Alex"),
+            plain(" & "),
+            run("Alex", "UCthird", "watch"),
+        ]);
+        let explicit = destinations(&issued);
+        retain_artist_links(&mut issued, &queued);
+        assert_eq!(destinations(&issued), explicit);
+    }
+    #[test]
+    fn grouped_and_reordered_credits_keep_their_display_order() {
+        let plain = |label| json!({"text":label});
+        let queued = search(&[run("AB", "UCab", "a"), plain(" & "), run("A", "UCa", "b")]);
+        let restored = serde_json::from_value(serde_json::to_value(&queued).unwrap()).unwrap();
+        for (runs, ids) in [
+            (vec![plain("AB & A")], ["UCab", "UCa"]),
+            (vec![plain("A"), plain(" & "), plain("AB")], ["UCa", "UCab"]),
+        ] {
+            let mut issued = watch(&runs);
+            retain_artist_links(&mut issued, &restored);
+            assert_eq!(
+                issued
+                    .visible_runs()
+                    .iter()
+                    .filter_map(crate::catalog::CreditRun::link)
+                    .map(|link| link.id.as_str())
+                    .collect::<Vec<_>>(),
+                ids
+            );
+            let first = issued.details.clone();
+            retain_artist_links(&mut issued, &restored);
+            assert_eq!(issued.details, first);
+        }
+    }
+    #[test]
+    fn a_restored_credit_with_one_link_for_two_names_cannot_locate_it() {
+        let plain = |label| json!({"text":label});
+        let line = [
+            plain("Alex"),
+            plain(" & "),
+            run("Alex", "UCsecond", "watch"),
+        ];
+        let mut old = watch(&line);
+        old.artist = "Alex & Alex".into();
+        let mut legacy = serde_json::to_value(&old).unwrap();
+        legacy["details"].as_object_mut().unwrap().remove("credits");
+        let restored = serde_json::from_value(legacy).unwrap();
+        let blank = [plain("Alex"), plain(" & "), plain("Alex")];
+        let mut refresh = watch(&blank);
+        retain_artist_links(&mut refresh, &restored);
+        assert!(refresh.visible_runs().iter().all(|r| r.link().is_none()));
+        retain_artist_links(&mut refresh, &old);
+        assert_eq!(destinations(&refresh), destinations(&old));
+
+        let same_channel = search(&[
+            run("Alex", "UCA", "one"),
+            plain(" & "),
+            run("Alex", "UCA", "two"),
+        ]);
+        let mut refresh = watch(&[run("Alex", "UCA", "watch"), plain(" & "), plain("Alex")]);
+        retain_artist_links(&mut refresh, &same_channel);
+        assert_eq!(
+            refresh
+                .visible_runs()
+                .iter()
+                .filter_map(crate::catalog::CreditRun::link)
+                .map(|link| link.params.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("watch"), Some("two")]
+        );
+    }
+    #[test]
+    fn secondary_fields_do_not_link_the_visible_credit_even_after_restore() {
+        let parse = |visible, secondary| {
+            let crate::catalog::Item::Track(track) = crate::catalog::parse_item(&json!({
+                "musicResponsiveListItemRenderer":{"title":{"simpleText":"Song"},"playlistItemData":{"videoId":"abcdefghijk"},
+                    "subtitle":{"runs":[visible]}, "secondTitle":{"runs":[secondary]}}
+            })).unwrap() else {panic!("expected track")};
+            track
+        };
+        let target = run("Alex", "UCAlex", "browse");
+        let plain = json!({"text":"Alex"});
+        let found = parse(target.clone(), plain.clone());
+        let hidden = parse(plain.clone(), target);
+        assert_eq!(hidden.details.artist_id.as_deref(), Some("UCAlex"));
+        let save = |track: &Track| serde_json::to_value(track).unwrap();
+        let legacy = |track: &Track| {
+            let mut data = save(track);
+            data["details"].as_object_mut().unwrap().remove("credits");
+            data
+        };
+        assert_eq!(legacy(&found), legacy(&hidden));
+        for (entry, id) in [
+            (found.clone(), Some("UCAlex")),
+            (
+                serde_json::from_value(save(&found)).unwrap(),
+                Some("UCAlex"),
+            ),
+            (hidden.clone(), None),
+            (serde_json::from_value(save(&hidden)).unwrap(), None),
+            (serde_json::from_value(legacy(&found)).unwrap(), None),
+        ] {
+            assert_eq!(entry.visible_runs()[0].link().map(|l| l.id.as_str()), id);
+            let mut issued = watch(&[
+                plain.clone(),
+                json!({"text":" • "}),
+                run("Alex", "MPREdisc", "album"),
+            ]);
+            retain_artist_links(&mut issued, &entry);
+            let line = issued.visible_runs();
+            assert_eq!(line[0].link().map(|l| l.id.as_str()), id);
+            assert_eq!(line.last().unwrap().link().unwrap().id, "MPREdisc");
+        }
+    }
+
+    #[test]
+    fn separate_columns_keep_the_second_artist_and_same_named_album() {
+        let col =
+            |runs| json!({"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":runs}}});
+        let crate::catalog::Item::Track(track) = crate::catalog::parse_item(&json!({"musicResponsiveListItemRenderer":{
+            "playlistItemData":{"videoId":"abcdefghijk"},"flexColumns":[col(json!([{"text":"Song"}])),
+            col(json!([{"text":"Alex"},{"text":" & "},run("Alex","UCsecond","two")])),col(json!([run("Alex","MPREdisc","album")]))]
+        }})).unwrap() else {panic!("expected track")};
+        let expected = watch(&[
+            json!({"text":"Alex"}),
+            json!({"text":" & "}),
+            run("Alex", "UCsecond", "two"),
+            json!({"text":" • "}),
+            run("Alex", "MPREdisc", "album"),
+        ]);
+        assert_eq!(destinations(&track), destinations(&expected));
+        let restored = serde_json::from_value(serde_json::to_value(&track).unwrap()).unwrap();
+        for entry in [track, restored] {
+            let mut issued = watch(&[
+                json!({"text":"Alex & Alex"}),
+                json!({"text":" • "}),
+                run("Alex", "MPREdisc", "album"),
+            ]);
+            retain_artist_links(&mut issued, &entry);
+            assert_eq!(destinations(&issued), destinations(&expected));
+        }
+    }
+
+    #[test]
+    fn a_watch_response_without_a_byline_keeps_the_queued_credit() {
+        let queued = search(&[
+            run("Alex", "UCA", "a"),
+            json!({"text":" & "}),
+            run("Alex", "UCB", "b"),
+        ]);
+        let mut issued = watch(&[]);
+        retain_artist_links(&mut issued, &queued);
+        assert_eq!(issued.artist_runs(), queued.artist_runs());
+        let restored: Track =
+            serde_json::from_value(serde_json::to_value(&issued).unwrap()).unwrap();
+        assert_eq!(restored.artist_runs(), queued.artist_runs());
+    }
+
+    #[test]
+    fn saved_credit_rejects_invalid_destinations() {
+        for credit in [
+            json!({"id":"MPREalbum","title":"Alex"}),
+            json!({"id":"UCbad/id","title":"Alex"}),
+            json!({"id":"UCA","title":"Alex","params":"bad%"}),
+            json!(17),
+        ] {
+            assert!(serde_json::from_value::<Track>(json!({"id":"abcdefghijk","title":"Song","artist":"Alex","details":{"credits":[credit]}})).is_err());
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod queue_prefetch {
+    use super::{is_disliked, prefetch_queue_source};
+    use crate::{
+        app::sync::tests::page,
+        auth::Session,
+        catalog::{Continuation, Item, Rating},
+        library::{Queue, Repeat},
+        queue_source::{PageRequest, Worker},
+    };
+    use std::{
+        collections::{HashMap, VecDeque},
+        sync::{Arc, mpsc},
+        time::Duration,
+    };
+
+    #[test]
+    fn prefetch_crosses_a_playlist_boundary_before_the_disliked_tail_ends() {
+        let session: Arc<Session> = serde_json::from_value(serde_json::json!({
+            "cookie": "SAPISID=synthetic",
+            "playback_cookie": "# Netscape HTTP Cookie File
+        ",
+            "authuser": "0",
+            "data_sync_id": "synthetic-user||",
+            "client_version": "test"
+        }))
+        .unwrap();
+
+        let mut first = page(5, false);
+        first.continuation = Some(
+            Continuation::from_response("tail", &serde_json::json!({}), Some(session.clone()))
+                .unwrap(),
+        );
+        let mut ratings = HashMap::new();
+        for (index, item) in first.shelves[0].items.iter_mut().enumerate().skip(1) {
+            let Item::Track(track) = item else {
+                panic!("Expected a song")
+            };
+            if index % 2 == 0 {
+                ratings.insert(track.id.clone(), Rating::Dislike);
+            } else {
+                track.details.rating = Some(Rating::Dislike);
+            }
+        }
+        let mut second = page(6, false);
+        let next = second.shelves[0].items.pop().unwrap();
+        second.shelves[0].items = vec![next];
+        let (requested, requests) = mpsc::channel();
+        let (mut source, events) = Worker::with_page_loader(move || {
+            requested.send(()).unwrap();
+            Ok(second.clone())
+        });
+        let mut queue = Queue::default();
+        source.replace_queue(
+            &mut queue,
+            &first,
+            0,
+            PageRequest::Collection("VLPLfixture".into()),
+            Some(session.clone()),
+        );
+        assert!(queue.incomplete);
+        let skip = |track: &crate::catalog::Track| is_disliked(&ratings, track);
+        assert_eq!(queue.next_index(Repeat::Off, true, skip), None);
+
+        prefetch_queue_source(&mut queue, &mut source, &ratings, Some(&session)).unwrap();
+        requests
+            .recv_timeout(Duration::from_secs(2))
+            .expect("prefetch must request the next page before the track ends");
+        assert!(
+            source
+                .apply(events.recv_blocking().unwrap(), &mut queue, Some(&session))
+                .unwrap()
+        );
+        assert_eq!(queue.index, Some(0));
+        assert!(queue.advance_with_autoplay(Repeat::Off, true, false, &mut VecDeque::new(), skip,));
+        assert_eq!(queue.current().unwrap().id, "00000000005");
+        assert!(!queue.incomplete);
+    }
+}

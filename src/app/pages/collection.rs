@@ -1,0 +1,1175 @@
+//! Shared album/playlist headers, metadata, and collection actions.
+
+use super::super::*;
+use super::{EPISODE_CONTROLS, PageLayout};
+use crate::{
+    catalog::CreditRun,
+    input::{InputEvent, SearchInput},
+};
+
+/// Find in playlist: the bar above a playlist's songs and its text.
+pub(in crate::app) struct PlaylistFind {
+    input: Entity<SearchInput>,
+    query: String,
+    _subscription: Subscription,
+}
+
+#[derive(Clone)]
+enum EpisodeNoteLink {
+    External(reqwest::Url),
+    Timestamp(u32),
+}
+
+#[derive(Default)]
+struct EpisodeLinkFocus {
+    links: Vec<FocusHandle>,
+    focused: Option<usize>,
+}
+
+impl PlaylistFind {
+    pub(in crate::app) fn matches(&self, item: &Item) -> bool {
+        find_matches(&self.query, item)
+    }
+
+    pub(in crate::app) fn text(&self, cx: &App) -> String {
+        self.input.read(cx).value().trim().to_owned()
+    }
+
+    pub(in crate::app) fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.input.focus_handle(cx).is_focused(window)
+    }
+
+    pub(in crate::app) fn filtering(&self) -> bool {
+        !self.query.is_empty()
+    }
+}
+
+/// Like the web, a song matches when its title, artists or album contain
+/// the lowercased query.
+fn find_matches(query: &str, item: &Item) -> bool {
+    let Item::Track(track) = item else {
+        return false;
+    };
+    [
+        Some(track.title.as_str()),
+        Some(track.artist.as_str()),
+        track.album.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|text| text.to_lowercase().contains(query))
+}
+
+impl Music {
+    pub(in crate::app) fn open_playlist_find(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The field occupies the first virtual row, even when the header stays pinned.
+        self.detail_list
+            .state
+            .scroll_to(gpui::ListOffset::default());
+        if let Some(find) = &self.playlist_find {
+            window.focus(&find.input.focus_handle(cx), cx);
+            return;
+        }
+        let input = cx.new(|cx| {
+            let mut input = SearchInput::new(cx);
+            input.set_placeholder("Find on this page", cx);
+            input.set_text_size(px(13.33));
+            input
+        });
+        let subscription =
+            cx.subscribe_in(
+                &input,
+                window,
+                |view, input, event, window, cx| match event {
+                    InputEvent::Changed => {
+                        let query = input.read(cx).value().trim().to_lowercase();
+                        if let Some(find) = &mut view.playlist_find {
+                            find.query = query;
+                        }
+                        view.rebuild_rows();
+                        cx.notify();
+                    }
+                    InputEvent::Blur => view.close_playlist_find(window, cx),
+                    InputEvent::Submit => {}
+                },
+            );
+        window.focus(&input.focus_handle(cx), cx);
+        self.playlist_find = Some(PlaylistFind {
+            input,
+            query: String::new(),
+            _subscription: subscription,
+        });
+        self.rebuild_rows();
+        cx.notify();
+    }
+
+    fn close_playlist_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.playlist_find.take().is_some() {
+            self.rebuild_rows();
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// The web's Find in playlist bar: a 28px field with a clear button,
+    /// and Cancel beside it, 20px above the songs.
+    pub(in crate::app) fn playlist_find_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let find = self.playlist_find.as_ref()?;
+        let text = rgb(0xf1f1f1);
+        let clear = find.filtering().then(|| {
+            let input = find.input.clone();
+            div()
+                .id("playlist-find-clear")
+                .keyboard_control(self.theme)
+                .size(px(24.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .child(icon("close", 16., text.into()))
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    input.update(cx, |input, cx| {
+                        input.set_value(String::new(), cx);
+                        cx.emit(InputEvent::Changed);
+                    });
+                    window.focus(&input.focus_handle(cx), cx);
+                }))
+        });
+        Some(
+            div()
+                .h(px(30.))
+                .mb(px(20.))
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(28.))
+                        .pl(px(10.))
+                        .pr(px(2.))
+                        .rounded(px(13.))
+                        .bg(gpui::white().opacity(0.15))
+                        .flex()
+                        .items_center()
+                        .child(div().flex_1().min_w_0().child(find.input.clone()))
+                        .children(clear),
+                )
+                .child(
+                    div()
+                        .id("playlist-find-cancel")
+                        .keyboard_control(self.theme)
+                        .h(px(24.))
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(text)
+                        .cursor_pointer()
+                        .child("Cancel")
+                        .on_click(
+                            cx.listener(|view, _, window, cx| view.close_playlist_find(window, cx)),
+                        ),
+                ),
+        )
+    }
+
+    pub(in crate::app) fn page_collection(&self) -> Option<Collection> {
+        let Route::Browse(link) = &self.route else {
+            return None;
+        };
+        if !["MPRE", "VL", "MPSP"]
+            .iter()
+            .any(|prefix| link.id.starts_with(prefix))
+        {
+            return None;
+        }
+        let header = self.page.header.as_ref()?;
+        Some(Collection {
+            id: link.id.clone(),
+            title: self.page.title.clone(),
+            subtitle: header.subtitle.clone(),
+            thumbnail: header.thumbnail.clone(),
+            details: header.collection.clone(),
+        })
+    }
+
+    pub(super) fn page_episode(&self) -> Option<&Track> {
+        if let Route::Browse(link) = &self.route
+            && link.id.starts_with("MPED")
+            && let [Item::Track(track)] = self.rows.as_slice()
+            && track.details.episode.is_some()
+        {
+            Some(track)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn episode_notes(
+        &self,
+        track: &Track,
+        inset: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(episode) = &track.details.episode else {
+            return div().into_any_element();
+        };
+        let body = div()
+            .w_full()
+            .px(px(inset))
+            .pb(px(40.))
+            .whitespace_normal()
+            .text_size(px(14.))
+            .line_height(px(20.))
+            .text_color(self.theme.muted);
+        let mut links: Vec<_> = episode
+            .description_links
+            .iter()
+            .map(|(range, url)| (range.clone(), EpisodeNoteLink::External(url.clone())))
+            .chain(
+                episode
+                    .description_timestamps
+                    .iter()
+                    .map(|(range, seconds)| (range.clone(), EpisodeNoteLink::Timestamp(*seconds))),
+            )
+            .collect();
+        links.sort_by_key(|(range, _)| range.start);
+        if links.is_empty() {
+            return body.child(episode.description.clone()).into_any_element();
+        }
+
+        let focus = window.use_keyed_state(("episode-link-focus", self.list_id), cx, |_, _| {
+            EpisodeLinkFocus::default()
+        });
+        let (focused, reveal) = focus.update(cx, |focus, cx| {
+            focus.links.resize_with(links.len(), || {
+                cx.focus_handle().tab_index(0).tab_stop(true)
+            });
+            let current = focus.links.iter().position(|link| link.is_focused(window));
+            let reveal = current
+                .filter(|_| current != focus.focused)
+                .map(|index| links[index].0.start);
+            focus.focused = current;
+            (current, reveal)
+        });
+        let highlights = links.iter().enumerate().map(|(index, (range, _))| {
+            let focused = Some(index) == focused;
+            (
+                range.clone(),
+                HighlightStyle {
+                    color: Some(if focused {
+                        self.theme.bg
+                    } else {
+                        self.theme.text
+                    }),
+                    background_color: focused.then_some(self.theme.text),
+                    ..Default::default()
+                },
+            )
+        });
+        let text = StyledText::new(episode.description.clone()).with_highlights(highlights);
+        let layout = text.layout().clone();
+        let follow = {
+            let track = Rc::new(track.clone());
+            let music = cx.weak_entity();
+            move |link: &EpisodeNoteLink, cx: &mut App| match link {
+                EpisodeNoteLink::External(url) => cx.open_url(url.as_str()),
+                EpisodeNoteLink::Timestamp(seconds) => {
+                    let _ = music.update(cx, |view, cx| {
+                        if view.play_from_timestamp(Some((*track).clone()), f64::from(*seconds), cx)
+                            && !view.player_open
+                        {
+                            view.toggle_player_page(cx);
+                        }
+                    });
+                }
+            }
+        };
+        let controls = links
+            .iter()
+            .zip(&focus.read(cx).links)
+            .enumerate()
+            .map(|(index, ((range, link), handle))| {
+                let label = episode.description.get(range.clone()).unwrap_or_default();
+                let link = link.clone();
+                let follow = follow.clone();
+                div()
+                    .id(("episode-note-link", index))
+                    .role(Role::Link)
+                    .aria_label(label.to_owned())
+                    .track_focus(handle)
+                    .absolute()
+                    .size(px(0.))
+                    .on_click(move |_, _, cx| follow(&link, cx))
+            })
+            .collect::<Vec<_>>();
+        #[cfg(all(test, unix))]
+        crate::app::native_tests::keyboard::observe_episode_notes(&layout, cx);
+        body.relative()
+            .child(primary_text_links(
+                "episode-notes",
+                text,
+                links,
+                follow,
+                window,
+                cx,
+            ))
+            // Link controls share the text layout. Their focus is painted on the text itself.
+            .children(controls)
+            .when_some(reveal, |body, offset| {
+                let list = self.detail_list.state.clone();
+                body.on_children_prepainted(move |_, window, _| {
+                    let Some(position) = layout.position_for_index(offset) else {
+                        return;
+                    };
+                    // The list still holds a mutable borrow while laying out this row.
+                    let list = list.clone();
+                    window.on_next_frame(move |window, _| {
+                        let viewport = list.viewport_bounds();
+                        let top = viewport.top() + px(8.);
+                        let bottom = (viewport.bottom() - px(28.)).max(top);
+                        let distance = position.y - position.y.clamp(top, bottom);
+                        if distance != px(0.) {
+                            list.scroll_by(distance);
+                            window.refresh();
+                        }
+                    });
+                })
+            })
+            .into_any_element()
+    }
+
+    /// An album, playlist or podcast header: cover, title, metadata and actions.
+    pub(in crate::app) fn page_heading(
+        &mut self,
+        edge: f32,
+        layout: PageLayout,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let text_size = layout.text_size();
+        let header = self.page.header.clone();
+        let title = self.page.title.clone();
+        let has_tracks = self.rows.iter().any(|item| matches!(item, Item::Track(_)));
+        let collection = self.page_collection();
+        let episode = self.page_episode().cloned();
+        let podcast = self.route.is_podcast_show();
+        let mut cover = None;
+        let mut creator = None;
+        let mut heading = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .w_full()
+            .items_center()
+            .text_center();
+        if let Some(header) = header {
+            let avatar = header.artist_thumbnail.as_deref().and_then(|url| {
+                self.artwork.get(url, size(px(16.), px(16.))).map(|image| {
+                    img(image)
+                        .size(px(16.))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .object_fit(ObjectFit::Cover)
+                })
+            });
+            creator = header.artist.map(|artist| {
+                let strapline = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(text_size))
+                    .line_height(relative(1.2))
+                    .children(avatar);
+                match artist {
+                    HeaderArtist::Link(link) => strapline
+                        .id("collection-artist")
+                        .keyboard_control(self.theme)
+                        .cursor_pointer()
+                        .child(link.title.clone())
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.navigate(Route::Browse(link.clone()), cx)
+                        }))
+                        .into_any_element(),
+                    HeaderArtist::Text(text) => strapline.child(text).into_any_element(),
+                }
+            });
+            if let Some(url) = header.thumbnail {
+                let width = if episode.is_some() { edge + 24. } else { edge };
+                let height = if episode.is_some() {
+                    width * 9. / 16.
+                } else {
+                    edge
+                };
+                let size = size(px(width), px(height));
+                cover = Some(match self.artwork.get(&url, size) {
+                    Some(image) => img(image)
+                        .w(size.width)
+                        .h(size.height)
+                        .flex_shrink_0()
+                        .rounded(px(12.))
+                        .object_fit(ObjectFit::Cover)
+                        .into_any_element(),
+                    None => div()
+                        .w(size.width)
+                        .h(size.height)
+                        .rounded(px(12.))
+                        .bg(self.theme.raised)
+                        .into_any_element(),
+                });
+            }
+            if let Some(episode) = episode
+                .as_ref()
+                .and_then(|track| track.details.episode.as_ref())
+            {
+                let stats = [&episode.subtitle, &episode.duration_text]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" • ");
+                heading = heading.child(
+                    div()
+                        .text_size(px(text_size))
+                        .text_color(self.theme.muted)
+                        .child(stats),
+                );
+            }
+            // Roboto sets about 8% wider than the web's YouTube Sans, so the
+            // title gets that much more room for the part Roboto draws, to wrap
+            // at the same words. Both draw CJK and other scripts in the same
+            // system fallback fonts, so those get none.
+            // Albums and playlists cap titles at 28px and two lines; podcast
+            // shows and episodes scale with the viewport and allow four lines.
+            let podcast_page = podcast || episode.is_some();
+            let title_size = if podcast_page {
+                layout.heading_size()
+            } else {
+                layout.heading_size().min(28.)
+            };
+            let title_lines = if podcast_page { 4 } else { 2 };
+            heading = heading.child(
+                div()
+                    .w(relative(
+                        1. + 0.08 * roboto_share(&title, title_size, window),
+                    ))
+                    .text_size(px(title_size))
+                    .line_height(relative(1.2))
+                    .font_weight(FontWeight::BOLD)
+                    .line_clamp(title_lines)
+                    .text_ellipsis()
+                    .child(title),
+            );
+            if !header.owner.is_empty() {
+                let avatar = header.owner_thumbnail.as_deref().map(|url| {
+                    match self.artwork.get(url, size(px(24.), px(24.))) {
+                        Some(image) => img(image)
+                            .size(px(24.))
+                            .rounded_full()
+                            .object_fit(ObjectFit::Cover)
+                            .into_any_element(),
+                        None => div()
+                            .size(px(24.))
+                            .rounded_full()
+                            .bg(self.theme.raised)
+                            .into_any_element(),
+                    }
+                });
+                heading = heading.child(
+                    div()
+                        .when(avatar.is_some(), |owner| owner.h(px(32.)))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(px(12.))
+                        .line_height(px(18.))
+                        .children(avatar)
+                        .child(header.owner),
+                );
+            }
+            if episode.is_none() && (!header.subtitle.is_empty() || !header.stats.is_empty()) {
+                heading = heading.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .text_size(px(text_size))
+                        .line_height(relative(1.2))
+                        .text_color(self.theme.muted)
+                        .when(!header.subtitle.is_empty(), |d| {
+                            d.child(self.byline(
+                                header.collection.explicit,
+                                vec![CreditRun::Plain(header.subtitle)],
+                                text_size,
+                                cx,
+                            ))
+                        })
+                        .when(!header.stats.is_empty(), |d| d.child(header.stats)),
+                );
+            }
+        }
+        if episode.is_none() && !self.page.description.is_empty() {
+            let description = div()
+                .id("page-description")
+                .keyboard_control(self.theme)
+                .flex_1()
+                .min_w_0()
+                .mx(px(-4.))
+                .text_size(px(text_size))
+                .text_color(self.theme.muted)
+                .line_height(relative(1.2))
+                .line_clamp(2)
+                .text_ellipsis()
+                .overflow_hidden()
+                .cursor_pointer()
+                .child(self.page.description.clone())
+                .on_click(cx.listener(|view, _, window, cx| {
+                    let description = Overlay::Description {
+                        title: view.page.title.clone(),
+                        text: view.page.description.clone(),
+                    };
+                    view.open_overlay(description, window, cx);
+                }));
+            // Extra measured width avoids GPUI wrapping a line that fits on the web.
+            heading = heading.child(div().w_full().flex().child(description));
+        }
+        let playlist_shuffle = collection
+            .as_ref()
+            .and_then(|collection| collection.details.playlist_shuffle);
+        let mut actions = div()
+            .flex()
+            .items_center()
+            .when(!podcast, |actions| actions.flex_wrap())
+            .gap(px(if playlist_shuffle.is_some() || podcast {
+                16.
+            } else {
+                32.
+            }))
+            .mt(px(8.))
+            .justify_center();
+        if let Some(shuffled) = playlist_shuffle {
+            let theme = self.theme;
+            let (icon, background, hover) = if shuffled {
+                (theme.bg, theme.text, rgb(0xe0e0e0).into())
+            } else {
+                (theme.text, theme.panel, theme.raised)
+            };
+            actions = actions.child(self.play_all_button(true, cx)).child(
+                tinted_button_with_hover(
+                    "playlist-shuffle",
+                    "shuffle",
+                    "Shuffle",
+                    icon,
+                    hover,
+                    theme,
+                )
+                .bg(background)
+                .on_click(cx.listener(|view, _, _, cx| {
+                    if let Some(shuffled) = view
+                        .page
+                        .header
+                        .as_mut()
+                        .and_then(|header| header.collection.playlist_shuffle.as_mut())
+                    {
+                        *shuffled = !*shuffled;
+                        cx.notify();
+                    }
+                })),
+            );
+        }
+        if let Some(collection) = collection.as_ref() {
+            if podcast {
+                let shared = collection.clone();
+                actions = actions.child(
+                    button("share-podcast", "menu-share", "Share", self.theme)
+                        .bg(self.theme.panel)
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.share_collection(&shared, window, cx);
+                        })),
+                );
+            }
+            let selected = collection.clone();
+            let saved = self.is_saved(collection);
+            let filled = podcast && !saved;
+            let (foreground, background, hover) = if filled {
+                (
+                    rgb(0x0f0f0f).into(),
+                    rgb(0xf1f1f1).into(),
+                    rgb(0xd9d9d9).into(),
+                )
+            } else {
+                (self.theme.text, self.theme.panel, self.theme.raised)
+            };
+            actions = actions.child(
+                tinted_button_with_hover(
+                    "save-collection",
+                    if saved { "bookmark-filled" } else { "bookmark" },
+                    if saved {
+                        "Remove from library"
+                    } else {
+                        "Save to library"
+                    },
+                    foreground,
+                    hover,
+                    self.theme,
+                )
+                .bg(background)
+                .text_color(foreground)
+                .when(podcast, |button| {
+                    button
+                        .w_auto()
+                        .px(px(16.))
+                        .gap(px(8.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(if saved {
+                            "Saved to library"
+                        } else {
+                            "Save to library"
+                        })
+                })
+                .on_click(
+                    cx.listener(move |view, _, _, cx| view.save_collection(selected.clone(), cx)),
+                ),
+            );
+        }
+        if has_tracks && !podcast && playlist_shuffle.is_none() {
+            actions = actions.child(self.play_all_button(false, cx));
+        }
+        if let Some(collection) = collection {
+            actions = actions.child(
+                self.menu_button("collection-header-menu", cx, move |view, window, cx| {
+                    view.open_collection_menu(collection.clone(), window, cx);
+                })
+                .bg(self.theme.panel),
+            );
+        }
+        if let Some(track) = episode {
+            actions = actions.child(
+                self.menu_button("episode-menu", cx, move |view, window, cx| {
+                    view.open_track_menu(track.clone(), None, window, cx);
+                })
+                .bg(self.theme.panel),
+            );
+        } else if let [Item::Track(track)] = self.rows.as_slice()
+            && track
+                .details
+                .episode
+                .as_ref()
+                .is_some_and(|episode| !episode.chapters.is_empty())
+        {
+            let track = track.clone();
+            actions = actions.child(
+                div()
+                    .id("page-chapters")
+                    .keyboard_control(self.theme)
+                    .px(px(12.))
+                    .py(px(10.))
+                    .cursor_pointer()
+                    .child("Chapters")
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.open_overlay(Overlay::Chapters(Box::new(track.clone())), window, cx);
+                    })),
+            );
+        }
+        if self.account.is_some() && self.page.editable {
+            actions = actions
+                .child(
+                    filter_chip("edit-playlist", "Edit playlist", false, self.theme).on_click(
+                        cx.listener(|view, _, window, cx| {
+                            view.playlist_form(true, Vec::new(), window, cx)
+                        }),
+                    ),
+                )
+                .child(
+                    filter_chip("delete-playlist", "Delete", false, self.theme).on_click(
+                        cx.listener(|view, _, window, cx| {
+                            if let Route::Browse(link) = &view.route {
+                                let delete = Overlay::DeletePlaylist {
+                                    id: link.id.clone(),
+                                    title: view.page.title.clone(),
+                                };
+                                view.open_overlay(delete, window, cx);
+                            }
+                        }),
+                    ),
+                );
+        }
+        if self.account.is_some()
+            && matches!(
+                self.route,
+                Route::Saved | Route::Library(Section::Playlists)
+            )
+        {
+            actions = actions.child(
+                filter_chip("new-playlist", "New playlist", false, self.theme).on_click(
+                    cx.listener(|view, _, window, cx| {
+                        view.playlist_form(false, Vec::new(), window, cx)
+                    }),
+                ),
+            );
+        }
+        let heading = heading.child(actions);
+        match cover {
+            Some(cover) => div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(16.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(16.))
+                        .children(creator)
+                        .child(cover),
+                )
+                .child(heading)
+                .into_any_element(),
+            None => div()
+                .flex()
+                .flex_col()
+                .gap(px(16.))
+                .children(creator)
+                .child(heading)
+                .into_any_element(),
+        }
+    }
+
+    pub(super) fn show_episode_row(
+        &mut self,
+        row: usize,
+        index: usize,
+        inset: f32,
+        text_size: f32,
+        track: &Track,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let Some(episode) = track.details.episode.as_deref() else {
+            return div().into_any_element();
+        };
+        let group = "show-episode";
+        let [play_focus, title_focus, menu_focus] = std::array::from_fn(|control| {
+            self.detail_list
+                .episode_focus
+                .handle(row * EPISODE_CONTROLS + control, cx)
+        });
+        let image = track
+            .thumbnail
+            .as_deref()
+            .and_then(|url| self.artwork.get(url, size(px(48.), px(27.))));
+        let art = div()
+            .relative()
+            .w(px(48.))
+            .h(px(27.))
+            .flex_shrink_0()
+            .rounded(px(4.))
+            .overflow_hidden()
+            .bg(self.theme.raised)
+            .when_some(image, |frame, image| {
+                frame.child(
+                    img(image)
+                        .size_full()
+                        .rounded(px(4.))
+                        .object_fit(ObjectFit::Cover),
+                )
+            })
+            .child(self.play_scrim(group, 4.));
+        let play = div()
+            .id(("show-episode-play", index))
+            .keyboard_control(self.theme)
+            .track_focus(&play_focus)
+            .cursor_pointer()
+            .child(art)
+            .on_click(cx.listener(move |view, _, _, cx| {
+                cx.stop_propagation();
+                view.play_item(index, cx);
+            }));
+        let link = BrowseLink::new(format!("MPED{}", track.id), track.title.clone());
+        let title = div()
+            .id(("show-episode-title", index))
+            .keyboard_control(self.theme)
+            .track_focus(&title_focus)
+            .flex_1()
+            .min_w_0()
+            .line_clamp(2)
+            .text_ellipsis()
+            .text_size(px(text_size))
+            .line_height(relative(1.2))
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .hover(|title| title.underline())
+            .child(track.title.clone())
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.navigate(Route::Browse(link.clone()), cx);
+            }));
+        let byline = [
+            track.details.byline.as_deref(),
+            Some(episode.duration_text.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" • ");
+        div()
+            .w_full()
+            .px(px(inset))
+            .child(
+                div()
+                    .id(("show-episode", index))
+                    .group(group)
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |view, _, window, cx| {
+                            cx.stop_propagation();
+                            view.open_item_menu(index, window, cx);
+                        }),
+                    )
+                    .border_b_1()
+                    .border_color(self.theme.border)
+                    .px(px(8.))
+                    .pt(px(12.))
+                    .pb(px(24.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(16.))
+                            .child(play)
+                            .child(title)
+                            .child(
+                                self.item_row_menu("show-episode-menu", index, group, cx)
+                                    .track_focus(&menu_focus),
+                            ),
+                    )
+                    .when(!episode.description.is_empty(), |row| {
+                        row.child(
+                            div()
+                                .text_size(px(text_size))
+                                .line_height(relative(1.2))
+                                .line_clamp(2)
+                                .text_ellipsis()
+                                .text_color(self.theme.muted)
+                                .child(episode.description.clone()),
+                        )
+                    })
+                    .when(!byline.is_empty(), |row| {
+                        row.child(
+                            div()
+                                .mt(px(8.))
+                                .text_size(px(14.))
+                                .line_height(px(20.))
+                                .text_color(self.theme.muted)
+                                .child(byline),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    pub(in crate::app) fn move_episode_focus(
+        &mut self,
+        reverse: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(current) = self.detail_list.episode_focus.focused(window) else {
+            return false;
+        };
+        let next = if reverse {
+            current.checked_sub(1)
+        } else {
+            Some(current + 1)
+        };
+        let Some(next) = next else { return false };
+        let Some(ListRow::Item(index)) = self.list_rows.get(next / EPISODE_CONTROLS) else {
+            return false;
+        };
+        if !self.rows[*index]
+            .track()
+            .is_some_and(|track| track.details.episode.is_some())
+        {
+            return false;
+        }
+        self.detail_list.episode_focus.focus(next, window, cx);
+        self.reveal_episode_focus(window, cx);
+        true
+    }
+
+    pub(in crate::app) fn reveal_episode_focus(&self, window: &Window, cx: &mut Context<Self>) {
+        let Some(control) = self.detail_list.episode_focus.focused(window) else {
+            return;
+        };
+        let row = control / EPISODE_CONTROLS + usize::from(self.detail_list.inline_header);
+        let list = &self.detail_list.state;
+        if list.bounds_for_item(row).is_some() {
+            list.scroll_to_reveal_item(row);
+        } else {
+            list.scroll_to(ListOffset {
+                item_ix: row,
+                offset_in_item: px(0.),
+            });
+        }
+        cx.notify();
+    }
+
+    /// Whether the queue was started from this album or playlist page, in either order.
+    fn queue_from_page(&self) -> bool {
+        let Route::Browse(link) = &self.route else {
+            return false;
+        };
+        self.collection_playback()
+            .is_some_and(|playing| playing.id() == link.id)
+            || self
+                .library
+                .queue
+                .source
+                .as_ref()
+                .and_then(|source| source.browse_id())
+                == Some(link.id.as_str())
+    }
+
+    fn play_all_button(&self, compact: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        // While this page's songs play, the web turns Play into Pause.
+        let playing = self.queue_from_page()
+            && self.transport().status == media_controls::PlaybackStatus::Playing;
+        let (glyph_name, label) = if playing {
+            ("pause", "Pause")
+        } else {
+            ("play", "Play")
+        };
+        let (edge, glyph, background, foreground) = if compact {
+            (36., 24., self.theme.panel, self.theme.text)
+        } else {
+            (64., 32., self.theme.text, self.theme.bg)
+        };
+        div()
+            .id("play-all")
+            .keyboard_control(self.theme)
+            .size(px(edge))
+            .rounded_full()
+            .bg(background)
+            .text_color(foreground)
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .hover(|style| {
+                style.bg(if compact {
+                    self.theme.raised
+                } else {
+                    rgb(0xe0e0e0).into()
+                })
+            })
+            .hint(label, self.theme)
+            .child(icon(glyph_name, glyph, foreground))
+            .on_click(cx.listener(|view, _, _, cx| view.play_page(cx)))
+    }
+
+    pub(in crate::app) fn play_page(&mut self, cx: &mut Context<Self>) {
+        if self.queue_from_page() {
+            self.toggle_play(cx);
+        } else if let Some(collection) = self.page_collection()
+            && collection.details.playlist_shuffle == Some(true)
+            && let Some(query) = PlaybackQuery::collection(&collection, PlaybackOrder::Shuffled)
+        {
+            self.start_queue(query, cx);
+        } else {
+            self.replace_page_queue(0, cx);
+        }
+    }
+
+    /// The title of a page without a collection header, such as Charts with
+    /// its country menu. Explore's pages have no play button on the web.
+    pub(in crate::app) fn browse_heading(&mut self, inset: f32, cx: &mut Context<Self>) -> Div {
+        let play = !matches!(self.route, Route::Browse(_))
+            && self.rows.iter().any(|item| matches!(item, Item::Track(_)));
+        let country = self
+            .page
+            .countries
+            .iter()
+            .find(|choice| choice.selected)
+            .map(|choice| choice.label.clone())
+            .or_else(|| (!self.page.countries.is_empty()).then(|| "Country".into()));
+        div()
+            .px(px(inset))
+            .py(px(16.))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(16.))
+            .child(
+                div()
+                    .text_size(px(28.))
+                    .line_height(px(38.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(self.page.title.clone()),
+            )
+            .when(play, |heading| {
+                heading.child(self.play_all_button(false, cx))
+            })
+            .when_some(country, |heading, country| {
+                let bounds = Rc::new(Cell::new(Bounds::default()));
+                let measured = bounds.clone();
+                heading.child(
+                    menu_chip("chart-country", country, self.theme)
+                        .relative()
+                        .child(
+                            canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
+                                .absolute()
+                                .inset_0(),
+                        )
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.country_picker(window, cx);
+                            view.overlay_button = Some(bounds.get());
+                        })),
+                )
+            })
+    }
+
+    /// A playlist's Sort button above its songs, with the web's menu below
+    /// it. Editable playlists leave it out so a reorder never applies to a
+    /// sorted view.
+    pub(in crate::app) fn playlist_sort(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let podcast = self.page.podcast.as_ref();
+        if self.page.editable
+            || self.page.playlist_sort.is_empty()
+            || (self.rows.is_empty() && podcast.is_none())
+        {
+            return None;
+        }
+        let theme = self.theme;
+        let text = rgb(0xf1f1f1);
+        let sort_name = podcast.and_then(|_| {
+            self.page
+                .playlist_sort
+                .iter()
+                .find(|choice| choice.selected)
+        });
+        let button = if let Some(sort_name) = sort_name {
+            menu_chip("playlist-sort", sort_name.label.clone(), theme)
+                .h(px(32.))
+                .px(px(12.))
+                .rounded(px(8.))
+        } else {
+            div()
+                .id("playlist-sort")
+                .keyboard_control(theme)
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(px(14.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(text)
+                .cursor_pointer()
+                .child(icon("sort", 24., text.into()))
+                .child("Sort")
+        };
+        let anchor = self.page_sort_menu(PageSort::Playlist, button, &self.page.playlist_sort, cx);
+        if let Some(podcast) = podcast {
+            return Some(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(12.))
+                    .pb(px(16.))
+                    .child(anchor)
+                    .children(podcast.chips.iter().enumerate().map(|(index, chip)| {
+                        let reload = chip.reload.clone();
+                        filter_chip(
+                            ("podcast-filter", index),
+                            chip.label.clone(),
+                            chip.selected,
+                            theme,
+                        )
+                        .h(px(32.))
+                        .when(!chip.selected, |chip| chip.bg(gpui::white().opacity(0.1)))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.request(Query::Reload(reload.clone()), cx);
+                        }))
+                    })),
+            );
+        }
+        // The web lines the button up with the songs' thumbnails, 18px above them.
+        Some(div().pl(px(16.)).pb(px(18.)).child(anchor))
+    }
+}
+
+/// How much of a bold `title`'s width Roboto draws, rather than the system
+/// fonts it falls back to for scripts it doesn't cover.
+fn roboto_share(title: &str, size: f32, window: &Window) -> f32 {
+    let font = Font {
+        weight: FontWeight::BOLD,
+        ..font("Roboto")
+    };
+    let roboto = window.text_system().resolve_font(&font);
+    let run = TextRun {
+        len: title.len(),
+        font,
+        ..Default::default()
+    };
+    let line = window
+        .text_system()
+        .shape_line(title.to_owned().into(), px(size), &[run], None);
+    let glyphs: Vec<_> = line
+        .runs
+        .iter()
+        .flat_map(|run| {
+            run.glyphs
+                .iter()
+                .map(|glyph| (run.font_id, glyph.position.x))
+        })
+        .collect();
+    let ends = glyphs.iter().skip(1).map(|&(_, x)| x).chain([line.width]);
+    let roboto_width: f32 = glyphs
+        .iter()
+        .zip(ends)
+        .filter(|((font_id, _), _)| *font_id == roboto)
+        .map(|(&(_, start), end)| f32::from(end - start))
+        .sum();
+    if line.width > px(0.) {
+        roboto_width / f32::from(line.width)
+    } else {
+        1.
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_matches;
+    use crate::catalog::{Item, Track};
+
+    #[test]
+    fn find_in_playlist_matches_title_artist_or_album_ignoring_case() {
+        let song = Item::Track(Track {
+            id: "abcdefghijk".into(),
+            title: "Old Time Rock & Roll".into(),
+            artist: "Bob Seger & The Silver Bullet Band".into(),
+            album: Some("Stranger In Town".into()),
+            duration: None,
+            thumbnail: None,
+            details: Default::default(),
+        });
+        for query in ["rock", "seger", "stranger in"] {
+            assert!(find_matches(query, &song), "{query}");
+        }
+        assert!(!find_matches("hurricane", &song));
+    }
+}

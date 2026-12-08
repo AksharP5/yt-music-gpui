@@ -1,0 +1,203 @@
+mod account;
+mod app;
+#[cfg(target_os = "macos")]
+mod app_menu;
+mod artwork;
+mod assets;
+mod auth;
+mod catalog;
+mod comments;
+mod country_picker;
+mod dirs;
+mod history;
+mod input;
+mod latest_worker;
+mod library;
+mod listening;
+mod media_controls;
+#[cfg_attr(windows, path = "os_windows.rs")]
+mod os;
+#[cfg(ytm_perf)]
+mod perf;
+mod player;
+mod playlist_choices;
+mod playlist_form;
+mod queue_source;
+mod search;
+mod search_box;
+mod shutdown;
+mod song_text;
+mod theme;
+mod track_state;
+#[cfg_attr(windows, path = "video_unsupported.rs")]
+mod video;
+mod watch;
+
+use gpui::App;
+use std::io::{self, Write};
+
+fn print_cli(output: std::fmt::Arguments<'_>) {
+    if let Err(error) = io::stdout().lock().write_fmt(output)
+        && error.kind() != io::ErrorKind::BrokenPipe
+    {
+        eprintln!("Could not write command output: {error}");
+        std::process::exit(1);
+    }
+}
+
+fn shutdown_on_signal(cx: &mut App) -> std::io::Result<()> {
+    let signal = shutdown::listen()?;
+    cx.spawn(async move |cx| {
+        if signal.recv().await.is_ok() {
+            // Quit on GPUI's thread so player and video destructors can clean up.
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
+    Ok(())
+}
+
+fn absolute_paths(path: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
+    let path = std::env::join_paths(
+        std::env::split_paths(path).filter(|directory| directory.is_absolute()),
+    )
+    .ok()?;
+    (!path.is_empty()).then_some(path)
+}
+
+fn main() {
+    // glibc gives busy threads their own malloc arenas, up to eight per core, and
+    // freed memory stays resident in each. Two arenas cut playing PSS by about
+    // 20 MiB with no measurable CPU cost. Set before any thread starts.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+    }
+    // yt-dlp, its Python shebang and Deno are found through PATH and receive the
+    // account. An empty or relative entry resolves against the launch directory,
+    // so a yt-dlp in an untrusted folder would run. An empty PATH means the same,
+    // so drop it and let lookups use the system's default. Set before any thread starts.
+    if let Some(path) = std::env::var_os("PATH") {
+        match absolute_paths(&path) {
+            Some(path) => unsafe { std::env::set_var("PATH", path) },
+            None => unsafe { std::env::remove_var("PATH") },
+        }
+    }
+    if os::disable_core_dumps().is_err() {
+        eprintln!("Could not disable credential-bearing crash dumps.");
+        std::process::exit(1);
+    }
+    let mut startup = app::Startup::Restore;
+    for arg in std::env::args_os().skip(1) {
+        let Some(arg) = arg.to_str() else {
+            eprintln!("Arguments must be valid Unicode. Use --help for usage.");
+            std::process::exit(2);
+        };
+        match arg {
+            "--connect" if startup != app::Startup::Guest => startup = app::Startup::Connect,
+            "--guest" if startup != app::Startup::Connect => startup = app::Startup::Guest,
+            "--connect" | "--guest" => {
+                eprintln!("Choose either --guest or --connect.");
+                std::process::exit(2);
+            }
+            "--cookies" => {
+                eprintln!(
+                    "Cookie files are unsupported. Use --connect to verify your browser account."
+                );
+                std::process::exit(2);
+            }
+            "--help" | "-h" => {
+                print_cli(format_args!(
+                    "YouTube Music GPUI\n\nUsage: yt-music-gpui [--guest | --connect]\n\n--guest          Start without reading the saved account\n--connect        Open your default browser and verify a YouTube account\n\nBrowser connection supports Zen, Firefox, Chromium, Google Chrome, Brave, Helium and, on macOS, Ardia. Cookie files are unsupported.\n{} + K searches. Press ? in the app for all shortcuts.\n",
+                    input::SHORTCUT_MODIFIER,
+                ));
+                return;
+            }
+            "--version" | "-V" => {
+                // Which helpers passed the trust checks, for bug reports and package tests.
+                let ytdlp = player::find_ytdlp().map(|path| path.display().to_string());
+                let deno = player::find_deno().map(|path| path.display().to_string());
+                print_cli(format_args!(
+                    "yt-music-gpui {}\nyt-dlp: {}\ndeno: {}\n",
+                    env!("CARGO_PKG_VERSION"),
+                    ytdlp.as_deref().unwrap_or("not found"),
+                    deno.as_deref().unwrap_or("not found"),
+                ));
+                return;
+            }
+            _ => {
+                eprintln!("Unknown argument: {arg}. Use --help for usage.");
+                std::process::exit(2);
+            }
+        }
+    }
+    if startup == app::Startup::Connect && !auth::ACCOUNT_LOGIN_ENABLED {
+        eprintln!("Sign-in on this system is coming soon.");
+        std::process::exit(1);
+    }
+    #[cfg(windows)]
+    if let Err(error) = player::check_libmpv() {
+        eprintln!("{error:#}");
+        std::process::exit(1);
+    }
+    if let Err(error) = video::initialize() {
+        eprintln!("{error:#}");
+        std::process::exit(1);
+    }
+    let _instance = match auth::lock_instance() {
+        Ok(lock) => lock,
+        Err(error) => {
+            // A second launch brings the running window forward instead.
+            #[cfg(target_os = "linux")]
+            if auth::instance_running(&error) && media_controls::raise_running().is_ok() {
+                return;
+            }
+            #[cfg(windows)]
+            if auth::instance_running(&error) && os::raise_window("YouTube Music") {
+                return;
+            }
+            eprintln!("{error:#}");
+            std::process::exit(1);
+        }
+    };
+    let _library_lock = dirs::data().map(|directory| match library::lock_directory(&directory) {
+        Ok(lock) => lock,
+        Err(error) => {
+            eprintln!("{error:#}");
+            std::process::exit(1);
+        }
+    });
+    // Before the window opens, which takes hundreds of milliseconds.
+    let home = app::HomePrefetch::start(startup);
+    let application = gpui_platform::application().with_assets(assets::Assets);
+    #[cfg(target_os = "macos")]
+    application.on_reopen(app::reopen);
+    application.run(move |cx: &mut App| {
+        if let Err(error) = assets::load_fonts(cx) {
+            eprintln!("Could not load the interface font: {error:#}");
+        }
+        input::init(cx);
+        #[cfg(target_os = "macos")]
+        app_menu::init(cx);
+        if let Err(error) = shutdown_on_signal(cx) {
+            eprintln!("Could not install shutdown signal handlers: {error}");
+            std::process::exit(1);
+        }
+        if let Err(error) = app::launch(startup, home, cx) {
+            eprintln!("Could not open the window: {error:#}");
+            cx.quit();
+        }
+    });
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    #[test]
+    fn path_lookups_ignore_the_launch_directory() {
+        assert_eq!(
+            super::absolute_paths("/usr/bin::.:bin:/bin:".as_ref()).as_deref(),
+            Some("/usr/bin:/bin".as_ref())
+        );
+        assert_eq!(super::absolute_paths(".:bin:".as_ref()), None);
+    }
+}

@@ -1,0 +1,2138 @@
+use super::stream::ResolvedStream;
+use super::{PlayOptions, PlaybackSpeed, PlayerEvent, PlayerOptions};
+use crate::os::{AsWaitable, IpcStream, Waitable, Waker};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    ffi::{CStr, CString, c_char, c_int, c_void},
+    io::{ErrorKind, Read, Write},
+    path::Path,
+    ptr::NonNull,
+    sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+#[repr(C)]
+struct MpvEvent {
+    event_id: c_int,
+    error: c_int,
+    reply_userdata: u64,
+    data: *mut c_void,
+}
+
+type WakeupCallback = Option<unsafe extern "C" fn(*mut c_void)>;
+
+#[cfg(not(windows))]
+#[link(name = "mpv")]
+unsafe extern "C" {
+    fn mpv_create() -> *mut c_void;
+    fn mpv_set_option_string(
+        handle: *mut c_void,
+        name: *const c_char,
+        value: *const c_char,
+    ) -> c_int;
+    fn mpv_initialize(handle: *mut c_void) -> c_int;
+    fn mpv_wait_event(handle: *mut c_void, timeout: f64) -> *const MpvEvent;
+    fn mpv_set_wakeup_callback(handle: *mut c_void, callback: WakeupCallback, data: *mut c_void);
+    fn mpv_terminate_destroy(handle: *mut c_void);
+}
+
+struct MpvApi {
+    create: unsafe extern "C" fn() -> *mut c_void,
+    set_option_string: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int,
+    initialize: unsafe extern "C" fn(*mut c_void) -> c_int,
+    wait_event: unsafe extern "C" fn(*mut c_void, f64) -> *const MpvEvent,
+    set_wakeup_callback: unsafe extern "C" fn(*mut c_void, WakeupCallback, *mut c_void),
+    terminate_destroy: unsafe extern "C" fn(*mut c_void),
+    #[cfg(windows)]
+    _library: libloading::os::windows::Library,
+}
+
+#[cfg(not(windows))]
+fn api() -> Result<&'static MpvApi> {
+    static API: MpvApi = MpvApi {
+        create: mpv_create,
+        set_option_string: mpv_set_option_string,
+        initialize: mpv_initialize,
+        wait_event: mpv_wait_event,
+        set_wakeup_callback: mpv_set_wakeup_callback,
+        terminate_destroy: mpv_terminate_destroy,
+    };
+    Ok(&API)
+}
+
+#[cfg(windows)]
+fn api() -> Result<&'static MpvApi> {
+    static API: std::sync::OnceLock<Result<MpvApi, String>> = std::sync::OnceLock::new();
+    API.get_or_init(|| MpvApi::load().map_err(|error| format!("{error:#}")))
+        .as_ref()
+        .map_err(|message| anyhow::anyhow!(message.clone()))
+}
+
+#[cfg(windows)]
+impl MpvApi {
+    fn load() -> Result<Self> {
+        use libloading::os::windows::{
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, Library,
+        };
+        use std::env;
+
+        const DLL: &str = "libmpv-2.dll";
+        let beside_app = env::current_exe()?.with_file_name(DLL);
+        let path = env::var_os("PATH").unwrap_or_default();
+        let dll = std::iter::once(beside_app)
+            .chain(
+                env::split_paths(&path)
+                    .filter(|directory| directory.is_absolute())
+                    .map(|directory| directory.join(DLL)),
+            )
+            .find(|candidate| candidate.is_file())
+            .context("Could not find libmpv-2.dll. Put the Windows libmpv DLL next to yt-music-gpui.exe or in a directory on PATH.")?
+            .canonicalize()
+            .context("Could not resolve the path to libmpv-2.dll")?;
+        // Use named install locations for libmpv, and the DLL's directory
+        // and System32 for its dependencies.
+        let library = unsafe {
+            Library::load_with_flags(
+                &dll,
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        }
+        .with_context(|| format!("Could not load {}", dll.display()))?;
+        // These are libmpv's public C declarations. The library stays loaded
+        // as long as the function pointers are available.
+        let api = unsafe {
+            Self {
+                create: *library.get(b"mpv_create\0")?,
+                set_option_string: *library.get(b"mpv_set_option_string\0")?,
+                initialize: *library.get(b"mpv_initialize\0")?,
+                wait_event: *library.get(b"mpv_wait_event\0")?,
+                set_wakeup_callback: *library.get(b"mpv_set_wakeup_callback\0")?,
+                terminate_destroy: *library.get(b"mpv_terminate_destroy\0")?,
+                _library: library,
+            }
+        };
+        Ok(api)
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn check_libmpv() -> Result<()> {
+    api().map(|_| ())
+}
+
+pub(super) struct MpvCore {
+    pub(super) handle: NonNull<c_void>,
+    api: &'static MpvApi,
+    _wake: Option<Arc<Waker>>,
+}
+
+unsafe extern "C" fn wake_player(data: *mut c_void) {
+    // The core holds an Arc until libmpv stops calling this function.
+    unsafe { &*data.cast::<Waker>() }.wake();
+}
+
+const MPV_ERROR_OPTION_NOT_FOUND: c_int = -5;
+
+impl MpvCore {
+    pub(super) fn new(options: &PlayerOptions, socket: &Path) -> Result<Self> {
+        let api = api()?;
+        let core = Self {
+            handle: NonNull::new(unsafe { (api.create)() }).context("Could not create mpv")?,
+            api,
+            _wake: None,
+        };
+        for (name, value) in [
+            (c"terminal", "no"),
+            (c"config", "no"),
+            (c"idle", "yes"),
+            (c"vid", "no"),
+            (c"vo", "libmpv"),
+            (c"hwdec", "auto-safe"),
+            (c"audio-display", "no"),
+            (c"input-default-bindings", "no"),
+            (c"input-vo-keyboard", "no"),
+            (c"tls-verify", "yes"),
+            (c"network-timeout", "20"),
+            (c"cache", "yes"),
+            (c"gapless-audio", "yes"),
+            (c"prefetch-playlist", "yes"),
+            (c"demuxer-max-bytes", "32MiB"),
+            (c"demuxer-max-back-bytes", "8MiB"),
+            (c"audio-client-name", "YouTube Music"),
+        ] {
+            core.set_option(name, value)?;
+        }
+        // mpv also starts a Lua VM for each built-in script. This player is
+        // controlled only over IPC, so none of them has any use. Older mpv
+        // releases lack some of these scripts, and so their switches; an mpv
+        // built without scripting, like the macOS app's, lacks all of them.
+        for name in [
+            c"load-scripts",
+            c"osc",
+            c"ytdl",
+            c"load-auto-profiles",
+            c"load-commands",
+            c"load-console",
+            c"load-context-menu",
+            c"load-positioning",
+            c"load-select",
+            c"load-stats-overlay",
+        ] {
+            core.set_optional(name, c"no")?;
+        }
+        // Captions as the web draws them over video: white Roboto on a 75%
+        // black box per line, 2% above the bottom, sized to 16/360 of the
+        // player's height (mpv sizes at a 720-pixel-high window). mpv 0.38
+        // renamed sub-border-color, so older releases keep their own box color.
+        for (name, value) in [
+            (c"sub-font", c"Roboto"),
+            (c"sub-font-size", c"38"),
+            (c"sub-color", c"#FFFFFF"),
+            (c"sub-border-style", c"opaque-box"),
+            (c"sub-outline-color", c"#BF080808"),
+            (c"sub-border-color", c"#BF080808"),
+            (c"sub-outline-size", c"2"),
+            (c"sub-shadow-offset", c"0"),
+            (c"sub-margin-y", c"14"),
+        ] {
+            core.set_optional(name, value)?;
+        }
+        core.set_option(c"volume", &options.volume.clamp(0., 100.).to_string())?;
+        core.set_option(c"speed", &f64::from(options.speed).to_string())?;
+        core.set_option(
+            c"input-ipc-server",
+            socket
+                .to_str()
+                .context("Invalid private playback directory")?,
+        )?;
+        if let Some(ao) = &options.audio_output {
+            core.set_option(c"ao", ao)?;
+        }
+        ensure!(
+            unsafe { (api.initialize)(core.handle.as_ptr()) } >= 0,
+            "Could not initialize mpv"
+        );
+        Ok(core)
+    }
+
+    /// Set an option that older mpv releases may not have.
+    fn set_optional(&self, name: &CStr, value: &CStr) -> Result<()> {
+        let result = unsafe {
+            (self.api.set_option_string)(self.handle.as_ptr(), name.as_ptr(), value.as_ptr())
+        };
+        ensure!(
+            result >= 0 || result == MPV_ERROR_OPTION_NOT_FOUND,
+            "Could not set mpv startup option {} ({result})",
+            name.to_string_lossy()
+        );
+        Ok(())
+    }
+
+    fn set_option(&self, name: &CStr, value: &str) -> Result<()> {
+        let value = CString::new(value).context("Invalid mpv startup option")?;
+        let result = unsafe {
+            (self.api.set_option_string)(self.handle.as_ptr(), name.as_ptr(), value.as_ptr())
+        };
+        ensure!(
+            result >= 0,
+            "Could not set mpv startup option {} ({result})",
+            name.to_string_lossy()
+        );
+        Ok(())
+    }
+
+    /// Open mpv's control socket and observe the properties the player reports.
+    pub(super) fn connect(&self, socket_path: &Path) -> Result<MpvConnection> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let socket = loop {
+            match IpcStream::connect(socket_path) {
+                Ok(socket) => break socket,
+                Err(_) if Instant::now() < deadline => {
+                    ensure!(!self.is_shutdown(), "mpv exited during startup");
+                    thread::sleep(Duration::from_millis(25));
+                }
+                Err(error) => return Err(error).context("mpv did not open its control socket"),
+            }
+        };
+        let mut connection = MpvConnection::new(socket);
+        connection
+            .socket
+            .set_write_timeout(Some(Duration::from_secs(2)))?;
+        // UI and MPRIS own volume. Delayed mpv acknowledgments must not
+        // replace the retained level with an earlier mute's zero.
+        for (id, name) in [
+            "time-pos",
+            "duration",
+            "pause",
+            "paused-for-cache",
+            "speed",
+            "demuxer-cache-time",
+        ]
+        .iter()
+        .enumerate()
+        {
+            connection.command(json!(["observe_property", id + 1, name]), None)?;
+        }
+        // Position observers use 1 + 6n; reserve zero for seekability.
+        connection.command(json!(["observe_property", 0, "seekable"]), None)?;
+        Ok(connection)
+    }
+
+    /// The core can announce shutdown while its control socket is still open.
+    pub(super) fn wake_on_events(&mut self, wake: &Arc<Waker>) {
+        let data = Arc::as_ptr(wake).cast_mut().cast();
+        unsafe { (self.api.set_wakeup_callback)(self.handle.as_ptr(), Some(wake_player), data) };
+        self._wake = Some(wake.clone());
+    }
+
+    pub(super) fn is_shutdown(&self) -> bool {
+        loop {
+            let event = unsafe { (self.api.wait_event)(self.handle.as_ptr(), 0.) };
+            match unsafe { (*event).event_id } {
+                0 => return false,
+                1 => return true,
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Drop for MpvCore {
+    fn drop(&mut self) {
+        // Clear the callback before releasing its Arc.
+        unsafe {
+            (self.api.set_wakeup_callback)(self.handle.as_ptr(), None, std::ptr::null_mut());
+            (self.api.terminate_destroy)(self.handle.as_ptr());
+        }
+    }
+}
+
+pub(super) fn load_command(url: &str, title: &str, gain_db: f64, options: PlayOptions) -> Value {
+    // Named arguments, because mpv 0.38 inserted an index argument before the
+    // options; positional ones work with only one side of that change.
+    json!({"name": "loadfile", "url": url, "flags": "replace", "options": {
+        "force-media-title": title,
+        "start": options.start.to_string(),
+        "pause": if options.paused { "yes" } else { "no" },
+        // A file-local option: it applies to this entry only, including when
+        // mpv reaches a prepared entry on its own, and sits on top of the
+        // user's volume instead of changing it. mpv before 0.38 ignores it,
+        // so songs play unlevelled there.
+        "volume-gain": gain_db.to_string(),
+    }})
+}
+
+/// Owns the socket and its unread messages across both request and event reads.
+pub(super) struct MpvConnection {
+    socket: IpcStream,
+    pending: Vec<u8>,
+    buffer: [u8; 16384],
+}
+
+const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+
+impl AsWaitable for MpvConnection {
+    fn as_waitable(&self) -> Waitable<'_> {
+        self.socket.as_waitable()
+    }
+}
+
+impl MpvConnection {
+    pub(super) fn new(socket: IpcStream) -> Self {
+        Self {
+            socket,
+            pending: Vec::new(),
+            buffer: [0; 16384],
+        }
+    }
+
+    pub(super) fn command(&mut self, command: Value, request_id: Option<Value>) -> Result<()> {
+        let mut message = json!({ "command": command });
+        if let Some(id) = request_id {
+            message["request_id"] = id;
+        }
+        let mut bytes = serde_json::to_vec(&message)?;
+        bytes.push(b'\n');
+        self.socket
+            .write_all(&bytes)
+            .context("Could not send the command to mpv")
+    }
+
+    pub(super) fn pause(&mut self, paused: bool, revision: u64) -> Result<()> {
+        self.command(json!(["set_property", "pause", paused]), None)?;
+        // A no-op set produces no property-change; always acknowledge the latest intent.
+        self.command(
+            json!(["get_property", "pause"]),
+            Some(json!(format!("pause:{revision}"))),
+        )
+    }
+
+    pub(super) fn request(
+        &mut self,
+        command: Value,
+        mut on_event: impl FnMut(Value),
+    ) -> Result<Value> {
+        // Positive IDs identify tracks and seeks; mpv uses zero for ID-less commands.
+        static NEXT_REQUEST_ID: AtomicI64 = AtomicI64::new(-1);
+        let request_id = NEXT_REQUEST_ID.fetch_sub(1, Ordering::Relaxed);
+        self.command(command, Some(json!(request_id)))?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let value = self.read_message(deadline)?;
+            if value["request_id"].as_i64() == Some(request_id) {
+                ensure!(
+                    value["error"] == "success",
+                    "mpv could not update playback credentials"
+                );
+                return Ok(value["data"].clone());
+            }
+            on_event(value);
+        }
+    }
+
+    /// mpv starts a track enabled during a file's opening seek from 0:00, not from
+    /// the position the other tracks seek to. A video resumed partway would then
+    /// read and decode everything before that point first, which at 720p and up
+    /// takes minutes. Seeking again starts every track at that position.
+    pub(super) fn resync_opening_seek(&mut self, mut on_event: impl FnMut(Value)) -> Result<()> {
+        let seeking = self.request(json!(["get_property", "seeking"]), &mut on_event);
+        if !seeking.is_ok_and(|seeking| seeking == true) {
+            return Ok(());
+        }
+        // While seeking, mpv reports the seek's target as the position.
+        let Ok(position) = self.request(json!(["get_property", "time-pos"]), &mut on_event) else {
+            return Ok(());
+        };
+        self.command(json!(["seek", position, "absolute+exact"]), None)
+    }
+
+    pub(super) fn has_message(&self) -> bool {
+        self.pending.contains(&b'\n')
+    }
+
+    fn take_message(&mut self) -> Option<Result<Value>> {
+        let end = self.pending.iter().position(|byte| *byte == b'\n')?;
+        let message = serde_json::from_slice(&self.pending[..=end]).context("Invalid mpv response");
+        drop(self.pending.drain(..=end));
+        Some(message)
+    }
+
+    fn read_chunk(&mut self, closed: &str) -> Result<bool> {
+        match self.socket.read(&mut self.buffer) {
+            Ok(0) => bail!("{closed}"),
+            Ok(size) => {
+                self.pending.extend_from_slice(&self.buffer[..size]);
+                Ok(true)
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                ) =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error).context("Lost the connection to mpv"),
+        }
+    }
+
+    pub(super) fn read_message(&mut self, deadline: Instant) -> Result<Value> {
+        loop {
+            let timeout = deadline
+                .checked_duration_since(Instant::now())
+                .filter(|timeout| !timeout.is_zero())
+                .context("mpv stopped responding")?;
+            if let Some(message) = self.take_message() {
+                return message;
+            }
+            self.socket.set_read_timeout(Some(timeout))?;
+            if self.read_chunk("mpv closed its connection")? {
+                ensure!(
+                    self.pending.len() <= MAX_RESPONSE_BYTES,
+                    "Oversized mpv response"
+                );
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SeekRequest {
+    pub(super) track_id: u64,
+    pub(super) revision: u64,
+    pub(super) seconds: f64,
+}
+
+#[derive(PartialEq)]
+enum SeekPhase {
+    Seekability,
+    Command,
+    Acceptance,
+    Start,
+    Restart,
+    PositionRequest,
+    Position,
+}
+
+pub(super) struct ActiveSeek {
+    request: SeekRequest,
+    phase: SeekPhase,
+}
+
+#[derive(Default)]
+pub(super) struct PlaybackState {
+    pub(super) file_active: bool,
+    pub(super) desired: Option<u64>,
+    pub(super) upcoming: Option<u64>,
+    pub(super) current: Option<u64>,
+    pub(super) entries: HashMap<u64, u64>,
+    pub(super) loaded: bool,
+    pub(super) position: Option<f64>,
+    pub(super) duration: Option<f64>,
+    pub(super) seekable: bool,
+    pub(super) paused: bool,
+    pub(super) pause_target: Option<bool>,
+    pub(super) pause_after_load: bool,
+    pub(super) pause_revision: u64,
+    pub(super) restarted: bool,
+    pub(super) seek: Option<ActiveSeek>,
+    pub(super) next_seek: Option<SeekRequest>,
+    /// Where the last seek accepted by mpv aimed. A seek into the last seconds
+    /// can land at an earlier keyframe and then end at once.
+    pub(super) accepted_seek_target: Option<f64>,
+    pub(super) position_observer: u64,
+    /// Caption URLs of the loaded and upcoming tracks, by track ID.
+    pub(super) captions: HashMap<u64, String>,
+    pub(super) captions_enabled: bool,
+    /// Whether the loaded file has its caption track. mpv drops it with the file.
+    pub(super) captions_added: bool,
+}
+
+impl PlaybackState {
+    pub(super) fn read_messages(
+        &mut self,
+        connection: &mut MpvConnection,
+        events: &async_channel::Sender<PlayerEvent>,
+    ) -> Result<()> {
+        // A synchronous request can leave complete events after its reply.
+        if !connection.has_message()
+            && !connection.read_chunk("mpv closed its connection. Restart the app to reconnect.")?
+        {
+            return Ok(());
+        }
+        // Asynchronous events have no caller awaiting a specific response.
+        while let Some(message) = connection.take_message() {
+            let Ok(message) = message else { continue };
+            self.message(message, events);
+            if self.loaded && self.pause_after_load {
+                self.pause_after_load = false;
+                if let Some(track_id) = self.current {
+                    connection.command(
+                        json!(["get_property", "seekable"]),
+                        Some(json!(format!("loaded-seekable:{track_id}"))),
+                    )?;
+                    connection.command(
+                        json!(["get_property", "duration"]),
+                        Some(json!(format!("loaded-duration:{track_id}"))),
+                    )?;
+                }
+                if let Some(paused) = self.pause_target {
+                    self.pause_revision += 1;
+                    connection.pause(paused, self.pause_revision)?;
+                }
+                self.captions_added = false;
+                self.apply_captions(connection)?;
+            }
+            self.write_seek(connection)?;
+        }
+        ensure!(
+            connection.pending.len() <= MAX_RESPONSE_BYTES,
+            "mpv returned an oversized response."
+        );
+        Ok(())
+    }
+
+    /// Remember the captions of a stream mpv is about to load as `track_id`.
+    pub(super) fn load_captions(&mut self, track_id: u64, stream: &ResolvedStream) {
+        let keep = [self.current, self.desired, self.upcoming];
+        self.captions
+            .retain(|id, _| *id != track_id && keep.contains(&Some(*id)));
+        if let Some(url) = &stream.captions {
+            self.captions.insert(track_id, url.clone());
+        }
+    }
+
+    /// Show or hide captions on the loaded file. mpv fetches the track the
+    /// first time they show, so a video watched without them never loads it.
+    pub(super) fn apply_captions(&mut self, connection: &mut MpvConnection) -> Result<()> {
+        if self.captions_enabled
+            && !self.captions_added
+            && self.loaded
+            && let Some(url) = self.current.and_then(|id| self.captions.get(&id))
+        {
+            connection.command(json!(["sub-add", url, "select"]), None)?;
+            self.captions_added = true;
+        }
+        connection.command(
+            json!(["set_property", "sub-visibility", self.captions_enabled]),
+            None,
+        )
+    }
+
+    pub(super) fn discard_upcoming(&mut self) {
+        self.upcoming = None;
+        // Next can adopt an entry before mpv delivers start-file. Preparing the
+        // following song must preserve that entry's event identity as well.
+        self.entries
+            .retain(|_, id| Some(*id) == self.current || Some(*id) == self.desired);
+    }
+
+    pub(super) fn replace_entry(&mut self, track_id: u64) {
+        // After EOF, mpv can start the prepared entry before its start-file
+        // event arrives. When we load it again, the old stop belongs to that
+        // entry even though both loads share the app's track ID.
+        self.entries.retain(|_, id| *id != track_id);
+        if self.current == Some(track_id) {
+            self.current = None;
+        }
+        self.loaded = false;
+    }
+
+    pub(super) fn invalidate_seeks(&mut self) {
+        self.seek = None;
+        self.next_seek = None;
+        self.accepted_seek_target = None;
+        self.restarted = false;
+    }
+
+    pub(super) fn queue_seek(
+        &mut self,
+        request: SeekRequest,
+        events: &async_channel::Sender<PlayerEvent>,
+    ) {
+        if self.loaded && self.current == Some(request.track_id) && self.current == self.desired {
+            self.next_seek = Some(request);
+        } else {
+            Self::seek_finished(
+                request,
+                Err("This track is no longer ready to seek.".into()),
+                events,
+            );
+        }
+    }
+
+    fn seek_finished(
+        request: SeekRequest,
+        result: Result<f64, String>,
+        events: &async_channel::Sender<PlayerEvent>,
+    ) {
+        let _ = events.send_blocking(PlayerEvent::SeekFinished {
+            track_id: request.track_id,
+            revision: request.revision,
+            result,
+        });
+    }
+
+    fn fail_seeks(&mut self, events: &async_channel::Sender<PlayerEvent>) {
+        for request in [
+            self.seek.take().map(|seek| seek.request),
+            self.next_seek.take(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            Self::seek_finished(
+                request,
+                Err("Playback ended before the seek completed.".into()),
+                events,
+            );
+        }
+        self.restarted = false;
+    }
+
+    pub(super) fn write_seek(&mut self, connection: &mut MpvConnection) -> Result<()> {
+        if self.seek.is_none()
+            && self.restarted
+            && let Some(request) = self.next_seek.take()
+        {
+            connection.command(
+                json!(["get_property", "seekable"]),
+                Some(json!(format!("seekable:{}", request.revision))),
+            )?;
+            self.seek = Some(ActiveSeek {
+                request,
+                phase: SeekPhase::Seekability,
+            });
+        }
+        if let Some(seek) = &mut self.seek
+            && seek.phase == SeekPhase::Command
+        {
+            connection.command(
+                json!(["seek", seek.request.seconds, "absolute"]),
+                Some(json!(seek.request.revision)),
+            )?;
+            seek.phase = SeekPhase::Acceptance;
+        }
+        if let Some(seek) = &mut self.seek
+            && seek.phase == SeekPhase::PositionRequest
+        {
+            // A fresh observer fences out cached position notifications from before the seek.
+            let old_observer = self.position_observer.max(1);
+            self.position_observer = old_observer + 6;
+            connection.command(json!(["unobserve_property", old_observer]), None)?;
+            connection.command(
+                json!(["observe_property", self.position_observer, "time-pos"]),
+                Some(json!(format!("seek-position:{}", seek.request.revision))),
+            )?;
+            seek.phase = SeekPhase::Position;
+        }
+        Ok(())
+    }
+
+    pub(super) fn message(&mut self, value: Value, events: &async_channel::Sender<PlayerEvent>) {
+        if let Some((kind, id)) = value["request_id"]
+            .as_str()
+            .and_then(|id| id.split_once(':'))
+            && let Ok(id) = id.parse::<u64>()
+            && self.tagged_reply(kind, id, &value, events)
+        {
+            return;
+        }
+        if let Some(id) = value["request_id"].as_u64().filter(|id| *id > 0)
+            && self.numbered_reply(id, &value, events)
+        {
+            return;
+        }
+        match value["event"].as_str() {
+            Some("seek") if self.loaded && self.current == self.desired => {
+                self.restarted = false;
+                if let Some(seek) = &mut self.seek
+                    && seek.phase == SeekPhase::Start
+                {
+                    seek.phase = SeekPhase::Restart;
+                }
+            }
+            Some("playback-restart") if self.loaded && self.current == self.desired => {
+                self.restarted = true;
+                if let Some(seek) = &mut self.seek
+                    && seek.phase == SeekPhase::Restart
+                {
+                    seek.phase = SeekPhase::PositionRequest;
+                }
+            }
+            Some("start-file") => {
+                self.file_active = true;
+                self.seekable = false;
+                self.position = None;
+                self.duration = None;
+                self.accepted_seek_target = None;
+                self.current = value["playlist_entry_id"]
+                    .as_u64()
+                    .and_then(|id| self.entries.get(&id).copied());
+                if self.current.is_some() && self.current == self.upcoming {
+                    self.desired = self.current;
+                    self.upcoming = None;
+                    self.loaded = false;
+                    self.paused = false;
+                    self.pause_target = Some(false);
+                    self.pause_after_load = true;
+                    self.invalidate_seeks();
+                }
+            }
+            Some("file-loaded")
+                if let Some(track_id) = self.current.filter(|id| Some(*id) == self.desired) =>
+            {
+                self.loaded = true;
+                let _ = events.send_blocking(PlayerEvent::Started {
+                    track_id,
+                    paused: self.paused,
+                    captions: self.captions.contains_key(&track_id),
+                });
+                if self.seekable {
+                    let _ = events.send_blocking(PlayerEvent::Seekable {
+                        track_id,
+                        seekable: true,
+                    });
+                }
+            }
+            Some("end-file") => {
+                self.file_active = false;
+                let track_id = value["playlist_entry_id"]
+                    .as_u64()
+                    .and_then(|id| self.entries.remove(&id));
+                if let Some(track_id) = track_id.filter(|id| Some(*id) == self.desired) {
+                    let reason = value["reason"].as_str();
+                    let interrupted = self.interrupted_at(reason);
+                    self.fail_seeks(events);
+                    match reason {
+                        _ if let Some(seconds) = interrupted => {
+                            let _ = events.send_blocking(PlayerEvent::StreamInterrupted {
+                                track_id,
+                                seconds,
+                            });
+                        }
+                        Some("eof") => {
+                            let _ = events.send_blocking(PlayerEvent::Ended { track_id });
+                        }
+                        Some("stop") => {
+                            self.desired = None;
+                            let _ = events.send_blocking(PlayerEvent::Stopped { track_id });
+                        }
+                        Some("error") => {
+                            let _ = events.send_blocking(PlayerEvent::Error {
+                                track_id: Some(track_id),
+                                message: "YouTube could not provide this stream. Try another track or update yt-dlp."
+                                    .into(),
+                            });
+                        }
+                        _ => {}
+                    }
+                    self.loaded = false;
+                }
+            }
+            Some("property-change") => self.property_change(&value, events),
+            _ => {}
+        }
+    }
+
+    fn interrupted_at(&self, reason: Option<&str>) -> Option<f64> {
+        if !self.loaded {
+            return None;
+        }
+        let position = self.position?;
+        // EOF can arrive before the latest seek's reply. Once mpv rejects it,
+        // that request is gone and can no longer make an early EOF look normal.
+        let seek_target = self
+            .next_seek
+            .or_else(|| self.seek.as_ref().map(|seek| seek.request))
+            .map(|request| request.seconds)
+            .or(self.accepted_seek_target);
+        let end_position = seek_target.map_or(position, |target| position.max(target));
+        match reason {
+            Some("error") => Some(position),
+            // libmpv also calls a truncated download EOF. Leave room for
+            // duration rounding and a user's seek to the end of the track.
+            Some("eof") if end_position + 5. < self.duration? => Some(position),
+            _ => None,
+        }
+    }
+
+    /// The reply to a request this player tagged `kind:id`. Returns false for
+    /// a tag it never sends.
+    fn tagged_reply(
+        &mut self,
+        kind: &str,
+        id: u64,
+        value: &Value,
+        events: &async_channel::Sender<PlayerEvent>,
+    ) -> bool {
+        match (kind, id) {
+            ("prepare", track_id) => {
+                if self.upcoming == Some(track_id)
+                    && let Some(entry) = value
+                        .pointer("/data/playlist_entry_id")
+                        .and_then(Value::as_u64)
+                {
+                    self.entries.insert(entry, track_id);
+                }
+            }
+            ("loaded-seekable", track_id) => {
+                if self.loaded && self.current == Some(track_id) && self.desired == Some(track_id) {
+                    self.seekable =
+                        value["error"] == "success" && value["data"].as_bool().unwrap_or(false);
+                    let _ = events.send_blocking(PlayerEvent::Seekable {
+                        track_id,
+                        seekable: self.seekable,
+                    });
+                }
+            }
+            ("loaded-duration", track_id) => {
+                if self.loaded
+                    && self.current == Some(track_id)
+                    && self.desired == Some(track_id)
+                    && value["error"] == "success"
+                    && let Some(seconds) =
+                        value["data"].as_f64().filter(|seconds| seconds.is_finite())
+                {
+                    self.duration = Some(seconds);
+                    let _ = events.send_blocking(PlayerEvent::Duration { track_id, seconds });
+                }
+            }
+            ("seekable", revision) => {
+                if let Some(mut seek) = self.seek.take_if(|seek| {
+                    seek.request.revision == revision && seek.phase == SeekPhase::Seekability
+                }) {
+                    if value["error"] == "success" && value["data"] == true {
+                        seek.phase = SeekPhase::Command;
+                        self.seek = Some(seek);
+                    } else {
+                        // mpv accepts a seek before demuxing it, and emits no completion if it cannot seek.
+                        Self::seek_finished(
+                            seek.request,
+                            Err("This stream does not support seeking.".into()),
+                            events,
+                        );
+                    }
+                }
+            }
+            ("seek-position", revision) => {
+                if value["error"] != "success"
+                    && let Some(seek) = self.seek.take_if(|seek| {
+                        seek.request.revision == revision && seek.phase == SeekPhase::Position
+                    })
+                {
+                    Self::seek_finished(
+                        seek.request,
+                        Err("mpv could not observe the seek position.".into()),
+                        events,
+                    );
+                }
+            }
+            ("pause", revision) => {
+                if revision == self.pause_revision
+                    && self.loaded
+                    && !self.pause_after_load
+                    && value["error"] == "success"
+                    && let Some(paused) = value["data"].as_bool()
+                    && self.pause_target.is_some()
+                {
+                    self.pause_target = None;
+                    self.paused = paused;
+                    if let Some(track_id) = self.current.filter(|id| Some(*id) == self.desired) {
+                        let _ = events.send_blocking(PlayerEvent::Paused { track_id, paused });
+                    }
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The reply to a load, tagged with its track ID, or a seek, tagged with
+    /// its revision. Returns true when it was the seek's.
+    fn numbered_reply(
+        &mut self,
+        id: u64,
+        value: &Value,
+        events: &async_channel::Sender<PlayerEvent>,
+    ) -> bool {
+        if let Some(mut seek) = self
+            .seek
+            .take_if(|seek| seek.request.revision == id && seek.phase == SeekPhase::Acceptance)
+        {
+            if value["error"] == "success" {
+                self.accepted_seek_target = Some(seek.request.seconds);
+                seek.phase = SeekPhase::Start;
+                self.seek = Some(seek);
+            } else {
+                Self::seek_finished(
+                    seek.request,
+                    Err("mpv could not seek in this track.".into()),
+                    events,
+                );
+            }
+            return true;
+        }
+        if let Some(entry) = value
+            .pointer("/data/playlist_entry_id")
+            .and_then(Value::as_u64)
+        {
+            self.entries.insert(entry, id);
+        } else if value["error"].as_str() != Some("success") && self.desired == Some(id) {
+            let _ = events.send_blocking(PlayerEvent::Error {
+                track_id: Some(id),
+                message: "mpv could not load this track. Try another track or update yt-dlp."
+                    .into(),
+            });
+        }
+        false
+    }
+
+    fn property_change(&mut self, value: &Value, events: &async_channel::Sender<PlayerEvent>) {
+        if value["name"] == "time-pos"
+            && value["id"].as_u64() == Some(self.position_observer.max(1))
+            && let Some(seek) = self.seek.take_if(|seek| seek.phase == SeekPhase::Position)
+        {
+            // observe_property guarantees an initial notification, even for a no-op seek.
+            let result = value["data"]
+                .as_f64()
+                .filter(|seconds| seconds.is_finite() && *seconds >= 0.)
+                .ok_or_else(|| "mpv could not confirm the seek position.".into());
+            if let Ok(seconds) = result {
+                self.position = Some(seconds);
+            }
+            Self::seek_finished(seek.request, result, events);
+            return;
+        }
+        if value["name"] == "speed" {
+            if let Some(speed) = value["data"]
+                .as_f64()
+                .and_then(|value| PlaybackSpeed::try_from(value).ok())
+            {
+                let _ = events.send_blocking(PlayerEvent::Speed(speed));
+            }
+            return;
+        }
+        if value["name"] == "seekable" && self.current.is_some() && self.current == self.desired {
+            self.seekable = value["data"].as_bool().unwrap_or(false);
+        }
+        if value["name"] == "pause"
+            && self.current.is_some()
+            && self.current == self.desired
+            && let Some(paused) = value["data"].as_bool()
+        {
+            if self.pause_target.is_some_and(|target| target != paused) {
+                return;
+            }
+            self.paused = paused;
+        }
+        let Some(track_id) = self
+            .current
+            .filter(|id| self.loaded && Some(*id) == self.desired)
+        else {
+            return;
+        };
+        let event = match value["name"].as_str() {
+            Some("time-pos")
+                if self.seek.is_none()
+                    && self.next_seek.is_none()
+                    && value["id"].as_u64() == Some(self.position_observer.max(1)) =>
+            {
+                value["data"]
+                    .as_f64()
+                    .filter(|seconds| seconds.is_finite() && *seconds >= 0.)
+                    .map(|seconds| PlayerEvent::Position { track_id, seconds })
+            }
+            Some("duration") => value["data"]
+                .as_f64()
+                .map(|seconds| PlayerEvent::Duration { track_id, seconds }),
+            Some("seekable") => Some(PlayerEvent::Seekable {
+                track_id,
+                seekable: self.seekable,
+            }),
+            Some("pause") => value["data"]
+                .as_bool()
+                .map(|paused| PlayerEvent::Paused { track_id, paused }),
+            Some("paused-for-cache") => {
+                value["data"]
+                    .as_bool()
+                    .map(|buffering| PlayerEvent::Buffering {
+                        track_id,
+                        buffering,
+                    })
+            }
+            Some("demuxer-cache-time") => value["data"]
+                .as_f64()
+                .filter(|seconds| seconds.is_finite() && *seconds >= 0.)
+                .map(|seconds| PlayerEvent::Buffered { track_id, seconds }),
+            _ => None,
+        };
+        if let Some(event) = event {
+            match event {
+                PlayerEvent::Position { seconds, .. } => self.position = Some(seconds),
+                PlayerEvent::Duration { seconds, .. } => self.duration = Some(seconds),
+                _ => {}
+            }
+            let _ = events.send_blocking(event);
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::player::{
+        AudioQuality, VideoQuality,
+        stream::{ResolvedStream, StreamKey},
+    };
+    use std::time::SystemTime;
+
+    struct Playback {
+        state: PlaybackState,
+        events: async_channel::Sender<PlayerEvent>,
+        received: async_channel::Receiver<PlayerEvent>,
+    }
+
+    impl Playback {
+        fn new(state: PlaybackState) -> Self {
+            let (events, received) = async_channel::unbounded();
+            Self {
+                state,
+                events,
+                received,
+            }
+        }
+
+        fn with_loaded_track(restarted: bool) -> Self {
+            Self::new(PlaybackState {
+                desired: Some(1),
+                current: Some(1),
+                loaded: true,
+                restarted,
+                ..Default::default()
+            })
+        }
+
+        fn message(&mut self, message: Value) {
+            self.state.message(message, &self.events);
+        }
+
+        fn start_file(&mut self, entry: u64) {
+            self.message(json!({"event":"start-file","playlist_entry_id":entry}));
+        }
+
+        fn end_file(&mut self, entry: u64, reason: &str) {
+            self.message(json!({"event":"end-file","playlist_entry_id":entry,"reason":reason}));
+        }
+
+        fn time_pos(&mut self, observer: u64, seconds: f64) {
+            self.message(
+                json!({"event":"property-change","id":observer,"name":"time-pos","data":seconds}),
+            );
+        }
+
+        fn seek(&mut self, revision: u64, seconds: f64) {
+            self.state
+                .queue_seek(seek_request(revision, seconds), &self.events);
+        }
+
+        fn accepted_seek_command(
+            &mut self,
+            socket: &mut MpvConnection,
+            mpv: &mut IpcStream,
+        ) -> Value {
+            self.state.write_seek(socket).unwrap();
+            let check = socket_message(mpv);
+            assert_eq!(check["command"], json!(["get_property", "seekable"]));
+            self.message(json!({"request_id":check["request_id"],"error":"success","data":true}));
+            self.state.write_seek(socket).unwrap();
+            socket_message(mpv)
+        }
+    }
+
+    #[test]
+    fn a_premature_stream_end_preserves_the_last_played_position() {
+        for (target, interrupted) in [(170., true), (240., false)] {
+            let mut playback = Playback::new(PlaybackState {
+                desired: Some(1),
+                entries: HashMap::from([(42, 1)]),
+                ..PlaybackState::default()
+            });
+            for message in [
+                json!({"event":"start-file", "playlist_entry_id":42}),
+                json!({"event":"file-loaded"}),
+                json!({"event":"property-change", "name":"duration", "data":240.}),
+                json!({"event":"property-change", "name":"time-pos", "id":1, "data":60.}),
+            ] {
+                playback.message(message);
+            }
+            while playback.received.try_recv().is_ok() {}
+            playback.seek(2, target);
+            playback.end_file(42, "eof");
+            assert!(matches!(
+                playback.received.try_recv(),
+                Ok(PlayerEvent::SeekFinished { result: Err(_), .. })
+            ));
+            match playback.received.try_recv().unwrap() {
+                PlayerEvent::StreamInterrupted {
+                    track_id: 1,
+                    seconds,
+                } if interrupted => {
+                    assert_eq!(seconds, 60.);
+                }
+                PlayerEvent::Ended { track_id: 1 } if !interrupted => {}
+                event => panic!("unexpected event at {target}s: {event:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_rejected_end_seek_preserves_early_eof_recovery() {
+        for (seekable, newer_seek) in [(false, false), (true, false), (true, true)] {
+            let (socket, mut mpv) = IpcStream::pair().unwrap();
+            let mut socket = MpvConnection::new(socket);
+            let mut playback = Playback::new(PlaybackState {
+                desired: Some(1),
+                entries: HashMap::from([(42, 1)]),
+                ..Default::default()
+            });
+            for message in [
+                json!({"event":"start-file", "playlist_entry_id":42}),
+                json!({"event":"file-loaded"}),
+                json!({"event":"playback-restart"}),
+                json!({"event":"property-change", "name":"duration", "data":30.008}),
+                json!({"event":"property-change", "name":"time-pos", "id":1, "data":7.4}),
+            ] {
+                playback.message(message);
+            }
+            while playback.received.try_recv().is_ok() {}
+
+            playback.seek(2, 30.008);
+            let rejection = if seekable {
+                let command = playback.accepted_seek_command(&mut socket, &mut mpv);
+                json!({"request_id":command["request_id"], "error":"error running command"})
+            } else {
+                playback.state.write_seek(&mut socket).unwrap();
+                let check = socket_message(&mut mpv);
+                json!({"request_id":check["request_id"], "error":"success", "data":false})
+            };
+            if newer_seek {
+                playback.seek(3, 30.);
+            }
+            playback.message(rejection);
+            assert!(matches!(
+                playback.received.try_recv(),
+                Ok(PlayerEvent::SeekFinished {
+                    revision: 2,
+                    result: Err(_),
+                    ..
+                })
+            ));
+
+            playback.end_file(42, "eof");
+            if newer_seek {
+                assert!(matches!(
+                    playback.received.try_recv(),
+                    Ok(PlayerEvent::SeekFinished {
+                        revision: 3,
+                        result: Err(_),
+                        ..
+                    })
+                ));
+            }
+            let outcome = playback.received.try_recv().unwrap();
+            match outcome {
+                PlayerEvent::Ended { track_id: 1 } if newer_seek => {}
+                PlayerEvent::StreamInterrupted {
+                    track_id: 1,
+                    seconds: 7.4,
+                } if !newer_seek => {}
+                event => panic!("unexpected EOF after rejection, seekable={seekable}: {event:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_seek_to_the_end_finishes_the_track_even_when_mpv_lands_earlier() {
+        let (socket, mut mpv) = IpcStream::pair().unwrap();
+        let mut socket = MpvConnection::new(socket);
+        let mut playback = Playback::new(PlaybackState {
+            desired: Some(1),
+            entries: HashMap::from([(42, 1)]),
+            ..PlaybackState::default()
+        });
+        for message in [
+            json!({"event":"start-file", "playlist_entry_id":42}),
+            json!({"event":"file-loaded"}),
+            json!({"event":"playback-restart"}),
+            json!({"event":"property-change", "name":"duration", "data":247.1}),
+            json!({"event":"property-change", "name":"time-pos", "id":1, "data":242.}),
+        ] {
+            playback.message(message);
+        }
+        playback.seek(2, 247.1);
+        // Seen with YouTube's WebM audio: mpv confirms the seek at the last
+        // keyframe, seconds before the end, then reports end of file.
+        let command = playback.accepted_seek_command(&mut socket, &mut mpv);
+        for message in [
+            json!({"request_id":command["request_id"], "error":"success"}),
+            json!({"event":"seek"}),
+            json!({"event":"playback-restart"}),
+        ] {
+            playback.message(message);
+        }
+        playback.state.write_seek(&mut socket).unwrap();
+        socket_message(&mut mpv);
+        let observer = socket_message(&mut mpv);
+        playback.message(json!({"event":"property-change", "name":"time-pos", "id":observer["command"][1], "data":241.9}));
+        playback.end_file(42, "eof");
+        let events: Vec<_> = std::iter::from_fn(|| playback.received.try_recv().ok()).collect();
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    ..,
+                    PlayerEvent::SeekFinished {
+                        result: Ok(241.9),
+                        ..
+                    },
+                    PlayerEvent::Ended { track_id: 1 },
+                ]
+            ),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn preparing_another_song_during_adoption_keeps_start_and_position_events() {
+        // Next has adopted entry 11, but mpv has not delivered its start-file yet.
+        let mut playback = Playback::new(PlaybackState {
+            desired: Some(2),
+            current: Some(1),
+            entries: HashMap::from([(10, 1), (11, 2), (12, 3)]),
+            ..Default::default()
+        });
+        // The app's next render immediately prepares the following queue entry.
+        playback.state.discard_upcoming();
+        playback.end_file(10, "stop");
+        playback.start_file(11);
+        playback.message(json!({"event":"file-loaded"}));
+        playback.time_pos(1, 0.25);
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Started { track_id: 2, .. })
+        ));
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Position {
+                track_id: 2,
+                seconds: 0.25
+            })
+        ));
+        assert!(
+            !playback.state.entries.contains_key(&12),
+            "cancelled preparations must still be discarded"
+        );
+    }
+
+    #[test]
+    fn natural_prefetched_transition_reports_the_old_end_and_new_start_in_order() {
+        let mut playback = Playback::new(PlaybackState {
+            desired: Some(1),
+            current: Some(1),
+            loaded: true,
+            upcoming: Some(2),
+            entries: HashMap::from([(10, 1)]),
+            ..Default::default()
+        });
+        playback.message(
+            json!({"request_id":"prepare:2","error":"success","data":{"playlist_entry_id":11}}),
+        );
+        playback.end_file(10, "eof");
+        playback.start_file(11);
+        playback.message(json!({"event":"file-loaded"}));
+        assert!(matches!(
+            playback.received.try_recv().unwrap(),
+            PlayerEvent::Ended { track_id: 1 }
+        ));
+        assert!(matches!(
+            playback.received.try_recv().unwrap(),
+            PlayerEvent::Started { track_id: 2, .. }
+        ));
+        assert_eq!(playback.state.desired, Some(2));
+        assert!(playback.state.loaded);
+        // A replaced preparation cannot reinsert a removed playlist entry.
+        playback.message(
+            json!({"request_id":"prepare:3","error":"success","data":{"playlist_entry_id":12}}),
+        );
+        assert!(!playback.state.entries.contains_key(&12));
+    }
+
+    #[test]
+    fn synchronous_reads_use_the_remaining_deadline() {
+        let (socket, _mpv) = IpcStream::pair().unwrap();
+        let mut socket = MpvConnection::new(socket);
+        socket
+            .socket
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        let start = Instant::now();
+        let result = socket.read_message(start + Duration::from_millis(25));
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("stopped responding")
+        );
+        assert!(start.elapsed() < Duration::from_millis(250));
+    }
+
+    fn seek_request(revision: u64, seconds: f64) -> SeekRequest {
+        SeekRequest {
+            track_id: 1,
+            revision,
+            seconds,
+        }
+    }
+
+    /// Reads one request as a fake mpv. A fake mpv thread returns its end of
+    /// the socket instead of dropping it, so it hangs up only after the test
+    /// joins it: macOS refuses to set a read timeout once the peer has hung
+    /// up, even with replies still unread, while mpv itself never does.
+    pub(crate) fn socket_message(socket: &mut IpcStream) -> Value {
+        let mut line = Vec::new();
+        loop {
+            let mut byte = [0];
+            socket.read_exact(&mut byte).unwrap();
+            if byte[0] == b'\n' {
+                break;
+            }
+            line.push(byte[0]);
+        }
+        serde_json::from_slice(&line).unwrap()
+    }
+
+    #[test]
+    fn synchronous_requests_ignore_zero_and_previous_request_replies() {
+        let (socket, mut mpv) = IpcStream::pair().unwrap();
+        let mut socket = MpvConnection::new(socket);
+        socket
+            .socket
+            .set_read_timeout(Some(Duration::from_millis(80)))
+            .unwrap();
+        mpv.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let worker = thread::spawn(move || {
+            let first_id = socket_message(&mut mpv)["request_id"].clone();
+            let replies = format!(
+                "{}\n{}\n{}\n",
+                json!({"request_id":0,"error":"success"}),
+                json!({"request_id":first_id,"error":"property unavailable"}),
+                json!({"request_id":first_id,"error":"success"}),
+            );
+            mpv.write_all(replies.as_bytes()).unwrap();
+            let second_id = socket_message(&mut mpv)["request_id"].clone();
+            writeln!(
+                mpv,
+                "{}",
+                json!({"request_id":second_id,"error":"property unavailable"})
+            )
+            .unwrap();
+            (first_id, second_id, mpv)
+        });
+        let first = socket.request(json!(["set_property", "vid", "auto"]), |_| {});
+        let second = socket.request(json!(["set_property", "vid", "no"]), |_| {});
+        let (first_id, second_id, _mpv) = worker.join().unwrap();
+        for result in [first, second] {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                "mpv could not update playback credentials"
+            );
+        }
+        assert!(first_id.as_i64().unwrap() < 0);
+        assert!(second_id.as_i64().unwrap() < 0);
+        assert_ne!(first_id, second_id);
+    }
+
+    #[test]
+    fn buffered_seek_completion_is_delivered_while_mpv_is_silent() {
+        let (socket, mut mpv) = IpcStream::pair().unwrap();
+        let mut socket = MpvConnection::new(socket);
+        socket
+            .socket
+            .set_read_timeout(Some(Duration::from_millis(80)))
+            .unwrap();
+        mpv.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let worker = thread::spawn(move || {
+            let command = socket_message(&mut mpv);
+            let replies = format!(
+                "{}\n{}\n",
+                json!({"request_id":command["request_id"],"error":"success"}),
+                json!({"event":"property-change","id":7,"name":"time-pos","data":20.}),
+            );
+            mpv.write_all(replies.as_bytes()).unwrap();
+            mpv
+        });
+        let mut playback = Playback::new(PlaybackState {
+            desired: Some(1),
+            current: Some(1),
+            loaded: true,
+            position_observer: 7,
+            seek: Some(ActiveSeek {
+                request: seek_request(2, 20.),
+                phase: SeekPhase::Position,
+            }),
+            ..Default::default()
+        });
+        socket
+            .request(json!(["set_property", "vid", "auto"]), |value| {
+                playback.message(value)
+            })
+            .unwrap();
+        let _mpv = worker.join().unwrap();
+        assert!(socket.has_message());
+        assert!(playback.received.try_recv().is_err());
+
+        playback
+            .state
+            .read_messages(&mut socket, &playback.events)
+            .unwrap();
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::SeekFinished {
+                track_id: 1,
+                revision: 2,
+                result: Ok(20.),
+            })
+        ));
+    }
+
+    #[test]
+    fn seek_waits_for_restart_then_confirms_position_with_a_fresh_observer() {
+        let (socket, mut mpv) = IpcStream::pair().unwrap();
+        let mut socket = MpvConnection::new(socket);
+        mpv.set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
+        let mut playback = Playback::with_loaded_track(false);
+        playback.seek(2, 10.);
+        playback.seek(3, 20.);
+        playback.state.write_seek(&mut socket).unwrap();
+        assert!(
+            playback.state.seek.is_none(),
+            "initial loading restart is a separate boundary"
+        );
+        playback.message(json!({"event":"playback-restart"}));
+        assert_eq!(
+            playback.accepted_seek_command(&mut socket, &mut mpv),
+            json!({"command":["seek",20.,"absolute"],"request_id":3})
+        );
+        playback.message(json!({"request_id":3,"error":"success"}));
+        playback.message(json!({"event":"playback-restart"}));
+        assert!(matches!(
+            playback.state.seek.as_ref().map(|seek| &seek.phase),
+            Some(SeekPhase::Start)
+        ));
+        playback.message(json!({"event":"seek"}));
+        playback.time_pos(1, 1.);
+        playback.message(json!({"event":"playback-restart"}));
+        assert!(playback.received.try_recv().is_err());
+        playback.state.write_seek(&mut socket).unwrap();
+        assert_eq!(
+            socket_message(&mut mpv)["command"],
+            json!(["unobserve_property", 1])
+        );
+        assert_eq!(
+            socket_message(&mut mpv),
+            json!({"command":["observe_property",7,"time-pos"],"request_id":"seek-position:3"})
+        );
+        playback.message(json!({"request_id":"seek-position:2","error":"success","data":10.}));
+        assert!(playback.received.try_recv().is_err());
+        playback.time_pos(7, 19.999);
+        assert!(
+            matches!(playback.received.try_recv(), Ok(PlayerEvent::SeekFinished { track_id:1, revision:3, result:Ok(seconds) }) if seconds == 19.999)
+        );
+        playback.message(json!({"request_id":"seek-position:3","error":"success"}));
+        assert!(
+            playback.received.try_recv().is_err(),
+            "the initial sample can precede registration acknowledgment"
+        );
+        playback.time_pos(1, 1.);
+        assert!(playback.received.try_recv().is_err());
+        playback.time_pos(7, 20.1);
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Position {
+                track_id: 1,
+                seconds: 20.1
+            })
+        ));
+    }
+
+    #[test]
+    fn rapid_seeks_coalesce_behind_one_in_flight_seek_and_no_op_is_acknowledged() {
+        let (socket, mut mpv) = IpcStream::pair().unwrap();
+        let mut socket = MpvConnection::new(socket);
+        let mut playback = Playback::with_loaded_track(true);
+        playback.seek(2, 10.);
+        assert_eq!(
+            playback.accepted_seek_command(&mut socket, &mut mpv)["request_id"],
+            2
+        );
+        playback.seek(3, 20.);
+        playback.seek(4, 10.);
+        playback.state.write_seek(&mut socket).unwrap();
+        assert_eq!(playback.state.seek.as_ref().unwrap().request.revision, 2);
+        assert_eq!(playback.state.next_seek.unwrap().revision, 4);
+        for value in [
+            json!({"request_id":2,"error":"success"}),
+            json!({"event":"seek"}),
+            json!({"event":"playback-restart"}),
+        ] {
+            playback.message(value);
+        }
+        playback.state.write_seek(&mut socket).unwrap();
+        for _ in 0..2 {
+            socket_message(&mut mpv);
+        }
+        playback.message(json!({"request_id":"seek-position:2","error":"success"}));
+        assert!(
+            playback.received.try_recv().is_err(),
+            "registration alone does not confirm a position"
+        );
+        playback.time_pos(7, 10.);
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::SeekFinished {
+                revision: 2,
+                result: Ok(10.),
+                ..
+            })
+        ));
+        assert_eq!(
+            playback.accepted_seek_command(&mut socket, &mut mpv),
+            json!({"command":["seek",10.,"absolute"],"request_id":4})
+        );
+        for value in [
+            json!({"request_id":4,"error":"success"}),
+            json!({"event":"seek"}),
+            json!({"event":"playback-restart"}),
+        ] {
+            playback.message(value);
+        }
+        playback.state.write_seek(&mut socket).unwrap();
+        for _ in 0..2 {
+            socket_message(&mut mpv);
+        }
+        playback.time_pos(13, 10.);
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::SeekFinished {
+                revision: 4,
+                result: Ok(10.),
+                ..
+            })
+        ));
+        assert!(playback.state.seek.is_none() && playback.state.next_seek.is_none());
+    }
+
+    #[test]
+    fn seek_errors_end_of_file_and_invalidation_do_not_leave_pending_work() {
+        let (socket, mut mpv) = IpcStream::pair().unwrap();
+        let mut socket = MpvConnection::new(socket);
+        let mut playback = Playback::new(PlaybackState {
+            desired: Some(1),
+            current: Some(1),
+            loaded: true,
+            restarted: true,
+            entries: HashMap::from([(10, 1)]),
+            ..Default::default()
+        });
+        playback.seek(2, 10.);
+        playback.accepted_seek_command(&mut socket, &mut mpv);
+        playback.message(json!({"request_id":2,"error":"INVENTED_PRIVATE_DIAGNOSTIC"}));
+        assert!(
+            matches!(playback.received.try_recv(),Ok(PlayerEvent::SeekFinished{revision:2,result:Err(message),..}) if !message.contains("INVENTED_PRIVATE_DIAGNOSTIC"))
+        );
+        playback.seek(3, 10.);
+        playback.accepted_seek_command(&mut socket, &mut mpv);
+        playback.seek(4, 20.);
+        playback.end_file(10, "eof");
+        for revision in [3, 4] {
+            assert!(
+                matches!(playback.received.try_recv(),Ok(PlayerEvent::SeekFinished{revision:id,result:Err(_),..}) if id == revision)
+            );
+        }
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Ended { track_id: 1 })
+        ));
+        assert!(
+            playback.state.seek.is_none()
+                && playback.state.next_seek.is_none()
+                && !playback.state.restarted
+        );
+
+        playback.state.loaded = true;
+        playback.state.restarted = true;
+        playback.seek(5, 10.);
+        playback.accepted_seek_command(&mut socket, &mut mpv);
+        playback.state.invalidate_seeks();
+        playback.state.desired = Some(6);
+        playback.message(json!({"request_id":5,"error":"error"}));
+        playback.message(json!({"request_id":"seek-position:5","error":"success","data":10.}));
+        assert!(playback.received.try_recv().is_err());
+        assert!(playback.state.seek.is_none() && playback.state.next_seek.is_none());
+        playback.seek(7, 10.);
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::SeekFinished {
+                revision: 7,
+                result: Err(_),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn seek_observer_registration_and_unavailable_initial_sample_fail_explicitly() {
+        for response in [
+            json!({"request_id":"seek-position:2","error":"INVENTED_PRIVATE_DIAGNOSTIC"}),
+            json!({"event":"property-change","id":7,"name":"time-pos","data":null}),
+            json!({"event":"property-change","id":7,"name":"time-pos","data":-1.}),
+        ] {
+            let mut playback = Playback::new(PlaybackState {
+                desired: Some(1),
+                current: Some(1),
+                loaded: true,
+                restarted: true,
+                position_observer: 7,
+                seek: Some(ActiveSeek {
+                    request: seek_request(2, 10.),
+                    phase: SeekPhase::Position,
+                }),
+                ..Default::default()
+            });
+            playback.message(response);
+            assert!(
+                matches!(playback.received.try_recv(),Ok(PlayerEvent::SeekFinished{revision:2,result:Err(message),..}) if !message.contains("INVENTED_PRIVATE_DIAGNOSTIC"))
+            );
+            assert!(playback.state.seek.is_none());
+            playback.time_pos(7, 10.);
+            assert!(!matches!(
+                playback.received.try_recv(),
+                Ok(PlayerEvent::SeekFinished { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn unseekable_or_unknown_streams_fail_before_seeking_and_cancelled_checks_are_ignored() {
+        for response in [
+            json!({"error":"success","data":false}),
+            json!({"error":"property unavailable"}),
+        ] {
+            let (socket, mut mpv) = IpcStream::pair().unwrap();
+            let mut socket = MpvConnection::new(socket);
+            let mut playback = Playback::with_loaded_track(true);
+            playback.seek(2, 10.);
+            playback.state.write_seek(&mut socket).unwrap();
+            assert_eq!(
+                socket_message(&mut mpv)["command"],
+                json!(["get_property", "seekable"])
+            );
+            let mut response = response;
+            response["request_id"] = json!("seekable:2");
+            playback.message(response);
+            assert!(matches!(
+                playback.received.try_recv(),
+                Ok(PlayerEvent::SeekFinished {
+                    revision: 2,
+                    result: Err(_),
+                    ..
+                })
+            ));
+            assert!(playback.state.seek.is_none());
+        }
+        let (socket, mut mpv) = IpcStream::pair().unwrap();
+        let mut socket = MpvConnection::new(socket);
+        let mut playback = Playback::with_loaded_track(true);
+        playback.seek(2, 10.);
+        playback.state.write_seek(&mut socket).unwrap();
+        socket_message(&mut mpv);
+        playback.state.invalidate_seeks();
+        playback.state.desired = Some(3);
+        playback.message(json!({"request_id":"seekable:2","error":"success","data":true}));
+        assert!(playback.state.seek.is_none() && playback.state.next_seek.is_none());
+        assert!(playback.received.try_recv().is_err());
+    }
+
+    #[test]
+    fn started_preserves_pause_intent_across_loading_notifications() {
+        for (requested, observed, override_pause, expected) in [
+            (false, Some(true), None, false),
+            (true, Some(false), None, true),
+            (true, Some(true), None, true),
+            (true, None, None, true),
+            (true, Some(true), Some(false), false),
+        ] {
+            let mut playback = Playback::new(PlaybackState {
+                current: Some(1),
+                desired: Some(1),
+                paused: override_pause.unwrap_or(requested),
+                pause_target: Some(override_pause.unwrap_or(requested)),
+                pause_after_load: true,
+                ..Default::default()
+            });
+            if let Some(paused) = observed {
+                playback.message(json!({"event":"property-change","name":"pause","data":paused}));
+            }
+            assert!(playback.received.try_recv().is_err());
+            playback.message(json!({"event":"file-loaded"}));
+            assert!(matches!(
+                playback.received.try_recv(),
+                Ok(PlayerEvent::Started { track_id: 1, paused, .. }) if paused == expected
+            ));
+        }
+    }
+
+    #[test]
+    fn pending_pause_survives_stale_events_until_the_latest_write_is_confirmed() {
+        let mut playback = Playback::new(PlaybackState {
+            current: Some(1),
+            desired: Some(1),
+            paused: true,
+            pause_target: Some(true),
+            pause_after_load: true,
+            pause_revision: 1,
+            ..Default::default()
+        });
+        playback.message(json!({"event":"property-change","name":"pause","data":false}));
+        assert!(playback.state.paused);
+        assert!(playback.received.try_recv().is_err());
+        playback.message(json!({"event":"property-change","name":"pause","data":true}));
+        playback.message(json!({"request_id":"pause:1","error":"success","data":true}));
+        assert_eq!(playback.state.pause_target, Some(true));
+        playback.message(json!({"event":"file-loaded"}));
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Started { paused: true, .. })
+        ));
+
+        // The worker reapplies the target after per-file options, even for a no-op.
+        playback.state.pause_after_load = false;
+        playback.state.pause_revision = 2;
+        playback.message(json!({"event":"property-change","name":"pause","data":false}));
+        playback.message(json!({"request_id":"pause:1","error":"success","data":true}));
+        assert!(playback.received.try_recv().is_err());
+        assert_eq!(playback.state.pause_target, Some(true));
+        playback.message(json!({"request_id":"pause:2","error":"success","data":true}));
+        assert_eq!(playback.state.pause_target, None);
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Paused { paused: true, .. })
+        ));
+
+        // A newer opposite request supersedes both old replies and observations.
+        playback.state.pause_revision = 3;
+        playback.state.pause_target = Some(false);
+        playback.state.paused = false;
+        playback.message(json!({"request_id":"pause:2","error":"success","data":true}));
+        playback.message(json!({"event":"property-change","name":"pause","data":true}));
+        assert!(playback.received.try_recv().is_err());
+        assert!(!playback.state.paused);
+        playback.message(json!({"request_id":"pause:3","error":"success","data":false}));
+        assert_eq!(playback.state.pause_target, None);
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Paused { paused: false, .. })
+        ));
+
+        // Once acknowledged, ordinary external media controls remain authoritative.
+        playback.message(json!({"event":"property-change","name":"pause","data":true}));
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Paused { paused: true, .. })
+        ));
+
+        // An external pause can win between the set and its confirmation query.
+        playback.state.pause_revision = 4;
+        playback.state.pause_target = Some(true);
+        playback.message(json!({"request_id":"pause:4","error":"success","data":false}));
+        assert_eq!(playback.state.pause_target, None);
+        assert!(!playback.state.paused);
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Paused { paused: false, .. })
+        ));
+    }
+
+    #[test]
+    fn playback_speed_is_validated_before_it_can_reach_mpv() {
+        assert_eq!(f64::from(PlaybackSpeed::default()), 1.);
+        for invalid in [f64::NAN, f64::INFINITY, -1., 0., 0.24, 2.01] {
+            assert!(PlaybackSpeed::try_from(invalid).is_err());
+        }
+        assert!(serde_json::from_value::<PlaybackSpeed>(json!(0.1)).is_err());
+        let speed = serde_json::from_value::<PlaybackSpeed>(json!(1.5)).unwrap();
+        assert_eq!(serde_json::to_value(speed).unwrap(), json!(1.5));
+        let mut playback = Playback::new(PlaybackState::default());
+        playback.message(json!({"event":"property-change","name":"speed","data":1.5}));
+        assert!(
+            matches!(playback.received.try_recv(), Ok(PlayerEvent::Speed(value)) if value == speed)
+        );
+        playback.message(json!({"event":"property-change","name":"speed","data":0}));
+        assert!(playback.received.try_recv().is_err());
+    }
+
+    #[test]
+    fn subprocess_diagnostics_cannot_enter_playback_errors() {
+        let mut playback = Playback::new(PlaybackState {
+            desired: Some(1),
+            ..Default::default()
+        });
+        playback.message(json!({"request_id":1,"error":"success","data":{"playlist_entry_id":10}}));
+        playback.message(json!({"event":"log-message","prefix":"ytdl_hook","text":"Cookie: SAPISID=INVENTED_SECRET"}));
+        playback.end_file(10, "error");
+        match playback.received.try_recv().unwrap() {
+            PlayerEvent::Error { message, .. } => assert!(!message.contains("INVENTED_SECRET")),
+            event => panic!("unexpected event: {event:?}"),
+        }
+        playback.message(json!({"request_id":1,"error":"INVENTED_SECRET"}));
+        match playback.received.try_recv().unwrap() {
+            PlayerEvent::Error { message, .. } => assert!(!message.contains("INVENTED_SECRET")),
+            event => panic!("unexpected event: {event:?}"),
+        }
+    }
+
+    #[test]
+    fn external_stop_reports_the_current_load_without_finishing_or_stopping_a_replacement() {
+        for desired in [Some(1), Some(2), None] {
+            let mut playback = Playback::new(PlaybackState {
+                desired,
+                current: Some(1),
+                entries: HashMap::from([(10, 1)]),
+                loaded: true,
+                restarted: true,
+                ..Default::default()
+            });
+            playback.end_file(10, "stop");
+            if desired == Some(1) {
+                assert!(matches!(
+                    playback.received.try_recv(),
+                    Ok(PlayerEvent::Stopped { track_id: 1 })
+                ));
+                assert!(!playback.state.loaded && !playback.state.restarted);
+                assert_eq!(playback.state.desired, None);
+            } else {
+                assert!(playback.state.loaded);
+                assert_eq!(playback.state.desired, desired);
+            }
+            assert!(playback.received.try_recv().is_err());
+            playback.time_pos(1, 30.);
+            assert!(playback.received.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn seekability_is_published_for_the_loaded_track_and_resets_for_replacement() {
+        let mut playback = Playback::new(PlaybackState {
+            desired: Some(1),
+            entries: HashMap::from([(10, 1), (11, 2)]),
+            ..Default::default()
+        });
+        playback.start_file(10);
+        playback.message(json!({"event":"property-change","id":0,"name":"seekable","data":true}));
+        assert!(playback.received.try_recv().is_err());
+        playback.message(json!({"event":"file-loaded"}));
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Started { track_id: 1, .. })
+        ));
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Seekable {
+                track_id: 1,
+                seekable: true
+            })
+        ));
+        playback.message(json!({"event":"property-change","id":0,"name":"seekable","data":false}));
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Seekable {
+                track_id: 1,
+                seekable: false
+            })
+        ));
+        playback.state.desired = Some(2);
+        playback.state.loaded = false;
+        playback.start_file(11);
+        assert!(!playback.state.seekable);
+        playback.message(json!({"event":"file-loaded"}));
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Started { track_id: 2, .. })
+        ));
+        assert!(playback.received.try_recv().is_err());
+        playback.message(json!({"request_id":"loaded-seekable:1","error":"success","data":true}));
+        assert!(playback.received.try_recv().is_err());
+        playback.message(json!({"request_id":"loaded-seekable:2","error":"success","data":true}));
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Seekable {
+                track_id: 2,
+                seekable: true
+            })
+        ));
+    }
+
+    #[test]
+    fn captions_load_with_their_video_only_once_shown() {
+        let (socket, mut mpv) = IpcStream::pair().unwrap();
+        let mut socket = MpvConnection::new(socket);
+        mpv.set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let captions = "https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&lang=en&fmt=vtt";
+        let stream = ResolvedStream {
+            key: StreamKey {
+                url: "https://music.youtube.com/watch?v=dQw4w9WgXcQ".into(),
+                quality: AudioQuality::Normal,
+                video: Some(VideoQuality::P720),
+            },
+            url: "https://rr1.googlevideo.com/video".into(),
+            gain_db: 0.,
+            expires: SystemTime::now() + Duration::from_secs(60),
+            available: None,
+            captions: Some(captions.into()),
+        };
+        let mut playback = Playback::new(PlaybackState {
+            desired: Some(2),
+            pause_after_load: true,
+            entries: HashMap::from([(5, 2)]),
+            ..Default::default()
+        });
+        playback.state.load_captions(2, &stream);
+        socket.pending =
+            b"{\"event\":\"start-file\",\"playlist_entry_id\":5}\n{\"event\":\"file-loaded\"}\n"
+                .to_vec();
+        playback
+            .state
+            .read_messages(&mut socket, &playback.events)
+            .unwrap();
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Started {
+                track_id: 2,
+                captions: true,
+                ..
+            })
+        ));
+        // Every command written so far; the read times out once they run out.
+        let mut commands = || {
+            let (mut bytes, mut chunk) = (Vec::new(), [0; 4096]);
+            while let Ok(count @ 1..) = mpv.read(&mut chunk) {
+                bytes.extend_from_slice(&chunk[..count]);
+            }
+            bytes
+                .split(|byte| *byte == b'\n')
+                .filter(|line| !line.is_empty())
+                .map(|line| serde_json::from_slice::<Value>(line).unwrap()["command"].clone())
+                .collect::<Vec<_>>()
+        };
+        let sent = commands();
+        // Captions are off: nothing is fetched, only hidden.
+        assert!(
+            !sent.iter().any(|command| command[0] == "sub-add"),
+            "{sent:?}"
+        );
+        assert_eq!(
+            sent.last(),
+            Some(&json!(["set_property", "sub-visibility", false]))
+        );
+
+        playback.state.captions_enabled = true;
+        playback.state.apply_captions(&mut socket).unwrap();
+        playback.state.captions_enabled = false;
+        playback.state.apply_captions(&mut socket).unwrap();
+        playback.state.captions_enabled = true;
+        playback.state.apply_captions(&mut socket).unwrap();
+        assert_eq!(
+            commands(),
+            [
+                json!(["sub-add", captions, "select"]),
+                json!(["set_property", "sub-visibility", true]),
+                json!(["set_property", "sub-visibility", false]),
+                json!(["set_property", "sub-visibility", true]),
+            ]
+        );
+    }
+
+    #[test]
+    fn adopting_a_loaded_stream_refreshes_duration_and_seekability() {
+        let (socket, mut mpv) = IpcStream::pair().unwrap();
+        let mut socket = MpvConnection::new(socket);
+        mpv.set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        // mpv finished loading before the UI adopted this occurrence. Its first
+        // duration/seekability notifications belonged to the old UI track.
+        let mut playback = Playback::new(PlaybackState {
+            current: Some(2),
+            desired: Some(2),
+            loaded: true,
+            pause_after_load: true,
+            ..Default::default()
+        });
+        socket.pending = b"{\"event\":\"playback-restart\"}\n".to_vec();
+        playback
+            .state
+            .read_messages(&mut socket, &playback.events)
+            .unwrap();
+        for (property, data) in [("seekable", json!(true)), ("duration", json!(281.521))] {
+            let command = socket_message(&mut mpv);
+            assert_eq!(command["command"], json!(["get_property", property]));
+            playback
+                .message(json!({"request_id":command["request_id"],"error":"success","data":data}));
+        }
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Seekable {
+                track_id: 2,
+                seekable: true
+            })
+        ));
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Duration {
+                track_id: 2,
+                seconds: 281.521
+            })
+        ));
+        playback.state.desired = Some(3);
+        playback
+            .message(json!({"request_id":"loaded-duration:2","error":"success","data":281.521}));
+        assert!(
+            playback.received.is_empty(),
+            "late duration must not overwrite a replacement track"
+        );
+    }
+
+    #[test]
+    fn replacing_track_does_not_finish_the_new_track() {
+        for reason in ["eof", "error", "stop"] {
+            let mut playback = Playback::new(PlaybackState {
+                desired: Some(2),
+                ..Default::default()
+            });
+            playback
+                .message(json!({"request_id":1,"error":"success","data":{"playlist_entry_id":10}}));
+            playback
+                .message(json!({"request_id":2,"error":"success","data":{"playlist_entry_id":11}}));
+            playback.start_file(11);
+            playback.message(json!({"event":"file-loaded"}));
+            assert!(matches!(
+                playback.received.try_recv(),
+                Ok(PlayerEvent::Started {
+                    track_id: 2,
+                    paused: false,
+                    ..
+                })
+            ));
+            playback.end_file(10, reason);
+            playback.message(json!({"request_id":1,"error":"load failed"}));
+            assert!(playback.received.try_recv().is_err());
+            assert!(playback.state.loaded);
+            playback.end_file(11, "eof");
+            assert!(matches!(
+                playback.received.try_recv(),
+                Ok(PlayerEvent::Ended { track_id: 2 })
+            ));
+        }
+    }
+
+    #[test]
+    fn reloading_a_prepared_occurrence_ignores_its_old_stop() {
+        let mut playback = Playback::new(PlaybackState {
+            current: Some(1),
+            desired: Some(2),
+            entries: HashMap::from([(8, 2)]),
+            ..Default::default()
+        });
+        playback.state.replace_entry(2);
+
+        playback.start_file(8);
+        playback.end_file(8, "stop");
+        assert!(playback.received.is_empty());
+
+        playback.message(json!({"request_id":2,"error":"success","data":{"playlist_entry_id":9}}));
+        playback.start_file(9);
+        playback.message(json!({"event":"file-loaded"}));
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Started { track_id: 2, .. })
+        ));
+    }
+}

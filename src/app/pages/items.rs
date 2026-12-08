@@ -1,0 +1,1338 @@
+//! Catalog cards and track/collection rows shared across pages.
+
+use super::super::*;
+use super::{PageLayout, Tier, shelves::ShelfSize};
+use crate::catalog::{ChartMovement, ChartRank, CreditRun};
+
+/// Web row thumbnails dim to this on hover behind the play glyph.
+const THUMBNAIL_SCRIM: u32 = 0x000000cc;
+
+impl Item {
+    pub(super) fn track(&self) -> Option<&Track> {
+        match self {
+            Self::Track(track) => Some(track),
+            _ => None,
+        }
+    }
+
+    pub(super) fn explicit(&self) -> bool {
+        match self {
+            Self::Track(track) => track.details.explicit,
+            Self::Collection(collection) => collection.details.explicit,
+            Self::Navigation(_) => false,
+        }
+    }
+
+    pub(super) fn artwork_shape(&self) -> ArtworkShape {
+        match self {
+            Self::Collection(collection) if collection.id.starts_with("UC") => ArtworkShape::Circle,
+            _ => ArtworkShape::Square,
+        }
+    }
+}
+
+#[derive(IntoElement)]
+struct CardSubtitle {
+    runs: Vec<CreditRun>,
+    view: WeakEntity<Music>,
+}
+
+impl RenderOnce for CardSubtitle {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let hover = window.use_keyed_state("card-subtitle-hover", cx, |_, _| None::<usize>);
+        let hovered = *hover.read(cx);
+        let mut text = String::new();
+        let mut ranges = Vec::new();
+        let mut links = Vec::new();
+        for run in self.runs {
+            let start = text.len();
+            text.push_str(run.label());
+            if let CreditRun::Link(link) = run {
+                ranges.push(start..text.len());
+                links.push(link);
+            }
+        }
+        let focus =
+            window.use_keyed_state("card-subtitle-links", cx, |_, _| Vec::<FocusHandle>::new());
+        focus.update(cx, |handles, cx| {
+            handles.resize_with(links.len(), || {
+                cx.focus_handle().tab_index(0).tab_stop(true)
+            });
+        });
+        let handles = focus.read(cx);
+        let text = StyledText::new(text).with_highlights(
+            ranges
+                .iter()
+                .zip(handles)
+                .enumerate()
+                .filter(|(index, (_, focus))| hovered == Some(*index) || focus.is_focused(window))
+                .map(|(_, (range, _))| {
+                    (
+                        range.clone(),
+                        HighlightStyle {
+                            underline: Some(UnderlineStyle {
+                                thickness: px(1.),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                    )
+                }),
+        );
+        let view = self.view;
+        let follow = move |link: &BrowseLink, window: &mut Window, cx: &mut App| {
+            cx.stop_propagation();
+            let _ = view.update(cx, |view, cx| {
+                window.focus(&view.focus, cx);
+                view.navigate(Route::Browse(link.clone()), cx);
+            });
+        };
+        let controls: Vec<_> = links
+            .iter()
+            .zip(handles)
+            .enumerate()
+            .map(|(index, (link, handle))| {
+                let link = link.clone();
+                let follow = follow.clone();
+                div()
+                    .id(("card-subtitle-link", index))
+                    .role(Role::Link)
+                    .aria_label(link.title.clone())
+                    .track_focus(handle)
+                    .absolute()
+                    .size(px(0.))
+                    .on_click(move |_, window, cx| follow(&link, window, cx))
+            })
+            .collect();
+        #[cfg(all(test, unix))]
+        {
+            let handles = handles.clone();
+            crate::app::native_tests::layout::observe_card_subtitle(&handles, cx);
+        }
+        let update_hover = hover.clone();
+        div()
+            .id("card-subtitle")
+            .relative()
+            .on_hover(move |inside, _, cx| {
+                if !inside && hover.read(cx).is_some() {
+                    hover.update(cx, |index, cx| {
+                        *index = None;
+                        cx.notify();
+                    });
+                }
+            })
+            .child(
+                InteractiveText::new("text", text)
+                    .on_hover({
+                        let ranges = ranges.clone();
+                        move |offset, _, _, cx| {
+                            let next = offset.and_then(|offset| {
+                                ranges.iter().position(|range| range.contains(&offset))
+                            });
+                            if *update_hover.read(cx) != next {
+                                update_hover.update(cx, |index, cx| {
+                                    *index = next;
+                                    cx.notify();
+                                });
+                            }
+                        }
+                    })
+                    .on_click(ranges, move |index, window, cx| {
+                        if let Some(link) = links.get(index) {
+                            follow(link, window, cx);
+                        }
+                    }),
+            )
+            // Keep both focus and pointer targets on the single wrapped text layout.
+            .children(controls)
+    }
+}
+
+fn row_title(title: impl IntoElement, text: &str, size: f32, gap: f32, theme: Theme) -> Div {
+    let line = div()
+        .truncate()
+        .text_size(px(size))
+        .line_height(relative(1.2))
+        .font_weight(FontWeight::MEDIUM)
+        .child(title);
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(gap))
+        .child(full_text(line, text.to_owned(), theme))
+}
+
+impl Music {
+    /// A row thumbnail that swaps to a play glyph while its row is hovered.
+    /// Video and episode frames keep 16:9 instead of being cropped square.
+    pub(in crate::app) fn row_thumbnail(
+        &mut self,
+        url: Option<&str>,
+        edge: f32,
+        shape: ArtworkShape,
+        wide: bool,
+        group: &'static str,
+    ) -> AnyElement {
+        let height = if wide { edge * 9. / 16. } else { edge };
+        let image = url.and_then(|url| self.artwork.get(url, size(px(edge), px(height))));
+        let radius = match shape {
+            ArtworkShape::Square => 4.,
+            ArtworkShape::Circle => edge / 2.,
+        };
+        let frame = div()
+            .size(px(edge))
+            .flex_shrink_0()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center();
+        let art = match image {
+            Some(image) => img(image)
+                .w(px(edge))
+                .h(px(height))
+                .rounded(px(radius))
+                .object_fit(ObjectFit::Cover)
+                .into_any_element(),
+            None => div()
+                .size(px(edge))
+                .rounded(px(radius))
+                .bg(self.theme.raised)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon("music", edge.min(32.) * 0.6, self.theme.muted))
+                .into_any_element(),
+        };
+        frame
+            .child(art)
+            .child(self.play_scrim(group, radius))
+            .into_any_element()
+    }
+
+    pub(super) fn play_scrim(&self, group: &'static str, radius: f32) -> Div {
+        div()
+            .invisible()
+            .group_hover(group, |style| style.visible())
+            .absolute()
+            .inset_0()
+            .rounded(px(radius))
+            .bg(rgba(THUMBNAIL_SCRIM))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon("play", 24., self.theme.text))
+    }
+
+    /// A chart row's thumbnail followed by its movement arrow and position.
+    fn ranked(&self, art: AnyElement, rank: Option<&ChartRank>, text_size: f32) -> AnyElement {
+        let Some(rank) = rank else {
+            return art;
+        };
+        let movement = rank.movement.map(|movement| match movement {
+            ChartMovement::Up => icon("chart-up", 24., rgb(0x2ba640).into()),
+            ChartMovement::Down => icon("chart-down", 24., rgb(0xe1002d).into()),
+            ChartMovement::Same => icon("chart-same", 24., rgb(0xaaaaaa).into()),
+        });
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(4.))
+            .child(art)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(div().size(px(24.)).flex_shrink_0().children(movement))
+                    .child(
+                        div()
+                            .w(px(28.))
+                            .pl(px(4.))
+                            .flex_shrink_0()
+                            .text_size(px(text_size))
+                            .line_height(px(text_size * 1.2))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(rank.position.clone()),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// The explicit badge and secondary line shared by rows and cards.
+    pub(in crate::app) fn byline(
+        &self,
+        explicit: bool,
+        runs: Vec<CreditRun>,
+        size: f32,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let full: String = runs.iter().map(CreditRun::label).collect();
+        let text = self.linked_text(runs, cx);
+        let line = div()
+            .min_w_0()
+            .text_size(px(size))
+            .line_height(relative(1.2))
+            .text_color(self.theme.muted);
+        let line = if explicit {
+            line.flex()
+                .items_center()
+                .gap(px(4.))
+                .child(icon("explicit", 16., gpui::white().opacity(0.7)).flex_shrink_0())
+                .child(div().flex_1().min_w_0().truncate().child(text))
+        } else {
+            line.truncate().child(text)
+        };
+        full_text(line, full, self.theme)
+    }
+
+    pub(super) fn collection_subtitle_runs(&self, item: &Item) -> Vec<CreditRun> {
+        match item {
+            Item::Collection(collection) if !collection.details.subtitle_runs.is_empty() => {
+                collection.details.subtitle_runs.clone()
+            }
+            _ => vec![CreditRun::Plain(item.subtitle().into())],
+        }
+    }
+
+    /// Text whose artist, album and show names open their pages, underlined
+    /// on hover like the web's links. Clicking elsewhere on the text still
+    /// reaches the row.
+    pub(in crate::app) fn linked_text(
+        &self,
+        runs: Vec<CreditRun>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if runs.iter().all(|r| r.link().is_none()) {
+            return runs
+                .iter()
+                .map(CreditRun::label)
+                .collect::<String>()
+                .into_any_element();
+        }
+        let mut spans: Vec<_> = runs
+            .into_iter()
+            .enumerate()
+            .map(|(index, run)| {
+                let span = div().min_w_0().truncate().child(run.label().to_owned());
+                let CreditRun::Link(link) = run else {
+                    return span.into_any_element();
+                };
+                // The line clips each span at its text, which would cut a ring
+                // down to a sliver, so focus underlines the link as cards do.
+                span.id(SharedString::from(format!("text-link-{}-{index}", link.id)))
+                    .tab_index(0)
+                    .focus_visible(|style| style.underline())
+                    .cursor_pointer()
+                    .hover(|style| style.underline())
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&view.focus, cx);
+                        view.navigate(Route::Browse(link.clone()), cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        // Like the web's one-line bylines, the text gives way from its end
+        // and ellipsizes there. Each span sits beside everything after it,
+        // and that tail shrinks to nothing before the span shrinks at all.
+        let Some(mut line) = spans.pop() else {
+            return String::new().into_any_element();
+        };
+        while let Some(span) = spans.pop() {
+            let mut tail = div().flex().min_w_0().overflow_hidden().child(line);
+            tail.style().flex_shrink = Some(1e9);
+            line = div()
+                .flex()
+                .min_w_0()
+                .overflow_hidden()
+                .child(span)
+                .child(tail)
+                .into_any_element();
+        }
+        div()
+            .flex()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .child(line)
+            .into_any_element()
+    }
+
+    fn mood_button(
+        &self,
+        link: BrowseLink,
+        id: usize,
+        width: f32,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let accent = link
+            .accent
+            .map_or(self.theme.muted, |color| rgb(color).into());
+        div()
+            .id(("mood", id))
+            .keyboard_control(self.theme)
+            .w(px(width))
+            .h(px(48.))
+            .flex_shrink_0()
+            .rounded(px(8.))
+            .overflow_hidden()
+            .bg(gpui::white().opacity(0.15))
+            .hover(|style| style.bg(gpui::white().opacity(0.2)))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .child(
+                div()
+                    .w(px(6.))
+                    .h_full()
+                    .flex_shrink_0()
+                    .rounded_l(px(7.))
+                    .bg(accent),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(12.))
+                    .text_size(px(14.))
+                    .line_height(relative(1.2))
+                    .font_weight(FontWeight::MEDIUM)
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .child(link.title.clone()),
+            )
+            .on_click(cx.listener(move |view, _, window, cx| {
+                window.focus(&view.focus, cx);
+                view.navigate(Route::Browse(link.clone()), cx);
+            }))
+            .into_any_element()
+    }
+
+    pub(super) fn item_row(
+        &self,
+        row: Stateful<Div>,
+        group: &'static str,
+        index: usize,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        row.keyboard_control(self.theme)
+            .group(group)
+            .flex()
+            .items_center()
+            .gap(px(16.))
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |view, _, window, cx| {
+                    cx.stop_propagation();
+                    view.open_item_menu(index, window, cx);
+                }),
+            )
+    }
+
+    /// As on the web, a song row plays only from its title and thumbnail. A click
+    /// anywhere else does nothing and keeps the arrow cursor, while Enter on the
+    /// focused row still plays it.
+    pub(super) fn song_row_click(
+        &self,
+        row: Stateful<Div>,
+        index: usize,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        row.cursor_default()
+            .on_click(cx.listener(move |view, click: &ClickEvent, window, cx| {
+                if !click.is_keyboard() {
+                    return;
+                }
+                window.focus(&view.focus, cx);
+                view.play_item(index, cx);
+            }))
+    }
+
+    /// The part of song row `index` that plays it on click: its thumbnail, or
+    /// its title, which like the web's link reaches only as far as its text.
+    pub(super) fn song_play_target(
+        &self,
+        id: &'static str,
+        index: usize,
+        content: impl IntoElement,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        div()
+            .id(id)
+            .cursor_pointer()
+            .child(content)
+            .on_click(cx.listener(move |view, _, window, cx| {
+                cx.stop_propagation();
+                window.focus(&view.focus, cx);
+                view.play_item(index, cx);
+            }))
+    }
+
+    fn song_title(&self, index: usize, title: SharedString, cx: &Context<Self>) -> Div {
+        div().flex().child(
+            self.song_play_target("song-title", index, title, cx)
+                .min_w_0()
+                .truncate(),
+        )
+    }
+
+    pub(super) fn item_row_menu(
+        &self,
+        name: &'static str,
+        index: usize,
+        group: &'static str,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        self.menu_button((name, index), cx, move |view, window, cx| {
+            view.open_item_menu(index, window, cx);
+        })
+        .opacity(0.)
+        .group_hover(group, |style| style.opacity(1.))
+        .keyboard_focus_style(self.theme, |style| style.opacity(1.))
+    }
+
+    pub(super) fn compact_title(
+        &self,
+        item: &Item,
+        index: usize,
+        text_size: f32,
+        explicit: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let byline = match item.track() {
+            Some(track) => track.visible_runs(),
+            None => self.collection_subtitle_runs(item),
+        };
+        let title: SharedString = item.title().to_owned().into();
+        let heading = match item.track() {
+            Some(track) if !track.details.unavailable => {
+                self.song_title(index, title, cx).into_any_element()
+            }
+            _ => title.into_any_element(),
+        };
+        row_title(heading, item.title(), text_size, 4., self.theme)
+            .child(self.byline(explicit, byline, text_size, cx))
+    }
+
+    pub(in crate::app) fn card(
+        &mut self,
+        item: Item,
+        id: usize,
+        width: f32,
+        layout: ShelfLayout,
+        page: PageLayout,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if let Item::Navigation(link) = item {
+            return self.mood_button(link, id, width, cx);
+        }
+        let text_size = page.text_size();
+        if layout == ShelfLayout::Songs {
+            let art = self.row_thumbnail(
+                item.thumbnail(),
+                48.,
+                item.artwork_shape(),
+                item.track().is_some_and(|t| t.details.wide_thumbnail),
+                "music-row",
+            );
+            let song = item.track().is_some_and(|track| !track.details.unavailable);
+            let art = if song {
+                self.song_play_target("song-art", id, art, cx)
+                    .into_any_element()
+            } else {
+                art
+            };
+            let row = self
+                .item_row(div().id(("quick-pick", id)), "music-row", id, cx)
+                .w(px(width))
+                .h(px(48.))
+                .pl(px(8.))
+                .rounded(px(4.))
+                .child(self.ranked(art, item.rank(), text_size))
+                .child(self.compact_title(&item, id, text_size, item.explicit(), cx))
+                .child(
+                    // The web gives titles the menu's room until the row is hovered.
+                    self.item_row_menu("quick-menu", id, "music-row", cx)
+                        .w_0()
+                        .group_hover("music-row", |style| style.opacity(1.).w(px(40.)))
+                        .keyboard_focus_style(self.theme, |style| style.opacity(1.).w(px(40.))),
+                );
+            if song {
+                return self.song_row_click(row, id, cx).into_any_element();
+            }
+            return row
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    window.focus(&view.focus, cx);
+                    view.play_item(id, cx);
+                }))
+                .into_any_element();
+        }
+        let title = item.title().to_owned();
+        let card_size = ShelfSize::new(width, text_size, layout, &self.route);
+        let subtitle = match &item {
+            Item::Collection(collection) if !collection.details.subtitle_runs.is_empty() => {
+                CardSubtitle {
+                    runs: collection.details.subtitle_runs.clone(),
+                    view: cx.weak_entity(),
+                }
+                .into_any_element()
+            }
+            _ => item.card_subtitle().to_owned().into_any_element(),
+        };
+        // Video cards keep a play glyph in the middle, as on the web, rather
+        // than revealing the hover play button.
+        let video = layout == ShelfLayout::Videos && matches!(item, Item::Track(_));
+        let explicit = item.explicit();
+        let height = card_size.art_height;
+        let image = item
+            .thumbnail()
+            .and_then(|url| self.artwork.get(url, size(px(width), px(height))));
+        let artist = matches!(item.artwork_shape(), ArtworkShape::Circle);
+        let play = match &item {
+            Item::Collection(collection) => {
+                PlaybackQuery::collection(collection, PlaybackOrder::Original)
+            }
+            _ => None,
+        };
+        let playable = play.is_some() || matches!(&item, Item::Track(_));
+        let collection = match item {
+            Item::Collection(collection) => Some(Arc::new(collection)),
+            _ => None,
+        };
+        let menu_collection = collection.clone();
+        let open_menu = move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            match &menu_collection {
+                Some(collection) => view.open_collection_menu((**collection).clone(), window, cx),
+                None => view.open_item_menu(id, window, cx),
+            }
+        };
+        let mut art = div()
+            .relative()
+            .w(px(width))
+            .h(px(height))
+            .rounded(px(8.))
+            .when(artist, |d| d.rounded_full())
+            .overflow_hidden()
+            .bg(self.theme.raised);
+        // GPUI clips children to rectangles, so the image carries its own corners.
+        let radius = if artist { width / 2. } else { 8. };
+        art = if let Some(image) = image {
+            art.child(
+                img(image)
+                    .size_full()
+                    .rounded(px(radius))
+                    .object_fit(ObjectFit::Cover),
+            )
+        } else {
+            art.flex()
+                .items_center()
+                .justify_center()
+                .child(icon("music", 32., self.theme.muted))
+        };
+        // One hover layer holds the web's top scrim and play button.
+        let mut hover = div()
+            .invisible()
+            .group_hover("music-card", |style| style.visible())
+            .absolute()
+            .inset_0()
+            .rounded(px(radius))
+            .when(!artist, |layer| {
+                layer.bg(linear_gradient(
+                    180.,
+                    linear_color_stop(rgba(0x00000080), 0.),
+                    linear_color_stop(rgba(0x00000000), 0.5),
+                ))
+            });
+        if playable {
+            let play_button = div()
+                .id(("card-play", id))
+                .absolute()
+                .right(px(12.))
+                .bottom(px(12.))
+                .size(px(40.))
+                .rounded_full()
+                .bg(rgba(0x00000099))
+                .hover(|style| {
+                    style
+                        .right(px(8.))
+                        .bottom(px(8.))
+                        .size(px(48.))
+                        .bg(gpui::black())
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .child(icon("play", 24., self.theme.text));
+            hover = hover.child(
+                play_button.on_click(cx.listener(move |view, _, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&view.focus, cx);
+                    match &play {
+                        Some(query) => view.start_queue(query.clone(), cx),
+                        None => view.play_item(id, cx),
+                    }
+                })),
+            );
+        }
+        if video {
+            art = art.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(radius))
+                    .group_hover("music-card", |layer| layer.bg(rgba(0x00000080)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon("play", 48., self.theme.text)),
+            );
+        } else if playable || !artist {
+            art = art.child(hover);
+        }
+        if let Some((url, owner)) = collection
+            .as_ref()
+            .and_then(|collection| collection.details.thumbnail_corner.as_deref())
+            && let Some(image) = self.artwork.get(url, size(px(24.), px(24.)))
+        {
+            let owner = owner.clone();
+            art = art.child(
+                div()
+                    .id(("card-creator", id))
+                    .keyboard_control(self.theme)
+                    .absolute()
+                    .left(px(8.))
+                    .bottom(px(8.))
+                    .size(px(24.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(gpui::white().opacity(0.5))
+                    .cursor_pointer()
+                    .child(
+                        img(image)
+                            .size_full()
+                            .rounded_full()
+                            .object_fit(ObjectFit::Cover),
+                    )
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        cx.stop_propagation();
+                        view.navigate(Route::Browse(owner.clone()), cx);
+                    })),
+            );
+        }
+        div()
+            .id(("card", id))
+            .keyboard_control(self.theme)
+            .group("music-card")
+            .w(px(width))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .cursor_pointer()
+            .when(artist, |card| card.items_center())
+            .child(art.when(!artist, |art| {
+                art.child(
+                    self.menu_button(("card-menu", id), cx, open_menu.clone())
+                        .absolute()
+                        .right(px(4.))
+                        .top(px(8.))
+                        .size(px(36.))
+                        .opacity(0.)
+                        .group_hover("music-card", |style| style.opacity(1.))
+                        .keyboard_focus_style(self.theme, |style| style.opacity(1.)),
+                )
+            }))
+            .child(
+                div()
+                    .mt(px(16.))
+                    .w_full()
+                    .text_size(px(text_size))
+                    .line_height(relative(1.2))
+                    .font_weight(FontWeight::MEDIUM)
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .when(artist, |title| title.text_center())
+                    .child(title),
+            )
+            .child({
+                let line = div()
+                    .mt(px(3.))
+                    .w_full()
+                    .text_size(px(text_size))
+                    .line_height(relative(1.2))
+                    .text_color(self.theme.muted)
+                    .when(artist, |line| line.text_center());
+                if explicit {
+                    line.flex()
+                        .items_start()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .h(px(text_size * 1.2))
+                                .flex()
+                                .items_center()
+                                .flex_shrink_0()
+                                .child(icon("explicit", 16., self.theme.muted)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .line_clamp(card_size.subtitle_lines)
+                                .text_ellipsis()
+                                .child(subtitle),
+                        )
+                } else {
+                    line.line_clamp(card_size.subtitle_lines)
+                        .text_ellipsis()
+                        .child(subtitle)
+                }
+            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |view, _, window, cx| {
+                    cx.stop_propagation();
+                    open_menu(view, window, cx);
+                }),
+            )
+            .on_click(cx.listener(move |view, _, window, cx| {
+                window.focus(&view.focus, cx);
+                if let Some(collection) = &collection {
+                    view.navigate(
+                        Route::Browse(BrowseLink::new(
+                            collection.id.clone(),
+                            collection.title.clone(),
+                        )),
+                        cx,
+                    );
+                } else {
+                    view.play_item(id, cx);
+                }
+            }))
+            .into_any_element()
+    }
+
+    pub(in crate::app) fn row(
+        &mut self,
+        index: usize,
+        inset: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let item = self.rows[index].clone();
+        if let Item::Navigation(link) = item {
+            return self
+                .navigation(link, ("browse-link", index), cx)
+                .w_full()
+                .h(px(64.))
+                .px(px(inset))
+                .into_any_element();
+        }
+        let page = self.page_layout(window);
+        let text_size = page.text_size();
+        let style = if self.route.is_artist() {
+            // Below 936px the web stacks Top songs' columns under the title.
+            if page.tier == Tier::Narrow {
+                RowStyle::ArtistStacked
+            } else {
+                RowStyle::ArtistTable
+            }
+        } else if matches!(&self.route, Route::Browse(link) if link.id.starts_with("MPRE"))
+            && matches!(item, Item::Track(_))
+        {
+            RowStyle::Album
+        } else if self.page.header.is_some() {
+            RowStyle::Playlist
+        } else if matches!(self.route, Route::Search(_)) {
+            RowStyle::Search
+        } else {
+            RowStyle::List
+        };
+        let active = self.library.queue.current().is_some_and(|current| {
+            current.id == item.id()
+                && match &item {
+                    Item::Track(track) if track.details.set_video_id.is_some() => {
+                        current.details.set_video_id == track.details.set_video_id
+                    }
+                    _ => true,
+                }
+        }) && self.active_id.is_some();
+        let track = item.track();
+        let explicit = item.explicit();
+        let wide = track.is_some_and(|track| track.details.wide_thumbnail);
+        // A greyed-out song joins no hover group, so it shows no play button
+        // or controls, and clicking it does nothing.
+        let unavailable = track.is_some_and(|track| track.details.unavailable);
+        let song = track.is_some() && !unavailable;
+        let group = if unavailable {
+            "unavailable-row"
+        } else {
+            "music-row"
+        };
+        let art = if style == RowStyle::Album {
+            div()
+                // Below 616px the web narrows the track number column to 32px.
+                .size(px(if page.window < 616. { 32. } else { 48. }))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(text_size))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(0xaaaaaa))
+                .when(active, |d| d.child(icon("volume", 20., self.theme.text)))
+                .when(!active, |d| {
+                    d.child(
+                        div()
+                            .group_hover("music-row", |d| d.invisible())
+                            .child((index + 1).to_string()),
+                    )
+                    .child(
+                        div()
+                            .invisible()
+                            .group_hover("music-row", |d| d.visible())
+                            .absolute()
+                            .child(icon("play", 24., self.theme.text)),
+                    )
+                })
+                .relative()
+                .into_any_element()
+        } else {
+            let thumbnail = item.thumbnail().map(str::to_owned).or_else(|| {
+                self.page
+                    .header
+                    .as_ref()
+                    .and_then(|header| header.thumbnail.clone())
+            });
+            let art = self.row_thumbnail(
+                thumbnail.as_deref(),
+                style.thumbnail(),
+                item.artwork_shape(),
+                wide,
+                group,
+            );
+            let art = if song {
+                self.song_play_target("song-art", index, art, cx)
+                    .into_any_element()
+            } else {
+                art
+            };
+            self.ranked(art, item.rank(), text_size)
+        };
+        let title = item.title().to_owned();
+        let plays = track.and_then(|track| track.details.plays.clone());
+        let subtitle = match (style, track) {
+            (RowStyle::Search | RowStyle::Album, Some(t)) if t.details.byline.is_some() => {
+                t.visible_runs()
+            }
+            (RowStyle::Album, _) => plays.clone().map(CreditRun::Plain).into_iter().collect(),
+            (_, Some(t)) => CreditRun::join(
+                t.artist_runs(),
+                [
+                    plays.clone().map(CreditRun::Plain),
+                    t.album
+                        .as_deref()
+                        .filter(|_| matches!(style, RowStyle::Playlist | RowStyle::ArtistStacked))
+                        .map(|a| t.album_run(a)),
+                ],
+            ),
+            (_, None) => self.collection_subtitle_runs(&item),
+        };
+        let focus = window.use_keyed_state(("song-focus", index), cx, |_, cx| {
+            cx.focus_handle().tab_index(0).tab_stop(true)
+        });
+        let focus = focus.read(cx);
+        let keyboard_controls =
+            !unavailable && window.last_input_was_keyboard() && focus.contains_focused(window, cx);
+        // Album and playlist songs can be selected, like the web's.
+        let selectable = !unavailable && matches!(style, RowStyle::Album | RowStyle::Playlist);
+        let selected = selectable && track.is_some_and(|track| self.is_selected(track));
+        let selecting = selectable && !self.selected_songs.is_empty();
+        let mut row = self
+            .item_row(
+                div().id(("song", index)).track_focus(focus),
+                group,
+                index,
+                cx,
+            )
+            .when(unavailable, |row| row.opacity(0.5).cursor_default())
+            .relative()
+            .w_full()
+            .h(px(style.height()))
+            .pl(px(style.padding()))
+            .pr(px(16.))
+            .when(style == RowStyle::ArtistTable, |row| row.gap(px(24.)))
+            .rounded(px(4.))
+            .when(style.artist(), |row| row.rounded_none())
+            .when(active, |d| d.bg(self.theme.selection))
+            .when(selected, |d| {
+                d.rounded(px(8.)).bg(gpui::white().opacity(0.2))
+            });
+        row = if song {
+            self.song_row_click(row, index, cx)
+        } else {
+            row.on_click(cx.listener(move |view, _, window, cx| {
+                window.focus(&view.focus, cx);
+                view.play_item(index, cx);
+            }))
+        };
+        row = row
+            .when_some(track, |row, track| {
+                self.playlist_order_controls(row, index, track, cx)
+            })
+            .child(art);
+        row = if style == RowStyle::ArtistTable {
+            // The web gives the title two fifths of the columns and each other
+            // column a fifth less its 16px gap, leaving 150px for the controls.
+            let columns = (page.column - 214.).max(0.);
+            let column = |runs: Vec<CreditRun>| {
+                let full: String = runs.iter().map(CreditRun::label).collect();
+                let line = div()
+                    .w(px((columns / 5. - 16.).max(0.)))
+                    .flex_shrink_0()
+                    .truncate()
+                    .text_color(self.theme.muted)
+                    .child(self.linked_text(runs, cx));
+                full_text(line, full, self.theme)
+            };
+            let artist = track.map(Track::artist_runs).unwrap_or_default();
+            let album = track
+                .and_then(|t| Some(t.album_run(t.album.as_deref()?)))
+                .into_iter()
+                .collect();
+            row.child(
+                div()
+                    .w(px(columns))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(16.))
+                    .text_size(px(text_size))
+                    .child(full_text(
+                        div()
+                            .w(px(columns * 0.4))
+                            .flex_shrink_0()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .map(|column| {
+                                if song {
+                                    column.child(self.song_title(index, title.clone().into(), cx))
+                                } else {
+                                    column.child(title.clone())
+                                }
+                            }),
+                        title,
+                        self.theme,
+                    ))
+                    .child(column(artist))
+                    .child(column(plays.map(CreditRun::Plain).into_iter().collect()))
+                    .child(column(album))
+                    .relative()
+                    .when(explicit, |columns_row| {
+                        columns_row.child(
+                            div()
+                                .absolute()
+                                .left(px(columns * 0.4))
+                                .top_0()
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .child(icon("explicit", 16., self.theme.muted)),
+                        )
+                    }),
+            )
+        } else {
+            let heading = if let Some(episode) =
+                track.filter(|track| style == RowStyle::Search && track.details.episode.is_some())
+            {
+                let link = BrowseLink::new(format!("MPED{}", episode.id), title.clone());
+                div()
+                    .id(("search-episode-title", index))
+                    .keyboard_control(self.theme)
+                    .truncate()
+                    .cursor_pointer()
+                    .hover(|title| title.underline())
+                    .child(title.clone())
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        cx.stop_propagation();
+                        view.navigate(Route::Browse(link.clone()), cx);
+                    }))
+                    .into_any_element()
+            } else if song {
+                self.song_title(index, title.clone().into(), cx)
+                    .into_any_element()
+            } else {
+                title.clone().into_any_element()
+            };
+            row.child(
+                row_title(
+                    heading,
+                    &title,
+                    text_size,
+                    match style {
+                        RowStyle::Search => 4.,
+                        RowStyle::ArtistStacked => 3.,
+                        _ => 8.,
+                    },
+                    self.theme,
+                )
+                .when(
+                    subtitle.iter().any(|r| !r.label().is_empty()) || explicit,
+                    |d| {
+                        // Album bylines stay 14px when the web enlarges titles.
+                        let size = if style == RowStyle::Album {
+                            14.
+                        } else {
+                            text_size
+                        };
+                        d.child(self.byline(explicit, subtitle, size, cx))
+                    },
+                ),
+            )
+        };
+        // A category's results are divided; the web's mixed results are not.
+        let divided =
+            matches!(&self.route, Route::Search(search) if search.filter != SearchFilter::All);
+        let wrap_row = |row| {
+            div().w_full().px(px(inset)).child(row).when(divided, |d| {
+                d.child(div().h(px(1.)).bg(gpui::white().opacity(0.1)))
+            })
+        };
+        let Some(track) = track.cloned() else {
+            row = row.child(self.item_row_menu("collection-menu", index, "music-row", cx));
+            return wrap_row(row).into_any_element();
+        };
+        let menu_track = track.clone();
+        let artist_table = style.artist();
+        let menu = self
+            .menu_button(("track-menu", index), cx, move |view, window, cx| {
+                view.open_track_menu(menu_track.clone(), Some(index), window, cx);
+            })
+            .size(px(36.));
+        if style == RowStyle::Search && self.account.is_none() {
+            // Signed-out search rows on the web show only the action menu on hover.
+            const MENU_WIDTH: f32 = 36.;
+            let controls = div()
+                .id(("track-controls", index))
+                .h(px(36.))
+                .overflow_hidden()
+                .w(px(if keyboard_controls { MENU_WIDTH } else { 0. }))
+                .group_hover("music-row", |style| style.w(px(MENU_WIDTH)))
+                .child(menu.inset_keyboard_control(self.theme));
+            row = row.child(div().flex_shrink_0().flex().items_center().child(controls));
+        } else {
+            let liked = self.is_liked(&track);
+            let like_track = track.clone();
+            let dislike_track = track.clone();
+            let like = button(
+                ("like", index),
+                if liked { "thumb-up-filled" } else { "thumb-up" },
+                if liked {
+                    "Remove from liked music"
+                } else {
+                    "Like song"
+                },
+                self.theme,
+            )
+            .size(px(36.))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                cx.stop_propagation();
+                view.toggle_like(&like_track, cx);
+            }));
+            let disliked = is_disliked(&self.ratings, &track);
+            let dislike = button(
+                ("dislike", index),
+                if disliked {
+                    "thumb-down-filled"
+                } else {
+                    "thumb-down"
+                },
+                if disliked {
+                    "Remove dislike"
+                } else {
+                    "Dislike song"
+                },
+                self.theme,
+            )
+            .size(px(36.))
+            .on_click(cx.listener(move |view, _, window, cx| {
+                cx.stop_propagation();
+                view.toggle_dislike(&dislike_track, window, cx);
+            }));
+            if artist_table {
+                // The table leaves the controls their own space at the row's end.
+                let controls = div()
+                    .id(("track-controls", index))
+                    .flex()
+                    .items_center()
+                    .pr(px(8.))
+                    .bg(if active {
+                        self.theme.selection
+                    } else {
+                        self.theme.bg
+                    })
+                    .opacity(if keyboard_controls { 1. } else { 0. })
+                    .group_hover("music-row", |style| style.opacity(1.))
+                    .child(like)
+                    .child(dislike.ml(px(2.5)))
+                    .child(menu.ml(px(16.)));
+                row = row.child(controls.absolute().right_0().top_0().h_full());
+            } else {
+                let duration = (style != RowStyle::Search).then(|| {
+                    let duration = track.duration.map(|s| clock(s as f64)).unwrap_or_else(|| {
+                        track
+                            .details
+                            .episode
+                            .as_ref()
+                            .map(|episode| episode.duration_text.clone())
+                            .unwrap_or_default()
+                    });
+                    // The checkbox takes the duration's place on hover and
+                    // while any song is selected.
+                    let checkbox = selectable.then(|| {
+                        let song = track.clone();
+                        div()
+                            .id(("select-song", index))
+                            .keyboard_control(self.theme)
+                            .absolute()
+                            .top_0()
+                            .right(px(2.))
+                            .size(px(24.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .when(!selecting && !keyboard_controls, |checkbox| {
+                                checkbox
+                                    .invisible()
+                                    .group_hover("music-row", |style| style.visible())
+                            })
+                            .child(self.checkbox(selected))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                cx.stop_propagation();
+                                view.toggle_selected(&song, cx);
+                            }))
+                    });
+                    div()
+                        .relative()
+                        .w(px(58.))
+                        .h(px(24.))
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .text_size(px(text_size))
+                        .text_color(self.theme.muted)
+                        .child(
+                            div()
+                                .when(keyboard_controls || selecting, |text| text.invisible())
+                                .group_hover("music-row", |style| style.invisible())
+                                .child(duration),
+                        )
+                        .children(checkbox)
+                });
+                // Like the web, a hovered row shortens its text to make room for
+                // the controls and hides the duration, so the page's backdrop
+                // shows around them. The slot collapses rather than hiding, since
+                // a hidden element skips painting its children.
+                const CONTROLS_WIDTH: f32 = 126.5;
+                let controls = div()
+                    .id(("track-controls", index))
+                    .h(px(36.))
+                    .overflow_hidden()
+                    .w(px(if keyboard_controls {
+                        CONTROLS_WIDTH
+                    } else {
+                        0.
+                    }))
+                    .group_hover("music-row", |style| style.w(px(CONTROLS_WIDTH)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            // The slot clips at the buttons' edges, so their rings sit inside them.
+                            .child(like.inset_keyboard_control(self.theme))
+                            .child(dislike.ml(px(2.5)).inset_keyboard_control(self.theme))
+                            .child(menu.ml(px(16.)).inset_keyboard_control(self.theme)),
+                    );
+                row = row.child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .child(controls)
+                        .children(duration),
+                );
+            }
+        }
+        wrap_row(row)
+            // The web's Find in playlist results sit edge to edge.
+            .when(style.gap() > 0. && self.playlist_find.is_none(), |d| {
+                d.pb(px(style.gap()))
+            })
+            .when(artist_table && self.list_rows.windows(2).any(|rows| {
+                matches!(rows, [super::ListRow::Item(current), super::ListRow::Item(_)] if *current == index)
+            }), |d| {
+                d.child(div().h(px(1.)).bg(gpui::white().opacity(0.1)))
+            })
+            .into_any_element()
+    }
+}
+
+/// Row geometry per page, measured from music.youtube.com.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowStyle {
+    /// Search results: 56px art in an 80px row, plus a 1px separator.
+    Search,
+    /// Album tracks: an index column instead of art.
+    Album,
+    /// Playlist and other collection tracks.
+    Playlist,
+    /// The artist page's Top songs table.
+    ArtistTable,
+    /// Top songs below 936px: artist, plays and album in one line under the title.
+    ArtistStacked,
+    /// Library, history, charts and other plain lists.
+    List,
+}
+
+impl RowStyle {
+    fn artist(self) -> bool {
+        matches!(self, Self::ArtistTable | Self::ArtistStacked)
+    }
+
+    fn height(self) -> f32 {
+        match self {
+            Self::Search => 80.,
+            Self::Album | Self::Playlist => 68.,
+            Self::ArtistTable => 48.,
+            Self::ArtistStacked => 56.,
+            Self::List => 64.,
+        }
+    }
+
+    /// Space below each row; uniform lists need the gap inside the row slot.
+    fn gap(self) -> f32 {
+        match self {
+            Self::Album | Self::Playlist => 8.,
+            _ => 0.,
+        }
+    }
+
+    fn padding(self) -> f32 {
+        match self {
+            Self::Album | Self::Playlist => 16.,
+            _ => 8.,
+        }
+    }
+
+    fn thumbnail(self) -> f32 {
+        match self {
+            Self::Search => 56.,
+            Self::ArtistTable | Self::ArtistStacked => 32.,
+            _ => 48.,
+        }
+    }
+}

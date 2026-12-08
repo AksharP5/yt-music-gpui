@@ -1,0 +1,14 @@
+/target/
+/dist/
+*.log
+.env
+cookies*.txt
+auth*.json
+
+
+__pycache__/
+
+/packaging/pkg/
+/packaging/src/
+/packaging/yt-music-gpui/
+/packaging/*.pkg.tar.*

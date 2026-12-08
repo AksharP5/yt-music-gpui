@@ -1,0 +1,2355 @@
+use crate::{
+    app::{CatalogTarget, Music, Playback, Route, Startup},
+    auth,
+    catalog::{BrowseLink, Catalog, Track},
+    queue_source::{CollectionPlayback, PageRequest, PlaybackOrder},
+};
+use anyhow::{Context as _, Result, ensure};
+use gpui::{AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, px, size};
+use std::time::{Duration, Instant};
+use std::{collections::HashSet, path::PathBuf};
+
+fn continuation_page(indices: std::ops::Range<usize>, token: Option<&str>) -> crate::catalog::Page {
+    crate::app::sync::tests::response(&[("Songs", indices.collect())], token, true)
+}
+
+#[test]
+#[ignore = "requires an isolated desktop and libmpv; stopped player, null audio, synthetic radio"]
+fn next_reaches_radio_past_a_disliked_queue_tail() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| check_radio_tail(view, cx));
+    })
+}
+
+fn check_radio_tail(view: &mut Music, cx: &mut gpui::Context<Music>) {
+    use crate::{
+        app::{PlaybackQuery, PlaybackResult},
+        catalog::Rating,
+        player::{Player, PlayerOptions},
+        queue_source::tests::watch,
+        watch::WatchPage,
+    };
+
+    view.account = None;
+    view.account_operation = None;
+    view.startup_settled = false; // Do not prepare synthetic song IDs for playback.
+    view.library.autoplay = true;
+    view.player = Some(
+        Player::new(PlayerOptions {
+            audio_output: Some("null".into()),
+            volume: 0.,
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    // Inspect the real continuation requests and answer them locally.
+    let (jobs, pending) = async_channel::bounded(1);
+    view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
+    let ids = ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc", "ddddddddddd"];
+    let songs = watch(&ids, None, None).queue;
+    view.ratings.insert(songs[1].id.clone(), Rating::Dislike);
+    view.ratings.insert(songs[3].id.clone(), Rating::Dislike);
+    for tail in 0..=8 {
+        for paged in [false, true] {
+            view.stop_playback(cx);
+            let mut tracks = vec![songs[0].clone()];
+            tracks.extend(std::iter::repeat_n(songs[1].clone(), tail));
+            view.library.queue.replace(tracks, 0);
+            view.now_playing = Some(if paged {
+                watch(&ids[..1], Some("page-1"), None)
+            } else {
+                watch(&[ids[0], ids[2]], None, None)
+            });
+            view.extend_autoplay(cx);
+
+            assert!(view.transport().can_go_next, "tail={tail} paged={paged}");
+            view.skip_next(cx);
+            if paged {
+                assert_eq!(
+                    view.transport().status,
+                    crate::media_controls::PlaybackStatus::Stopped,
+                    "Next while stopped must keep Play available during the recommendation request"
+                );
+                view.desktop_event(crate::media_controls::Event::Pause, cx);
+                // The first page has no playable recommendation either.
+                for (token, song, more) in [
+                    ("page-1", &songs[3], Some("page-2")),
+                    ("page-2", &songs[2], None),
+                ] {
+                    let job = view.playback_jobs.captured().try_recv().unwrap();
+                    assert!(matches!(job.query, PlaybackQuery::More(c) if c.token() == token));
+                    view.playback_result(
+                        PlaybackResult::More {
+                            id: job.id,
+                            session_rejected: false,
+                            result: Ok(WatchPage {
+                                queue: vec![song.clone()],
+                                continuation: watch(&ids[..1], more, None).continuation,
+                            }),
+                        },
+                        cx,
+                    );
+                }
+            }
+            assert_eq!(
+                view.library.queue.current(),
+                Some(&songs[2]),
+                "tail={tail} paged={paged}"
+            );
+            assert_eq!(view.playback, Playback::Stopped);
+            assert!(view.autoplay_waiting.is_none());
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires an isolated desktop; no player, synthetic queue and autoplay"]
+fn removing_the_playing_last_row_moves_on_like_next() -> Result<()> {
+    use crate::{library::Repeat, queue_source::tests::watch};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            view.account = None;
+            view.account_operation = None;
+            view.startup_settled = false;
+            view.player = None;
+            view.library.autoplay = true;
+            let ids = ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc", "ddddddddddd"];
+            let songs = watch(&ids, None, None).queue;
+            let radio = watch(&ids[..1], Some("page-1"), None).continuation;
+            for (repeat, next, autoplay) in [
+                (Repeat::Off, &songs[3], vec![]),
+                (Repeat::All, &songs[0], vec![songs[3].clone()]),
+            ] {
+                view.library.repeat = repeat;
+                view.library.queue.replace(songs[..3].to_vec(), 2);
+                view.autoplay_tracks = [songs[3].clone()].into();
+                view.radio = radio.clone();
+                view.active_id = Some(1);
+                view.playback = Playback::Loaded {
+                    paused: false,
+                    buffering: false,
+                };
+
+                view.remove_queue_track(2, cx);
+                assert_eq!(view.library.queue.current(), Some(next), "{repeat:?}");
+                assert!(!view.library.queue.tracks.contains(&songs[2]));
+                assert_eq!(view.autoplay_tracks, autoplay, "{repeat:?}");
+                assert!(view.radio.is_some(), "Autoplay keeps its next page");
+            }
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated desktop; synthetic mix and queue responses"]
+fn removing_an_old_queue_row_keeps_the_start_of_a_loading_mix() -> Result<()> {
+    use crate::{
+        app::PlaybackQuery,
+        queue_source::{Worker, tests::watch},
+        watch::WatchMode,
+    };
+    use gpui::MouseButton;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let mut selected = Vec::new();
+        for (old_rows, incomplete, next) in [
+            (2, false, false),
+            (1, false, false),
+            (1, true, false),
+            (2, false, true),
+        ] {
+            let mix = watch(&["rrrrrrrrrrr", "sssssssssss"], None, None);
+            let (job, events) = ui.update(|view, _, cx| {
+                let (jobs, pending) = async_channel::bounded(1);
+                view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
+                view.account = None;
+                view.account_operation = None;
+                view.player = None;
+                view.library.repeat = crate::library::Repeat::Off;
+                view.library.autoplay = false;
+                let (source, events) =
+                    Worker::with_page_loader(|| Ok(continuation_page(0..0, None)));
+                view.queue_source = source;
+                view.queue_source.replace_queue(
+                    &mut view.library.queue,
+                    &continuation_page(0..old_rows, incomplete.then_some("tail")),
+                    0,
+                    PageRequest::Collection("VLold".into()),
+                    None,
+                );
+                view.start_queue(
+                    PlaybackQuery::Watch {
+                        track: Box::new(mix.queue[0].clone()),
+                        mode: WatchMode::Radio,
+                    },
+                    cx,
+                );
+                let job = view.playback_jobs.captured().try_recv().unwrap();
+                if next {
+                    view.next(false, cx);
+                }
+                (job, events)
+            });
+            ui.frame().await;
+            let position = ui.update(|view, _, _| {
+                let queue = view.player_page.queue_bounds.get();
+                point(queue.left() + px(80.), queue.top() + px(28.))
+            });
+            ui.click(position, MouseButton::Right);
+            ui.frame().await;
+            ui.key("home").await;
+            for _ in 0..5 {
+                ui.key("down").await;
+            }
+            ui.key("enter").await;
+            let reopened = ui.update(|view, _, _| {
+                assert_eq!(view.library.queue.tracks.len(), old_rows - 1);
+                view.queue_source.can_continue()
+            });
+            if reopened {
+                let event = events.recv().await.unwrap();
+                ui.update(|view, _, cx| view.queue_source_result(event, cx));
+            }
+            ui.update(|view, _, cx| {
+                view.playback_result(job.watch_result(Ok(mix)), cx);
+                selected.push((
+                    view.library.queue.current().map(|track| track.id.clone()),
+                    reopened,
+                ));
+            });
+        }
+        assert_eq!(
+            selected,
+            ["rrrrrrrrrrr", "rrrrrrrrrrr", "rrrrrrrrrrr", "sssssssssss"]
+                .map(|id| (Some(id.to_owned()), false)),
+            "Remove only affects the old queue. An explicit Next advances the new mix."
+        );
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated desktop; no player, synthetic watch details"]
+fn a_song_waiting_for_play_loads_its_player_page() -> Result<()> {
+    use crate::{
+        app::PlaybackQuery,
+        library::{LibraryWriter, Store},
+        queue_source::tests::watch,
+        watch::{Watch, WatchMode},
+    };
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+                view.account = None;
+                view.account_operation = None;
+                view.startup_settled = false;
+                view.player = None;
+                view.library.autoplay = true;
+                let (jobs, pending) = async_channel::bounded(1);
+                view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
+                let ids = ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc", "ddddddddddd"];
+                let songs = watch(&ids, None, None).queue;
+                let details = |current: usize| Watch {
+                    current: Some(songs[current].clone()),
+                    current_index: Some(0),
+                    queue: songs[current..].to_vec(),
+                    source: Some(format!("{} Mix", ids[current])),
+                    lyrics: Some("MPLYt_lyrics".into()),
+                    related: Some("MPTRt_related".into()),
+                    comments: crate::catalog::Continuation::from_response(
+                        "comments",
+                        &serde_json::json!({}),
+                        None,
+                    )
+                    .ok(),
+                    alternatives: None,
+                    continuation: None,
+                    source_target: None,
+                    chips: Vec::new(),
+                    shuffle: None,
+                };
+
+                // A restored song, then Next before Play, each wait stopped for Play.
+                let data = tempfile::tempdir().unwrap();
+                let library_path = data.path().join("library.json");
+                for (queue, select, current) in [(1, false, 0), (2, true, 1)] {
+                    view.stop_playback(cx);
+                    view.library.queue.replace(songs[..queue].to_vec(), 0);
+                    if queue == 1 {
+                        let (store, _) = Store::open(library_path.clone()).unwrap();
+                        store.save(&view.library).unwrap();
+                        view.store = Some(LibraryWriter::new(store).0);
+                    }
+                    if select {
+                        view.next(false, cx);
+                    } else {
+                        view.load_current_details(cx);
+                    }
+                    let job = view.playback_jobs.captured().try_recv().unwrap();
+                    assert!(matches!(
+                        &job.query,
+                        PlaybackQuery::Watch { track, mode: WatchMode::Details } if track.id == ids[current]
+                    ));
+                    view.playback_result(job.watch_result(Ok(details(current))), cx);
+
+                    assert_eq!(view.playback, Playback::Stopped, "Details must not start the song");
+                    assert!(view.active_id.is_none());
+                    assert_eq!(view.library.queue.current(), Some(&songs[current]));
+                    let watch = view.current_watch().expect("The waiting song has its details");
+                    assert!(watch.lyrics.is_some() && watch.related.is_some() && watch.comments.is_some());
+                    if queue == 1 {
+                        assert_eq!(view.library.queue.playing_from.as_deref(), Some("aaaaaaaaaaa Mix"));
+                        drop(view.store.take());
+                        let (_, saved) = Store::open(library_path.clone()).unwrap();
+                        assert_eq!(saved.queue.playing_from.as_deref(), Some("aaaaaaaaaaa Mix"));
+                    }
+                    assert_eq!(view.autoplay_tracks.front(), songs.get(current + 1));
+                    assert!(view.playback_jobs.captured().is_empty());
+                }
+            });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated desktop, private D-Bus and libmpv; no audio playback"]
+fn now_playing_keeps_artist_links_missing_from_watch_details() -> Result<()> {
+    use super::navigation::check_cache_window;
+    use crate::app::{PlaybackResult, QueueUpdate};
+    use crate::watch::Watch;
+    use std::sync::atomic::Ordering;
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            let artists = [
+                BrowseLink::new("UCfirst", "First Artist"),
+                BrowseLink::new("UCsecond", "Second Artist"),
+            ];
+            let album = BrowseLink::new("MPREalbum", "Album");
+            use crate::app::playback::queue::artist_links::{run, search, watch};
+            use serde_json::json;
+            let queued = search(&[
+                run("First Artist", "UCfirst", "catalog"),
+                json!({"text":" & "}),
+                run("Second Artist", "UCsecond", "catalog"),
+            ]);
+            for known in [&artists[..0], &artists[..1], &artists[1..]] {
+                let mut expected = artists.to_vec();
+                let issued_artist = |artist: &BrowseLink| {
+                    if known.contains(artist) {
+                        run(&artist.title, &artist.id, "from-watch")
+                    } else {
+                        json!({"text":artist.title})
+                    }
+                };
+                let issued = watch(&[
+                    issued_artist(&artists[0]),
+                    json!({"text":" & "}),
+                    issued_artist(&artists[1]),
+                    json!({"text":" • "}),
+                    run("Album", "MPREalbum", "album"),
+                    json!({"text":" • 2024"}),
+                ]);
+                for link in &mut expected {
+                    link.params = Some(
+                        if known.contains(link) {
+                            "from-watch"
+                        } else {
+                            "catalog"
+                        }
+                        .into(),
+                    );
+                }
+                let mut album = album.clone();
+                album.params = Some("album".into());
+                expected.push(album);
+                view.library.queue.replace(vec![queued.clone()], 0);
+                view.playback_result(
+                    PlaybackResult::Watch {
+                        id: view.playback_generation.load(Ordering::Relaxed),
+                        account_revision: view.account_revision,
+                        update: QueueUpdate::Preserve,
+                        collection: None,
+                        result: Ok(Box::new(Watch {
+                            current: Some(issued),
+                            current_index: Some(0),
+                            ..Watch::default()
+                        })),
+                        session_rejected: false,
+                    },
+                    cx,
+                );
+                let scratch = tempfile::tempdir().unwrap();
+                let file = scratch.path().join("library.json");
+                let (store, _) = crate::library::Store::open(file.clone()).unwrap();
+                store.save(&view.library).unwrap();
+                let (_, restored) = crate::library::Store::open(file).unwrap();
+                let restored = restored.queue.current().unwrap();
+                assert_eq!(restored.album.as_deref(), Some("Album"));
+                let saved = crate::catalog::CreditRun::join(
+                    restored.artist_runs(),
+                    [Some(restored.album_run("Album"))],
+                );
+                let issued = view.current_watch().unwrap().current.as_ref().unwrap();
+                for runs in [issued.visible_runs(), saved] {
+                    assert_eq!(
+                        runs.into_iter()
+                            .filter_map(|r| r.link().cloned())
+                            .collect::<Vec<_>>(),
+                        expected
+                    );
+                }
+            }
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated desktop, private D-Bus and libmpv; uses null audio"]
+fn restored_song_preparation_preserves_the_player_startup_error() -> Result<()> {
+    use super::navigation::{check_cache_window, reply};
+    use crate::player::{Player, PlayerEvent, PlayerOptions};
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            view.startup_settled = false;
+            view.navigate(Route::Home, cx);
+            let page = continuation_page(0..1, None);
+            view.library.queue.replace(page.tracks(), 0);
+            let mut player = Player::new(PlayerOptions {
+                audio_output: Some("null".into()),
+                volume: 0.,
+                ..Default::default()
+            })
+            .unwrap();
+            player.shutdown().unwrap();
+            view.player = Some(player);
+            let error = "Could not initialize mpv";
+            view.player_event(
+                PlayerEvent::Error {
+                    track_id: None,
+                    message: error.into(),
+                },
+                cx,
+            );
+
+            reply(view, page, cx);
+            assert_eq!(view.error.as_deref(), Some(error));
+        });
+    })
+}
+
+/// The UI may already display the requested position before the actor gets the load.
+#[test]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn play_requests_use_the_latest_listening_position() -> Result<()> {
+    use crate::{
+        library::LastPosition,
+        player::{AudioQuality, PlayerEvent, record_play_requests},
+    };
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.account_operation = None;
+            let (player, requests) = record_play_requests();
+            view.player = Some(player);
+            let ids = ["aaaaaaaaaaa", "bbbbbbbbbbb"];
+            let mut songs = crate::queue_source::tests::watch(&ids, None, None).queue;
+            let episode = &mut songs[1];
+            episode.details.episode = Some(Default::default());
+            episode.duration = Some(100);
+            view.library
+                .positions
+                .set("guest", episode, 24., 100., false);
+            view.library.queue.replace(songs, 0);
+
+            for seek in [None, Some(0.), Some(13.)] {
+                for stop in [false, true] {
+                    view.stop_playback(cx);
+                    let checkpoint = LastPosition {
+                        track_id: ids[0].into(),
+                        seconds: 7.,
+                        duration: None,
+                    };
+                    view.position = checkpoint.seconds;
+                    view.listening.restored = Some(checkpoint.clone());
+                    view.library.last_position = Some(checkpoint);
+                    if let Some(seconds) = seek {
+                        view.seek_current(seconds, cx);
+                    }
+                    if stop {
+                        view.stop_playback(cx);
+                    }
+                    view.toggle_play(cx);
+                    let start = if stop { 0. } else { seek.unwrap_or(7.) };
+                    assert_eq!(requests(), [(start, false)], "seek={seek:?}, stop={stop}");
+                }
+            }
+
+            view.desktop_event(crate::media_controls::Event::Pause, cx);
+            view.skip_next(cx);
+            assert_eq!(requests(), [(24., false)]);
+
+            view.player_event(
+                PlayerEvent::Started {
+                    track_id: view.active_id.unwrap(),
+                    paused: false,
+                    captions: false,
+                },
+                cx,
+            );
+            view.desktop_event(crate::media_controls::Event::Pause, cx);
+            view.seek_current(32., cx);
+            view.set_audio_quality(AudioQuality::Low, cx);
+            assert_eq!(requests(), [(32., true)]);
+
+            // A relaunch shows where the episode stopped and how long it is, as for songs.
+            view.position = 40.;
+            view.sample_listening();
+            view.finish_listening(false);
+            let last = view.library.last_position.clone().unwrap();
+            assert_eq!(
+                (last.track_id.as_str(), last.seconds, last.duration),
+                (ids[1], 40., Some(100.))
+            );
+
+            view.stop_playback(cx);
+            let session = super::account::session("episode-resume");
+            view.account = Some(super::account::connection(session.clone()));
+            *view.session.write().unwrap() = Some(session.clone());
+            view.library.positions.set(
+                &session.resume_scope(),
+                view.library.queue.current().unwrap(),
+                42.,
+                100.,
+                false,
+            );
+            let (commands, pending) = async_channel::bounded(64);
+            view.account_commands = commands;
+            view.account_operation =
+                Some(crate::app::AccountOperation::RefreshFailed { resume: None });
+            view.toggle_play(cx);
+            let crate::account::Command::Refresh { operation, .. } = pending.try_recv().unwrap()
+            else {
+                panic!("Play must retry the failed account refresh");
+            };
+            assert!(requests().is_empty(), "Playback must wait for the account");
+            view.toggle_play(cx);
+            view.account_event(
+                crate::account::Event::Connected {
+                    operation,
+                    result: Ok(Some(super::account::connection(session.clone()))),
+                    save_session: false,
+                },
+                Some(window),
+                cx,
+            );
+            assert_eq!(
+                requests(),
+                [(42., true)],
+                "Play after reconnect must resume the account's episode position and honor Pause"
+            );
+
+            view.stop_playback(cx);
+            let previous = super::account::session_for("old-episode-resume", "previous-user||");
+            *view.session.write().unwrap() = Some(previous.clone());
+            view.account = Some(super::account::connection(previous.clone()));
+            view.library.positions.set(
+                &previous.resume_scope(),
+                view.library.queue.current().unwrap(),
+                68.,
+                100.,
+                false,
+            );
+            view.account_operation = Some(crate::app::AccountOperation::Activating {
+                operation: auth::Operation::default(),
+                resume: None,
+            });
+            view.toggle_play(cx);
+            assert!(
+                requests().is_empty(),
+                "Play must wait for credential activation"
+            );
+            view.account_event(
+                crate::account::Event::PlaybackReported {
+                    session: previous,
+                    video_id: ids[1].into(),
+                    result: Ok(()),
+                    session_rejected: false,
+                    watchtime: false,
+                    resume_seconds: Some(61.),
+                },
+                Some(window),
+                cx,
+            );
+            let Some(crate::app::AccountOperation::Activating { resume, .. }) =
+                view.account_operation.take()
+            else {
+                panic!("Playback must still be waiting for credential activation");
+            };
+            *view.session.write().unwrap() = Some(session.clone());
+            view.account = Some(super::account::connection(session));
+            view.clear_account_state(cx);
+            view.finish_account_playback(resume, false, cx);
+            assert_eq!(
+                requests(),
+                [(42., false)],
+                "Use the activated account's episode position"
+            );
+        });
+    })
+}
+
+/// A long stream can drop more than once. Each drop after real progress reopens it.
+#[test]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn interrupted_streams_reopen_after_progress_but_not_in_place() -> Result<()> {
+    use crate::player::{PlayerEvent, record_play_requests};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.account_operation = None;
+            let (player, requests) = record_play_requests();
+            view.player = Some(player);
+            let songs = crate::queue_source::tests::watch(&["aaaaaaaaaaa"], None, None).queue;
+            view.library.queue.replace(songs, 0);
+            view.toggle_play(cx);
+            requests();
+            for (seek_to, seconds, reopened) in [
+                (None, 600., true),
+                (Some(120.), 155., true),
+                (None, 1800., true),
+                (Some(1900.), 1905., false),
+            ] {
+                let track_id = view.active_id.unwrap();
+                view.player_event(
+                    PlayerEvent::Started {
+                        track_id,
+                        paused: false,
+                        captions: false,
+                    },
+                    cx,
+                );
+                if let Some(seconds) = seek_to {
+                    view.seek_current(seconds, cx);
+                    let seek = view.pending_seek.unwrap();
+                    view.player_event(
+                        PlayerEvent::SeekFinished {
+                            track_id,
+                            revision: seek.revision,
+                            result: Ok(seconds),
+                        },
+                        cx,
+                    );
+                }
+                view.player_event(PlayerEvent::StreamInterrupted { track_id, seconds }, cx);
+                if reopened {
+                    assert_eq!(requests(), [(seconds, false)], "drop at {seconds}s");
+                    assert_eq!(view.error, None);
+                } else {
+                    assert_eq!(requests(), []);
+                    assert_eq!(
+                        view.error.as_deref(),
+                        Some("The stream stopped early. Press Play to try again.")
+                    );
+                    view.toggle_play(cx);
+                    assert_eq!(requests(), [(seconds, false)], "Play resumes the song");
+                }
+            }
+        });
+    })
+}
+
+/// Seeking while a dropped stream reopens starts another reload of the same song.
+#[test]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn seeking_during_a_reopen_keeps_the_retry_guard() -> Result<()> {
+    use crate::player::{PlayerEvent, record_play_requests};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.account_operation = None;
+            let (player, requests) = record_play_requests();
+            view.player = Some(player);
+            let songs = crate::queue_source::tests::watch(&["aaaaaaaaaaa"], None, None).queue;
+            view.library.queue.replace(songs, 0);
+            view.toggle_play(cx);
+            let started = |view: &mut Music, cx: &mut gpui::Context<Music>| {
+                let track_id = view.active_id.unwrap();
+                view.player_event(
+                    PlayerEvent::Started {
+                        track_id,
+                        paused: false,
+                        captions: false,
+                    },
+                    cx,
+                );
+                track_id
+            };
+            let track_id = started(view, cx);
+            view.player_event(
+                PlayerEvent::StreamInterrupted {
+                    track_id,
+                    seconds: 600.,
+                },
+                cx,
+            );
+            view.seek_current(300., cx);
+            requests();
+            let track_id = started(view, cx);
+            view.player_event(
+                PlayerEvent::StreamInterrupted {
+                    track_id,
+                    seconds: 305.,
+                },
+                cx,
+            );
+            assert_eq!(requests(), []);
+            assert_eq!(
+                view.error.as_deref(),
+                Some("The stream stopped early. Press Play to try again.")
+            );
+            view.seek_current(200., cx);
+            assert_eq!(view.position, 200., "the seek bar moves while stopped");
+            view.toggle_play(cx);
+            assert_eq!(requests(), [(200., false)]);
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window; uses fixture comments"]
+fn a_comment_button_from_the_previous_view_cannot_crash_the_app() -> Result<()> {
+    use crate::app::player_page::PlayerTab;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let button = ui.update(|view, window, cx| {
+            view.account = None;
+            view.player_open = true;
+            let songs = crate::queue_source::tests::watch(&["aaaaaaaaaaa"], None, None).queue;
+            view.library.queue.replace(songs, 0);
+            view.seed_comments_for_render(false);
+            view.select_player_tab(PlayerTab::Comments, cx);
+            view.focus_first_comment_reply_for_test(window, cx)
+                .expect("The fixture must show a Replies button")
+        });
+        ui.frame().await;
+        ui.cx
+            .update_window(window.into(), |root, window, cx| {
+                assert!(button.is_focused(window));
+                let view = root.downcast::<Music>().unwrap();
+                let keystroke = gpui::Keystroke::parse("enter").unwrap();
+                window.dispatch_keystroke(keystroke.clone(), cx);
+                // Comments reset before Enter is released and the button is redrawn.
+                view.update(cx, |view, _| view.player_page.reset_account());
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
+                    cx,
+                );
+            })
+            .unwrap();
+    })
+}
+
+fn collection_source() -> CollectionPlayback {
+    let details = crate::catalog::parse_page(&serde_json::json!({
+        "header":{"musicResponsiveHeaderRenderer":{"title":{"simpleText":"Synthetic playlist"},"buttons":[
+            {"musicPlayButtonRenderer":{"playNavigationEndpoint":{"watchPlaylistEndpoint":{"playlistId":"PLsynthetic","params":"original%3D"}}}},
+            {"menuRenderer":{"items":[{"menuNavigationItemRenderer":{"icon":{"iconType":"MUSIC_SHUFFLE"},"navigationEndpoint":{"watchPlaylistEndpoint":{"playlistId":"PLsynthetic","params":"shuffle%3D"}}}}]}}
+        ]}},"contents":[]
+    }), "Synthetic playlist").unwrap().header.unwrap().collection;
+    CollectionPlayback::new("VLPLsynthetic", &details, PlaybackOrder::Original).unwrap()
+}
+
+fn artist_source(mix: bool, paired: bool) -> CollectionPlayback {
+    use crate::{
+        catalog::{CollectionDetails, PlaybackActions, PlaylistTarget},
+        watch::QueueShuffle,
+    };
+    use std::sync::Arc;
+    let target = |playlist: &str, params: &str| {
+        Arc::new(
+            PlaylistTarget::from_navigation(&serde_json::json!({
+                "watchPlaylistEndpoint":{"playlistId":playlist,"params":params}
+            }))
+            .unwrap(),
+        )
+    };
+    let details = CollectionDetails {
+        shuffle: Some(target("RDAOsynthetic", "header-shuffle%3D")),
+        mix: Some(target("RDEMsynthetic", "header-mix%3D")),
+        ..Default::default()
+    };
+    let mut source = if mix {
+        CollectionPlayback::mix("UCsynthetic", &details).unwrap()
+    } else {
+        CollectionPlayback::new("UCsynthetic", &details, PlaybackOrder::Shuffled).unwrap()
+    };
+    if paired {
+        let playlist = if mix {
+            "RDEMsynthetic"
+        } else {
+            "RDAOsynthetic"
+        };
+        source.apply_watch(&crate::watch::Watch {
+            current: None,
+            current_index: None,
+            queue: Vec::new(),
+            source: None,
+            lyrics: None,
+            related: None,
+            comments: None,
+            alternatives: None,
+            continuation: None,
+            source_target: None,
+            chips: Vec::new(),
+            shuffle: Some(QueueShuffle {
+                shuffled: false,
+                actions: Arc::new(PlaybackActions {
+                    play: target(playlist, "queue-original%3D"),
+                    shuffle: target(playlist, "queue-shuffle%3D"),
+                }),
+            }),
+        });
+    }
+    source
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playlist commands only"]
+fn desktop_shuffle_sets_the_requested_order_without_repeating_pending_requests() -> Result<()> {
+    use crate::{app::PlaybackQuery, media_controls::Event};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        for source in [
+            collection_source(),
+            artist_source(false, true),
+            artist_source(true, true),
+        ] {
+            ui.update(|view, _, cx| {
+            let (jobs, pending) = async_channel::bounded(4);
+            view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
+            view.account = None;
+            view.account_operation = None;
+            view.watch_pending = None;
+            view.library.autoplay = false;
+            view.library.queue.replace(continuation_page(0..3, None).tracks(), 1);
+            view.library.queue.collection = Some(source);
+            view.desktop_event(Event::Shuffle(false), cx);
+            assert!(view.playback_jobs.captured().is_empty());
+            view.desktop_event(Event::Shuffle(true), cx);
+            view.desktop_event(Event::Shuffle(true), cx);
+            let shuffled = view.playback_jobs.captured().try_recv().unwrap();
+            assert!(matches!(shuffled.query, PlaybackQuery::Collection(source) if source.order == PlaybackOrder::Shuffled));
+            assert!(view.playback_jobs.captured().is_empty());
+            view.desktop_event(Event::Shuffle(false), cx);
+            view.desktop_event(Event::Shuffle(false), cx);
+            let original = view.playback_jobs.captured().try_recv().unwrap();
+            assert!(matches!(original.query, PlaybackQuery::Collection(source) if source.order == PlaybackOrder::Original));
+            assert!(original.id > shuffled.id);
+            assert!(view.playback_jobs.captured().is_empty());
+            view.watch_pending = None;
+            view.library.queue.collection = None;
+            let tracks = view.library.queue.tracks.clone();
+            view.desktop_event(Event::Shuffle(true), cx);
+            view.desktop_event(Event::Shuffle(false), cx);
+            assert!(view.playback_jobs.captured().is_empty());
+            assert_eq!(view.library.queue.tracks, tracks);
+        });
+        }
+    })
+}
+
+#[cfg(target_os = "linux")]
+const DESKTOP_PLAYER_NAME: &str = "org.mpris.MediaPlayer2.yt_music_gpui";
+
+#[cfg(target_os = "linux")]
+async fn start_test_desktop_controls(
+    window: gpui::WindowHandle<Music>,
+    cx: &mut gpui::AsyncApp,
+) -> zbus::blocking::Connection {
+    use crate::{
+        media_controls::MediaControls,
+        player::{Player, PlayerOptions},
+    };
+    let connection = zbus::blocking::Connection::session().unwrap();
+    let bus = zbus::blocking::fdo::DBusProxy::new(&connection).unwrap();
+    let name = DESKTOP_PLAYER_NAME;
+    let owns_name = || bus.name_has_owner(name.try_into().unwrap()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while owns_name() {
+        assert!(
+            Instant::now() < deadline,
+            "The initial desktop service must stop"
+        );
+        cx.background_executor()
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+    window
+        .update(cx, |view, _, _| {
+            view.media_controls = Some(MediaControls::new().unwrap());
+            view.player = Some(
+                Player::new(PlayerOptions {
+                    audio_output: Some("null".into()),
+                    volume: 0.,
+                    ..Default::default()
+                })
+                .unwrap(),
+            );
+        })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !owns_name() {
+        assert!(
+            Instant::now() < deadline,
+            "The test desktop service must start"
+        );
+        cx.background_executor()
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+    connection
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playback only"]
+fn removing_the_last_loaded_song_updates_desktop_metadata_while_loading_more() -> Result<()> {
+    use crate::catalog::Item;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let connection = start_test_desktop_controls(window, ui.cx).await;
+        let (source, events) = crate::queue_source::Worker::with_page_loader(|| {
+            let mut tail = continuation_page(2..3, None);
+            let Item::Track(track) = &mut tail.shelves[0].items[0] else {
+                panic!("Expected one song in the continuation");
+            };
+            track.duration = Some(64);
+            Ok(tail)
+        });
+        ui.update(move |view, _, _| {
+            view.account = None;
+            view.account_operation = None;
+            view.library.autoplay = false;
+            view.queue_source = source;
+            view.queue_source.replace_queue(
+                &mut view.library.queue,
+                &continuation_page(0..2, Some("tail")),
+                1,
+                PageRequest::Browse,
+                None,
+            );
+            let tracks = view.library.queue.tracks_mut();
+            tracks[0].duration = Some(83);
+            tracks[1].duration = Some(232);
+            view.measured_duration = Some((view.library.queue.current().unwrap().id.clone(), 232.));
+            view.publish_desktop();
+        });
+
+        let player = zbus::blocking::proxy::Builder::<zbus::blocking::Proxy<'_>>::new(&connection)
+            .destination(DESKTOP_PLAYER_NAME)
+            .unwrap()
+            .path("/org/mpris/MediaPlayer2")
+            .unwrap()
+            .interface("org.mpris.MediaPlayer2.Player")
+            .unwrap()
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .unwrap();
+        let current = || {
+            let metadata: std::collections::HashMap<String, zbus::zvariant::OwnedValue> =
+                player.get_property("Metadata").unwrap();
+            (
+                <&str>::try_from(&metadata["xesam:title"])
+                    .unwrap()
+                    .to_owned(),
+                i64::try_from(&metadata["mpris:length"]).unwrap(),
+            )
+        };
+        assert_eq!(current(), ("Song 2".into(), 232_000_000));
+        ui.update(|view, _, cx| {
+            view.remove_queue_track(1, cx);
+            assert!(view.queue_waiting.is_some());
+        });
+        assert_eq!(current(), ("Song 1".into(), 83_000_000));
+
+        let event = events.recv().await.unwrap();
+        ui.update(move |view, _, cx| {
+            view.queue_source_result(event, cx);
+            assert_eq!(view.playback, Playback::Stopped);
+        });
+        assert_eq!(current(), ("Song 3".into(), 64_000_000));
+    })
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playback only"]
+fn desktop_metadata_follows_stopped_queue_selection() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let connection = start_test_desktop_controls(window, ui.cx).await;
+        ui.update(|view, window, cx| {
+            let mut tracks = continuation_page(0..3, None).tracks();
+            tracks[0].duration = Some(232);
+            tracks[1].duration = Some(83);
+            tracks[2].duration = None;
+            view.library.queue.replace(tracks, 0);
+            view.measured_duration = Some((view.library.queue.current().unwrap().id.clone(), 232.));
+            view.publish_desktop();
+            window.focus(&view.focus, cx);
+        });
+        ui.frame().await;
+
+        let player = zbus::blocking::proxy::Builder::<zbus::blocking::Proxy<'_>>::new(&connection)
+            .destination(DESKTOP_PLAYER_NAME)
+            .unwrap()
+            .path("/org/mpris/MediaPlayer2")
+            .unwrap()
+            .interface("org.mpris.MediaPlayer2.Player")
+            .unwrap()
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .unwrap();
+        let expect_track = |title, duration| {
+            let metadata: std::collections::HashMap<String, zbus::zvariant::OwnedValue> =
+                player.get_property("Metadata").unwrap();
+            assert_eq!(<&str>::try_from(&metadata["xesam:title"]).unwrap(), title);
+            assert_eq!(
+                metadata
+                    .get("mpris:length")
+                    .map(|length| i64::try_from(length).unwrap()),
+                duration
+            );
+            assert_eq!(
+                player.get_property::<String>("PlaybackStatus").unwrap(),
+                "Stopped"
+            );
+            assert_eq!(player.get_property::<i64>("Position").unwrap(), 0);
+        };
+        for (key, title, duration) in [
+            ("j", "Song 2", Some(83_000_000)),
+            ("j", "Song 3", None),
+            ("k", "Song 2", Some(83_000_000)),
+            ("k", "Song 1", Some(232_000_000)),
+        ] {
+            ui.key(key).await;
+            expect_track(title, duration);
+        }
+
+        ui.update(|view, _, _| {
+            let song = view.library.queue.current().unwrap().clone();
+            let mut video = continuation_page(1..2, None).tracks().remove(0);
+            video.title = "Matching video".into();
+            video.duration = Some(191);
+            view.library.video = false;
+            view.media_pair = Some(Box::new(crate::watch::MediaPair { song, video }));
+        });
+        for (video, title, duration) in [
+            (true, "Matching video", 191_000_000),
+            (false, "Song 1", 232_000_000),
+        ] {
+            ui.update(|view, _, cx| view.set_video_mode(video, cx));
+            expect_track(title, Some(duration));
+        }
+    })
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn switching_from_video_to_song_gives_the_new_stream_a_retry() -> Result<()> {
+    use crate::{
+        player::{PlayerEvent, record_play_requests},
+        watch::WatchMode,
+    };
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let (player, requests) = record_play_requests();
+        let failure = |track_id| PlayerEvent::Error {
+            track_id: Some(track_id),
+            message: "Synthetic stream open failure".into(),
+        };
+        let video_retry = ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.player = Some(player);
+            let mut track = continuation_page(0..1, None).tracks().remove(0);
+            track.details.wide_thumbnail = true;
+            view.library.queue.replace(vec![track], 0);
+            view.library.autoplay = false;
+            view.library.video = true;
+            view.toggle_player_page(cx);
+            view.play_current_at(Some(19.), true, WatchMode::Details, cx);
+            view.player_event(failure(view.active_id.unwrap()), cx);
+            view.active_id.unwrap()
+        });
+        assert_eq!(requests(), [(19., true), (19., true)]);
+
+        ui.frame().await;
+        let song_button = ui.update(|view, _, _| {
+            point(
+                view.player_page.video_bounds.get().unwrap().center().x - px(30.),
+                view.player_page.tabs_scroll.bounds().top() + px(18.),
+            )
+        });
+        ui.click(song_button, gpui::MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, cx| {
+            assert!(!view.library.video, "The Song control must switch modes");
+            let song = view.active_id.unwrap();
+            assert_ne!(song, video_retry);
+            assert!(matches!(
+                view.playback,
+                Playback::Loading {
+                    full_lookup: true,
+                    ..
+                }
+            ));
+            view.player_event(failure(video_retry), cx);
+            assert_eq!(
+                requests(),
+                [(19., true)],
+                "Only the mode switch should load"
+            );
+            view.player_event(failure(song), cx);
+            assert_eq!(
+                requests(),
+                [(19., true)],
+                "The new Song stream gets its own retry"
+            );
+            view.player_event(failure(view.active_id.unwrap()), cx);
+            assert!(requests().is_empty(), "Retry only once for this mode");
+            assert_eq!(view.playback, Playback::Stopped);
+        });
+    })
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playback only"]
+fn seek_drag_does_not_seek_a_replacement_song() -> Result<()> {
+    use crate::{media_controls::Event, player::PlayerEvent};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let _connection = start_test_desktop_controls(window, ui.cx).await;
+
+        ui.update(|view, _, cx| {
+            view.account = None;
+            view.account_operation = None;
+            view.library.autoplay = false;
+            view.library
+                .queue
+                .replace(continuation_page(0..2, None).tracks(), 0);
+            view.active_id = Some(1);
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            view.measured_duration = Some((view.library.queue.current().unwrap().id.clone(), 100.));
+            view.position = 10.;
+            cx.notify();
+        });
+        ui.frame().await;
+
+        let position = ui.update(|view, _, _| view.seek_bounds.get().center());
+        let [press, release] = super::left_click(position);
+        ui.click(position, gpui::MouseButton::Left);
+        ui.update(|view, _, cx| {
+            assert_eq!(view.playback_position(), 50., "The displayed bar must seek");
+            let seek = view.pending_seek.unwrap();
+            view.player_event(
+                PlayerEvent::SeekFinished {
+                    track_id: seek.track_id,
+                    revision: seek.revision,
+                    result: Ok(50.),
+                },
+                cx,
+            );
+        });
+        ui.frame().await;
+
+        ui.dispatch([press]);
+        ui.update(|view, _, cx| {
+            // A stopped transport keeps selection local. Next changes the
+            // selected song and duration without resolving a remote track.
+            view.desktop_event(Event::Stop, cx);
+            view.desktop_event(Event::Next, cx);
+            assert_eq!(view.library.queue.index, Some(1));
+            view.active_id = Some(2);
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            view.measured_duration = Some((view.library.queue.current().unwrap().id.clone(), 80.));
+            view.position = 2.;
+            view.notify_playback(cx);
+        });
+        ui.frame().await;
+        ui.dispatch([release]);
+        ui.update(|view, _, _| {
+            assert_eq!(
+                view.playback_position(),
+                2.,
+                "Releasing an old seek drag must leave the replacement song alone"
+            );
+        });
+    })
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playback only"]
+fn desktop_previous_follows_the_restart_position() -> Result<()> {
+    use crate::{app::playback::SeekIntent, player::PlayerEvent};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let connection = start_test_desktop_controls(window, ui.cx).await;
+
+        ui.update(|view, _, _| {
+            view.account = None;
+            view.account_operation = None;
+            view.library
+                .queue
+                .replace(continuation_page(0..2, None).tracks(), 0);
+            view.active_id = Some(1);
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            view.position = 0.;
+            view.publish_desktop();
+        });
+        let properties = zbus::blocking::Proxy::new(
+            &connection,
+            DESKTOP_PLAYER_NAME,
+            "/org/mpris/MediaPlayer2",
+            "org.freedesktop.DBus.Properties",
+        )
+        .unwrap();
+        let previous = || {
+            let value: zbus::zvariant::OwnedValue = properties
+                .call("Get", &("org.mpris.MediaPlayer2.Player", "CanGoPrevious"))
+                .unwrap();
+            bool::try_from(value).unwrap()
+        };
+
+        ui.update(|_, _, cx| cx.notify());
+        ui.frame().await;
+        let mut available = previous();
+        for (seconds, expected) in [
+            (2.75, false),
+            (3., false),
+            (3.25, true),
+            (3., false),
+            (3.25, true),
+        ] {
+            let renders = ui.update(|view, _, cx| view.player_bar.read(cx).renders);
+            ui.update(|view, _, cx| {
+                view.player_event(
+                    PlayerEvent::Position {
+                        track_id: 1,
+                        seconds,
+                    },
+                    cx,
+                );
+            });
+            assert_eq!(previous(), expected, "Previous at {seconds} seconds");
+            ui.frame().await;
+            if available != expected {
+                ui.update(|view, _, cx| {
+                    assert!(
+                        view.player_bar.read(cx).renders > renders,
+                        "Previous must redraw when its availability changes at {seconds} seconds"
+                    );
+                });
+            }
+            available = expected;
+        }
+
+        ui.update(|view, _, _| {
+            view.pending_seek = Some(SeekIntent {
+                track_id: 1,
+                revision: 2,
+                seconds: 0.,
+            });
+            view.publish_desktop();
+        });
+        assert!(
+            !previous(),
+            "The first queue row must use the pending seek position"
+        );
+
+        ui.update(|view, _, cx| {
+            view.player_event(
+                PlayerEvent::SeekFinished {
+                    track_id: 1,
+                    revision: 2,
+                    result: Err("Synthetic seek failed".into()),
+                },
+                cx,
+            );
+        });
+        assert!(previous(), "A rejected seek restores the prior capability");
+
+        ui.update(|view, _, _| {
+            view.library.queue.select(1);
+            view.position = 0.;
+            view.publish_desktop();
+        });
+        assert!(previous(), "A later queue row always has a previous row");
+
+        ui.update(|view, window, cx| {
+            view.active_id = None;
+            view.playback = Playback::Stopped;
+            view.library.queue.select(0);
+            let restored = crate::library::LastPosition {
+                track_id: view.library.queue.current().unwrap().id.clone(),
+                seconds: 2.,
+                duration: None,
+            };
+            view.position = restored.seconds;
+            view.listening.restored = Some(restored.clone());
+            view.library.last_position = Some(restored);
+            view.publish_desktop();
+            window.focus(&view.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        assert!(!previous());
+        super::render::key(ui.window, ui.cx, "k").await;
+        let position =
+            ui.update(|_, window, _| point(px(26.), window.viewport_size().height - px(36.)));
+        ui.click(position, gpui::MouseButton::Left);
+        ui.update(|view, _, _| {
+            assert_eq!(view.playback_position(), 2.);
+            assert_eq!(view.library.last_position.as_ref().unwrap().seconds, 2.);
+            assert_eq!(view.library.queue.index, Some(0));
+            assert!(!view.player_open);
+        });
+    })
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playback only"]
+fn desktop_seek_past_end_uses_next_availability() -> Result<()> {
+    use crate::media_controls::Event;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let connection = start_test_desktop_controls(window, ui.cx).await;
+
+        let events = ui.update(|view, _, _| {
+            view.account = None;
+            view.account_operation = None;
+            view.library.autoplay = false;
+            view.library.repeat = crate::library::Repeat::Off;
+            view.library
+                .queue
+                .replace(continuation_page(0..1, None).tracks(), 0);
+            view.watch_pending = None;
+            view.active_id = Some(1);
+            view.playback = Playback::Loaded {
+                paused: false,
+                buffering: false,
+            };
+            view.seekable = true;
+            view.measured_duration = Some((view.library.queue.current().unwrap().id.clone(), 30.));
+            view.position = 20.;
+            view.publish_desktop();
+            view.media_controls.as_ref().unwrap().events()
+        });
+        let properties = zbus::blocking::Proxy::new(
+            &connection,
+            DESKTOP_PLAYER_NAME,
+            "/org/mpris/MediaPlayer2",
+            "org.freedesktop.DBus.Properties",
+        )
+        .unwrap();
+        let interface = "org.mpris.MediaPlayer2.Player";
+        let can_go_next: zbus::zvariant::OwnedValue =
+            properties.call("Get", &(interface, "CanGoNext")).unwrap();
+        assert!(!bool::try_from(can_go_next).unwrap());
+        let player = zbus::blocking::Proxy::new(
+            &connection,
+            DESKTOP_PLAYER_NAME,
+            "/org/mpris/MediaPlayer2",
+            interface,
+        )
+        .unwrap();
+        let _: () = player.call("Next", &()).unwrap();
+        assert!(events.is_empty());
+
+        ui.update(|view, window, cx| window.focus(&view.focus, cx));
+        super::render::key(ui.window, ui.cx, "j").await;
+        ui.update(|view, _, _| {
+            assert_eq!(
+                view.active_id,
+                Some(1),
+                "J must leave the last song playing"
+            );
+            assert_eq!(view.position, 20.);
+        });
+        let next =
+            ui.update(|_, window, _| point(px(138.), window.viewport_size().height - px(36.)));
+        ui.click(next, gpui::MouseButton::Left);
+        ui.update(|view, _, _| {
+            assert_eq!(
+                view.active_id,
+                Some(1),
+                "Unavailable Next must leave playback alone"
+            );
+            assert!(!view.player_open);
+        });
+
+        let _: () = player.call("Seek", &(20_000_000_i64,)).unwrap();
+        let event = events.try_recv().unwrap();
+        assert!(matches!(event, Event::Seek { track_id: 1, offset } if offset == 20.));
+
+        ui.update(|view, _, cx| {
+            view.desktop_event(event, cx);
+            assert_eq!(view.library.queue.index, Some(0));
+            assert_eq!(
+                view.active_id,
+                Some(1),
+                "Next is unavailable at the end of the queue"
+            );
+            assert_eq!(
+                view.playback,
+                Playback::Loaded {
+                    paused: false,
+                    buffering: false
+                }
+            );
+            assert_eq!(view.position, 20.);
+            view.player_event(crate::player::PlayerEvent::Ended { track_id: 1 }, cx);
+            assert_eq!(view.playback, Playback::Stopped);
+        });
+    })
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic account and playlist commands only"]
+fn account_changes_cancel_pending_shuffle_in_desktop_controls() -> Result<()> {
+    use crate::{
+        app::{AccountOperation, BrowserConnection, PlaybackQuery},
+        media_controls::Event,
+        watch::WatchMode,
+    };
+    #[derive(Clone, Copy, Debug)]
+    enum Transition {
+        SignOut,
+        SignIn,
+        Restore,
+        CancelRefresh,
+        SwitchAccount,
+    }
+    use Transition::*;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let connection = start_test_desktop_controls(window, ui.cx).await;
+        let properties = zbus::blocking::Proxy::new(
+            &connection,
+            DESKTOP_PLAYER_NAME,
+            "/org/mpris/MediaPlayer2",
+            "org.freedesktop.DBus.Properties",
+        )
+        .unwrap();
+        let shuffle = || {
+            let value: zbus::zvariant::OwnedValue = properties
+                .call("Get", &("org.mpris.MediaPlayer2.Player", "Shuffle"))
+                .unwrap();
+            bool::try_from(value).unwrap()
+        };
+        let mut observed = Vec::new();
+        for transition in [SignOut, SignIn, Restore, CancelRefresh, SwitchAccount] {
+            let operation = auth::Operation::default();
+            let commands = ui.update(|view, _, cx| {
+                    let (jobs, pending) = async_channel::bounded(1);
+                    view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
+                    let (commands, pending) = async_channel::bounded(8);
+                    view.account_commands = commands;
+                    view.account = Some(super::account::connection(super::account::session(
+                        "shuffle-before",
+                    )));
+                    view.account_operation = match transition {
+                        SignOut => None,
+                        SignIn => Some(AccountOperation::Connecting(
+                            operation.clone(),
+                            BrowserConnection::Reading(serde_json::from_value(serde_json::json!({
+                                "browser":"Synthetic browser","name":"Synthetic profile","path":"/synthetic/profile"
+                            })).unwrap()),
+                        )),
+                        Restore => Some(AccountOperation::Restoring(operation.clone())),
+                        CancelRefresh => Some(AccountOperation::Refreshing {
+                            operation: operation.clone(),
+                            retry_change: false,
+                            resume: None,
+                        }),
+                        SwitchAccount => Some(AccountOperation::Refreshing {
+                            operation: operation.clone(),
+                            retry_change: false,
+                            resume: None,
+                        }),
+                    };
+                    view.overlay = None;
+                    view.watch_pending = None;
+                    view.library.autoplay = false;
+                    view.library
+                        .queue
+                        .replace(continuation_page(0..3, None).tracks(), 1);
+                    view.library.queue.collection = Some(collection_source());
+                    view.notify_playback(cx);
+                    pending
+                });
+            assert!(!shuffle());
+            let job = ui.update(|view, _, cx| {
+                view.desktop_event(Event::Shuffle(true), cx);
+                view.playback_jobs.captured().try_recv().ok()
+            });
+            assert!(
+                shuffle(),
+                "Pending shuffle must be published for {transition:?}"
+            );
+            ui.update(|view, window, cx| match transition {
+                SignOut => view.disconnect_account(cx),
+                SignIn | Restore => {
+                    view.account_event(
+                        crate::account::Event::Connected {
+                            operation: operation.clone(),
+                            result: Ok(Some(super::account::connection(super::account::session(
+                                "shuffle-after",
+                            )))),
+                            save_session: false,
+                        },
+                        Some(window),
+                        cx,
+                    );
+                    assert!(matches!(
+                        view.account_operation,
+                        Some(AccountOperation::Activating { .. })
+                    ));
+                }
+                CancelRefresh => view.cancel_connection(cx),
+                SwitchAccount => {
+                    view.account_event(
+                        crate::account::Event::Connected {
+                            operation: operation.clone(),
+                            result: Err("Synthetic refresh failure".into()),
+                            save_session: false,
+                        },
+                        Some(window),
+                        cx,
+                    );
+                    assert!(matches!(
+                        view.account_operation,
+                        Some(AccountOperation::RefreshFailed { resume: Some(_) })
+                    ));
+                    view.connect_account(window, cx);
+                    assert!(matches!(
+                        view.account_operation,
+                        Some(AccountOperation::Connecting(_, _))
+                    ));
+                }
+            });
+            let immediate = shuffle();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while ui.update(|view, _, _| {
+                matches!(
+                    view.account_operation,
+                    Some(AccountOperation::Activating { .. })
+                )
+            }) {
+                assert!(
+                    Instant::now() < deadline,
+                    "Synthetic activation must finish"
+                );
+                ui.cx
+                    .background_executor()
+                    .timer(Duration::from_millis(10))
+                    .await;
+            }
+            ui.update(|view, window, cx| {
+                if matches!(transition, SignOut) {
+                    let crate::account::Command::Disconnect { operation, .. } =
+                        commands.try_recv().unwrap()
+                    else {
+                        panic!("Sign-out must request account cleanup")
+                    };
+                    view.account_event(
+                        crate::account::Event::Disconnected {
+                            operation,
+                            result: Ok(()),
+                        },
+                        Some(window),
+                        cx,
+                    );
+                }
+                if let Some(job) = job {
+                    view.playback_result(
+                        job.watch_result(Err(anyhow::anyhow!("Late cancelled shuffle"))),
+                        cx,
+                    );
+                }
+                view.desktop_event(Event::Shuffle(false), cx);
+                // A new account reloads only the stopped song's details, not the shuffle.
+                let details = |query: &PlaybackQuery| {
+                    matches!(
+                        query,
+                        PlaybackQuery::Watch {
+                            mode: WatchMode::Details,
+                            ..
+                        }
+                    )
+                };
+                assert!(
+                    view.watch_pending
+                        .as_ref()
+                        .is_none_or(|pending| details(&pending.request))
+                );
+                assert_eq!(
+                    view.library.queue.collection.as_ref().unwrap().order,
+                    PlaybackOrder::Original
+                );
+                assert!(
+                    std::iter::from_fn(|| view.playback_jobs.captured().try_recv().ok())
+                        .all(|job| details(&job.query))
+                );
+            });
+            observed.push((transition, immediate, shuffle()));
+        }
+        assert!(
+            observed
+                .iter()
+                .all(|(_, immediate, settled)| !immediate && !settled),
+            "Cancelled shuffle must publish Original immediately and after late replies: {observed:?}"
+        );
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic account activation only"]
+fn collection_shuffle_refreshes_actions_only_when_the_account_changes() -> Result<()> {
+    use crate::app::{AccountOperation, BrowserConnection, PlaybackQuery};
+    use crate::player::{Player, PlayerOptions};
+    use std::sync::Arc;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        for (source, expected_saved) in [
+            (
+                collection_source(),
+                serde_json::json!({"id":"VLPLsynthetic","order":"Shuffled"}),
+            ),
+            (
+                artist_source(false, false),
+                serde_json::json!({"id":"UCsynthetic","order":"Original","artist_action":"Shuffle"}),
+            ),
+            (
+                artist_source(false, true),
+                serde_json::json!({"id":"UCsynthetic","order":"Shuffled","artist_action":"Shuffle"}),
+            ),
+            (
+                artist_source(true, false),
+                serde_json::json!({"id":"UCsynthetic","order":"Shuffled","artist_action":"Mix"}),
+            ),
+            (
+                artist_source(true, true),
+                serde_json::json!({"id":"UCsynthetic","order":"Shuffled","artist_action":"Mix"}),
+            ),
+        ] {
+            for (guest, same_account) in [(false, false), (true, false), (false, true)] {
+                let old = super::account::session("old-actions");
+                let mut fields = serde_json::to_value(&*old).unwrap();
+                fields["client_version"] = serde_json::json!("new-session");
+                if !same_account {
+                    fields["data_sync_id"] = serde_json::json!("different-user||");
+                }
+                let next = Arc::new(serde_json::from_value::<auth::Session>(fields).unwrap());
+                ui.update(|view, window, cx| {
+                if view.player.is_none() {
+                    view.player = Some(Player::new(PlayerOptions { audio_output:Some("null".into()), volume:0., ..Default::default() }).unwrap());
+                }
+                let (jobs, pending) = async_channel::bounded(1);
+                view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
+                view.watch_pending = None;
+                view.account = (!guest).then(|| super::account::connection(old.clone()));
+                *view.session.write().unwrap() = (!guest).then(|| old.clone());
+                view.library.queue.replace(continuation_page(0..3,None).tracks(), 1);
+                view.library.queue.collection = Some(source.clone());
+                let operation = auth::Operation::default();
+                view.account_operation = Some(if same_account {
+                    AccountOperation::Refreshing { operation:operation.clone(), retry_change:false, resume:None }
+                } else {
+                    AccountOperation::Connecting(operation.clone(), BrowserConnection::Reading(serde_json::from_value(serde_json::json!({
+                        "browser":"Synthetic browser","name":"Synthetic profile","path":"/synthetic/profile"
+                    })).unwrap()))
+                });
+                view.account_event(crate::account::Event::Connected {
+                    operation, result:Ok(Some(super::account::connection(next.clone()))), save_session:false,
+                },Some(window),cx);
+                assert!(matches!(view.account_operation, Some(AccountOperation::Activating { .. })));
+                view.shuffle_queue(cx);
+                assert!(view.playback_jobs.captured().is_empty());
+            });
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while ui.update(|view, _, _| {
+                    matches!(
+                        view.account_operation,
+                        Some(AccountOperation::Activating { .. })
+                    )
+                }) {
+                    assert!(
+                        Instant::now() < deadline,
+                        "Synthetic player must acknowledge account activation"
+                    );
+                    ui.cx
+                        .background_executor()
+                        .timer(Duration::from_millis(10))
+                        .await;
+                }
+                ui.update(|view,_,_| {
+                let job = view.playback_jobs.captured().try_recv().unwrap();
+                assert!(job.session.is_some_and(|session| Arc::ptr_eq(&session,&next)));
+                let PlaybackQuery::Collection(collection) = job.query else { panic!("Activation must replay the requested collection order") };
+                let expected = if same_account {
+                    source.toggled()
+                } else {
+                    serde_json::from_value(expected_saved.clone()).unwrap()
+                };
+                assert_eq!(collection,expected,"A new account must refresh actions; the same account can retain its issued pair");
+                assert!(view.playback_jobs.captured().is_empty());
+            });
+            }
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playlist response only"]
+fn a_playlist_header_with_shuffle_selected_renders() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            view.account = None;
+            view.navigate(
+                Route::Browse(BrowseLink::new("VLPLshuffle", "Playlist")),
+                cx,
+            );
+            let mut page = continuation_page(0..3, None);
+            page.header = crate::catalog::parse_page(
+                &serde_json::json!({"header": {"musicResponsiveHeaderRenderer": {
+                        "title": {"simpleText": "Playlist"}
+                    }}, "contents": []}),
+                "Playlist",
+            )
+            .unwrap()
+            .header;
+            page.header.as_mut().unwrap().collection.playlist_shuffle = Some(true);
+            super::navigation::reply(view, page, cx);
+        });
+        ui.frame().await;
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playlist only"]
+fn collection_shuffle_stays_on_the_open_page() -> Result<()> {
+    use crate::app::PlaybackQuery;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            let (jobs, pending) = async_channel::bounded(1);
+            view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
+            view.account = None;
+            view.library
+                .queue
+                .replace(continuation_page(0..3, None).tracks(), 1);
+            view.library.queue.collection = Some(collection_source());
+            view.player_open = false;
+            window.focus(&view.focus, cx);
+        });
+        for order in [PlaybackOrder::Shuffled, PlaybackOrder::Original] {
+            ui.key("s").await;
+            ui.update(|view, _, _| {
+                let job = view.playback_jobs.captured().try_recv().unwrap();
+                assert!(
+                    matches!(job.query, PlaybackQuery::Collection(source) if source.order == order)
+                );
+                assert!(
+                    !view.player_open,
+                    "Shuffle must not open the player page, as on the web"
+                );
+            });
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playlist responses only"]
+fn collection_shuffle_toggles_pending_requests_and_ignores_stale_results() -> Result<()> {
+    use crate::app::{AccountOperation, PlaybackIntent, PlaybackQuery};
+    use std::sync::atomic::Ordering;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let source = collection_source();
+        let tracks = continuation_page(0..3, None).tracks();
+        let watch = |shuffled| {
+            let queue = if shuffled {
+                vec![tracks[1].clone(), tracks[2].clone(), tracks[0].clone()]
+            } else {
+                tracks.clone()
+            };
+            crate::watch::Watch {
+                current: Some(queue[0].clone()),
+                current_index: Some(0),
+                queue,
+                source: Some("Synthetic playlist".into()),
+                ..crate::watch::Watch::default()
+            }
+        };
+        ui.update(|view, window, cx| {
+            let (jobs, pending) = async_channel::bounded(1);
+            view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
+            view.account = None;
+            view.account_operation = None;
+            view.library.autoplay = false;
+            view.library.queue.replace(tracks.clone(), 2);
+            view.library.queue.collection = Some(source.clone());
+            view.library.queue.playing_from = Some("Synthetic playlist".into());
+            view.player_open = true;
+            view.position = 14.7;
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            view.error = None;
+            window.focus(&view.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|_, window, _| {
+            super::render::capture(window, "collection-shuffle-before");
+        });
+        ui.key("s").await;
+        let first = ui.update(|view, _, _| {
+            assert_eq!(view.position, 0.);
+            assert!(matches!(view.playback, Playback::Loading { paused: false, .. }));
+            let job = view.playback_jobs.captured().try_recv().unwrap();
+            assert!(matches!(&job.query, PlaybackQuery::Collection(source) if source.order == PlaybackOrder::Shuffled));
+            job
+        });
+        ui.key("s").await;
+        ui.update(|view, _, cx| {
+            let latest = view.playback_jobs.captured().try_recv().unwrap();
+            assert!(matches!(&latest.query, PlaybackQuery::Collection(source) if source.order == PlaybackOrder::Original));
+            assert!(latest.id > first.id);
+            view.playback_result(first.watch_result(Ok(watch(true))), cx);
+            assert_eq!(view.library.queue.index, Some(2));
+            assert_eq!(view.library.queue.collection.as_ref().unwrap().order, PlaybackOrder::Original);
+            view.playback_result(
+                latest.watch_result(Err(anyhow::anyhow!("Synthetic unavailable playlist"))),
+                cx,
+            );
+            assert_eq!(view.library.queue.index, Some(2));
+            assert_eq!(view.error.as_deref(), Some("Synthetic unavailable playlist"));
+            view.error = None;
+        });
+        ui.key("s").await;
+        ui.update(|view, _, cx| {
+            let job = view.playback_jobs.captured().try_recv().unwrap();
+            let PlaybackQuery::Collection(_) = &job.query else {
+                panic!("Shuffle needs its collection source")
+            };
+            view.playback_result(job.watch_result(Ok(watch(true))), cx);
+            assert_eq!(view.library.queue.tracks.as_slice(), watch(true).queue);
+            assert_eq!(view.library.queue.index, Some(0));
+            assert!(
+                !view.library.queue.shuffled,
+                "Service queues must not enable local reshuffling or eager continuation loading"
+            );
+            assert_eq!(
+                view.library.queue.collection.as_ref().unwrap().order,
+                PlaybackOrder::Shuffled
+            );
+        });
+        ui.frame().await;
+        ui.update(|view, window, cx| {
+            super::render::capture(window, "collection-shuffle-active");
+            view.remove_queue_track(1, cx);
+            assert_eq!(view.library.queue.tracks.len(), 2);
+            // A current-song details read must not hide or replace the queue's source.
+            view.playback_request(
+                PlaybackQuery::Watch {
+                    track: Box::new(view.library.queue.current().unwrap().clone()),
+                    mode: crate::watch::WatchMode::Details,
+                },
+                cx,
+            );
+            view.playback_jobs.captured().try_recv().unwrap();
+        });
+        ui.key("s").await;
+        ui.update(|view, _, cx| {
+            let job = view.playback_jobs.captured().try_recv().unwrap();
+            let PlaybackQuery::Collection(collection) = &job.query else {
+                panic!("Unshuffle needs its collection source")
+            };
+            assert_eq!(collection.order, PlaybackOrder::Original);
+            let issued_id = job.id;
+            view.playback_result(job.watch_result(Ok(watch(false))), cx);
+            assert_eq!(view.library.queue.tracks.as_slice(), tracks);
+            assert_eq!(view.library.queue.index, Some(0));
+            view.library.queue =
+                serde_json::from_value(serde_json::to_value(&view.library.queue).unwrap()).unwrap();
+            view.account_operation = Some(AccountOperation::Refreshing {
+                operation: auth::Operation::default(),
+                retry_change: false,
+                resume: None,
+            });
+            view.shuffle_queue(cx);
+            view.shuffle_queue(cx);
+            let Some(AccountOperation::Refreshing {
+                resume:
+                    Some(PlaybackIntent::Queue {
+                        query: PlaybackQuery::Collection(collection),
+                        ..
+                    }),
+                ..
+            }) = &view.account_operation
+            else {
+                panic!("Account recovery must retain the latest shuffle action")
+            };
+            assert_eq!(collection.order, PlaybackOrder::Original);
+            assert!(view.playback_jobs.captured().is_empty());
+            assert!(view.playback_generation.load(Ordering::Relaxed) > issued_id);
+            view.account_operation = None;
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic queue and local connection failures only"]
+fn natural_advancement_retries_a_failed_prefetch_and_continues_the_queue() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap();
+        let mut calls = 0;
+        let (source, events) = crate::queue_source::Worker::with_page_loader(move || {
+            calls += 1;
+            if calls <= 2 {
+                return Err(client
+                    .get("http://127.0.0.1:0")
+                    .send()
+                    .unwrap_err()
+                    .without_url()
+                    .into());
+            }
+            Ok(continuation_page(100..102, None))
+        });
+        ui.update(move |view, _, cx| {
+            view.account = None;
+            view.library.autoplay = false;
+            view.queue_source = source;
+            view.queue_source.replace_queue(
+                &mut view.library.queue,
+                &continuation_page(0..100, Some("tail")),
+                99,
+                PageRequest::Browse,
+                None,
+            );
+            view.playback = Playback::Stopped;
+            view.error = None;
+            view.prefetch_queue(cx);
+        });
+        for _ in 0..2 {
+            let event = events.recv().await.unwrap();
+            ui.update(move |view, _, cx| view.queue_source_result(event, cx));
+        }
+        ui.update(|view, _, cx| {
+            assert!(view.queue_source.error().is_some());
+            assert_eq!(view.library.queue.tracks.len(), 100);
+            assert_eq!(view.library.queue.index, Some(99));
+            view.next(true, cx);
+            assert!(
+                view.queue_waiting.is_some(),
+                "A natural end must retry the failed prefetch"
+            );
+            assert!(view.queue_source.error().is_none());
+        });
+        let event = events.recv().await.unwrap();
+        ui.update(move |view, _, cx| {
+            view.queue_source_result(event, cx);
+            assert_eq!(view.library.queue.index, Some(100));
+            assert_eq!(view.library.queue.current().unwrap().id, "00000000100");
+            assert_eq!(view.library.queue.tracks.len(), 102);
+            assert!(!view.library.queue.incomplete);
+            assert!(view.queue_waiting.is_none());
+            assert!(view.error.is_none());
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic queue and local connection failures only"]
+fn queue_retry_keeps_the_next_intent_and_a_stopped_retry_cannot_play() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap();
+        let mut calls = 0;
+        let (source, events) = crate::queue_source::Worker::with_page_loader(move || {
+            calls += 1;
+            if calls <= 4 {
+                let error = client
+                    .get("http://127.0.0.1:0")
+                    .send()
+                    .unwrap_err()
+                    .without_url();
+                return Err(error).context("The continuation request for the remaining playlist tracks failed before the next page arrived");
+            }
+            Ok(continuation_page(1..2, None))
+        });
+        ui.update(move |view, _, cx| {
+            view.account = None;
+            view.library.autoplay = false;
+            view.queue_source = source;
+            view.queue_source.replace_queue(
+                &mut view.library.queue,
+                &continuation_page(0..1, Some("tail")),
+                0,
+                PageRequest::Collection("VLqueue-retry".into()),
+                None,
+            );
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            view.player_open = true;
+            view.error = None;
+            view.prefetch_queue(cx);
+        });
+        for _ in 0..2 {
+            let event = events.recv().await.unwrap();
+            ui.update(move |view, _, cx| view.queue_source_result(event, cx));
+        }
+        ui.update(|view, _, cx| {
+            assert!(
+                view.playback.is_paused(),
+                "Failed prefetch must not change the current song's pause state"
+            );
+            view.next(false, cx);
+            let intent = view.queue_waiting.unwrap().playback;
+            assert!(
+                intent != Playback::Stopped && !intent.is_paused(),
+                "Next from pause plays the song it reaches, as on the web"
+            );
+        });
+        let event = events.recv().await.unwrap();
+        ui.update(move |view, _, cx| {
+            view.queue_source_result(event, cx);
+            assert_eq!(view.playback, Playback::Stopped);
+            assert!(!view.queue_waiting.unwrap().playback.is_paused());
+            assert!(view.queue_source.error().is_some());
+            assert!(view.library.queue.incomplete);
+            assert_eq!(view.library.queue.index, Some(0));
+        });
+        super::layout::retry_compact_queue(window, ui.cx, &events).await;
+        ui.update(|view, _, cx| {
+            assert!(
+                view.queue_source.error().is_none(),
+                "Clicking Retry must dispatch a new continuation request"
+            );
+            assert!(!view.queue_waiting.unwrap().playback.is_paused());
+            assert!(
+                matches!(view.playback, Playback::Loading { paused: false, .. }),
+                "Retry must preserve the queue's intent"
+            );
+            view.stop_playback(cx);
+        });
+        let event = events.recv().await.unwrap();
+        ui.update(move |view, _, cx| {
+            view.queue_source_result(event, cx);
+            assert_eq!(view.library.queue.tracks.len(), 2);
+            assert_eq!(view.library.queue.index, Some(0));
+            assert_eq!(view.playback, Playback::Stopped);
+            assert!(view.active_id.is_none());
+            assert!(view.queue_waiting.is_none());
+            assert!(view.error.is_none());
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires isolated desktop/D-Bus and network; set YT_MUSIC_NATIVE_TESTS=1"]
+fn fallback_notice_survives_playback_and_shuffle_loads_the_whole_playlist() -> Result<()> {
+    use std::{io::Write as _, os::unix::fs::OpenOptionsExt as _};
+    super::isolate()?;
+    // Stand in for the yt-dlp the app would run, reporting an unreviewed version
+    // so the account falls back to guest streams.
+    let ytdlp = crate::player::find_ytdlp()?;
+    let ytdlp = ytdlp
+        .to_str()
+        .filter(|path| !path.contains('\''))
+        .context("Unquotable yt-dlp path")?;
+    let wrapper =
+        PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").context("Set private runtime")?)
+            .join("yt-dlp");
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(&wrapper)?.write_all(format!(
+        "#!/bin/sh\nfor arg; do\n  if [ \"$arg\" = --version ]; then echo native-test-mismatch; exit 0; fi\ndone\nexec '{ytdlp}' \"$@\"\n"
+    ).as_bytes())?;
+    crate::player::TEST_YTDLP
+        .set(wrapper)
+        .ok()
+        .context("yt-dlp stand-in already set")?;
+
+    let (completed, result) = async_channel::bounded::<Result<()>>(1);
+    gpui_platform::application().with_assets(crate::assets::Assets).run(move |cx| {
+        crate::assets::load_fonts(cx).unwrap();
+        crate::input::init(cx);
+        let window = cx.open_window(WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(40.), px(40.)), size(px(1320.), px(860.))))),
+            titlebar: Some(TitlebarOptions { title: Some("Music playback integration test".into()), ..Default::default() }),
+            focus: true,
+            ..Default::default()
+        }, |window, cx| cx.new(|cx| {
+            let mut music = Music::new(Startup::Guest, None, window, cx);
+            for target in CatalogTarget::ALL { music.catalog_requests.cancel(target); }
+            music.library.queue.replace(vec![Track {
+                id: "dQw4w9WgXcQ".into(), title: "Never Gonna Give You Up".into(), artist: "Rick Astley".into(),
+                album: None, duration: None, thumbnail: None, details: Default::default(),
+            }], 0);
+            music.library.autoplay = false;
+            music.library.video = false;
+            music.library.volume = 0.;
+            let player = music.player.as_ref().unwrap();
+            player.set_volume(0.).unwrap_or_else(|error| panic!("{error:#}; startup events: {:?}", std::iter::from_fn(|| player.try_recv()).collect::<Vec<_>>()));
+            music.player_open = true;
+            music
+        })).unwrap();
+        cx.activate(true);
+        cx.spawn(async move |cx| {
+            let outcome: Result<()> = async {
+                let response = window.update(cx, |music, _, _| {
+                    music.player.as_ref().unwrap().set_credentials(auth::PlaybackCredentials {
+                        message: [br##"{"cookies":"# Netscape HTTP Cookie File\n","account":{"authuser":"0","delegated_session_id":null,"data_sync_id":"synthetic||"}}"##.as_slice(), b"\n"].concat(),
+                    })
+                })??;
+                response.recv().await.context("Player closed credential response")?.map_err(anyhow::Error::msg)?;
+                // Account activation and play_current both replace transient notices.
+                cx.background_executor().timer(Duration::from_millis(200)).await;
+                window.update(cx, |music, _, cx| music.play_current(cx))?;
+                let deadline = Instant::now() + Duration::from_secs(40);
+                loop {
+                    if window.update(cx, |music, _, _| music.position > 0. && matches!(music.playback, Playback::Loaded { .. }))? { break; }
+                    ensure!(Instant::now() < deadline, "Guest fallback did not start audio");
+                    cx.background_executor().timer(Duration::from_millis(20)).await;
+                }
+                let deadline = Instant::now() + Duration::from_secs(2);
+                loop {
+                    let notice = window.update(cx, |music, _, _| music.notice.clone())?;
+                    if notice.as_deref().is_some_and(|notice| notice.contains("Playing public streams as a guest")) { break; }
+                    ensure!(Instant::now() < deadline, "Version mismatch notice was erased before playback: {notice:?}");
+                    cx.background_executor().timer(Duration::from_millis(20)).await;
+                }
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                println!("UI_NOTICE_READY pid={}", std::process::id());
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                window.update(cx, |music, _, cx| music.stop_playback(cx))?;
+                let page = cx.background_executor().spawn(async {
+                    Catalog::new()?.browse(&BrowseLink::new("VLPL979721712CED57BB", "The 200 Greatest Rock & Pop Songs Of All Time"))
+                }).await?;
+                let initial = page.tracks();
+                ensure!(!initial.is_empty() && page.continuation.is_some(), "Use a playlist with continuation pages");
+                let first = initial[0].id.clone();
+                let initial_count = initial.len();
+                let initial_ids: HashSet<_> = initial.into_iter().map(|track| track.id).collect();
+                window.update(cx, |music, _, cx| {
+                    music.queue_source.replace_queue(&mut music.library.queue, &page, 0, PageRequest::Browse, None);
+                    music.route = Route::Browse(BrowseLink::new("VLPL979721712CED57BB", page.title.clone()));
+                    music.page = page;
+                    music.rebuild_rows();
+                    music.error = None;
+                    music.shuffle_queue(cx);
+                })?;
+                let deadline = Instant::now() + Duration::from_secs(60);
+                loop {
+                    let (incomplete, error) = window.update(cx, |music, _, _| (music.library.queue.incomplete, music.error.clone()))?;
+                    ensure!(error.is_none(), "Playlist shuffle failed: {error:?}");
+                    if !incomplete { break; }
+                    ensure!(Instant::now() < deadline, "Shuffle did not finish all continuation pages");
+                    cx.background_executor().timer(Duration::from_millis(50)).await;
+                }
+                window.update(cx, |music, _, _| -> Result<()> {
+                    let queue = &music.library.queue;
+                    ensure!(queue.tracks.len() > initial_count, "Shuffle did not fetch continuation tracks");
+                    ensure!(queue.current().is_some_and(|track| track.id == first) && queue.index == Some(0), "Shuffle moved the current track");
+                    ensure!(queue.tracks.iter().skip(1).take(initial_count - 1).any(|track| !initial_ids.contains(&track.id)), "Continuation pages were not mixed into the upcoming queue");
+                    ensure!(music.toast.as_ref().map(|toast| toast.text.as_ref()) == Some("Upcoming songs shuffled"));
+                    println!("SHUFFLE_LOADED initial={initial_count} total={} current_preserved=true", queue.tracks.len());
+                    Ok(())
+                })??;
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                println!("UI_SHUFFLE_READY pid={}", std::process::id());
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                Ok(())
+            }.await;
+            if let Err(error) = &outcome { eprintln!("Native playback check: {error:#}"); }
+            let _ = completed.send_blocking(outcome);
+            cx.update(|cx| cx.quit());
+        }).detach();
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(Duration::from_secs(120)).await;
+            cx.update(|cx| cx.quit());
+        }).detach();
+    });
+    result
+        .try_recv()
+        .context("Native playback check did not finish")?
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic account and watch replies only"]
+fn an_older_watch_reply_cannot_undo_a_confirmed_library_change() -> Result<()> {
+    check_older_watch_reply_after_song_menu_edit(true, false)
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic account and watch replies only"]
+fn an_older_watch_reply_cannot_undo_a_confirmed_like() -> Result<()> {
+    check_older_watch_reply_after_song_menu_edit(false, false)
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic account and watch replies only"]
+fn an_older_watch_reply_cannot_undo_a_like_after_refresh() -> Result<()> {
+    check_older_watch_reply_after_song_menu_edit(false, true)
+}
+
+fn check_older_watch_reply_after_song_menu_edit(library: bool, refresh: bool) -> Result<()> {
+    use crate::account::{self, Effect, Mutation};
+    use crate::app::PlaybackQuery;
+    use crate::catalog::Rating;
+    use crate::watch::{Watch, WatchMode};
+
+    super::navigation::check_cache_window(async move |mut ui| {
+        let window = ui.window;
+        let (sender, commands) = async_channel::unbounded();
+        let (song, job) = ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account_commands = sender;
+            view.library.autoplay = false;
+            let mut song = view.page.tracks()[0].clone();
+            song.details.in_library = library.then_some(false);
+            song.details.add_library = library.then(|| "fixture-save".into());
+            song.details.remove_library = library.then(|| "fixture-remove".into());
+            song.details.rating = (!library).then_some(Rating::Indifferent);
+            view.library.queue.replace(vec![song.clone()], 0);
+            view.load_current_details(cx);
+            let job = view.playback_jobs.captured().try_recv().unwrap();
+            assert!(matches!(&job.query, PlaybackQuery::Watch {
+                    track, mode: WatchMode::Details
+                } if track.id == song.id));
+            (song, job)
+        });
+
+        async fn choose_song_edit(window: gpui::WindowHandle<Music>, cx: &mut gpui::AsyncApp) {
+            window
+                .update(cx, |view, window, cx| {
+                    let song = view.library.queue.current().unwrap().clone();
+                    view.open_track_menu(song, None, window, cx);
+                })
+                .unwrap();
+            super::render::wait_for_presented_frame(window, cx).await;
+            super::render::key(window, cx, "home").await;
+            for _ in 0..3 {
+                super::render::key(window, cx, "down").await;
+            }
+            super::render::key(window, cx, "enter").await;
+        }
+
+        let matches_command = |mutation: &Mutation, enable| match mutation {
+            Mutation::SongLibrary { track, save } => {
+                library && track.id == song.id && *save == enable
+            }
+            Mutation::RateSong { track, rating } => {
+                !library
+                    && track.id == song.id
+                    && *rating
+                        == if enable {
+                            Rating::Like
+                        } else {
+                            Rating::Indifferent
+                        }
+            }
+            _ => false,
+        };
+        choose_song_edit(window, ui.cx).await;
+        let account::Command::Apply { session, mutation } = commands.try_recv().unwrap() else {
+            panic!("The song menu must submit an account edit");
+        };
+        assert!(matches_command(&mutation, true));
+        ui.update(|view, window, cx| {
+            view.account_event(
+                account::Event::Applied {
+                    session,
+                    mutation,
+                    result: Ok(Effect::Changed),
+                    session_rejected: false,
+                },
+                Some(window),
+                cx,
+            );
+            let current = view.library.queue.current().unwrap();
+            if library {
+                assert_eq!(current.details.in_library, Some(true));
+            } else {
+                assert!(view.is_liked(current));
+            }
+            if refresh {
+                view.refresh_remote(cx);
+            }
+            let mut issued = song.clone();
+            issued.details.in_library = Some(!library);
+            let watch = Watch {
+                current: Some(issued.clone()),
+                queue: vec![issued],
+                current_index: Some(0),
+                ..Watch::default()
+            };
+            view.playback_result(job.watch_result(Ok(watch)), cx);
+            assert!(
+                view.current_watch().is_some(),
+                "The song still needs its playback details"
+            );
+            assert_eq!(
+                view.library.queue.current().unwrap().details.in_library,
+                Some(true),
+                "Keep the confirmed save and accept library details independently of ratings"
+            );
+        });
+
+        choose_song_edit(window, ui.cx).await;
+        let account::Command::Apply { mutation, .. } = commands.try_recv().unwrap() else {
+            panic!("The reopened song menu must submit an account edit");
+        };
+        assert!(
+            matches_command(&mutation, false),
+            "The old reply must leave the confirmed edit available to undo"
+        );
+    })
+}
