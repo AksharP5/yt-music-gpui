@@ -974,7 +974,8 @@ impl Music {
             .w_full()
             .h(px(style.height()))
             .pl(px(style.padding()))
-            .pr(px(16.))
+            // Search rows end in their menu 8px from the edge, as on the web.
+            .pr(px(if style == RowStyle::Search { 8. } else { 16. }))
             .when(style == RowStyle::ArtistTable, |row| row.gap(px(24.)))
             .rounded(px(4.))
             .when(style.artist(), |row| row.rounded_none())
@@ -1108,13 +1109,27 @@ impl Music {
         // A category's results are divided; the web's mixed results are not.
         let divided =
             matches!(&self.route, Route::Search(search) if search.filter != SearchFilter::All);
+        // The web's mixed results run 16px past the column on the right.
+        let overhang = if style == RowStyle::Search && !divided {
+            16.
+        } else {
+            0.
+        };
         let wrap_row = |row| {
-            div().w_full().px(px(inset)).child(row).when(divided, |d| {
-                d.child(div().h(px(1.)).bg(gpui::white().opacity(0.1)))
-            })
+            div()
+                .w_full()
+                .pl(px(inset))
+                .pr(px((inset - overhang).max(0.)))
+                .child(row)
+                .when(divided, |d| {
+                    d.child(div().h(px(1.)).bg(gpui::white().opacity(0.1)))
+                })
         };
         let Some(track) = track.cloned() else {
-            row = row.child(self.item_row_menu("collection-menu", index, "music-row", cx));
+            row = row.child(
+                self.item_row_menu("collection-menu", index, "music-row", cx)
+                    .size(px(36.)),
+            );
             return wrap_row(row).into_any_element();
         };
         let menu_track = track.clone();
