@@ -1076,7 +1076,7 @@ impl Music {
     pub(in crate::app) fn playlist_choices_result(
         &mut self,
         response: CatalogResult<Choices>,
-        window: &mut Window,
+        window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
         let Query::PlaylistChoices(video_ids) = &response.job.query else {
@@ -1109,7 +1109,9 @@ impl Music {
         }
         match response.result {
             Ok(choices) => {
-                if let Some(target) = self.picker_focus.focused(window) {
+                if let Some(window) = window
+                    && let Some(target) = self.picker_focus.focused(window)
+                {
                     let previous = self.playlist_picker_choices().index_of(&target);
                     match ChoiceList::Server(&choices).index_of(&target) {
                         Some(index) if Some(index) != previous => {
@@ -1432,11 +1434,7 @@ impl CatalogRequests {
         self
     }
 
-    pub(super) fn start(
-        window: &mut Window,
-        cx: &mut Context<Music>,
-        home: Option<HomePrefetch>,
-    ) -> Self {
+    pub(super) fn start(cx: &mut Context<Music>, home: Option<HomePrefetch>) -> Self {
         let catalog_requests = CatalogRequests::new();
         let (results, completed) = async_channel::unbounded::<CatalogEvent>();
         let generations = catalog_requests.generations.clone();
@@ -1548,19 +1546,18 @@ impl CatalogRequests {
                 }
             }
         });
-        cx.spawn_in(window, async move |view, cx| {
+        cx.spawn(async move |view, cx| {
             while let Ok(result) = completed.recv().await {
-                if view
-                    .update_in(cx, |view, window, cx| match result {
-                        CatalogEvent::Page(result) => view.catalog_result(*result, cx),
-                        CatalogEvent::PlaylistChoices(result) => {
-                            view.playlist_choices_result(*result, window, cx)
-                        }
-                        CatalogEvent::Suggestions(result) => {
-                            view.suggestions_result(*result, window, cx)
-                        }
-                    })
-                    .is_err()
+                if Music::update_with_window(&view, cx, |view, window, cx| match result {
+                    CatalogEvent::Page(result) => view.catalog_result(*result, cx),
+                    CatalogEvent::PlaylistChoices(result) => {
+                        view.playlist_choices_result(*result, window, cx)
+                    }
+                    CatalogEvent::Suggestions(result) => {
+                        view.suggestions_result(*result, window.as_deref(), cx)
+                    }
+                })
+                .is_err()
                 {
                     break;
                 }
