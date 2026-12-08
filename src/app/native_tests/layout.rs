@@ -1,0 +1,1139 @@
+//! Input and geometry regressions for horizontally clipped controls and collection pages.
+use super::keyboard::destination;
+use super::navigation::check_cache_window;
+use super::{
+    NativeWindow,
+    render::{capture, key},
+};
+use crate::app::{Music, Overlay, Playback, Route, sync::tests::page};
+use crate::catalog::{BrowseChoice, BrowseLink, ShelfLayout};
+use crate::theme::Theme;
+use gpui::{
+    App, AsyncApp, Bounds, FocusHandle, Global, MouseButton, Pixels, PlatformInput, Point,
+    ScrollDelta, ScrollHandle, ScrollWheelEvent, SharedString, TextRun, Window, WindowHandle, font,
+    point, px, size,
+};
+
+#[derive(Default)]
+struct CardSubtitleFocus(Vec<FocusHandle>);
+impl Global for CardSubtitleFocus {}
+
+/// The text of the last tooltip drawn, recorded only while a test asks.
+#[derive(Default)]
+struct ShownHint(Option<SharedString>);
+impl Global for ShownHint {}
+
+pub(in crate::app) fn observe_hint(text: &SharedString, cx: &mut App) {
+    if cx.has_global::<ShownHint>() {
+        cx.global_mut::<ShownHint>().0 = Some(text.clone());
+    }
+}
+
+/// Where the last tooltip was placed and the control it describes.
+#[derive(Default)]
+struct PlacedHint(Option<(Bounds<Pixels>, Bounds<Pixels>)>);
+impl Global for PlacedHint {}
+
+pub(in crate::app) fn observe_hint_bounds(
+    anchor: Bounds<Pixels>,
+    hint: Bounds<Pixels>,
+    cx: &mut App,
+) {
+    if cx.has_global::<PlacedHint>() {
+        cx.global_mut::<PlacedHint>().0 = Some((anchor, hint));
+    }
+}
+
+pub(in crate::app) fn observe_card_subtitle(handles: &[FocusHandle], cx: &mut App) {
+    if cx.has_global::<CardSubtitleFocus>() {
+        cx.global_mut::<CardSubtitleFocus>().0 = handles.to_vec();
+    }
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn tab_and_enter_follow_each_linked_card_subtitle_run() -> anyhow::Result<()> {
+    use crate::catalog::{Collection, CreditRun, Item};
+
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let artist = BrowseLink::new("UCfixture-artist", "First Artist");
+        let mut creator = BrowseLink::new("UCfixture-creator", "Second Artist");
+        creator.params = Some("issued-creator-params".into());
+        ui.update(|view, win, cx| {
+            cx.set_global(CardSubtitleFocus::default());
+            view.route = Route::Home;
+            view.page = page(1, false);
+            let shelf = &mut view.page.shelves[0];
+            shelf.layout = ShelfLayout::Cards;
+            shelf.items = vec![Item::Collection(Collection {
+                id: "MPREfixture".into(),
+                title: "An album".into(),
+                subtitle: "Album • First Artist and Second Artist".into(),
+                thumbnail: None,
+                details: crate::catalog::CollectionDetails {
+                    subtitle_runs: vec![
+                        CreditRun::Plain("Album • ".into()),
+                        CreditRun::Link(artist),
+                        CreditRun::Plain(" and ".into()),
+                        CreditRun::Link(creator.clone()),
+                    ],
+                    ..Default::default()
+                },
+            })];
+            view.rebuild_rows();
+            win.focus(&view.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        let handles = ui.update(|_, _, cx| cx.global::<CardSubtitleFocus>().0.clone());
+        assert_eq!(handles.len(), 2);
+        let focused = |cx: &mut AsyncApp, index: usize| {
+            window
+                .update(cx, |_, win, _| handles[index].is_focused(win))
+                .unwrap()
+        };
+        for _ in 0..32 {
+            ui.key("tab").await;
+            if focused(ui.cx, 0) {
+                break;
+            }
+        }
+        assert!(focused(ui.cx, 0), "Tab must reach the first subtitle link");
+        ui.key("tab").await;
+        assert!(focused(ui.cx, 1), "Tab must reach the second subtitle link");
+        ui.key("enter").await;
+        ui.update(|view, _, _| {
+            assert!(matches!(destination(view), Route::Browse(link) if link == &creator));
+        });
+    })
+}
+
+struct QueueError {
+    message: gpui::TextLayout,
+    retry: gpui::Bounds<Pixels>,
+}
+impl Global for QueueError {}
+
+pub(in crate::app) fn observe_queue_error(row: gpui::Div, text: &gpui::StyledText) -> gpui::Div {
+    let message = text.layout().clone();
+    row.on_children_prepainted(move |children, _, cx| {
+        cx.set_global(QueueError {
+            message: message.clone(),
+            retry: *children.last().unwrap(),
+        });
+    })
+}
+
+pub(super) async fn retry_compact_queue(
+    window: WindowHandle<Music>,
+    cx: &mut AsyncApp,
+    events: &async_channel::Receiver<crate::queue_source::Event>,
+) {
+    let mut ui = NativeWindow { window, cx };
+    compact_retry_position(&mut ui, 960., 680.).await;
+    // Tab from the sole queue row's menu to Retry.
+    let before = ui.update(|view, win, cx| {
+        view.queue_focus.focus(1, win, cx);
+        serde_json::to_value(&view.library.queue).unwrap()
+    });
+    key(ui.window, ui.cx, "tab").await;
+    key(ui.window, ui.cx, "enter").await;
+    ui.update(|view, _, _| assert!(view.queue_source.error().is_none(), "Enter must retry"));
+    let failed = events.recv().await.unwrap();
+    ui.update(|view, _, cx| {
+        view.queue_source_result(failed, cx);
+        assert!(view.queue_source.error().is_some());
+        assert_eq!(
+            serde_json::to_value(&view.library.queue).unwrap(),
+            before,
+            "the failed retry changed the loaded queue"
+        );
+    });
+    let retry = compact_retry_position(&mut ui, 850., 560.).await;
+    ui.click(retry, MouseButton::Left);
+}
+
+async fn compact_retry_position(
+    ui: &mut NativeWindow<'_>,
+    width: f32,
+    height: f32,
+) -> Point<Pixels> {
+    ui.update(|_, win, _| win.resize(size(px(width), px(height))));
+    ui.frame().await;
+    ui.update(|view, win, cx| {
+        assert_eq!(win.viewport_size(), size(px(width), px(height)));
+        let QueueError { message, retry } = cx.remove_global::<QueueError>();
+        assert_eq!(
+            message.text(),
+            "Could not connect to YouTube Music. Check your connection and try again."
+        );
+        let line = message.line_layout_for_index(0).unwrap();
+        let bounds = message.bounds();
+        assert!(line.font_size() >= px(14.));
+        assert_eq!(
+            line.wrap_boundaries.is_empty(),
+            line.unwrapped_layout.width <= bounds.size.width,
+            "wrap the summary when it exceeds the available width"
+        );
+        let list = view.player_page.queue_bounds.get();
+        let row_height = view
+            .player_page
+            .queue_scroll
+            .0
+            .borrow()
+            .last_item_size
+            .unwrap()
+            .contents
+            .height;
+        assert!(
+            list.size.height >= row_height,
+            "Retry hid the only queued song: {list:?}, row {row_height:?}"
+        );
+        assert!(bounds.left() >= list.left() && bounds.top() >= list.bottom());
+        let end = message.position_for_index(message.len()).unwrap();
+        assert!(
+            bounds.right() < retry.left()
+                && end.x <= bounds.right()
+                && end.y + message.line_height() <= bounds.bottom() + px(1.),
+            "message clipped at {width}: {bounds:?}, Retry {retry:?}"
+        );
+        assert!(
+            !retry.is_empty()
+                && retry.center().y >= bounds.top()
+                && retry.center().y <= bounds.bottom()
+        );
+        let viewport = gpui::Bounds::new(point(px(0.), px(0.)), win.viewport_size());
+        assert!(bounds.is_contained_within(&viewport) && retry.is_contained_within(&viewport));
+        capture(win, &format!("queue-continuation-retry-{width}"));
+        retry.center()
+    })
+}
+
+#[derive(Default)]
+struct HomeChips {
+    scroll: ScrollHandle,
+    handles: Vec<FocusHandle>,
+}
+impl Global for HomeChips {}
+
+pub(in crate::app) fn observe_home_chips(
+    scroll: &ScrollHandle,
+    handles: &[FocusHandle],
+    cx: &mut App,
+) {
+    if cx.has_global::<HomeChips>() {
+        cx.set_global(HomeChips {
+            scroll: scroll.clone(),
+            handles: handles.to_vec(),
+        });
+    }
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn home_carousel_shows_the_expected_whole_covers_at_each_width() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        for (width, expected) in [
+            (700., 3),
+            (800., 3),
+            (900., 4),
+            (936., 3),
+            (1000., 3),
+            (1150., 5),
+            (1200., 5),
+            (1364., 6),
+            (1400., 6),
+            (1578., 6),
+            (1600., 6),
+        ] {
+            ui.update(|view, win, cx| {
+                win.resize(size(px(width), px(650.)));
+                view.sidebar_collapsed = false;
+                view.route = Route::Home;
+                view.page = page(12, false);
+                view.page.shelves[0].layout = ShelfLayout::Cards;
+                view.rebuild_rows();
+                cx.notify();
+            });
+            ui.frame().await;
+            ui.update(|view, win, _| {
+                let page = view.page_layout(win);
+                let list = view.detail_list.state.viewport_bounds();
+                let carousel = &view.shelf_scroll[&0];
+                let clip = list.right().min(carousel.bounds().right());
+                let card_lead = if page.tier == crate::app::pages::Tier::Narrow {
+                    (page.inset - crate::app::pages::SCROLLBAR_WIDTH / 2.).max(0.)
+                } else {
+                    page.inset
+                };
+                let first = list.left() + px(card_lead);
+                let edge = px(page.card_width());
+                let stride = edge + px(page.card_gap());
+                let whole = (0..12)
+                    .take_while(|i| first + stride * *i as f32 + edge <= clip + px(0.5))
+                    .count();
+                assert_eq!(whole, expected, "whole covers at {width} px");
+            });
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn mouse_reaches_the_last_home_mood() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let labels = [
+            "Podcasts",
+            "Sleep",
+            "Relax",
+            "Energize",
+            "Workout",
+            "Romance",
+            "Sad",
+            "Commute",
+            "Feel good",
+            "Party",
+            "Focus",
+        ];
+        ui.update(|view, win, cx| {
+            win.resize(size(px(900.), px(800.)));
+            view.sidebar_collapsed = true;
+            view.route = Route::Home;
+            view.page = page(1, false);
+            view.page.chips = labels
+                .iter()
+                .map(|label| BrowseChoice {
+                    target: BrowseLink::new(format!("VLtest{label}"), *label),
+                    label: (*label).into(),
+                    selected: false,
+                })
+                .collect();
+            view.rebuild_rows();
+            cx.set_global(HomeChips::default());
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.frame().await;
+        let last = labels.len() - 1;
+        let next = ui.update(|_, _, cx| {
+            let scroll = &cx.global::<HomeChips>().scroll;
+            let strip = scroll.bounds();
+            assert!(scroll.bounds_for_item(last).unwrap().left() > strip.right());
+            point(strip.right() + px(16.), strip.center().y)
+        });
+        ui.hover(next).await;
+        ui.click(next, MouseButton::Left);
+        ui.frame().await;
+        let focus = ui.update(|_, _, cx| {
+            let scroll = &cx.global::<HomeChips>().scroll;
+            let chip = scroll.bounds_for_item(last).unwrap() + scroll.offset();
+            assert!(scroll.bounds().contains(&chip.center()));
+            chip.center()
+        });
+        ui.hover(focus).await;
+        ui.click(focus, MouseButton::Left);
+        ui.update(|view, _, _| {
+            assert!(matches!(destination(view), Route::Browse(link) if link.title == "Focus"));
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn home_chips_sit_where_the_web_puts_them_at_each_width() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        // Measured on music.youtube.com: the chips' top below the 64px header.
+        for (width, gap) in [
+            (500., 38.),
+            (700., 38.),
+            (900., 38.),
+            (1200., 46.),
+            (1800., 54.),
+        ] {
+            ui.update(|view, win, cx| {
+                win.resize(size(px(width), px(800.)));
+                view.route = Route::Home;
+                view.page = page(1, false);
+                view.page.chips = ["Podcasts", "Relax"]
+                    .iter()
+                    .map(|label| BrowseChoice {
+                        target: BrowseLink::new(format!("VLtest{label}"), *label),
+                        label: (*label).into(),
+                        selected: false,
+                    })
+                    .collect();
+                view.rebuild_rows();
+                cx.set_global(HomeChips::default());
+                cx.notify();
+            });
+            ui.frame().await;
+            ui.frame().await;
+            ui.update(|_, _, cx| {
+                let chip = cx.global::<HomeChips>().scroll.bounds_for_item(0).unwrap();
+                assert_eq!(chip.top(), px(64. + gap), "chip top at {width} px");
+            });
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn tab_reveals_the_entire_chip_and_its_ring_without_spending_layout_space_on_it()
+-> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        for width in [480., 700., 960.] {
+            ui.update(|view, win, cx| {
+                win.resize(size(px(width), px(560.)));
+                view.sidebar_collapsed = true;
+                view.route = Route::Home;
+                view.page = page(1, false);
+                view.page.chips = (0..12)
+                    .map(|i| {
+                        let label =
+                            format!("{} {i}", ["Rock", "Acoustic covers", "Live sets"][i % 3]);
+                        BrowseChoice {
+                            target: BrowseLink::new(format!("VLtest{i}"), label.clone()),
+                            label,
+                            selected: false,
+                        }
+                    })
+                    .collect();
+                view.rebuild_rows();
+                cx.set_global(HomeChips::default());
+                cx.notify();
+            });
+            ui.frame().await;
+            // Positions within the row: its left edge moves when the back arrow appears.
+            let within = |scroll: &ScrollHandle, i| {
+                let chip = scroll.bounds_for_item(i).unwrap();
+                gpui::Bounds::new(chip.origin - scroll.bounds().origin, chip.size)
+            };
+            let resting = ui.update(|_, win, cx| {
+                let chips = cx.global::<HomeChips>();
+                let first = chips.handles[0].clone();
+                let bounds: Vec<_> = (0..chips.handles.len())
+                    .map(|i| within(&chips.scroll, i))
+                    .collect();
+                win.focus(&first, cx);
+                bounds
+            });
+            for (index, stroke) in (1..12)
+                .map(|i| (i, "tab"))
+                .chain((0..11).rev().map(|i| (i, "shift-tab")))
+            {
+                key(ui.window, ui.cx, stroke).await;
+                ui.update(|view, win, cx| {
+                    let chips = cx.global::<HomeChips>();
+                    assert!(chips.handles[index].is_focused(win));
+                    for (i, expected) in resting.iter().enumerate() {
+                        assert_eq!(&within(&chips.scroll, i), expected, "focus moved chip {i}");
+                    }
+                    let strip = chips.scroll.bounds();
+                    let chip = chips.scroll.bounds_for_item(index).unwrap() + chips.scroll.offset();
+                    // The focus ring reaches 4px outside the chip; the strip must not clip it.
+                    let ring = px(4.);
+                    assert!(
+                        chip.left() - ring >= strip.left() - px(0.5)
+                            && chip.right() + ring <= strip.right() + px(0.5),
+                        "chip {index} at {width}: the ring of {chip:?} is clipped by {strip:?}"
+                    );
+                    // The label and its two 12px insets use the entire chip width.
+                    let label: SharedString = view.page.chips[index].label.clone().into();
+                    let run = TextRun {
+                        len: label.len(),
+                        font: font("Roboto"),
+                        ..Default::default()
+                    };
+                    let text = win.text_system().shape_line(label, px(14.), &[run], None);
+                    assert!(
+                        (chip.size.width - text.width - px(24.)).abs() <= px(1.),
+                        "ring consumed layout space on chip {index}: {:?} vs {:?}",
+                        chip.size.width,
+                        text.width
+                    );
+                });
+            }
+            key(ui.window, ui.cx, "enter").await;
+            ui.update(|view, _, _| {
+                assert!(matches!(destination(view), Route::Browse(link) if link.id == "VLtest0"))
+            });
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn opening_playlist_find_reveals_and_focuses_the_field() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let header = crate::catalog::parse_page(
+            &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
+                "title":{"simpleText":"Playlist"}
+            }},"contents":[]}),
+            "Playlist",
+        )
+        .unwrap()
+        .header;
+        for width in [900., 1200.] {
+            ui.update(|view, win, cx| {
+                win.resize(size(px(width), px(650.)));
+                view.account = None;
+                view.route = Route::Browse(BrowseLink::new("VLtest", "Playlist"));
+                view.page = page(80, false);
+                view.page.header = header.clone();
+                view.rebuild_rows();
+                cx.notify();
+            });
+            ui.frame().await;
+            ui.update(|view, _, cx| {
+                view.detail_list.state.scroll_to(gpui::ListOffset {
+                    item_ix: 32,
+                    offset_in_item: px(10.),
+                });
+                cx.notify();
+            });
+            ui.frame().await;
+            ui.update(|view, win, cx| {
+                assert!(view.detail_list.state.logical_scroll_top().item_ix >= 30);
+                view.open_collection_menu(view.page_collection().unwrap(), win, cx);
+            });
+            ui.frame().await;
+            key(ui.window, ui.cx, "home").await;
+            key(ui.window, ui.cx, "enter").await;
+            ui.update(|view, _, _| {
+                assert!(view.overlay.is_none());
+                let top = view.detail_list.state.logical_scroll_top();
+                assert_eq!(top.item_ix, 0, "at {width} px");
+                assert_eq!(top.offset_in_item, px(0.), "at {width} px");
+            });
+            key(ui.window, ui.cx, "2").await;
+            ui.update(|view, _, cx| {
+                assert_eq!(view.playlist_find.as_ref().unwrap().text(cx), "2");
+            });
+            key(ui.window, ui.cx, "escape").await;
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires X11 pixel capture and isolated guest data"]
+fn collection_columns_share_extra_width_and_scroll_from_either_side() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let header = crate::catalog::parse_page(
+            &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{"title":{"simpleText":"Collection"}}},"contents":[]}),
+            "Collection",
+        ).unwrap().header;
+        for (i, width) in [1160., 1260., 1370., 1470., 1590., 1690.]
+            .into_iter()
+            .enumerate()
+        {
+            let id = if i % 2 == 0 {
+                "VLmatrix"
+            } else {
+                "MPREbmatrix"
+            };
+            ui.update(|view, win, cx| {
+                win.resize(size(px(width), px(760.)));
+                view.sidebar_collapsed = true;
+                let mut collection = page(80, false);
+                collection.header = header.clone();
+                view.navigate_with_page(
+                    Route::Browse(BrowseLink::new(id, "Collection")),
+                    Some(collection),
+                    cx,
+                );
+                match i % 3 {
+                    0 => view.error = Some("Unable to load more songs".into()),
+                    1 => view.sync.page_error = Some("More songs unavailable".into()),
+                    _ => view.notice = Some("Saved to your library".into()),
+                }
+                cx.notify();
+            });
+            ui.frame().await;
+            let (header, list, row, back) = ui.update(|view, win, _| {
+                assert_eq!(win.viewport_size().width, px(width));
+                assert_eq!(view.collection_header_scroll.max_offset().y, px(0.));
+                let list = view.detail_list.state.viewport_bounds();
+                let back = point(list.left() + px(view.page_layout(win).inset + 20.), px(76.));
+                (
+                    view.collection_header_scroll.bounds(),
+                    list,
+                    view.detail_list.state.bounds_for_item(2).unwrap(),
+                    back,
+                )
+            });
+            // Mirror the outside of the header into the track column. Its 20px title gutter
+            // allows a little overhang. Right-click on opposite sides of the expected row edge.
+            let edge = list.right() - (header.left() - list.left());
+            let sample = point(edge - px(20.), row.top() + px(6.));
+            let mut idle = None;
+            for inside in [false, true] {
+                let position = point(edge + px(if inside { -20. } else { 20. }), sample.y);
+                ui.hover(position).await;
+                let background = ui.update(|_, win, _| {
+                    region(win, "layout-row", sample.x, sample.y, px(3.), px(3.))
+                });
+                if let Some(idle) = idle.replace(background.clone()) {
+                    assert_eq!(background, idle, "hover added a row background at {width}");
+                }
+                ui.click(position, MouseButton::Right);
+                ui.update(|view, win, cx| {
+                    assert_eq!(
+                        matches!(view.overlay, Some(Overlay::Track { .. })),
+                        inside,
+                        "track column edge at {width}: {position:?}"
+                    );
+                    if inside {
+                        view.close_overlay(win, cx);
+                    }
+                });
+                ui.frame().await;
+            }
+            for x in [header.center().x, list.right() - px(20.)] {
+                let before = ui.update(|view, _, _| view.detail_list.state.logical_scroll_top());
+                ui.dispatch([PlatformInput::ScrollWheel(ScrollWheelEvent {
+                    position: point(x, list.center().y),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(-180.))),
+                    touch_phase: gpui::TouchPhase::Moved,
+                    ..Default::default()
+                })]);
+                ui.frame().await;
+                ui.update(|view, _, _| {
+                    assert!(
+                        view.detail_list.state.logical_scroll_top().item_ix > before.item_ix,
+                        "wheel at {x:?}, width {width}"
+                    )
+                });
+            }
+            ui.update(|_, win, _| {
+                // Beside the arrow, the first ink must be the feedback on the following line.
+                let strip = region(
+                    win,
+                    "layout-feedback",
+                    back.x + px(21.),
+                    px(64.),
+                    px(90.),
+                    list.top() - px(64.),
+                );
+                let first = strip
+                    .rows()
+                    .position(|mut row| row.any(|p| p[0] > 145))
+                    .expect("visible feedback text");
+                assert!(
+                    first as f32 >= 24. * win.scale_factor(),
+                    "feedback crosses the Back row at {width}: y={first}"
+                );
+            });
+            ui.click(back, MouseButton::Left);
+            ui.frame().await;
+            ui.update(|view, _, _| {
+                assert!(
+                    matches!(view.route, Route::Explore),
+                    "Back with feedback at {width}"
+                )
+            });
+        }
+    })
+}
+
+/// Where the player bar drew its time and artwork, recorded only while a test asks.
+#[derive(Default)]
+struct BarLayout {
+    time: Option<gpui::Bounds<Pixels>>,
+    art: Option<gpui::Bounds<Pixels>>,
+}
+impl Global for BarLayout {}
+
+pub(in crate::app) fn observe_bar_time(controls: gpui::Div) -> gpui::Div {
+    controls.on_children_prepainted(|children, _, cx| {
+        if cx.has_global::<BarLayout>() {
+            // Previous, Play, Next, then the time.
+            cx.global_mut::<BarLayout>().time = children.get(3).copied();
+        }
+    })
+}
+
+pub(in crate::app) fn observe_bar_art(details: gpui::Div) -> gpui::Div {
+    details.on_children_prepainted(|children, _, cx| {
+        if cx.has_global::<BarLayout>() {
+            cx.global_mut::<BarLayout>().art = children.first().copied();
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn an_hour_long_track_time_stays_clear_of_the_artwork() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let track: crate::catalog::Track = serde_json::from_value(serde_json::json!({
+            "id": "dQw4w9WgXcQ",
+            "title": "A mix title long enough to fill the middle of the player bar ".repeat(3),
+            "artist": "Test",
+            "duration": 5738,
+        }))
+        .unwrap();
+        ui.update(|view, _, cx| {
+            cx.set_global(BarLayout::default());
+            view.library.queue.replace(vec![track], 0);
+            view.position = 717.;
+            cx.notify();
+        });
+        // The bar shows the time from 936 px, and folds its right controls below 1150 px.
+        for width in [940., 1060., 1280.] {
+            ui.update(|_, win, _| win.resize(size(px(width), px(700.))));
+            ui.frame().await;
+            ui.update(|_, _, cx| {
+                let layout = cx.global::<BarLayout>();
+                let (time, art) = (layout.time.unwrap(), layout.art.unwrap());
+                assert!(
+                    art.left() - time.right() >= px(15.),
+                    "11:57 / 1:35:38 crowds the artwork at {width}: {time:?}, {art:?}"
+                );
+            });
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn hovering_a_cut_short_song_title_shows_all_of_it() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let title = "A song title long enough that the row has to cut it short, ".repeat(4);
+        ui.update(|view, win, cx| {
+            cx.set_global(ShownHint::default());
+            cx.set_global(PlacedHint::default());
+            win.resize(size(px(1470.), px(760.)));
+            view.sidebar_collapsed = true;
+            let mut playlist = page(8, false);
+            playlist.header = crate::catalog::parse_page(
+                &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{"title":{"simpleText":"Playlist"}}},"contents":[]}),
+                "Playlist",
+            )
+            .unwrap()
+            .header;
+            for item in &mut playlist.shelves[0].items {
+                if let crate::catalog::Item::Track(track) = item {
+                    track.title = title.clone();
+                }
+            }
+            view.navigate_with_page(
+                Route::Browse(BrowseLink::new("VLPLtooltip", "Playlist")),
+                Some(playlist),
+                cx,
+            );
+            cx.notify();
+        });
+        ui.frame().await;
+        // The title sits above the byline in the row's text column, past the artwork.
+        let position = ui.update(|view, win, _| {
+            let row = view.detail_list.state.bounds_for_item(2).unwrap();
+            point(
+                super::row_left(view, win) + px(160.),
+                row.center().y - px(12.),
+            )
+        });
+        ui.hover(position).await;
+        ui.cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(800))
+            .await;
+        ui.frame().await;
+        let shown = ui.cx.update(|cx| cx.global::<ShownHint>().0.clone());
+        assert_eq!(shown.as_deref(), Some(title.as_str()));
+        // Like the web, it hangs under the title instead of covering it at the pointer.
+        let (anchor, hint) = ui.cx.update(|cx| cx.global::<PlacedHint>().0).unwrap();
+        assert!(
+            anchor.contains(&position),
+            "{anchor:?} is the hovered title"
+        );
+        assert_eq!(hint.top(), anchor.bottom() + px(8.));
+        assert!((hint.center().x - anchor.center().x).abs() < px(1.));
+    })
+}
+
+/// Below 1150 wide the bar folds volume, repeat and shuffle behind one button, named as on the web.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn the_narrow_player_bars_controls_button_names_itself() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            cx.set_global(ShownHint::default());
+            win.resize(size(px(1000.), px(700.)));
+            view.library.queue.replace(page(1, false).tracks(), 0);
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            cx.notify();
+        });
+        ui.frame().await;
+        // Right of it: the bar's 16px edge, the player page toggle and the group's gap.
+        ui.hover(point(px(1000. - 78.), px(700. - 36.))).await;
+        ui.cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(800))
+            .await;
+        ui.frame().await;
+        let shown = ui.cx.update(|cx| cx.global::<ShownHint>().0.clone());
+        assert_eq!(shown.as_deref(), Some("More player controls"));
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn account_edits_confirm_with_a_toast_without_moving_a_stacked_header() -> anyhow::Result<()> {
+    use crate::account::{Command, Effect, Event};
+
+    check_cache_window(async |mut ui| {
+        let (commands, pending) = async_channel::unbounded();
+        ui.update(|view, win, cx| {
+            win.resize(size(px(1470.), px(760.)));
+            view.sidebar_collapsed = true;
+            view.account_commands = commands;
+            let mut album = page(40, false);
+            album.header = crate::catalog::parse_page(
+                &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{"title":{"simpleText":"Album"}}},"contents":[]}),
+                "Album",
+            )
+            .unwrap()
+            .header;
+            view.navigate_with_page(
+                Route::Browse(BrowseLink::new("MPREbstacked", "Album")),
+                Some(album),
+                cx,
+            );
+            cx.notify();
+        });
+        ui.frame().await;
+        let layout = |view: &Music| {
+            (
+                view.collection_header_scroll.bounds(),
+                view.detail_list.state.viewport_bounds(),
+            )
+        };
+        let before = ui.update(|view, _, _| layout(view));
+        let edits: [fn(&mut Music, &mut gpui::Context<Music>); 3] = [
+            |view, cx| {
+                let track = view.page.tracks()[0].clone();
+                view.toggle_like(&track, cx);
+            },
+            |view, cx| view.save_collection(view.page_collection().unwrap(), cx),
+            |view, cx| {
+                let artist = crate::catalog::Collection {
+                    id: "UCsubscribe".into(),
+                    title: "Artist".into(),
+                    subtitle: String::new(),
+                    thumbnail: None,
+                    details: Default::default(),
+                };
+                view.save_collection(artist, cx);
+            },
+        ];
+        // Subscribing is confirmed by the Subscribed button, not a library toast.
+        for (edit, toast) in edits
+            .into_iter()
+            .zip([None, Some("Saved to library"), None])
+        {
+            ui.update(|view, _, _| view.toast = None);
+            ui.update(|view, _, cx| edit(view, cx));
+            ui.frame().await;
+            ui.update(|view, win, cx| {
+                assert_eq!(view.notice, None, "a pending edit shows no lasting message");
+                assert_eq!(layout(view), before);
+                let Ok(Command::Apply { session, mutation }) = pending.try_recv() else {
+                    panic!("Expected the edit to reach the account")
+                };
+                view.account_event(
+                    Event::Applied {
+                        session,
+                        mutation,
+                        result: Ok(Effect::Changed),
+                        session_rejected: false,
+                    },
+                    Some(win),
+                    cx,
+                );
+            });
+            ui.frame().await;
+            ui.update(|view, _, _| {
+                assert_eq!(
+                    view.notice, None,
+                    "a confirmed edit shows no lasting message"
+                );
+                assert_eq!(layout(view), before);
+                assert_eq!(view.toast.as_ref().map(|toast| toast.text.as_ref()), toast);
+            });
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn shuffling_the_queue_confirms_with_a_toast_without_moving_the_page() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            win.resize(size(px(1280.), px(760.)));
+            view.route = Route::Home;
+            view.page = page(8, false);
+            view.rebuild_rows();
+            let tracks = page(8, false).tracks();
+            view.library.queue.replace(tracks, 0);
+            cx.notify();
+        });
+        ui.frame().await;
+        let rows = |view: &Music| view.detail_list.state.viewport_bounds();
+        let before = ui.update(|view, _, _| rows(view));
+        ui.update(|view, _, cx| view.shuffle_queue(cx));
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert_eq!(
+                view.notice, None,
+                "shuffling leaves no lasting page message"
+            );
+            assert_eq!(rows(view), before);
+            assert_eq!(
+                view.toast.as_ref().map(|toast| toast.text.as_ref()),
+                Some("Upcoming songs shuffled")
+            );
+        });
+    })
+}
+
+fn region(
+    win: &Window,
+    name: &str,
+    x: Pixels,
+    y: Pixels,
+    w: Pixels,
+    h: Pixels,
+) -> image::RgbaImage {
+    let image = capture(win, name);
+    let device = |n: Pixels| (f32::from(n) * win.scale_factor()).round() as u32;
+    image::imageops::crop_imm(&image, device(x), device(y), device(w), device(h)).to_image()
+}
+
+#[test]
+#[ignore = "requires X11 pixel capture and isolated guest data"]
+fn player_error_does_not_paint_over_the_side_panel() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            win.resize(size(px(1320.), px(860.)));
+            view.library.queue.replace(page(1, false).tracks(), 0);
+            view.player_open = true;
+            view.error = Some(
+                "Could not reach YouTube Music. Check your connection and try again.: \
+                 error sending request: client error (Connect): dns error: failed to look up \
+                 address information: Temporary failure in name resolution"
+                    .into(),
+            );
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|view, win, _| {
+            let queue = view.player_page.queue_bounds.get();
+            assert!(!queue.is_empty());
+            let edge = f32::from(queue.left()) * win.scale_factor();
+            let image = capture(win, "player-error");
+            let mut message = image.enumerate_pixels().filter(|(_, _, pixel)| {
+                let [r, g, b, _] = pixel.0;
+                r > 180 && g > 100 && r.saturating_sub(g) > 60 && g.abs_diff(b) < 20
+            });
+            assert!(
+                message.clone().next().is_some(),
+                "the error must remain visible"
+            );
+            assert!(message.all(|(x, _, _)| (x as f32) < edge));
+        });
+    })
+}
+
+/// Below 616 wide the player page fills the window like the web's phone layout. Its tabs
+/// wait 68px above the bottom and raise a sheet; the bar that replaces the controls lowers it.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn the_mobile_player_page_raises_and_lowers_its_sheet() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let (width, height) = (400., 800.);
+        ui.update(|view, win, cx| {
+            win.resize(size(px(width), px(height)));
+            view.library.queue.replace(page(1, false).tracks(), 0);
+            view.player_open = true;
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.click(point(px(40.), px(height - 44.)), MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| assert!(view.player_page.sheet_open, "Up next raises the sheet"));
+        ui.click(point(px(width / 2.), px(32.)), MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(
+                !view.player_page.sheet_open,
+                "the bar above the sheet lowers it"
+            );
+            assert!(view.player_open);
+        });
+        ui.click(point(px(44.), px(32.)), MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| assert!(!view.player_open, "the chevron closes the page"));
+    })
+}
+
+// Both the glyph and its background must be visible inside the button's circular edge.
+async fn glyph_after_move(
+    ui: &mut NativeWindow<'_>,
+    button: Point<Pixels>,
+    pointer: Point<Pixels>,
+) -> bool {
+    ui.hover(pointer).await;
+    ui.update(|_, win, _| {
+        let sample = region(
+            win,
+            "layout-play",
+            button.x - px(11.),
+            button.y - px(11.),
+            px(22.),
+            px(22.),
+        );
+        let mut light = 0;
+        let mut dark = 0;
+        for pixel in sample.pixels() {
+            let [r, g, b, _] = pixel.0;
+            light += usize::from(r.min(g).min(b) > 200);
+            dark += usize::from(r.max(g).max(b) < 100);
+        }
+        let minimum = (16. * win.scale_factor().powi(2)) as usize;
+        light >= minimum && dark >= minimum
+    })
+}
+
+#[test]
+#[ignore = "requires X11 pixel capture and isolated guest data"]
+fn card_and_transport_play_controls_remain_visible_on_hover() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        for (i, width) in [956., 1280., 1440.].into_iter().enumerate() {
+            ui.update(|view, win, cx| {
+                win.resize(size(px(width), px(700.)));
+                view.sidebar_collapsed = true;
+                view.route = Route::Home;
+                view.page = page(8, false);
+                view.page.shelves[0].layout = ShelfLayout::Cards;
+                view.theme = Theme::load();
+                if i == 1 {
+                    view.theme.raised = gpui::white();
+                }
+                view.player_open = false;
+                view.error = None;
+                view.rebuild_rows();
+                cx.notify();
+            });
+            ui.frame().await;
+            let at = ui.update(|view, win, _| {
+                let shelf = view.shelf_scroll[&0].bounds_for_item(0).unwrap();
+                let layout = view.page_layout(win);
+                let edge = layout.card_width();
+                point(
+                    shelf.left() + px(i as f32 * (edge + layout.card_gap()) + edge - 32.),
+                    shelf.top() + px(edge - 32.),
+                )
+            });
+            let away = point(px(2.), px(2.));
+            assert!(
+                !glyph_after_move(&mut ui, at, away).await,
+                "card {i} before hover"
+            );
+            assert!(glyph_after_move(&mut ui, at, at).await, "card {i} on hover");
+            ui.click(at, MouseButton::Left);
+            ui.update(|view, _, _| {
+                let track = view.library.queue.current().unwrap();
+                assert_eq!(
+                    track.details.set_video_id.as_deref(),
+                    Some(format!("occurrence-{i}").as_str())
+                );
+            });
+            // The transport is present once a track is queued. Sample both icons while hovered.
+            let transport = point(px(82.), px(664.));
+            for paused in [false, true] {
+                ui.update(|view, _, cx| {
+                    view.theme = Theme::load();
+                    view.playback = Playback::Loaded {
+                        paused,
+                        buffering: false,
+                    };
+                    view.notify_playback(cx);
+                });
+                for pointer in [away, transport] {
+                    assert!(
+                        glyph_after_move(&mut ui, transport, pointer).await,
+                        "transport paused={paused}, pointer={pointer:?}"
+                    );
+                }
+            }
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires X11 pixel capture and isolated guest data"]
+fn popular_episodes_open_the_matching_row_across_columns() -> anyhow::Result<()> {
+    use serde_json::json;
+    check_cache_window(async |mut ui| {
+        let rows: Vec<_> = (0..6)
+            .map(|i| {
+                crate::catalog::tests::episode(&format!("episode{i:04}"), &format!("Episode {i}"))
+            })
+            .collect();
+        let response = json!({"contents":[{"musicCarouselShelfRenderer":{
+            "header":{"musicCarouselShelfBasicHeaderRenderer":{"title":{"simpleText":"Popular episodes"}}},
+            "contents":rows
+        }}]});
+        ui.update(|view, win, cx| {
+            win.resize(size(px(1280.), px(800.)));
+            view.sidebar_collapsed = true;
+            view.theme.raised = gpui::rgb(0x00ff00).into();
+            view.page = crate::catalog::parse_page(&response, "Explore").unwrap();
+            view.rebuild_rows();
+            cx.notify();
+        });
+        ui.frame().await;
+        let bounds = ui.update(|view, _, _| view.shelf_scroll[&0].bounds_for_item(0).unwrap());
+        ui.hover(point(px(2.), px(2.))).await;
+        ui.update(|_, win, _| {
+            let image = region(
+                win,
+                "episode-frame",
+                bounds.left(),
+                bounds.top(),
+                px(150.),
+                px(120.),
+            );
+            let green = |p: &image::Rgba<u8>| p[1].saturating_sub(p[0].max(p[2])) > 80;
+            let width = (0..image.width())
+                .filter(|&x| green(image.get_pixel(x, image.height() / 2)))
+                .count();
+            let height = (0..image.height())
+                .filter(|&y| green(image.get_pixel(image.width() / 2, y)))
+                .count();
+            let logical = |n: usize| (n as f32 / win.scale_factor()).round() as i32;
+            assert_eq!((logical(width), logical(height)), (120, 68));
+        });
+        // Six episodes fill two columns, read from top to bottom.
+        for col in 0..2 {
+            for row in 0..3 {
+                let position = point(
+                    bounds.left() + bounds.size.width * (col as f32 + 0.5) / 2.,
+                    bounds.top() + bounds.size.height * (row as f32 + 0.5) / 3.,
+                );
+                ui.click(position, MouseButton::Right);
+                ui.update(|view, win, cx| {
+                    let Some(Overlay::Track { track, .. }) = &view.overlay else {
+                        panic!("expected an episode menu at {position:?}")
+                    };
+                    assert_eq!(track.id, format!("episode{:04}", 3 * col + row));
+                    view.close_overlay(win, cx);
+                });
+                ui.frame().await;
+            }
+        }
+    })
+}

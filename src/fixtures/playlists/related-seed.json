@@ -1,0 +1,114 @@
+{
+  "contents": {
+    "twoColumnBrowseResultsRenderer": {
+      "tabs": [
+        {
+          "tabRenderer": {
+            "content": {
+              "sectionListRenderer": {
+                "contents": [
+                  {
+                    "musicResponsiveHeaderRenderer": {
+                      "title": {
+                        "runs": [
+                          {
+                            "text": "Mellow Pop Classics"
+                          }
+                        ]
+                      },
+                      "subtitle": {
+                        "runs": [
+                          {
+                            "text": "Playlist"
+                          },
+                          {
+                            "text": " • "
+                          },
+                          {
+                            "text": "2026"
+                          }
+                        ]
+                      },
+                      "secondSubtitle": {
+                        "runs": [
+                          {
+                            "text": "49 songs"
+                          },
+                          {
+                            "text": " • "
+                          },
+                          {
+                            "text": "3 hours, 8 minutes"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "secondaryContents": {
+        "sectionListRenderer": {
+          "contents": [
+            {
+              "musicPlaylistShelfRenderer": {
+                "contents": [
+                  {
+                    "musicResponsiveListItemRenderer": {
+                      "flexColumns": [
+                        {
+                          "musicResponsiveListItemFlexColumnRenderer": {
+                            "text": {
+                              "runs": [
+                                {
+                                  "text": "Thinking out Loud",
+                                  "navigationEndpoint": {
+                                    "watchEndpoint": {
+                                      "videoId": "lp-EO5I60KA",
+                                      "playlistId": "RDCLAK5uy_nDL8KeBrUagwyISwNmyEiSfYgz1gVCesg",
+                                      "params": "8gECGAM%3D",
+                                      "playerParams": "0gcJCTsC0OBS9m0t",
+                                      "loggingContext": {
+                                        "vssLoggingContext": {
+                                          "serializedContextData": "GitSRENMQUs1dXlfbkRMOEtlQnJVYWd3eUlTd05teUVpU2ZZZ3oxZ1ZDZXNn"
+                                        }
+                                      },
+                                      "watchEndpointMusicSupportedConfigs": {
+                                        "watchEndpointMusicConfig": {
+                                          "musicVideoType": "MUSIC_VIDEO_TYPE_OMV"
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              ]
+                            },
+                            "displayPriority": "MUSIC_RESPONSIVE_LIST_ITEM_COLUMN_DISPLAY_PRIORITY_HIGH"
+                          }
+                        }
+                      ],
+                      "playlistItemData": {
+                        "playlistSetVideoId": "56B44F6D10557CC6",
+                        "videoId": "lp-EO5I60KA"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "continuations": [
+            {
+              "nextContinuationData": {
+                "continuation": "4qmFsgI9Ei1WTFJEQ0xBSzV1eV9uREw4S2VCclVhZ3d5SVN3Tm15RWlTZllnejFnVkNlc2caDGtnRURDTTBHOEFFQQ%3D%3D"
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

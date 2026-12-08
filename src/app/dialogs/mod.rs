@@ -1,0 +1,1913 @@
+//! Overlay state, menus/dialogs, and picker/form lifecycle.
+
+pub(in crate::app) mod account;
+pub(in crate::app) mod credits;
+pub(in crate::app) mod settings;
+pub(in crate::app) mod share;
+pub(in crate::app) mod shortcuts;
+mod song_menu;
+
+use super::playback::queue::CollectionTrackSource;
+use super::*;
+use crate::catalog::CreditRun;
+use crate::playlist_choices::{ChoiceList, Destination};
+use share::Share;
+use std::sync::Weak;
+
+#[derive(Clone)]
+pub(super) struct QueueMenuEntry {
+    pub(super) index: usize,
+    pub(super) tracks: Weak<Vec<Track>>,
+}
+
+impl QueueMenuEntry {
+    pub(super) fn belongs_to(&self, tracks: &Arc<Vec<Track>>) -> bool {
+        // Queue edits take a new Arc allocation while this weak reference exists.
+        std::ptr::eq(self.tracks.as_ptr(), Arc::as_ptr(tracks))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum SignInPrompt {
+    SaveToPlaylist,
+    SaveToLibrary,
+    Dislike,
+    Subscribe,
+}
+
+impl SignInPrompt {
+    pub(super) fn copy(self) -> (&'static str, &'static str) {
+        match self {
+            Self::SaveToPlaylist => (
+                "Save this for later",
+                "Make playlists and share them after signing in",
+            ),
+            Self::SaveToLibrary => (
+                "Save this for later",
+                "Save favorites to your library after signing in",
+            ),
+            Self::Dislike => (
+                "Not a fan?",
+                "Improve your recommendations after signing in",
+            ),
+            Self::Subscribe => (
+                "Subscribe to this artist",
+                "Sign in to subscribe to this artist and never miss a beat",
+            ),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum PageSort {
+    Library,
+    Playlist,
+}
+
+// Music holds a single overlay, so the inline song in `Track` costs nothing worth a box.
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone)]
+pub(in crate::app) enum Overlay {
+    Help,
+    Settings,
+    /// The choices for a settings field and the field to focus when they close.
+    SettingChoices(SettingMenu, Option<FocusHandle>),
+    SignIn {
+        error: Option<String>,
+    },
+    /// music.youtube.com's anchored sign-in prompt popover for guest actions.
+    SignInPrompt(SignInPrompt),
+    Account,
+    CountryPicker(Entity<CountryPicker>),
+    Description {
+        title: String,
+        text: String,
+    },
+    Chapters(Box<Track>),
+    Track {
+        track: Track,
+        index: Option<usize>,
+        /// Set when opened from Up next, so the menu can remove that queue entry.
+        queue_entry: Option<QueueMenuEntry>,
+    },
+    Collection(Collection),
+    /// The selection toolbar's More actions menu.
+    Selection,
+    PlaylistPicker {
+        /// One song from its menu, or the whole queue from Up next's Save.
+        tracks: Vec<Track>,
+        error: Option<String>,
+    },
+    AlreadyAdded {
+        id: String,
+        tracks: Vec<Track>,
+        error: Option<String>,
+    },
+    PlaylistForm {
+        form: Entity<PlaylistForm>,
+    },
+    DeletePlaylist {
+        id: String,
+        title: String,
+    },
+    /// Sign-in worked, but no keyring can save it.
+    NoKeyring(Arc<Session>),
+    /// A song's credits, drawn by `credits_dialog`.
+    SongText {
+        id: u64,
+        content: Option<Result<SongText, String>>,
+    },
+    /// A collection or library sort menu, drawn under its button.
+    PageSort(PageSort),
+    /// The Comments tab's sort menu, drawn in the panel under its button.
+    CommentSort,
+    Share(Share),
+}
+
+impl Overlay {
+    /// Popovers drawn in the page beside their button rather than above it. They leave the
+    /// rest of the page clickable.
+    pub(in crate::app) fn in_page(&self) -> bool {
+        matches!(self, Self::PageSort(_) | Self::CommentSort)
+    }
+
+    /// Arrow keys move between a menu's items, and choosing one closes the menu.
+    pub(in crate::app) fn is_menu(&self) -> bool {
+        matches!(
+            self,
+            Self::Track { .. }
+                | Self::Collection(_)
+                | Self::Selection
+                | Self::SettingChoices(..)
+                | Self::Account
+                | Self::PageSort(_)
+                | Self::CommentSort
+        )
+    }
+}
+
+fn overlay_surface() -> Div {
+    div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+impl Music {
+    pub(in crate::app) fn playlist_form(
+        &mut self,
+        edit: bool,
+        initial_video_ids: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (id, title, description, privacy) = if edit {
+            let Route::Browse(link) = &self.route else {
+                return;
+            };
+            if !self.page.editable {
+                return;
+            }
+            let privacy = match self.page.privacy.as_deref() {
+                Some("PRIVATE") => Privacy::Private,
+                Some("UNLISTED") => Privacy::Unlisted,
+                Some("PUBLIC") => Privacy::Public,
+                _ => {
+                    self.error = Some(
+                        "Refresh the playlist to load its current privacy before editing.".into(),
+                    );
+                    cx.notify();
+                    return;
+                }
+            };
+            (
+                Some(link.id.clone()),
+                self.page.title.clone(),
+                self.page.description.clone(),
+                privacy,
+            )
+        } else {
+            (None, String::new(), String::new(), Privacy::Private)
+        };
+        let form = cx.new(|cx| PlaylistForm::new(title, description, privacy, cx));
+        self.open_overlay(Overlay::PlaylistForm { form: form.clone() }, window, cx);
+        let edit_id = id.clone();
+        self.overlay_subscription = Some(cx.subscribe_in(
+            &form,
+            window,
+            move |view, _, event, window, cx| match event {
+                PlaylistFormEvent::Save {
+                    title,
+                    description,
+                    privacy,
+                } => {
+                    let mutation = match &edit_id {
+                        Some(id) => Mutation::EditPlaylist {
+                            id: id.clone(),
+                            title: title.clone(),
+                            description: description.clone(),
+                            privacy: *privacy,
+                        },
+                        None => Mutation::CreatePlaylist {
+                            title: title.clone(),
+                            description: description.clone(),
+                            privacy: *privacy,
+                            initial_video_ids: initial_video_ids.clone(),
+                        },
+                    };
+                    if view.mutate(mutation, cx) {
+                        view.close_overlay(window, cx);
+                    }
+                }
+                PlaylistFormEvent::Cancel => {
+                    view.close_overlay(window, cx);
+                }
+            },
+        ));
+        window.focus(&form.focus_handle(cx), cx);
+        self.error = None;
+        cx.notify();
+    }
+
+    /// Show loaded destinations at once while YouTube Music returns this selection's choices.
+    pub(in crate::app) fn playlist_picker(
+        &mut self,
+        tracks: Vec<Track>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.error = None;
+        self.picker_scroll = UniformListScrollHandle::new();
+        self.picker_focus = VirtualListFocus::default();
+        self.open_overlay(
+            Overlay::PlaylistPicker {
+                tracks,
+                error: None,
+            },
+            window,
+            cx,
+        );
+        self.refresh_playlist_choices(cx);
+    }
+
+    pub(in crate::app) fn refresh_playlist_choices(&mut self, cx: &mut Context<Self>) {
+        let Some(Overlay::PlaylistPicker { tracks, .. }) = &self.overlay else {
+            return;
+        };
+        let video_ids = tracks.iter().map(|track| track.id.clone()).collect();
+        self.request(Query::PlaylistChoices(video_ids), cx);
+    }
+
+    pub(in crate::app) fn playlist_picker_choices(&self) -> ChoiceList<'_> {
+        if let Some(choices) = &self.catalog_requests.playlist_choices {
+            return ChoiceList::Server(choices);
+        }
+        let tracks = match &self.overlay {
+            Some(Overlay::PlaylistPicker { tracks, .. }) => tracks.as_slice(),
+            _ => &[],
+        };
+        ChoiceList::Library {
+            playlists: &self.sidebar_playlists,
+            tracks,
+        }
+    }
+
+    /// The covers the Save to playlist dialog shows first, warmed while its menu is open.
+    fn prefetch_playlist_covers(&mut self) {
+        for url in self
+            .sidebar_playlists
+            .iter()
+            .filter(|playlist| playlist.details.editable)
+            .filter_map(|playlist| playlist.thumbnail.as_deref())
+            .take(PICKER_PREFETCH)
+        {
+            self.artwork
+                .get(url, size(px(PICKER_COVER), px(PICKER_COVER)));
+        }
+    }
+
+    /// The toast YouTube Music shows above the player bar, replacing any toast still showing.
+    pub(in crate::app) fn show_toast(
+        &mut self,
+        text: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self
+            .toast
+            .as_ref()
+            .map_or(0, |toast| toast.id.wrapping_add(1));
+        let dismiss = cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(TOAST_DURATION).await;
+            let _ = view.update(cx, |view, cx| {
+                view.toast = None;
+                cx.notify();
+            });
+        });
+        self.toast = Some(Toast {
+            id,
+            text: text.into(),
+            _dismiss: dismiss,
+        });
+        cx.notify();
+    }
+
+    pub(in crate::app) fn country_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page.countries.is_empty() {
+            return;
+        }
+        let picker = cx.new(|cx| {
+            CountryPicker::new(self.page.countries.clone(), self.page.country_divider, cx)
+        });
+        self.open_overlay(Overlay::CountryPicker(picker.clone()), window, cx);
+        self.overlay_subscription = Some(cx.subscribe_in(
+            &picker,
+            window,
+            |view, picker, CountryPickerEvent::Choose(target), window, cx| {
+                if !matches!(&view.overlay, Some(Overlay::CountryPicker(current)) if current == picker) {
+                    return;
+                }
+                view.close_overlay(window, cx);
+                view.navigate(Route::Browse(target.clone()), cx);
+            },
+        ));
+        window.focus(&picker.focus_handle(cx), cx);
+    }
+
+    pub(in crate::app) fn open_track_menu(
+        &mut self,
+        track: Track,
+        index: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Only an editable playlist's own row offers anything for a greyed-out song.
+        if track.details.unavailable
+            && !(self.account.is_some() && self.page.editable && index.is_some())
+        {
+            return;
+        }
+        if self.account.is_some() {
+            self.prefetch_playlist_covers();
+        }
+        self.open_overlay(
+            Overlay::Track {
+                track,
+                index,
+                queue_entry: None,
+            },
+            window,
+            cx,
+        );
+        self.overlay_anchor = Some(window.mouse_position());
+        self.overlay_button = None;
+        self.menu_scroll = ScrollHandle::new();
+    }
+
+    pub(in crate::app) fn open_item_menu(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.rows.get(index).cloned() {
+            Some(Item::Track(track)) => self.open_track_menu(track, Some(index), window, cx),
+            Some(Item::Collection(collection)) => self.open_collection_menu(collection, window, cx),
+            _ => {}
+        }
+    }
+
+    pub(in crate::app) fn open_collection_menu(
+        &mut self,
+        collection: Collection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_overlay(Overlay::Collection(collection), window, cx);
+        self.overlay_anchor = Some(window.mouse_position());
+        self.overlay_button = None;
+        self.menu_scroll = ScrollHandle::new();
+    }
+
+    pub(in crate::app) fn focus_scope(&self, window: &Window) -> &FocusHandle {
+        match self.overlay {
+            Some(Overlay::SettingChoices(..)) => &self.settings_focus,
+            Some(_) => &self.overlay_focus,
+            None if self.guide_drawer
+                && f32::from(window.viewport_size().width) < GUIDE_DRAWER_BELOW =>
+            {
+                &self.guide_focus
+            }
+            None => &self.focus,
+        }
+    }
+
+    pub(in crate::app) fn move_overlay_focus(
+        &mut self,
+        backward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let picker = matches!(self.overlay, Some(Overlay::PlaylistPicker { .. }));
+        if picker
+            && let Some(current) = self.picker_focus.focused(window)
+            && let Some(index) = self.playlist_picker_choices().index_of(&current)
+            && let Some(next) = if backward {
+                index.checked_sub(1)
+            } else {
+                index.checked_add(1)
+            }
+            && self.focus_picker_choice(next, window, cx)
+        {
+            return;
+        }
+        let root = self.focus_scope(window);
+        let current = window.focused(cx);
+        // Only tab stops inside the dialog participate. Keep this derived from the
+        // rendered controls so conditional menu actions cannot leave stale indices.
+        window.focus(root, cx);
+        window.focus_next(cx);
+        let mut controls = Vec::new();
+        while root.contains_focused(window, cx) {
+            let Some(focus) = window.focused(cx) else {
+                break;
+            };
+            if controls.first() == Some(&focus) {
+                break;
+            }
+            controls.push(focus);
+            window.focus_next(cx);
+        }
+        if controls.is_empty() {
+            window.focus(root, cx);
+            return;
+        }
+        let index = current.and_then(|focus| controls.iter().position(|item| *item == focus));
+        let next = if backward {
+            index.map_or(controls.len() - 1, |index| {
+                (index + controls.len() - 1) % controls.len()
+            })
+        } else {
+            index.map_or(0, |index| (index + 1) % controls.len())
+        };
+        window.focus(&controls[next], cx);
+        // The scroll children start with the hidden title and optional episode subtitle.
+        let menu_preamble = match &self.overlay {
+            Some(Overlay::Track { track, .. }) => {
+                Some(1 + usize::from(track_menu_subtitle(track).is_some()))
+            }
+            Some(Overlay::Collection(_) | Overlay::Selection) => Some(1),
+            _ => None,
+        };
+        if let Some(preamble) = menu_preamble {
+            self.menu_scroll.scroll_to_item(next + preamble);
+            cx.notify();
+        }
+        if picker && self.picker_focus.focused(window).is_some() {
+            let index = if backward {
+                self.playlist_picker_choices().len().saturating_sub(1)
+            } else {
+                0
+            };
+            self.focus_picker_choice(index, window, cx);
+        }
+    }
+
+    fn focus_picker_choice(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(choice) = self.playlist_picker_choices().rows(index..index + 1).pop() else {
+            return false;
+        };
+        self.picker_focus.focus(choice.target, window, cx);
+        self.picker_scroll
+            .scroll_to_item(index, ScrollStrategy::Nearest);
+        cx.notify();
+        true
+    }
+
+    /// Opens a dialog an account reply asks for. With the window closed it waits, unfocused,
+    /// for the window to open again.
+    pub(in crate::app) fn show_overlay(
+        &mut self,
+        overlay: Overlay,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        match window {
+            Some(window) => self.open_overlay(overlay, window, cx),
+            None => {
+                self.overlay = Some(overlay);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Each top-level dialog, menu and popover opens here. It takes keyboard focus, Tab stays inside
+    /// it (`move_overlay_focus`), and `close_overlay` or `drop_overlay` returns focus to the
+    /// control focused now, or to the page when that control has gone.
+    pub(in crate::app) fn open_overlay(
+        &mut self,
+        overlay: Overlay,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Focus returns to the replaced overlay's opener, so it is this overlay's opener too.
+        self.close_overlay(window, cx);
+        if matches!(overlay, Overlay::Settings) {
+            self.settings_listed = true;
+        }
+        let first_item = matches!(
+            overlay,
+            Overlay::Track { .. }
+                | Overlay::Collection(_)
+                | Overlay::Selection
+                | Overlay::PageSort(_)
+        );
+        self.overlay_opener = window.focused(cx);
+        self.overlay = Some(overlay);
+        self.overlay_scroll = ScrollHandle::new();
+        window.focus(&self.overlay_focus, cx);
+        if first_item {
+            // These menus start on their first item once it has rendered.
+            let view = cx.weak_entity();
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |window, cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        if view.overlay_focus.is_focused(window) {
+                            view.move_overlay_focus(false, window, cx);
+                        }
+                    });
+                });
+            });
+        }
+        cx.notify();
+    }
+
+    pub(in crate::app) fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(overlay) = self.overlay.take() else {
+            return;
+        };
+        if matches!(overlay, Overlay::SignIn { .. }) {
+            self.cancel_connection(cx);
+        }
+        self.song_text.cancel();
+        self.catalog_requests.cancel(CatalogTarget::PlaylistChoices);
+        self.overlay_anchor = None;
+        self.overlay_button = None;
+        self.overlay_subscription = None;
+        return_focus(self.overlay_opener.take(), &self.focus, window, cx);
+        cx.notify();
+    }
+
+    /// Close an overlay that a reply or page change made stale, where no window is at hand.
+    /// Unlike `close_overlay` it cancels nothing; focus returns before the next frame.
+    pub(in crate::app) fn drop_overlay(&mut self, cx: &mut Context<Self>) {
+        if self.overlay.take().is_none() {
+            return;
+        }
+        let opener = self.overlay_opener.take();
+        let view = cx.weak_entity();
+        cx.defer(move |cx| {
+            // An overlay opened meanwhile keeps the focus it took.
+            let Ok(Some(page)) = view.read_with(cx, |view, _| {
+                view.overlay.is_none().then(|| view.focus.clone())
+            }) else {
+                return;
+            };
+            for window in cx.windows() {
+                let _ = window.update(cx, |_, window, cx| {
+                    return_focus(opener.clone(), &page, window, cx)
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    /// Choosing a menu item closes the menu before its action runs. The action then starts
+    /// from the opener's focus, and a dialog it opens returns there too.
+    pub(in crate::app) fn choose_menu_item(
+        &mut self,
+        action: &dyn Fn(&mut Self, &mut Window, &mut Context<Self>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay.as_ref().is_some_and(Overlay::is_menu) {
+            self.close_overlay(window, cx);
+        }
+        action(self, window, cx);
+        cx.notify();
+    }
+
+    pub(in crate::app) fn show_song_text(
+        &mut self,
+        query: TextQuery,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let session = self.account.as_ref().map(|account| account.session.clone());
+        // Closing an overlay cancels song text, so close before this load starts.
+        self.close_overlay(window, cx);
+        match self.song_text.load(query, session) {
+            Ok(id) => self.open_overlay(Overlay::SongText { id, content: None }, window, cx),
+            Err(error) => self.error = Some(format!("{error:#}")),
+        }
+        cx.notify();
+    }
+
+    pub(in crate::app) fn menu_action(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        cx: &Context<Self>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let id = id.into();
+        let glyph = match &id {
+            ElementId::Name(name) => match name.as_ref() {
+                "menu-radio" => Some("menu-mix"),
+                "menu-shuffle" => Some("shuffle"),
+                "menu-find" => Some("search"),
+                "menu-next" => Some("menu-play-next"),
+                "menu-enqueue" => Some("menu-add-queue"),
+                "menu-library" => Some("menu-library"),
+                "menu-like" => Some("menu-like"),
+                "menu-playlist" => Some("menu-save-playlist"),
+                "menu-remove-queue" => Some("menu-remove"),
+                "menu-history" | "menu-remove-occurrence" => Some("menu-delete"),
+                "menu-move-up" => Some("menu-up"),
+                "menu-move-down" => Some("menu-down"),
+                "menu-album" => Some("menu-album"),
+                "menu-artist" | "menu-show" => Some("menu-artist"),
+                "menu-credits" => Some("menu-credits"),
+                "menu-share" => Some("menu-share"),
+                "menu-episode" | "menu-chapters" => Some("description"),
+                _ => None,
+            },
+            _ => None,
+        };
+        div()
+            .id(id)
+            .keyboard_control(self.theme)
+            .w_full()
+            .h(px(48.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .text_size(px(14.))
+            .hover(|d| d.bg(self.theme.raised))
+            .children(glyph.map(|glyph| div().mx(px(8.)).child(icon(glyph, 18., self.theme.text))))
+            .child(div().mx(px(8.)).flex_1().min_w_0().child(label.into()))
+            .on_click(
+                cx.listener(move |view, _, window, cx| view.choose_menu_item(&action, window, cx)),
+            )
+            .into_any_element()
+    }
+
+    fn dismiss_layer(
+        dismiss: fn(&mut Self, &mut Window, &mut Context<Self>),
+        cx: &Context<Self>,
+    ) -> Div {
+        div().absolute().inset_0().on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, _, window, cx| {
+                cx.stop_propagation();
+                dismiss(view, window, cx);
+            }),
+        )
+    }
+
+    fn anchored_menu(
+        &self,
+        position: Point<Pixels>,
+        margin: Pixels,
+        body: impl IntoElement,
+        dismiss: fn(&mut Self, &mut Window, &mut Context<Self>),
+        cx: &Context<Self>,
+    ) -> Div {
+        Self::dismiss_layer(dismiss, cx).occlude().child(
+            anchored()
+                .position(position)
+                .snap_to_window_with_margin(margin)
+                .child(
+                    div()
+                        .on_children_prepainted(self.covers_video())
+                        .child(body),
+                ),
+        )
+    }
+
+    fn dismiss_action(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        self.menu_action(id, label, cx, Self::close_overlay)
+    }
+
+    fn overlay_close_button(&self, id: &'static str, cx: &Context<Self>) -> Stateful<Div> {
+        button(id, "close", "Close or remove", self.theme)
+            .on_click(cx.listener(|view, _, window, cx| view.close_overlay(window, cx)))
+    }
+
+    /// Dims the page with music.youtube.com's 30% black dialog backdrop.
+    pub(in crate::app) fn backdrop(&self, body: AnyElement, cx: &Context<Self>) -> AnyElement {
+        Self::dismiss_layer(Self::close_overlay, cx)
+            .on_children_prepainted(self.covers_video())
+            .id("dialog-focus")
+            .bg(gpui::black().opacity(0.3))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(body)
+            .into_any_element()
+    }
+
+    pub(in crate::app) fn render_overlay(
+        &mut self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let kind = self.overlay.as_ref()?;
+        Some(match kind {
+            Overlay::Account => self.account_popup(window, cx),
+            Overlay::SongText { content, .. } => {
+                let content = content.clone();
+                self.credits_dialog(content.as_ref(), cx)
+            }
+            Overlay::SignIn { error } => self.sign_in_dialog(error.as_deref(), cx),
+            Overlay::SignInPrompt(prompt) => self.sign_in_prompt_popover(*prompt, window, cx),
+            Overlay::Settings | Overlay::SettingChoices(..) => self.settings_dialog(window, cx),
+            Overlay::PlaylistPicker { .. } => self.playlist_picker_dialog(window, cx),
+            Overlay::Share(share) => self.share_dialog(share, window, cx),
+            Overlay::Help => self.shortcuts_dialog(window, cx),
+            Overlay::PageSort(_) | Overlay::CommentSort => return None,
+            Overlay::CountryPicker(picker) => {
+                // Like the web, the dropdown opens 8px below its button.
+                let position = self.overlay_button.map_or_else(
+                    || {
+                        let viewport = window.viewport_size();
+                        point(
+                            (viewport.width - px(PICKER_WIDTH)) / 2.,
+                            viewport.height / 6.,
+                        )
+                    },
+                    |button| point(button.left(), button.bottom() + px(8.)),
+                );
+                self.anchored_menu(position, px(8.), picker.clone(), Self::close_overlay, cx)
+                    .id("menu-focus")
+                    .into_any_element()
+            }
+            Overlay::PlaylistForm { form, .. } => {
+                let mut body = div().flex().flex_col().gap(px(12.)).child(form.clone());
+                if let Some(error) = &self.error {
+                    body = body.child(
+                        div()
+                            .max_w(px(480.))
+                            .p(px(12.))
+                            .bg(self.theme.panel)
+                            .text_color(rgb(0xf1a6ae))
+                            .child(error.clone()),
+                    );
+                }
+                self.backdrop(body.into_any_element(), cx)
+            }
+            Overlay::Description { title, text } => self.backdrop(
+                self.dialog_body("Description", cx)
+                    .child(
+                        div()
+                            .text_size(px(18.))
+                            .font_weight(FontWeight::BOLD)
+                            .child(title.clone()),
+                    )
+                    .child(div().mt(px(18.)).text_size(px(14.)).child(text.clone()))
+                    .into_any_element(),
+                cx,
+            ),
+            Overlay::Chapters(track) => self.chapters_dialog(track, cx),
+            Overlay::AlreadyAdded { tracks, error, .. } => {
+                self.already_added_dialog(tracks.len(), error.as_deref(), cx)
+            }
+            Overlay::NoKeyring(session) => self.no_keyring_dialog(session, cx),
+            Overlay::DeletePlaylist { id, title } => self.delete_playlist_dialog(id, title, cx),
+            Overlay::Track {
+                track,
+                index,
+                queue_entry,
+            } => self.action_menu(
+                &track.title,
+                track_menu_subtitle(track),
+                self.song_menu_actions(track, *index, queue_entry.as_ref(), cx),
+                window,
+                cx,
+            ),
+            Overlay::Collection(collection) => self.action_menu(
+                &collection.title,
+                None,
+                self.collection_menu_actions(collection, cx),
+                window,
+                cx,
+            ),
+            Overlay::Selection => {
+                self.action_menu("", None, self.selection_actions(cx), window, cx)
+            }
+        })
+    }
+
+    fn overlay_frame(&self) -> Stateful<Div> {
+        overlay_surface()
+            .id("overlay-body")
+            .overflow_y_scroll()
+            .bg(self.theme.panel)
+            .border_1()
+            .border_color(self.theme.border)
+    }
+
+    fn overlay_header(&self, title: &str, menu: bool, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .mb(px(24.))
+            .gap(px(12.))
+            // This first child also counts toward the menu's scroll index.
+            .when(menu, |d| d.h(px(0.)).mb(px(0.)).overflow_hidden())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(23.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(title.to_owned()),
+            )
+            .child(
+                self.overlay_close_button("close-overlay", cx)
+                    .when(menu, |button| button.tab_stop(false)),
+            )
+    }
+
+    fn dialog_body(&self, title: &str, cx: &Context<Self>) -> Stateful<Div> {
+        self.overlay_frame()
+            .max_h(relative(0.9))
+            .track_scroll(&self.overlay_scroll)
+            .w(px(480.))
+            .p(px(28.))
+            .rounded(px(12.))
+            .child(self.overlay_header(title, false, cx))
+    }
+
+    fn action_menu(
+        &self,
+        title: &str,
+        subtitle: Option<&str>,
+        actions: impl IntoIterator<Item = AnyElement, IntoIter: ExactSizeIterator>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let actions = actions.into_iter();
+        let viewport = window.viewport_size();
+        let menu = size(
+            px(MENU_WIDTH),
+            px(34. + 48. * actions.len() as f32 + if subtitle.is_some() { 36. } else { 0. }),
+        );
+        let place = match (self.overlay_button, self.overlay_anchor) {
+            (Some(button), _) => menu_bounds(MenuTarget::Button(button), menu, viewport),
+            (None, Some(pointer)) => menu_bounds(MenuTarget::Pointer(pointer), menu, viewport),
+            (None, None) => Bounds::new(point(viewport.width / 2., viewport.height / 3.), menu),
+        };
+        let body = self
+            .overlay_frame()
+            .w(px(MENU_WIDTH))
+            .py(px(16.))
+            .rounded(px(2.))
+            .max_h(place.size.height)
+            .track_scroll(&self.menu_scroll)
+            .child(self.overlay_header(title, true, cx))
+            .children(subtitle.map(|subtitle| {
+                div()
+                    .mx(px(16.))
+                    .mb(px(16.))
+                    .text_color(self.theme.muted)
+                    .child(subtitle.to_owned())
+            }))
+            .children(actions);
+        self.anchored_menu(place.origin, px(0.), body, Self::close_overlay, cx)
+            .id("menu-focus")
+            .into_any_element()
+    }
+
+    fn chapters_dialog(&self, track: &Track, cx: &Context<Self>) -> AnyElement {
+        let body = self.dialog_body("Chapters", cx).child(
+            div()
+                .mb(px(18.))
+                .text_size(px(18.))
+                .font_weight(FontWeight::BOLD)
+                .child(track.title.clone()),
+        );
+        let Some(episode) = &track.details.episode else {
+            return self.backdrop(body.into_any_element(), cx);
+        };
+        let selected = Rc::new(track.clone());
+        let chapters = episode.chapters.iter().enumerate().map(|(index, chapter)| {
+            let selected = selected.clone();
+            let seconds = chapter.start_seconds;
+            div()
+                .id(("chapter", index))
+                .keyboard_control(self.theme)
+                .py(px(12.))
+                .px(px(8.))
+                .flex()
+                .items_start()
+                .gap(px(14.))
+                .text_size(px(14.))
+                .cursor_pointer()
+                .hover(|style| style.bg(self.theme.raised))
+                .child(
+                    div()
+                        .w(px(64.))
+                        .flex_shrink_0()
+                        .text_color(self.theme.muted)
+                        .child(clock(seconds as f64)),
+                )
+                .child(div().flex_1().min_w_0().child(chapter.title.clone()))
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.close_overlay(window, cx);
+                    view.play_from_timestamp(Some((*selected).clone()), seconds as f64, cx);
+                }))
+        });
+        self.backdrop(body.children(chapters).into_any_element(), cx)
+    }
+
+    fn already_added_dialog(
+        &self,
+        count: usize,
+        error: Option<&str>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let mut body = self
+            .dialog_body("Already added", cx)
+            .child(div().p(px(12.)).child(already_added_text(count)));
+        body = body.child(
+            self.menu_action("add-anyway", "Add anyway", cx, |view, window, cx| {
+                let Some(Overlay::AlreadyAdded { id, tracks, error }) = &mut view.overlay else {
+                    return;
+                };
+                *error = None;
+                let mutation = Mutation::AddToPlaylist {
+                    id: id.clone(),
+                    tracks: tracks.clone(),
+                    duplicates: true,
+                };
+                view.error = None;
+                if view.mutate(mutation, cx) {
+                    view.close_overlay(window, cx);
+                } else if let Some(Overlay::AlreadyAdded { error, .. }) = &mut view.overlay {
+                    *error = view.error.take();
+                }
+            }),
+        );
+        body = body.child(self.dismiss_action("cancel-duplicate", "Cancel", cx));
+        let body = body.children(error.map(dialog_error));
+        self.backdrop(body.into_any_element(), cx)
+    }
+
+    fn no_keyring_dialog(&self, session: &Arc<Session>, cx: &Context<Self>) -> AnyElement {
+        let body = self.dialog_body("No keyring found", cx)
+            .child(div().mb(px(12.)).child(
+                "You're signed in until you quit. To stay signed in, install and start a keyring such as GNOME Keyring, then sign in again.",
+            ))
+            .child(div().mb(px(18.)).text_color(self.theme.muted).child(
+                "Or save your session unencrypted in a file only your user can read.",
+            ));
+        let session = session.clone();
+        let body = body.child(self.menu_action(
+            "save-without-keyring",
+            "Save without a keyring",
+            cx,
+            move |view, window, cx| {
+                if view
+                    .account_commands
+                    .try_send(crate::account::Command::SaveWithoutKeyring(session.clone()))
+                    .is_err()
+                {
+                    view.error = Some("Could not save the account. Try again.".into());
+                }
+                view.close_overlay(window, cx);
+            },
+        ));
+        let body = body.child(self.dismiss_action("not-now-keyring", "Not now", cx));
+        self.backdrop(body.into_any_element(), cx)
+    }
+
+    fn delete_playlist_dialog(&self, id: &str, title: &str, cx: &Context<Self>) -> AnyElement {
+        let body = self
+            .dialog_body("Delete playlist?", cx)
+            .child(div().mb(px(18.)).child(format!(
+                "Delete {title}? This removes the playlist from your YouTube Music account."
+            )));
+        let id = id.to_owned();
+        let body = body
+            .child(self.menu_action(
+                "confirm-delete",
+                "Delete playlist",
+                cx,
+                move |view, window, cx| {
+                    if view.mutate(Mutation::DeletePlaylist { id: id.clone() }, cx) {
+                        view.close_overlay(window, cx);
+                    }
+                },
+            ))
+            .child(self.dismiss_action("cancel-delete", "Cancel", cx))
+            .children(self.error.as_deref().map(dialog_error));
+        self.backdrop(body.into_any_element(), cx)
+    }
+
+    fn collection_menu_actions(
+        &self,
+        collection: &Collection,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let on_page = matches!(&self.route, Route::Browse(link) if link.id == collection.id);
+        let artist_header = on_page && collection.id.starts_with("UC");
+        let album = collection.id.starts_with("MPRE");
+        let playlist = collection.id.starts_with("VL");
+        let podcast = collection.id.starts_with("MPSP");
+        // An album or public playlist's own header menu omits Save to library
+        // because the Save button sits beside it.
+        let header = on_page && (album || playlist) && !self.page.editable;
+        let podcast_header = on_page && podcast;
+        let artist = if header {
+            self.page
+                .header
+                .as_ref()
+                .and_then(|header| match &header.artist {
+                    Some(HeaderArtist::Link(artist)) => Some(artist.clone()),
+                    _ => None,
+                })
+        } else {
+            collection
+                .details
+                .subtitle_runs
+                .iter()
+                .filter_map(CreditRun::link)
+                .find(|link| link.id.starts_with("UC"))
+                .cloned()
+        };
+        let saved = self.is_saved(collection);
+        let kind = if album { "Album" } else { "Playlist" };
+        let items = collection_actions(
+            collection,
+            CollectionMenuPlace {
+                artist_header,
+                header,
+                podcast_header,
+                search_row: matches!(self.route, Route::Search(_)),
+                has_artist: artist.is_some(),
+                saved,
+            },
+        );
+        items
+            .into_iter()
+            .filter_map(|action| match action {
+                CollectionAction::ShufflePlay => {
+                    let query = PlaybackQuery::collection(collection, PlaybackOrder::Shuffled)?;
+                    Some(self.menu_action(
+                        "menu-shuffle",
+                        "Shuffle play",
+                        cx,
+                        move |view, _, cx| view.start_queue(query.clone(), cx),
+                    ))
+                }
+                CollectionAction::Find(label) => Some(self.menu_action(
+                    "menu-find",
+                    label,
+                    cx,
+                    |view, window, cx| view.open_playlist_find(window, cx),
+                )),
+                CollectionAction::StartMix => {
+                    let query = PlaybackQuery::mix(collection)?;
+                    Some(
+                        self.menu_action("menu-radio", "Start mix", cx, move |view, _, cx| {
+                            view.start_queue(query.clone(), cx)
+                        }),
+                    )
+                }
+                CollectionAction::PlayNext | CollectionAction::AddToQueue => {
+                    let next = action == CollectionAction::PlayNext;
+                    let (id, label) = if next {
+                        ("menu-next", "Play next")
+                    } else {
+                        ("menu-enqueue", "Add to queue")
+                    };
+                    let collection = collection.clone();
+                    Some(self.menu_action(id, label, cx, move |view, _, cx| {
+                        view.with_collection_tracks(
+                            &collection,
+                            CollectionTrackSource::ReusePage,
+                            cx,
+                            move |view, tracks, _, cx| {
+                                if next {
+                                    view.play_next(tracks, cx);
+                                    view.show_toast(format!("{kind} will play next"), cx);
+                                } else {
+                                    view.library.queue.tracks_mut().extend(tracks);
+                                    view.queue_changed(cx);
+                                    view.show_toast(format!("{kind} added to queue"), cx);
+                                }
+                            },
+                        )
+                    }))
+                }
+                CollectionAction::SaveLibrary(label) => {
+                    let selected = collection.clone();
+                    Some(
+                        self.menu_action("menu-library", label, cx, move |view, window, cx| {
+                            if selected.id.starts_with("UC") && view.account.is_none() {
+                                view.open_sign_in_prompt(SignInPrompt::Subscribe, window, cx);
+                                return;
+                            }
+                            view.save_collection(selected.clone(), cx);
+                        }),
+                    )
+                }
+                CollectionAction::SaveToPlaylist => {
+                    let saved = collection.clone();
+                    Some(self.menu_action(
+                        "menu-playlist",
+                        "Save to playlist",
+                        cx,
+                        move |view, window, cx| {
+                            if view.account.is_none() {
+                                view.open_sign_in_prompt(SignInPrompt::SaveToPlaylist, window, cx);
+                                return;
+                            }
+                            view.with_collection_tracks(
+                                &saved,
+                                CollectionTrackSource::Browse,
+                                cx,
+                                |view, tracks, window, cx| {
+                                    if let Some(window) = window {
+                                        view.playlist_picker(tracks, window, cx);
+                                    }
+                                },
+                            )
+                        },
+                    ))
+                }
+                CollectionAction::GoToArtist => {
+                    let artist = artist.clone()?;
+                    Some(
+                        self.menu_action("menu-artist", "Go to artist", cx, move |view, _, cx| {
+                            view.navigate(Route::Browse(artist.clone()), cx)
+                        }),
+                    )
+                }
+                CollectionAction::Share => {
+                    let shared = collection.clone();
+                    Some(
+                        self.menu_action("menu-share", "Share", cx, move |view, window, cx| {
+                            view.share_collection(&shared, window, cx)
+                        }),
+                    )
+                }
+            })
+            .collect()
+    }
+}
+
+impl Music {
+    /// Covers, titles and bylines under "All playlists", with a fixed New playlist footer.
+    fn playlist_picker_dialog(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let divider = gpui::white().opacity(0.1);
+        let submission_error = match &self.overlay {
+            Some(Overlay::PlaylistPicker { error, .. }) => error.as_ref(),
+            _ => None,
+        };
+        let choices = self.playlist_picker_choices();
+        let count = choices.len();
+        let viewport: f32 = window.viewport_size().height.into();
+        let list_height = (count as f32 * PICKER_ROW + PICKER_LIST_TOP)
+            .min((viewport * 0.75 - PICKER_HEADING - PICKER_FOOTER).max(0.));
+        let mut body = overlay_surface()
+            .id("overlay-body")
+            .relative()
+            .w(px(386.))
+            .max_h(px(viewport - 32.))
+            .pb(px(PICKER_FOOTER))
+            .flex()
+            .flex_col()
+            .bg(theme.panel)
+            .border_1()
+            .border_color(divider)
+            .rounded(px(2.))
+            .child(
+                div()
+                    .min_h(px(64.))
+                    .flex_shrink_0()
+                    .pl(px(24.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .border_b_1()
+                    .border_color(divider)
+                    .child(
+                        div()
+                            .text_size(px(24.))
+                            .line_height(px(29.))
+                            .font_weight(FontWeight::BOLD)
+                            .child("Save to playlist"),
+                    )
+                    .child(
+                        tinted_button(
+                            "close-overlay",
+                            "close",
+                            "Close or remove",
+                            rgb(0xaaaaaa),
+                            theme,
+                        )
+                        .mr(px(17.))
+                        .on_click(
+                            cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
+                        ),
+                    ),
+            );
+        if count > 0 {
+            body = body
+                .child(
+                    div()
+                        .mt(px(20.))
+                        .flex_shrink_0()
+                        .ml(px(24.))
+                        .text_size(px(14.))
+                        .line_height(px(17.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("All playlists"),
+                )
+                .child(
+                    uniform_list(
+                        "playlist-choices",
+                        count,
+                        cx.processor(|view, range: std::ops::Range<usize>, window, cx| {
+                            let measuring = range == (0..1);
+                            let choices = view.playlist_picker_choices().rows(range);
+                            // Row zero also serves the uniform list's sizing pass.
+                            if !measuring {
+                                view.picker_focus.retain_visible(window, |target| {
+                                    choices.iter().any(|choice| &choice.target == target)
+                                });
+                            }
+                            choices
+                                .into_iter()
+                                .map(|choice| {
+                                    let cover = choice.thumbnail.as_deref().and_then(|url| {
+                                        view.artwork
+                                            .get(url, size(px(PICKER_COVER), px(PICKER_COVER)))
+                                    });
+                                    let destination = choice.target;
+                                    let privacy = choice.privacy.map(|privacy| match privacy {
+                                        Privacy::Private => "Private",
+                                        Privacy::Unlisted => "Unlisted",
+                                        Privacy::Public => "Public",
+                                    });
+                                    let byline = match (privacy, choice.byline.is_empty()) {
+                                        (Some(privacy), false) => {
+                                            format!("{} • {privacy}", choice.byline)
+                                        }
+                                        (Some(privacy), true) => privacy.into(),
+                                        (None, _) => choice.byline.clone(),
+                                    };
+                                    div()
+                                        // A service reply can reorder rows between mouse-down and mouse-up.
+                                        .id(match &destination {
+                                            Destination::Playlist(id) => {
+                                                ElementId::from(format!("save-destination-{id}"))
+                                            }
+                                            Destination::LikedMusic => {
+                                                ElementId::from("save-liked-music")
+                                            }
+                                        })
+                                        .keyboard_control(view.theme)
+                                        .track_focus(
+                                            &view.picker_focus.handle(destination.clone(), cx),
+                                        )
+                                        .w_full()
+                                        .h(px(PICKER_ROW))
+                                        .px(px(24.))
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .hover(|row| row.bg(gpui::white().opacity(0.05)))
+                                        .child(
+                                            div()
+                                                .size(px(PICKER_COVER))
+                                                .mr(px(16.))
+                                                .flex_shrink_0()
+                                                .rounded(px(2.))
+                                                .overflow_hidden()
+                                                .bg(view.theme.raised)
+                                                .children(cover.map(|image| {
+                                                    img(image)
+                                                        .size_full()
+                                                        .object_fit(ObjectFit::Cover)
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(4.))
+                                                .text_size(px(14.))
+                                                .line_height(px(20.))
+                                                .child(
+                                                    div()
+                                                        .truncate()
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .child(choice.title.clone()),
+                                                )
+                                                .when(!byline.is_empty(), |text| {
+                                                    text.child(
+                                                        div()
+                                                            .truncate()
+                                                            .text_color(gpui::white().opacity(0.7))
+                                                            .child(byline),
+                                                    )
+                                                }),
+                                        )
+                                        .when(choice.pinned, |row| {
+                                            row.child(icon(
+                                                "playlist-pin",
+                                                20.,
+                                                gpui::white().opacity(0.7),
+                                            ))
+                                        })
+                                        .on_click(cx.listener(move |view, _, window, cx| {
+                                            let Some(Overlay::PlaylistPicker { tracks, .. }) =
+                                                &view.overlay
+                                            else {
+                                                return;
+                                            };
+                                            let mutation = match &destination {
+                                                Destination::Playlist(id) => {
+                                                    Mutation::AddToPlaylist {
+                                                        id: id.clone(),
+                                                        tracks: tracks.clone(),
+                                                        duplicates: false,
+                                                    }
+                                                }
+                                                Destination::LikedMusic => {
+                                                    let [track] = tracks.as_slice() else {
+                                                        return;
+                                                    };
+                                                    Mutation::RateSong {
+                                                        track: track.clone(),
+                                                        rating: Rating::Like,
+                                                    }
+                                                }
+                                            };
+                                            if let Some(Overlay::PlaylistPicker { error, .. }) =
+                                                &mut view.overlay
+                                            {
+                                                *error = None;
+                                            }
+                                            view.error = None;
+                                            if view.mutate(mutation, cx) {
+                                                view.close_overlay(window, cx);
+                                            } else if let Some(Overlay::PlaylistPicker {
+                                                error,
+                                                ..
+                                            }) = &mut view.overlay
+                                            {
+                                                *error = view.error.take();
+                                            }
+                                        }))
+                                        .into_any_element()
+                                })
+                                .collect::<Vec<_>>()
+                        }),
+                    )
+                    .track_scroll(&self.picker_scroll)
+                    .w_full()
+                    .h(px(list_height))
+                    .min_h_0()
+                    .pt(px(PICKER_LIST_TOP)),
+                );
+        } else if let Some(empty) = choices.empty_message() {
+            body = body.child(
+                div()
+                    .px(px(24.))
+                    .pt(px(24.))
+                    .pb(px(16.))
+                    .text_size(px(16.))
+                    .child(empty.title.clone())
+                    .when(!empty.detail.is_empty(), |body| {
+                        body.child(
+                            div()
+                                .mt(px(8.))
+                                .text_size(px(14.))
+                                .text_color(theme.muted)
+                                .child(empty.detail.clone()),
+                        )
+                    }),
+            );
+        }
+        if let Some(error) =
+            submission_error.or(self.catalog_requests.playlist_choices_error.as_ref())
+        {
+            body = body.child(
+                div()
+                    .px(px(24.))
+                    .flex_shrink_0()
+                    .text_size(px(14.))
+                    .text_color(theme.muted)
+                    .child(pages::error_summary(error))
+                    .when(submission_error.is_none(), |footer| {
+                        footer.child(self.menu_action(
+                            "retry-playlist-choices",
+                            "Retry",
+                            cx,
+                            |view, _, cx| view.refresh_playlist_choices(cx),
+                        ))
+                    }),
+            );
+        }
+        body = body.child(
+            div()
+                .id("create-from-picker")
+                .keyboard_control(theme)
+                .absolute()
+                .bottom(px(17.))
+                .right(px(17.))
+                .h(px(36.))
+                .pl(px(12.))
+                .pr(px(16.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .rounded_full()
+                .bg(rgb(0xf1f1f1))
+                .text_color(rgb(0x0f0f0f))
+                .text_size(px(14.))
+                .font_weight(FontWeight::MEDIUM)
+                .cursor_pointer()
+                .hover(|button| button.bg(rgb(0xd9d9d9)))
+                .child(icon("plus", 24., rgb(0x0f0f0f).into()))
+                .child("New playlist")
+                .on_click(cx.listener(|view, _, window, cx| {
+                    let Some(Overlay::PlaylistPicker { tracks, .. }) = &view.overlay else {
+                        return;
+                    };
+                    let video_ids = tracks.iter().map(|track| track.id.clone()).collect();
+                    view.playlist_form(false, video_ids, window, cx);
+                })),
+        );
+        self.backdrop(body.into_any_element(), cx)
+    }
+}
+
+pub(in crate::app) struct Toast {
+    id: u64,
+    pub(in crate::app) text: SharedString,
+    _dismiss: Task<()>,
+}
+
+impl Toast {
+    /// YouTube Music's light toast, rising into place over 300 ms like the web's paper
+    /// toast. It sits 12 px from the left and above the player bar, or 16 px from the
+    /// window's corner when nothing is playing.
+    pub(in crate::app) fn render(&self, player_height: f32, width: f32) -> impl IntoElement {
+        let margin = if player_height > 0. { 12. } else { 16. };
+        let bottom = player_height + margin;
+        div()
+            .absolute()
+            .left(px(margin))
+            .min_w(px(288.))
+            .max_w(px(width - 2. * margin))
+            .min_h(px(48.))
+            .p(px(12.))
+            .flex()
+            .items_center()
+            .rounded(px(8.))
+            .bg(rgb(0xf1f1f1))
+            .shadow(vec![
+                BoxShadow::new(px(0.), px(0.), gpui::black().opacity(0.1)).blur_radius(px(24.)),
+            ])
+            .text_color(rgb(0x0f0f0f))
+            .text_size(px(14.))
+            .line_height(px(20.))
+            .child(self.text.clone())
+            .with_animation(
+                ElementId::NamedInteger("toast".into(), self.id),
+                Animation::new(Duration::from_millis(300)).with_easing(ease_in_out),
+                move |toast, delta| {
+                    toast
+                        .opacity(delta)
+                        .bottom(px(bottom - 100. * (1. - delta)))
+                },
+            )
+    }
+}
+
+/// On music.youtube.com a toast without an action button closes after four seconds.
+const TOAST_DURATION: Duration = Duration::from_secs(4);
+/// The web's `--ytmusic-playlist-item-height`.
+const PICKER_ROW: f32 = 64.;
+const PICKER_COVER: f32 = 44.;
+/// The gap above the first playlist.
+const PICKER_LIST_TOP: f32 = 7.;
+/// The "All playlists" heading with its top margin.
+const PICKER_HEADING: f32 = 37.;
+/// Space reserved below the list for the New playlist button.
+const PICKER_FOOTER: f32 = 64.;
+/// Enough covers to fill the dialog's first screen.
+const PICKER_PREFETCH: usize = 8;
+
+/// The song menu's width on music.youtube.com, including its 1 px border.
+const MENU_WIDTH: f32 = 242.;
+
+/// Focus the control that opened a dialog, menu or popover if the last frame rendered it
+/// inside `scope`. When the opener has gone, such as a removed row, focus `scope` itself.
+pub(in crate::app) fn return_focus(
+    opener: Option<FocusHandle>,
+    scope: &FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let opener = opener.filter(|opener| scope.contains(opener, window));
+    window.focus(opener.as_ref().unwrap_or(scope), cx);
+}
+
+#[derive(Clone, Copy)]
+enum MenuTarget {
+    /// The More button that opened the menu.
+    Button(Bounds<Pixels>),
+    /// Where a right-click opened it.
+    Pointer(Point<Pixels>),
+}
+
+/// Place a menu the way music.youtube.com's dropdown does. It tries each spot in turn
+/// and takes the first that fits the window: below a button, then above it, then beside
+/// it; beside a right-click's pointer, then above it. When none fits, it takes the spot
+/// that hides the least of the menu and shortens the menu to the window, which then
+/// scrolls, so the menu never covers its button or the pointer.
+fn menu_bounds(target: MenuTarget, menu: Size<Pixels>, viewport: Size<Pixels>) -> Bounds<Pixels> {
+    let gap = px(8.);
+    let (w, h) = (menu.width, menu.height);
+    // Each spot is where the web weighs the menu, then where it draws it.
+    let same = |origin: Point<Pixels>| (origin, origin);
+    let spots = match target {
+        MenuTarget::Button(b) => vec![
+            same(point(b.left(), b.bottom() + gap)),
+            same(point(b.right() - w, b.bottom() + gap)),
+            same(point(b.left(), b.top() - gap - h)),
+            same(point(b.right() - w, b.top() - gap - h)),
+            same(point(b.right() + gap, b.top())),
+            same(point(b.left() - gap - w, b.top())),
+            same(point(b.right() + gap, b.bottom() - h)),
+            same(point(b.left() - gap - w, b.bottom() - h)),
+        ],
+        MenuTarget::Pointer(p) => vec![
+            same(point(p.x + gap, p.y)),
+            same(point(p.x - gap - w, p.y)),
+            // Above and to the right, the web draws the menu 8 px further up and left.
+            (point(p.x + gap, p.y - h), point(p.x, p.y - gap - h)),
+            same(point(p.x - gap - w, p.y - h)),
+        ],
+    };
+    let window = Bounds::new(Point::default(), viewport);
+    let hidden = |origin: Point<Pixels>| {
+        let shown = window.intersect(&Bounds::new(origin, menu)).size;
+        f32::from(w) * f32::from(h) - f32::from(shown.width) * f32::from(shown.height)
+    };
+    let (_, origin) = spots
+        .into_iter()
+        .reduce(|best, spot| {
+            if hidden(spot.0) < hidden(best.0) {
+                spot
+            } else {
+                best
+            }
+        })
+        .unwrap_or_default();
+    let top = origin.y.max(px(0.));
+    let bottom = (origin.y + h).min(viewport.height);
+    Bounds::new(
+        point(
+            origin.x.clamp(px(0.), (viewport.width - w).max(px(0.))),
+            top,
+        ),
+        size(w, (bottom - top).max(px(0.))),
+    )
+}
+
+pub(in crate::app) fn playlist_move_targets(
+    rows: &[Item],
+    index: usize,
+    has_more: bool,
+) -> [Option<Option<&str>>; 2] {
+    let Some((before, [Item::Track(_), after @ ..])) = rows.split_at_checked(index) else {
+        return [None, None];
+    };
+    fn track(item: &Item) -> Option<&Track> {
+        match item {
+            Item::Track(track) => Some(track),
+            _ => None,
+        }
+    }
+
+    let up = before
+        .iter()
+        .rev()
+        .find_map(track)
+        .and_then(|track| track.details.set_video_id.as_deref())
+        .map(Some);
+    let mut following = after.iter().filter_map(track);
+    let down = match (following.next(), following.next()) {
+        (Some(_), Some(successor)) => successor.details.set_video_id.as_deref().map(Some),
+        (Some(_), None) if !has_more => Some(None),
+        _ => None,
+    };
+    [up, down]
+}
+
+fn dialog_error(error: &str) -> Div {
+    div()
+        .mt(px(12.))
+        .text_color(rgb(0xf1a6ae))
+        .child(error.to_owned())
+}
+
+fn track_menu_subtitle(track: &Track) -> Option<&str> {
+    track
+        .details
+        .episode
+        .as_ref()
+        .map(|episode| episode.subtitle.as_str())
+        .filter(|subtitle| !subtitle.is_empty())
+}
+
+fn already_added_text(songs: usize) -> &'static str {
+    if songs > 1 {
+        "Some of these songs are already in the playlist."
+    } else {
+        "This song is already in the playlist."
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CollectionAction {
+    ShufflePlay,
+    Find(&'static str),
+    StartMix,
+    PlayNext,
+    AddToQueue,
+    SaveLibrary(&'static str),
+    SaveToPlaylist,
+    GoToArtist,
+    Share,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct CollectionMenuPlace {
+    artist_header: bool,
+    header: bool,
+    podcast_header: bool,
+    /// A row of search results, where the web leaves Subscribe out of artist and
+    /// profile menus.
+    search_row: bool,
+    has_artist: bool,
+    saved: bool,
+}
+
+fn collection_actions(
+    collection: &Collection,
+    place: CollectionMenuPlace,
+) -> Vec<CollectionAction> {
+    use CollectionAction::*;
+    if place.artist_header {
+        // Shuffle, Mix and Subscribe sit beside the artist header menu.
+        return vec![Share];
+    }
+    if place.podcast_header {
+        return vec![
+            Find("Find in show"),
+            SaveLibrary(if place.saved {
+                "Remove from library"
+            } else {
+                "Save to library"
+            }),
+            Share,
+        ];
+    }
+    let album = collection.id.starts_with("MPRE");
+    let playlist = collection.id.starts_with("VL");
+    let mut actions = Vec::new();
+    if collection.details.playlist_shuffle.is_none()
+        && PlaybackQuery::collection(collection, PlaybackOrder::Shuffled).is_some()
+    {
+        actions.push(ShufflePlay);
+    }
+    if place.header && playlist {
+        actions.push(Find("Find in playlist"));
+    }
+    if PlaybackQuery::mix(collection).is_some() {
+        actions.push(StartMix);
+    }
+    if album || playlist {
+        actions.push(PlayNext);
+        actions.push(AddToQueue);
+    }
+    let channel = collection.id.starts_with("UC");
+    if !place.header && !(channel && place.search_row) {
+        let label = if channel {
+            if place.saved {
+                "Unsubscribe"
+            } else {
+                "Subscribe"
+            }
+        } else if album {
+            if place.saved {
+                "Remove album from library"
+            } else {
+                "Save album to library"
+            }
+        } else if playlist {
+            if place.saved {
+                "Remove playlist from library"
+            } else {
+                "Save playlist to library"
+            }
+        } else if place.saved {
+            "Remove from library"
+        } else {
+            "Save to library"
+        };
+        actions.push(SaveLibrary(label));
+    }
+    if album || playlist {
+        actions.push(SaveToPlaylist);
+    }
+    if album && place.has_artist {
+        actions.push(GoToArtist);
+    }
+    actions.push(Share);
+    actions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CollectionAction::*, CollectionMenuPlace, MENU_WIDTH, MenuTarget, already_added_text,
+        collection_actions, menu_bounds,
+    };
+    use crate::catalog::{Collection, CollectionDetails, PlaylistTarget};
+    use std::sync::Arc;
+
+    fn target(id: &str) -> Option<Arc<PlaylistTarget>> {
+        PlaylistTarget::from_navigation(&serde_json::json!({
+            "watchPlaylistEndpoint": { "playlistId": id }
+        }))
+        .map(Arc::new)
+    }
+
+    fn collection(id: &str) -> Collection {
+        Collection {
+            id: id.into(),
+            title: String::new(),
+            subtitle: String::new(),
+            thumbnail: None,
+            details: CollectionDetails {
+                play: target("OLAK5uy_play"),
+                shuffle: target("OLAK5uy_shuffle"),
+                mix: target("RDAMPL"),
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn collection_menus_match_web_order_and_labels() {
+        assert_eq!(
+            collection_actions(
+                &collection("UC-J-KZfRV8c13fOCkhXdLiQ"),
+                CollectionMenuPlace {
+                    artist_header: true,
+                    ..Default::default()
+                }
+            ),
+            [Share]
+        );
+        assert_eq!(
+            collection_actions(
+                &collection("MPREb_album"),
+                CollectionMenuPlace {
+                    has_artist: true,
+                    ..Default::default()
+                }
+            ),
+            [
+                ShufflePlay,
+                StartMix,
+                PlayNext,
+                AddToQueue,
+                SaveLibrary("Save album to library"),
+                SaveToPlaylist,
+                GoToArtist,
+                Share,
+            ]
+        );
+        assert_eq!(
+            collection_actions(
+                &collection("VLRDCLAK5uy_playlist"),
+                CollectionMenuPlace::default()
+            ),
+            [
+                ShufflePlay,
+                StartMix,
+                PlayNext,
+                AddToQueue,
+                SaveLibrary("Save playlist to library"),
+                SaveToPlaylist,
+                Share,
+            ]
+        );
+        assert_eq!(
+            collection_actions(
+                &collection("MPSPPLshow"),
+                CollectionMenuPlace {
+                    podcast_header: true,
+                    ..Default::default()
+                }
+            ),
+            [Find("Find in show"), SaveLibrary("Save to library"), Share,]
+        );
+        let artist = collection("UCwK2Grm574W1u-sBzLikldQ");
+        assert_eq!(
+            collection_actions(&artist, CollectionMenuPlace::default()),
+            [ShufflePlay, StartMix, SaveLibrary("Subscribe"), Share]
+        );
+        assert_eq!(
+            collection_actions(
+                &artist,
+                CollectionMenuPlace {
+                    search_row: true,
+                    ..Default::default()
+                }
+            ),
+            [ShufflePlay, StartMix, Share]
+        );
+    }
+
+    #[test]
+    fn saving_several_songs_uses_plural_already_added_wording() {
+        assert_eq!(
+            already_added_text(1),
+            "This song is already in the playlist."
+        );
+        assert_eq!(
+            already_added_text(3),
+            "Some of these songs are already in the playlist."
+        );
+    }
+    use gpui::{Bounds, point, px, size};
+
+    /// Each case is a placement measured on music.youtube.com in a 1320x692 window.
+    #[test]
+    fn menus_open_where_the_web_opens_them() {
+        let viewport = size(px(1320.), px(692.));
+        let place = |target, items: f32| {
+            let menu = size(px(MENU_WIDTH), px(34. + 48. * items));
+            let placed = menu_bounds(target, menu, viewport);
+            let [x, y, h] = [placed.origin.x, placed.origin.y, placed.size.height].map(f32::from);
+            (x, y, h)
+        };
+        let button = |x: f32, y: f32| {
+            MenuTarget::Button(Bounds::new(point(px(x), px(y)), size(px(40.), px(40.))))
+        };
+        let pointer = |x: f32, y: f32| MenuTarget::Pointer(point(px(x), px(y)));
+
+        // Room below: below the button, left edges aligned.
+        assert_eq!(place(button(400., 100.), 10.), (400., 148., 514.));
+        // An album header button low on the page: above it.
+        assert_eq!(place(button(559., 520.), 7.), (559., 142., 370.));
+        // A search row's button at the right edge, low on the page: above, right edges aligned.
+        assert_eq!(place(button(1178., 540.), 8.), (976., 114., 418.));
+        // Too tall for above or below: beside the button, from its top.
+        assert_eq!(place(button(1178., 140.), 10.), (928., 140., 514.));
+        // Too tall for any spot: the one hiding least, cut to the window.
+        assert_eq!(place(button(1178., 300.), 10.), (928., 300., 392.));
+        assert_eq!(place(button(1178., 460.), 10.), (928., 0., 500.));
+
+        // A right-click: beside the pointer, else above it, else to its left.
+        assert_eq!(place(pointer(650., 120.), 10.), (658., 120., 514.));
+        assert_eq!(place(pointer(650., 680.), 8.), (650., 254., 418.));
+        assert_eq!(place(pointer(1150., 680.), 8.), (900., 262., 418.));
+        assert_eq!(place(pointer(650., 330.), 10.), (658., 330., 362.));
+        assert_eq!(place(pointer(650., 360.), 10.), (650., 0., 352.));
+        assert_eq!(place(pointer(1150., 300.), 10.), (900., 300., 392.));
+    }
+}

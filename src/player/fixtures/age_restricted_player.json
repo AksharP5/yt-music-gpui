@@ -1,0 +1,15 @@
+{
+  "playabilityStatus": {
+    "status": "LOGIN_REQUIRED",
+    "reason": "Sign in to confirm your age",
+    "desktopLegacyAgeGateReason": 1
+  },
+  "videoDetails": {
+    "videoId": "dqRZDebPIGs",
+    "title": "The Weeknd - In Your Eyes (Official Video)",
+    "lengthSeconds": "341",
+    "channelId": "UCF_fDSgPpBQuh1MsUTgIARQ",
+    "author": "TheWeekndVEVO",
+    "isLiveContent": false
+  }
+}

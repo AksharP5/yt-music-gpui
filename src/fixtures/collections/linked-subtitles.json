@@ -1,0 +1,158 @@
+[
+  {
+    "musicTwoRowItemRenderer": {
+      "title": {
+        "runs": [
+          {
+            "text": "Call Me Whatever You Want",
+            "navigationEndpoint": {
+              "browseEndpoint": {
+                "browseId": "MPREb_QpkY6diroRj",
+                "browseEndpointContextSupportedConfigs": {
+                  "browseEndpointContextMusicConfig": {
+                    "pageType": "MUSIC_PAGE_TYPE_ALBUM"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "subtitle": {
+        "runs": [
+          {
+            "text": "Single"
+          },
+          {
+            "text": " • "
+          },
+          {
+            "text": "Diane Butler",
+            "navigationEndpoint": {
+              "browseEndpoint": {
+                "browseId": "UCAp2cMJvNFn6Bw9vzyB-2pg",
+                "browseEndpointContextSupportedConfigs": {
+                  "browseEndpointContextMusicConfig": {
+                    "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "musicResponsiveListItemRenderer": {
+      "flexColumns": [
+        {
+          "musicResponsiveListItemFlexColumnRenderer": {
+            "text": {
+              "runs": [
+                {
+                  "text": "Random Access Memories"
+                }
+              ]
+            },
+            "displayPriority": "MUSIC_RESPONSIVE_LIST_ITEM_COLUMN_DISPLAY_PRIORITY_HIGH"
+          }
+        },
+        {
+          "musicResponsiveListItemFlexColumnRenderer": {
+            "text": {
+              "runs": [
+                {
+                  "text": "Album"
+                },
+                {
+                  "text": " • "
+                },
+                {
+                  "text": "Daft Punk",
+                  "navigationEndpoint": {
+                    "browseEndpoint": {
+                      "browseId": "UCRr1xG_2WIDs18a6cIiCxeA",
+                      "browseEndpointContextSupportedConfigs": {
+                        "browseEndpointContextMusicConfig": {
+                          "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "text": " • "
+                },
+                {
+                  "text": "2013"
+                }
+              ]
+            },
+            "displayPriority": "MUSIC_RESPONSIVE_LIST_ITEM_COLUMN_DISPLAY_PRIORITY_HIGH"
+          }
+        }
+      ],
+      "navigationEndpoint": {
+        "browseEndpoint": {
+          "browseId": "MPREb_K8qWMWVqXGi",
+          "browseEndpointContextSupportedConfigs": {
+            "browseEndpointContextMusicConfig": {
+              "pageType": "MUSIC_PAGE_TYPE_ALBUM"
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "musicTwoRowItemRenderer": {
+      "title": {
+        "runs": [
+          {
+            "text": "Zsaui Cooking Playlist",
+            "navigationEndpoint": {
+              "browseEndpoint": {
+                "browseId": "VLPLF5amOpi-vYQ",
+                "browseEndpointContextSupportedConfigs": {
+                  "browseEndpointContextMusicConfig": {
+                    "pageType": "MUSIC_PAGE_TYPE_PLAYLIST"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "subtitle": {
+        "runs": [
+          {
+            "text": "Playlist"
+          },
+          {
+            "text": " • "
+          },
+          {
+            "text": "The Vinci Town",
+            "navigationEndpoint": {
+              "browseEndpoint": {
+                "browseId": "UCQ8VT9iC4nEJKnDq_qSK5QQ",
+                "browseEndpointContextSupportedConfigs": {
+                  "browseEndpointContextMusicConfig": {
+                    "pageType": "MUSIC_PAGE_TYPE_USER_CHANNEL"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "text": " • "
+          },
+          {
+            "text": "104 views"
+          }
+        ]
+      }
+    }
+  }
+]

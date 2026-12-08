@@ -1,0 +1,178 @@
+//! Local persistence, likes, and saved collections.
+
+use super::*;
+
+/// Automatic advances pass over disliked songs. Guests cannot dislike, and
+/// account changes clear both rating sources.
+pub(super) fn is_disliked(ratings: &HashMap<String, Rating>, track: &Track) -> bool {
+    ratings.get(&track.id).copied().or(track.details.rating) == Some(Rating::Dislike)
+}
+
+impl Music {
+    pub(super) fn set_rating(&mut self, id: &str, rating: Option<Rating>) {
+        if let Some(rating) = rating {
+            self.ratings.insert(id.into(), rating);
+        } else {
+            self.ratings.remove(id);
+        }
+        self.apply_ratings(|current, _| current == id);
+    }
+
+    pub(super) fn overlay_ratings(&mut self) {
+        if !self.sync.rating_edits.is_empty() {
+            self.apply_ratings(|id, sync| sync.rating_edits.contains_key(id));
+        }
+    }
+
+    fn apply_ratings(&mut self, matches: impl Fn(&str, &sync::SyncState) -> bool) {
+        let sync = &self.sync;
+        let ratings = &self.ratings;
+        let matches = |track: &Track| matches(&track.id, sync);
+        let rating = |track: &Track| ratings.get(&track.id).copied();
+        self.library.queue.update_tracks(
+            |track| matches(track) && track.details.rating != rating(track),
+            |track| track.details.rating = rating(track),
+        );
+        for track in self
+            .page
+            .shelves
+            .iter_mut()
+            .flat_map(|shelf| &mut shelf.items)
+            .chain(&mut self.rows)
+            .filter_map(|item| match item {
+                Item::Track(track) if matches(track) => Some(track),
+                _ => None,
+            })
+        {
+            track.details.rating = rating(track);
+        }
+    }
+
+    pub(in crate::app) fn save(&mut self) {
+        if let Some(store) = &self.store {
+            store.save(&self.library);
+        }
+    }
+
+    pub(in crate::app) fn save_preferences(&mut self) {
+        if let Some(store) = &self.store {
+            store.save_preferences(&self.library);
+        }
+    }
+
+    pub(in crate::app) fn is_liked(&self, track: &Track) -> bool {
+        if self.account.is_some() {
+            self.ratings
+                .get(&track.id)
+                .copied()
+                .or(track.details.rating)
+                == Some(Rating::Like)
+        } else {
+            self.library.liked.iter().any(|t| t.id == track.id)
+        }
+    }
+
+    pub(in crate::app) fn toggle_like(&mut self, track: &Track, cx: &mut Context<Self>) {
+        if self.account.is_some() {
+            let rating = if self.is_liked(track) {
+                Rating::Indifferent
+            } else {
+                Rating::Like
+            };
+            self.mutate(
+                Mutation::RateSong {
+                    track: track.clone(),
+                    rating,
+                },
+                cx,
+            );
+            return;
+        }
+        self.account_generation = self.account_generation.wrapping_add(1);
+        self.library.toggle_like(track);
+        self.save();
+        self.refresh_local();
+        cx.notify();
+    }
+
+    pub(in crate::app) fn toggle_dislike(
+        &mut self,
+        track: &Track,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Guests are asked to sign in, as on the web.
+        if self.account.is_none() {
+            self.open_sign_in_prompt(SignInPrompt::Dislike, window, cx);
+            return;
+        }
+        let rating = if is_disliked(&self.ratings, track) {
+            Rating::Indifferent
+        } else {
+            Rating::Dislike
+        };
+        self.mutate(
+            Mutation::RateSong {
+                track: track.clone(),
+                rating,
+            },
+            cx,
+        );
+    }
+
+    pub(in crate::app) fn save_collection(
+        &mut self,
+        collection: Collection,
+        cx: &mut Context<Self>,
+    ) {
+        if self.account.is_some() {
+            let save = !self.is_saved(&collection);
+            self.mutate(Mutation::CollectionLibrary { collection, save }, cx);
+            return;
+        }
+        self.account_generation = self.account_generation.wrapping_add(1);
+        if let Some(i) = self
+            .library
+            .saved
+            .iter()
+            .position(|c| c.id == collection.id)
+        {
+            self.library.saved.remove(i);
+            self.show_library_toast(false, cx);
+        } else {
+            self.library.saved.insert(0, collection);
+            self.show_library_toast(true, cx);
+        }
+        self.save();
+        self.refresh_local();
+        cx.notify();
+    }
+
+    /// YouTube Music confirms library saves with a toast, not a lasting message.
+    pub(in crate::app) fn show_library_toast(&mut self, saved: bool, cx: &mut Context<Self>) {
+        self.show_toast(
+            if saved {
+                "Saved to library"
+            } else {
+                "Removed from library"
+            },
+            cx,
+        );
+    }
+
+    pub(in crate::app) fn is_saved(&self, collection: &Collection) -> bool {
+        if self.account.is_none() {
+            return self.library.saved.iter().any(|c| c.id == collection.id);
+        }
+        collection.details.saved.unwrap_or(matches!(
+            self.route,
+            Route::Saved
+                | Route::Library(
+                    Section::Albums
+                        | Section::Playlists
+                        | Section::Subscriptions
+                        | Section::Podcasts
+                )
+        ))
+    }
+}
