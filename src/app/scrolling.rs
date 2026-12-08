@@ -205,9 +205,9 @@ impl RowEstimate {
     }
 }
 
-// Chrome on macOS draws music.youtube.com's scrollbars as overlays: a #aaa thumb 7px wide
-// and 2px in from the edge, with no track, shown while the area scrolls and faded out half
-// a second later. Under the pointer it widens to 11px and stays.
+// music.youtube.com's thumb, as Chrome on macOS draws it: #aaa, 7px wide and 2px in from the
+// edge, with no track. As an overlay it shows while the area scrolls and fades out half a
+// second later. Under the pointer it widens to 11px and stays.
 const THUMB: f32 = 7.;
 const THUMB_HOVERED: f32 = 11.;
 /// The thumb's gap to the track's edge and to each of its ends.
@@ -223,6 +223,22 @@ const PAGE_OVERLAP: f32 = 20.;
 const REPEAT_DELAY: Duration = Duration::from_millis(250);
 /// ...at this many pages a second.
 const REPEAT_PAGES_PER_SECOND: f32 = 20.;
+
+/// Whether thumbs stay shown wherever an area overflows. The web leaves its scrollbars to
+/// the platform: macOS overlays them unless its settings, or a mouse without scroll
+/// gestures, call for scrollers that are always shown, as they always are on Linux and
+/// Windows.
+pub(in crate::app) fn scrollbars_always_shown() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::{NSScroller, NSScrollerStyle};
+        MainThreadMarker::new()
+            .is_some_and(|main| NSScroller::preferredScrollerStyle(main) == NSScrollerStyle::Legacy)
+    }
+    #[cfg(not(target_os = "macos"))]
+    true
+}
 
 /// Which scroll area a scrollbar belongs to, so each keeps its own fade and drag.
 #[derive(Clone, Copy)]
@@ -310,8 +326,8 @@ struct BarState {
 }
 
 impl BarState {
-    fn opacity(&self, now: Instant) -> f32 {
-        if self.hovered || self.press.is_some() {
+    fn opacity(&self, now: Instant, always_shown: bool) -> f32 {
+        if always_shown || self.hovered || self.press.is_some() {
             return 1.;
         }
         let Some(since) = self
@@ -378,6 +394,7 @@ impl Scrollbars {
 
 impl Render for Scrollbars {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let always_shown = scrollbars_always_shown();
         let areas = self
             .music
             .upgrade()
@@ -388,7 +405,7 @@ impl Render for Scrollbars {
             .inset_0()
             .children(areas.into_iter().map(|area| {
                 let state = self.bars[area.surface as usize].clone();
-                scrollbar(area, state, self.music.clone())
+                scrollbar(area, state, always_shown, self.music.clone())
             }))
     }
 }
@@ -396,6 +413,7 @@ impl Render for Scrollbars {
 fn scrollbar(
     area: ScrollbarArea,
     state: Rc<RefCell<BarState>>,
+    always_shown: bool,
     music: WeakEntity<Music>,
 ) -> impl IntoElement {
     let ScrollbarArea {
@@ -425,7 +443,7 @@ fn scrollbar(
                 viewport
             };
             let height = track.size.height;
-            let opacity = bar.opacity(now);
+            let opacity = bar.opacity(now, always_shown);
             if max <= px(0.) || viewport.size.height <= px(0.) || opacity == 0. {
                 bar.hovered = false;
                 if bar.press.take().is_some() {
@@ -514,7 +532,7 @@ fn scrollbar(
                         last_step: now,
                     });
                     window.request_animation_frame();
-                } else if !bar.hovered && bar.press.is_none() {
+                } else if !always_shown && !bar.hovered && bar.press.is_none() {
                     let hide = bar.scrolled.map(|scrolled| scrolled + HIDE_AFTER);
                     match hide {
                         // Wakes once to start the fade, instead of drawing every frame.
@@ -739,7 +757,33 @@ impl Music {
 
 #[cfg(test)]
 mod tests {
-    use super::{ListOffset, Step, THUMB_INSET, px, rows_above, thumb_extent};
+    use super::{
+        BarState, FADE, HIDE_AFTER, Instant, ListOffset, Step, THUMB_INSET, px, rows_above,
+        thumb_extent,
+    };
+
+    #[test]
+    fn always_shown_thumbs_stay_without_a_scroll_while_overlays_fade_after_one() {
+        let now = Instant::now();
+        let idle = BarState::default();
+        assert_eq!(
+            idle.opacity(now, false),
+            0.,
+            "an overlay waits for a scroll"
+        );
+        assert_eq!(
+            idle.opacity(now, true),
+            1.,
+            "a mouse can grab it before scrolling"
+        );
+
+        let scrolled = BarState {
+            scrolled: now.checked_sub(HIDE_AFTER + FADE),
+            ..BarState::default()
+        };
+        assert_eq!(scrolled.opacity(now, false), 0.);
+        assert_eq!(scrolled.opacity(now, true), 1.);
+    }
 
     #[test]
     fn page_up_through_rows_not_yet_laid_out_moves_by_whole_rows_of_the_visible_height() {
