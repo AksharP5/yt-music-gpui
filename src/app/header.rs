@@ -145,7 +145,9 @@ impl Music {
                     })
                     .when(narrow, |header| {
                         header
-                            .child(div().flex_1())
+                            // Once space runs out, the web's search button meets the logo, so the
+                            // spacer cancels the row's 24px gap.
+                            .child(div().flex_1().mr(px(-24.)))
                             .when(!search_overlay, |header| {
                                 header.child(
                                     div()
