@@ -110,7 +110,8 @@ impl Music {
         let available = width - sidebar_width;
         let background = self.page_background(compact, width, height, window, cx);
         let header = (!fullscreen).then(|| self.header(compact, width, cx));
-        let sidebar = (!fullscreen).then(|| self.sidebar(compact, false, cx).into_any_element());
+        let sidebar = (!fullscreen && sidebar_width > 0.)
+            .then(|| self.sidebar(compact, false, cx).into_any_element());
         let divider = (!fullscreen).then(|| self.header_divider()).flatten();
         self.scroll_areas = Default::default();
         let content = if player_page {
@@ -178,7 +179,9 @@ impl Music {
     }
 
     pub(in crate::app) fn sidebar_width(&self, width: f32) -> f32 {
-        if self.sidebar_compact(width) {
+        if width < MINI_GUIDE_FROM {
+            0.
+        } else if self.sidebar_compact(width) {
             72.
         } else {
             240.
