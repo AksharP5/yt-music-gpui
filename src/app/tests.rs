@@ -221,6 +221,24 @@ fn carousel_buttons_move_a_whole_page_of_cards() {
 }
 
 #[test]
+fn narrow_grids_drop_columns_at_the_webs_breakpoints() {
+    use super::pages::PageLayout;
+
+    let columns = |window: f32| {
+        let layout = PageLayout::new(window, window);
+        (
+            layout.small_grid().0,
+            layout.video_grid().0,
+            layout.mood_columns(),
+        )
+    };
+    assert_eq!(columns(400.), (2, 1, 2));
+    assert_eq!(columns(500.), (3, 1, 2));
+    assert_eq!(columns(700.), (4, 2, 3));
+    assert_eq!(columns(800.), (5, 2, 3));
+}
+
+#[test]
 fn page_layout_centers_columns_in_the_full_area_beside_the_guide() {
     use super::pages::PageLayout;
 
