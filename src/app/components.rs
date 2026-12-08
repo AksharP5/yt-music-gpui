@@ -528,6 +528,11 @@ impl Music {
                 index = if reverse { queue_count - 1 } else { 0 };
                 self.queue_focus.focus(index, window, cx);
             }
+            // On the stacked page, focus scrolls the media and tabs away first.
+            if self.player_page.stacked {
+                let page = &self.player_page.page_scroll;
+                page.set_offset(point(px(0.), -page.max_offset().y));
+            }
             self.player_page
                 .queue_scroll
                 .scroll_to_item(up_next.stop_row(index), ScrollStrategy::Nearest);
@@ -553,6 +558,8 @@ impl Music {
 pub(in crate::app) enum ArtworkShape {
     Square,
     Circle,
+    /// A square with corners of this radius.
+    Rounded(f32),
 }
 
 impl Music {
@@ -565,6 +572,7 @@ impl Music {
         let radius = match shape {
             ArtworkShape::Square => 5.,
             ArtworkShape::Circle => edge / 2.,
+            ArtworkShape::Rounded(radius) => radius,
         };
         let image = url.and_then(|url| self.artwork.get(url, size(px(edge), px(edge))));
         let mut element = div()
