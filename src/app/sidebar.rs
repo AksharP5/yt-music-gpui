@@ -39,6 +39,7 @@ impl Music {
                 self.theme.text,
             ))
             .child(label)
+            .page_link(route.clone(), cx)
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);
                 view.navigate(route.clone(), cx);
@@ -307,6 +308,7 @@ impl Music {
                     .when(self.route == route, |d| d.bg(self.theme.selection))
                     .hover(|d| d.bg(gpui::white().opacity(0.1)))
                     .child(entry_lines(title, subtitle, self.theme))
+                    .page_link(route.clone(), cx)
                     .on_click(cx.listener(move |view, _, window, cx| {
                         window.focus(&view.focus, cx);
                         view.navigate(route.clone(), cx);
@@ -331,6 +333,7 @@ impl Music {
                         "Auto playlist",
                         self.theme,
                     ))
+                    .page_link(Route::Library(Section::Episodes), cx)
                     .on_click(cx.listener(|view, _, _, cx| {
                         view.navigate(Route::Library(Section::Episodes), cx)
                     })),
@@ -382,6 +385,7 @@ impl Music {
                                     playlist.subtitle.clone(),
                                     view.theme,
                                 ))
+                                .page_link(Route::Browse(link.clone()), cx)
                                 .on_click(cx.listener(move |view, _, window, cx| {
                                     window.focus(&view.focus, cx);
                                     view.navigate(Route::Browse(link.clone()), cx);

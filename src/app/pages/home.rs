@@ -35,6 +35,7 @@ impl Music {
                             self.theme,
                         )
                         .when(!selected, |chip| chip.bg(gpui::white().opacity(0.1)))
+                        .page_link(Route::Browse(target.clone()), cx)
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.navigate(Route::Browse(target.clone()), cx)
                         }))
@@ -105,6 +106,7 @@ impl Music {
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(link.title.clone()),
                             )
+                            .page_link(Route::Browse(link.clone()), cx)
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 window.focus(&view.focus, cx);
                                 view.navigate(Route::Browse(link.clone()), cx);
