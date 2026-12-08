@@ -176,7 +176,7 @@ impl Music {
     pub(super) fn suggestions_result(
         &mut self,
         response: CatalogResult<PlaylistSuggestions>,
-        window: &Window,
+        window: Option<&Window>,
         cx: &mut Context<Self>,
     ) {
         let Query::PlaylistSuggestions { playlist, .. } = &response.job.query else {
@@ -235,7 +235,7 @@ impl Music {
         }
         self.refresh_suggestion_rows();
         if let Some(suggestions) = &self.suggestions
-            && suggestions.refresh_focus.is_focused(window)
+            && window.is_some_and(|window| suggestions.refresh_focus.is_focused(window))
         {
             self.reveal_suggestion_control(None);
         }

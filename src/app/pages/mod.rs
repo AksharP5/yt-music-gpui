@@ -831,11 +831,12 @@ impl Music {
 
     pub(in crate::app) fn content(
         &mut self,
-        window: f32,
+        width: f32,
         available: f32,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let layout = PageLayout::new(window, available);
+        let layout = PageLayout::new(width, available);
         let search = matches!(self.route, Route::Search(_));
         let home = self.route.is_home() || matches!(self.route, Route::Explore);
         let collection = !home && self.page.header.is_some();
@@ -1031,7 +1032,7 @@ impl Music {
                 .child(div().w(px(list_width)).child(row))
                 .into_any_element()
         };
-        let heading = (collection && stacked).then(|| self.page_heading(cover, layout, cx));
+        let heading = (collection && stacked).then(|| self.page_heading(cover, layout, window, cx));
         if self.rows.is_empty()
             && !collection
             && let Some(empty) = self
@@ -1113,7 +1114,7 @@ impl Music {
                         } else {
                             200.
                         };
-                        let heading = view.page_heading(cover, layout, cx);
+                        let heading = view.page_heading(cover, layout, window, cx);
                         let header = div()
                             .w_full()
                             .px(px(inset))

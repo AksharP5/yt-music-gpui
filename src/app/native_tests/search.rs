@@ -965,7 +965,7 @@ fn denied_autocomplete_retries_the_focused_query_after_renewal() -> anyhow::Resu
                     result: Ok(Some(super::account::connection(next.clone()))),
                     save_session: false,
                 },
-                window,
+                Some(window),
                 cx,
             );
         });
@@ -1007,7 +1007,7 @@ fn denied_autocomplete_retries_the_focused_query_after_renewal() -> anyhow::Resu
             window.focus(&view.focus, cx);
             let later = super::account::session("autocomplete-background-renewal");
             view.search.update(cx, |search, cx| {
-                search.renew_session(Some(&next), later, window, cx);
+                search.renew_session(Some(&next), later, Some(window), cx);
             });
         });
         ui.cx
@@ -1228,7 +1228,7 @@ fn removing_a_recent_search_hides_it_at_once_and_restores_it_if_youtube_refuses(
                             result,
                             session_rejected: false,
                         },
-                        window,
+                        Some(window),
                         cx,
                     )
                 })

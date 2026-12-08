@@ -181,11 +181,13 @@ impl DesktopRoot {
             .map_err(|_| fdo::Error::Failed("The app is not responding".into()))
     }
     fn quit(&self) -> fdo::Result<()> {
-        Err(unsupported("Quit"))
+        self.events
+            .try_send(Event::Quit)
+            .map_err(|_| fdo::Error::Failed("The app is not responding".into()))
     }
     #[zbus(property(emits_changed_signal = "const"))]
     fn can_quit(&self) -> bool {
-        false
+        true
     }
     #[zbus(property(emits_changed_signal = "const"))]
     fn can_raise(&self) -> bool {
@@ -539,14 +541,16 @@ mod tests {
     }
 
     #[test]
-    fn raise_asks_the_app_for_its_window() {
+    fn raise_and_quit_reach_the_app() {
         let (mpris, player, _) = fixture();
         let root = DesktopRoot {
             events: player.events.clone(),
         };
-        assert!(root.can_raise());
+        assert!(root.can_raise() && root.can_quit());
         root.raise().unwrap();
+        root.quit().unwrap();
         assert_eq!(mpris.events.try_recv().unwrap(), Event::Raise);
+        assert_eq!(mpris.events.try_recv().unwrap(), Event::Quit);
     }
 
     #[test]

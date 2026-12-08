@@ -370,7 +370,7 @@ fn playlist_confirmed_edits_survive_overlapping_page_details_and_guide() -> Resu
                         let add = PlaylistEdit::Add(100);
                         let ack = submit_playlist_edit(view, &id, add, &commands, cx);
                         model.check_rows(view, step("submitted addition"));
-                        view.account_event(ack, window, cx);
+                        view.account_event(ack, Some(window), cx);
                         model.acknowledge(add);
                         model.check_rows(view, step("acknowledged addition"));
                         let mut older = Some(view.catalog_requests.pending.try_recv().unwrap());
@@ -382,7 +382,7 @@ fn playlist_confirmed_edits_survive_overlapping_page_details_and_guide() -> Resu
                         for edit in edits.into_iter().chain([PlaylistEdit::Remove(50), PlaylistEdit::Remove(0)]) {
                             let ack = submit_playlist_edit(view, &id, edit, &commands, cx);
                             model.check_rows(view, (step("submitted edit"), edit));
-                            view.account_event(ack, window, cx);
+                            view.account_event(ack, Some(window), cx);
                             model.acknowledge(edit);
                             model.check_rows(view, (step("acknowledged edit"), edit));
                             assert!(view.catalog_requests.pending.is_empty(), "Only one details read at a time: {id}");
@@ -462,7 +462,7 @@ fn playlist_reopen_keeps_edits_acknowledged_away_from_loaded_rows() -> Result<()
                         "{id} must be a loading visit"
                     );
                 }
-                view.account_event(ack, window, cx);
+                view.account_event(ack, Some(window), cx);
                 model.acknowledge(add);
                 if acknowledge_away {
                     assert!(matches!(view.route, Route::Liked));
@@ -806,7 +806,7 @@ fn playlist_reload_retains_a_move_until_its_order_is_visible() -> Result<()> {
         );
         view.account_event(
             added_row(view, "beta", "00000000000", "coalesced-append", true),
-            window,
+            Some(window),
             cx,
         );
         let (page_read, guide_read) = reload_jobs(view, cx);
@@ -1045,7 +1045,7 @@ fn playlist_reload_keeps_a_known_added_row_when_readback_fails() -> Result<()> {
                 }
                 view.account_event(
                     added_row(view, id, "00000000000", "acknowledged-append", true),
-                    window,
+                    Some(window),
                     cx,
                 );
                 let mut metadata = Some(view.catalog_requests.pending.try_recv().unwrap());
@@ -1205,7 +1205,7 @@ fn failed_long_playlist_readback_can_recover_through_reload() -> Result<()> {
                 if id == "removal" {
                     confirm(view, window, remove_row(id, 0), cx);
                 } else {
-                    view.account_event(added_row(view, id, "00000000000", "tail-append", true), window, cx);
+                    view.account_event(added_row(view, id, "00000000000", "tail-append", true), Some(window), cx);
                 }
                 let metadata = view.catalog_requests.pending.try_recv().unwrap();
                 deliver(view, metadata, Err("Readback failed; refresh the playlist".into()), cx);
@@ -1230,7 +1230,7 @@ fn playlist_metadata_cannot_make_an_older_page_cacheable() -> Result<()> {
             view.navigate(Route::Explore, cx);
             reply(view, page(1, false), cx);
             let track = view.page.tracks()[0].clone();
-            view.account_event(added_row(view, "alpha", &track.id, "added-occurrence", false), window, cx);
+            view.account_event(added_row(view, "alpha", &track.id, "added-occurrence", false), Some(window), cx);
             let metadata = view.catalog_requests.pending.try_recv().unwrap();
             assert!(metadata.query.target() == CatalogTarget::PlaylistMetadata);
             view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
@@ -1340,7 +1340,7 @@ fn partial_playlist_reload_keeps_queued_addition_readback() -> Result<()> {
             reply(view, playlist(50, true, "500 tracks"), cx);
             view.account_event(
                 added_row(view, "beta", "00000000000", "new-occurrence", true),
-                window,
+                Some(window),
                 cx,
             );
             view.reload_current_page(cx);
@@ -1419,7 +1419,7 @@ fn confirmed_playlist_addition_survives_an_older_terminal_continuation() -> Resu
             };
             let more = inflight.then(|| prefetch(view, cx));
             let ack = submit_playlist_edit(view, id, PlaylistEdit::Add(100), &commands, cx);
-            view.account_event(ack, window, cx);
+            view.account_event(ack, Some(window), cx);
             assert_eq!(
                 view.rows.len(),
                 loaded,
@@ -1459,7 +1459,7 @@ fn confirmed_playlist_addition_survives_an_older_terminal_continuation() -> Resu
                     before: 55,
                 };
                 let ack = submit_playlist_edit(view, id, edit, &commands, cx);
-                view.account_event(ack, window, cx);
+                view.account_event(ack, Some(window), cx);
                 expected.acknowledge(edit);
                 let details = view.catalog_requests.pending.try_recv().unwrap();
                 assert!(matches!(&details.query, Query::PlaylistMetadata(_)));
@@ -1478,7 +1478,7 @@ fn confirmed_playlist_addition_survives_an_older_terminal_continuation() -> Resu
                 assert!(matches!(&page.query, Query::Revalidate(_)));
                 let edit = PlaylistEdit::Add(101);
                 let ack = submit_playlist_edit(view, id, edit, &commands, cx);
-                view.account_event(ack, window, cx);
+                view.account_event(ack, Some(window), cx);
                 expected.acknowledge(edit);
                 let details = view.catalog_requests.pending.try_recv().unwrap();
                 assert!(matches!(&details.query, Query::PlaylistMetadata(_)));
@@ -1489,7 +1489,7 @@ fn confirmed_playlist_addition_survives_an_older_terminal_continuation() -> Resu
             if removed {
                 expected.acknowledge(PlaylistEdit::Remove(100));
                 let ack = submit_playlist_edit(view, id, PlaylistEdit::Remove(100), &commands, cx);
-                view.account_event(ack, window, cx);
+                view.account_event(ack, Some(window), cx);
                 let details = view.catalog_requests.pending.try_recv().unwrap();
                 assert!(matches!(&details.query, Query::PlaylistMetadata(_)));
                 metadata = Some((details, playlist_snapshot(&first, 100, true)));
@@ -1534,7 +1534,7 @@ fn opening_a_playlist_after_save_keeps_the_confirmed_tail() -> Result<()> {
             let route = Route::Browse(BrowseLink::new(format!("VL{destination}"), "Destination"));
             let added =
                 submit_playlist_edit(view, destination, PlaylistEdit::Add(100), &commands, cx);
-            view.account_event(added, window, cx);
+            view.account_event(added, Some(window), cx);
             let metadata = view.catalog_requests.pending.try_recv().unwrap();
             let Query::PlaylistMetadata(refresh) = &metadata.query else {
                 panic!()
@@ -1633,7 +1633,7 @@ fn queued_likes_survive_confirmations_and_roll_back_on_rejection() -> Result<()>
                 result: Err("Like failed".into()),
                 session_rejected: false,
             },
-            window,
+            Some(window),
             cx,
         );
         assert!(!view.is_liked(&track), "The rejected Like must be undone");
@@ -1744,7 +1744,7 @@ fn playlist_refreshes_expire_cached_pages_and_cancel_deleted_playlists() -> Resu
             view.navigate(Route::Explore, cx);
             reply(view, page(1, false), cx);
             let video_id = "unloaded001";
-            view.account_event(added_row(view, "alpha", video_id, "added-occurrence", false), window, cx);
+            view.account_event(added_row(view, "alpha", video_id, "added-occurrence", false), Some(window), cx);
             let metadata = view.catalog_requests.pending.try_recv().unwrap();
             assert!(matches!(&metadata.query, Query::PlaylistMetadata(refresh) if refresh.id=="alpha"), "The held response must belong to Alpha's metadata read");
             view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
@@ -1822,7 +1822,7 @@ fn playlist_refreshes_keep_independent_edits_and_scope_failures() -> Result<()> 
             reply(view, loaded, cx);
             confirm(view, window, move_before("alpha", 2, 1), cx);
             assert!(view.catalog_requests.pending.is_empty(), "A move coalesces behind the in-flight read");
-            view.account_event(added_row(view, "alpha", "00000000001", "new-occurrence", true), window, cx);
+            view.account_event(added_row(view, "alpha", "00000000001", "new-occurrence", true), Some(window), cx);
             assert!(view.catalog_requests.pending.is_empty(), "An addition coalesces behind the in-flight read");
             confirm(view, window, Mutation::RemoveFromPlaylist {
                 id:"alpha".into(), video_id:"00000000001".into(), set_video_id:"new-occurrence".into(),
@@ -2031,7 +2031,7 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 assert!(view.is_liked(&track),"Rating must change before a reply");
                 assert!(matches!(commands.try_recv().unwrap(),account::Command::Apply { .. }));
                 let session = view.account.as_ref().unwrap().session.clone();
-                view.account_event(account::Event::Applied { session, mutation:Box::new(rate),result:Err("Synthetic save failure".into()),session_rejected:false }, window, cx);
+                view.account_event(account::Event::Applied { session, mutation:Box::new(rate),result:Err("Synthetic save failure".into()),session_rejected:false }, Some(window), cx);
                 assert!(!view.is_liked(&track));
                 assert_eq!(view.error.as_deref(),Some("Synthetic save failure"));
                 assert_eq!(view.rows.len(),500);
@@ -2045,12 +2045,12 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 let Ok(account::Command::Apply { mutation:first, .. }) = commands.try_recv() else { panic!("The first click is sent at once") };
                 assert!(commands.try_recv().is_err(),"Later clicks wait for the first reply");
                 let session = view.account.as_ref().unwrap().session.clone();
-                view.account_event(account::Event::Applied { session,mutation:first,result:Ok(Effect::Changed),session_rejected:false },window,cx);
+                view.account_event(account::Event::Applied { session,mutation:first,result:Ok(Effect::Changed),session_rejected:false },Some(window),cx);
                 assert!(view.is_liked(&other),"Confirming the first click keeps the newest rating on screen");
                 let Ok(account::Command::Apply { mutation:newest, .. }) = commands.try_recv() else { panic!("The newest rating is sent after the first reply") };
                 assert!(matches!(*newest,Mutation::RateSong { rating:Rating::Like,.. }));
                 let session = view.account.as_ref().unwrap().session.clone();
-                view.account_event(account::Event::Applied { session,mutation:newest,result:Ok(Effect::Changed),session_rejected:false },window,cx);
+                view.account_event(account::Event::Applied { session,mutation:newest,result:Ok(Effect::Changed),session_rejected:false },Some(window),cx);
                 assert!(view.is_liked(&other) && view.pending_mutations.is_empty() && commands.is_empty());
                 let disliked = view.page.tracks()[451].clone();
                 view.ratings.insert(disliked.id.clone(),Rating::Dislike);
@@ -2064,7 +2064,7 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 let add = Mutation::AddToPlaylist { id:"VLsynthetic".into(),tracks:vec![track.clone()],duplicates:false };
                 assert!(view.mutate(add.clone(),cx));
                 let session = view.account.as_ref().unwrap().session.clone();
-                view.account_event(account::Event::Applied { session,mutation:Box::new(add),result:Ok(Effect::AlreadyAdded),session_rejected:false },window,cx);
+                view.account_event(account::Event::Applied { session,mutation:Box::new(add),result:Ok(Effect::AlreadyAdded),session_rejected:false },Some(window),cx);
                 assert!(matches!(view.overlay,Some(Overlay::AlreadyAdded { .. })));
                 while view.catalog_requests.pending.try_recv().is_ok() {}
                 view.request(Query::SidebarPlaylists,cx);
@@ -2081,10 +2081,10 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 assert_eq!(view.sidebar_playlists.len(),2);
                 assert!(view.sync.sidebar_continuation.is_none());
                 let session = view.account.as_ref().unwrap().session.clone();
-                view.account_event(account::Event::Applied { session,mutation:Box::new(Mutation::CreatePlaylist { title:"New playlist".into(),description:String::new(),privacy:account::Privacy::Private,initial_video_ids:Vec::new() }),result:Ok(Effect::CreatedPlaylist { id:"created".into(), page:Box::new(Page::default()) }),session_rejected:false },window,cx);
+                view.account_event(account::Event::Applied { session,mutation:Box::new(Mutation::CreatePlaylist { title:"New playlist".into(),description:String::new(),privacy:account::Privacy::Private,initial_video_ids:Vec::new() }),result:Ok(Effect::CreatedPlaylist { id:"created".into(), page:Box::new(Page::default()) }),session_rejected:false },Some(window),cx);
                 assert!(std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok()).any(|job| job.query.target()==CatalogTarget::Sidebar),"Creating a playlist reloads sidebar membership");
                 let session = view.account.as_ref().unwrap().session.clone();
-                view.account_event(account::Event::Applied { session,mutation:Box::new(Mutation::DeletePlaylist { id:"first".into() }),result:Ok(Effect::Changed),session_rejected:false },window,cx);
+                view.account_event(account::Event::Applied { session,mutation:Box::new(Mutation::DeletePlaylist { id:"first".into() }),result:Ok(Effect::Changed),session_rejected:false },Some(window),cx);
                 assert!(!view.sidebar_playlists.iter().any(|playlist| playlist.id=="VLfirst"));
                 assert!(std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok()).any(|job| job.query.target()==CatalogTarget::Sidebar),"Deleting a playlist reloads sidebar membership");
                 view.go_back(cx);
@@ -2092,7 +2092,7 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 view.navigate(Route::Browse(BrowseLink::new("VLtarget","Target playlist")),cx);
                 view.library.queue = Default::default();
                 let ack = added_row(view, "target", &track.id, "new-occurrence", false);
-                view.account_event(ack, window, cx);
+                view.account_event(ack, Some(window), cx);
                 assert_eq!(view.rows.len(),500,"The loaded page stays on screen until the destination arrives");
                 let job = super::navigation::take_page_request(view);
                 view.catalog_result(CatalogResult::fixture(job, Ok(page(0,false))), cx);
