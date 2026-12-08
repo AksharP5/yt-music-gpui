@@ -164,6 +164,8 @@ pub struct Music {
     notice: Option<String>,
     toast: Option<Toast>,
     network: Network,
+    /// While offline, the check that clears the banner once YouTube Music answers again.
+    network_recheck: Option<Task<()>>,
     catalog_requests: CatalogRequests,
     playback_jobs: PlaybackJobs,
     playback_generation: Arc<AtomicU64>,
