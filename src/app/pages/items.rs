@@ -182,6 +182,7 @@ impl Music {
         let radius = match shape {
             ArtworkShape::Square => 4.,
             ArtworkShape::Circle => edge / 2.,
+            ArtworkShape::Rounded(radius) => radius,
         };
         let frame = div()
             .size(px(edge))
@@ -328,6 +329,7 @@ impl Music {
                     .focus_visible(|style| style.underline())
                     .cursor_pointer()
                     .hover(|style| style.underline())
+                    .page_link(Route::Browse(link.clone()), cx)
                     .on_click(cx.listener(move |view, _, window, cx| {
                         cx.stop_propagation();
                         window.focus(&view.focus, cx);
@@ -405,6 +407,7 @@ impl Music {
                     .text_ellipsis()
                     .child(link.title.clone()),
             )
+            .page_link(Route::Browse(link.clone()), cx)
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);
                 view.navigate(Route::Browse(link.clone()), cx);
@@ -466,6 +469,7 @@ impl Music {
             .id(id)
             .cursor_pointer()
             .child(content)
+            .page_link(self.row_route(index), cx)
             .on_click(cx.listener(move |view, _, window, cx| {
                 cx.stop_propagation();
                 window.focus(&view.focus, cx);
@@ -566,6 +570,7 @@ impl Music {
                 return self.song_row_click(row, id, cx).into_any_element();
             }
             return row
+                .page_link(self.row_route(id), cx)
                 .on_click(cx.listener(move |view, _, window, cx| {
                     window.focus(&view.focus, cx);
                     view.play_item(id, cx);
@@ -600,6 +605,7 @@ impl Music {
             _ => None,
         };
         let playable = play.is_some() || matches!(&item, Item::Track(_));
+        let link_route = Route::of_item(&item);
         let collection = match item {
             Item::Collection(collection) => Some(Arc::new(collection)),
             _ => None,
@@ -719,6 +725,7 @@ impl Music {
                             .rounded_full()
                             .object_fit(ObjectFit::Cover),
                     )
+                    .page_link(Route::Browse(owner.clone()), cx)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         cx.stop_propagation();
                         view.navigate(Route::Browse(owner.clone()), cx);
@@ -800,6 +807,7 @@ impl Music {
                     open_menu(view, window, cx);
                 }),
             )
+            .page_link(link_route, cx)
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);
                 if let Some(collection) = &collection {
@@ -977,10 +985,11 @@ impl Music {
         row = if song {
             self.song_row_click(row, index, cx)
         } else {
-            row.on_click(cx.listener(move |view, _, window, cx| {
-                window.focus(&view.focus, cx);
-                view.play_item(index, cx);
-            }))
+            row.page_link(self.row_route(index), cx)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    window.focus(&view.focus, cx);
+                    view.play_item(index, cx);
+                }))
         };
         row = row
             .when_some(track, |row, track| {
@@ -1059,6 +1068,7 @@ impl Music {
                     .cursor_pointer()
                     .hover(|title| title.underline())
                     .child(shown.clone())
+                    .page_link(Route::Browse(link.clone()), cx)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         cx.stop_propagation();
                         view.navigate(Route::Browse(link.clone()), cx);

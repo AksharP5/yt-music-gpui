@@ -2,7 +2,7 @@
 
 use super::navigation::{check_cache_window, reply};
 use super::render::{key, wait_for_presented_frame};
-use crate::app::{Overlay, Route};
+use crate::app::{Overlay, PendingNavigation, Route};
 use crate::catalog::{BrowseChoice, BrowseLink};
 use crate::media_controls;
 use gpui::{AppContext, MouseMoveEvent, PlatformInput, point};
@@ -10,7 +10,10 @@ use gpui::{AppContext, MouseMoveEvent, PlatformInput, point};
 /// Where the app is going: a navigation from a page on screen waits for its read, so
 /// the route changes only when the page arrives.
 pub(super) fn destination(music: &crate::app::Music) -> &Route {
-    music.pending_navigation.as_ref().unwrap_or(&music.route)
+    match &music.pending_navigation {
+        Some(PendingNavigation::Opening(route)) => route,
+        _ => &music.route,
+    }
 }
 
 #[test]
@@ -1812,7 +1815,9 @@ fn scroll_keys_keep_moving_the_guide_after_its_focused_playlist_scrolls_away() -
         });
         let page_offset = || match &page {
             crate::app::Scroller::List(list) => list.scroll_px_offset_for_scrollbar().y,
-            crate::app::Scroller::Div(handle) => handle.offset().y,
+            crate::app::Scroller::Div(handle) | crate::app::Scroller::Stacked(handle, _) => {
+                handle.offset().y
+            }
         };
         let page_before = page_offset();
         let mut previous = guide.offset().y;

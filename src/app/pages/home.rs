@@ -35,16 +35,19 @@ impl Music {
                             self.theme,
                         )
                         .when(!selected, |chip| chip.bg(gpui::white().opacity(0.1)))
+                        .page_link(Route::Browse(target.clone()), cx)
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.navigate(Route::Browse(target.clone()), cx)
                         }))
                     })),
             );
         } else if home {
-            let above = if matches!(self.route, Route::Explore) && layout.window >= 1800. {
-                40.
-            } else {
-                32.
+            let explore = matches!(self.route, Route::Explore);
+            let above = match layout.window {
+                width if explore && width >= 1800. => 40.,
+                // Below 616 px the web starts Explore's grid 24 px under the header.
+                width if explore && width < 616. => 24.,
+                _ => 32.,
             };
             content = content.child(div().h(px(above)).flex_shrink_0());
         }
@@ -105,6 +108,7 @@ impl Music {
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(link.title.clone()),
                             )
+                            .page_link(Route::Browse(link.clone()), cx)
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 window.focus(&view.focus, cx);
                                 view.navigate(Route::Browse(link.clone()), cx);
