@@ -1,4 +1,4 @@
-//! Catalog cards and track/collection .when(unavailable, |row| row.opacity(0.6).cursor_default())s shared across pages.
+//! Catalog cards and track/collection rows shared across pages.
 
 use super::super::*;
 use super::{PageLayout, Tier, shelves::ShelfSize};
@@ -979,7 +979,7 @@ impl Music {
                 index,
                 cx,
             )
-            .when(unavailable, |row| row.opacity(0.5).cursor_default())
+            .when(unavailable, |row| row.opacity(0.6).cursor_default())
             .relative()
             .w_full()
             .h(px(style.height()))
