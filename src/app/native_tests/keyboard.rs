@@ -821,6 +821,44 @@ mod focus_return {
     }
 }
 
+/// As on the web, an Up next row's Tab stop is the play button on its thumbnail rather
+/// than the whole row, and Enter there still plays the row.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn enter_on_an_up_next_play_button_plays_its_row() -> anyhow::Result<()> {
+    use crate::app::{Playback, player_page::PlayerTab, sync::tests::page};
+    use crate::player::record_play_requests;
+
+    check_cache_window(async |mut ui| {
+        let requests = ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.account_operation = None;
+            view.library.queue.replace(page(3, false).tracks(), 0);
+            view.player_open = true;
+            view.select_player_tab(PlayerTab::UpNext, cx);
+            view.active_id = Some(1);
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            let (player, requests) = record_play_requests();
+            view.player = Some(player);
+            cx.notify();
+            requests
+        });
+        ui.frame().await;
+        // Each queued row has two stops, its play button and then its menu.
+        ui.update(|view, window, cx| view.queue_focus.focus(2, window, cx));
+        ui.frame().await;
+        ui.key("enter").await;
+        ui.update(|view, _, _| {
+            assert_eq!(view.library.queue.index, Some(1));
+            assert_eq!(requests().len(), 1, "Enter plays the focused row");
+        });
+    })
+}
+
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn mute_preserves_the_chosen_volume_and_slider_changes_unmute() -> anyhow::Result<()> {
@@ -940,6 +978,148 @@ fn mute_preserves_the_chosen_volume_and_slider_changes_unmute() -> anyhow::Resul
             });
             expect_volume(volume);
         }
+    })
+}
+
+/// As on the web, the seek bar is a Tab stop before Previous and the volume slider one
+/// before Mute. Focused by click or by Tab, the arrows and Page keys step them by one,
+/// Home and End jump to either end, and Space still plays or pauses. Only keyboard focus
+/// shows the grey circle, even when a key follows the click.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn player_bar_sliders_take_the_webs_keys() -> anyhow::Result<()> {
+    use crate::app::{Playback, components::SliderFocus, sync::tests::page};
+
+    check_cache_window(async |mut ui| {
+        let (player, commands) = crate::player::record_mpv_commands();
+        ui.update(|view, window, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.account_operation = None;
+            let mut tracks = page(2, false).tracks();
+            tracks[1].duration = Some(200);
+            view.library.queue.replace(tracks, 1);
+            view.active_id = Some(1);
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            view.position = 0.;
+            view.player = Some(player);
+            view.library.volume = 30.;
+            window.focus(&view.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        let seek = ui.update(|view, _, _| {
+            let bounds = view.seek_bounds.get();
+            assert!(bounds.size.width > gpui::px(0.));
+            point(bounds.left() + bounds.size.width * 0.25, bounds.center().y)
+        });
+        ui.dispatch(super::left_click(seek));
+        ui.frame().await;
+        for (key, seconds) in [
+            ("home", 0.),
+            ("right", 1.),
+            ("up", 2.),
+            ("pageup", 3.),
+            ("left", 2.),
+            ("down", 1.),
+            ("pagedown", 0.),
+            ("end", 200.),
+        ] {
+            ui.key(key).await;
+            ui.update(|view, window, cx| {
+                // Drains the recorder so the next command has room.
+                commands();
+                assert_eq!(view.playback_position(), seconds, "{key}");
+                let slider = &view.player_bar.read(cx).seek;
+                assert!(slider.handle.is_focused(window), "{key}");
+                assert_eq!(slider.focus, SliderFocus::Pointer, "{key} after a click");
+            });
+        }
+        ui.key("space").await;
+        ui.update(|view, window, cx| {
+            commands();
+            assert!(!view.playback.is_paused(), "Space plays");
+            assert!(
+                view.player_bar.read(cx).seek.handle.is_focused(window),
+                "the clicked slider keeps focus after Space"
+            );
+        });
+
+        ui.key("tab").await;
+        ui.key("shift-tab").await;
+        ui.update(|view, window, cx| {
+            let slider = &view.player_bar.read(cx).seek;
+            assert!(slider.handle.is_focused(window), "Shift+Tab from Previous");
+            assert_eq!(slider.focus, SliderFocus::Keyboard);
+        });
+        ui.key("tab").await;
+        ui.key("space").await;
+        ui.update(|view, _, _| {
+            commands();
+            assert_eq!(
+                view.playback_position(),
+                0.,
+                "Tab from the seek bar reaches Previous, which restarts the song"
+            );
+        });
+
+        let focus_volume = |view: &mut crate::app::Music,
+                            window: &mut gpui::Window,
+                            cx: &mut gpui::Context<crate::app::Music>| {
+            let volume = view.player_bar.read(cx).volume.handle.clone();
+            window.focus(&volume, cx);
+        };
+        ui.update(focus_volume);
+        ui.frame().await;
+        // A muted slider sits at zero, and the keys step from there.
+        for (key, volume) in [
+            ("right", 31.),
+            ("up", 32.),
+            ("pageup", 33.),
+            ("left", 32.),
+            ("down", 31.),
+            ("pagedown", 30.),
+            ("end", 100.),
+            ("m", 0.),
+            ("right", 1.),
+            ("home", 0.),
+            ("right", 1.),
+        ] {
+            ui.key(key).await;
+            ui.update(|view, _, _| {
+                commands();
+                assert_eq!(view.library.effective_volume(), volume, "{key}");
+            });
+        }
+        ui.key("space").await;
+        ui.update(|view, window, cx| {
+            commands();
+            assert!(view.playback.is_paused(), "Space pauses");
+            assert!(view.player_bar.read(cx).volume.handle.is_focused(window));
+        });
+
+        ui.key("tab").await;
+        ui.key("space").await;
+        ui.update(|view, _, _| {
+            commands();
+            assert!(
+                view.library.muted,
+                "Tab from the volume slider reaches Mute"
+            );
+        });
+        ui.update(focus_volume);
+        ui.frame().await;
+        ui.key("shift-tab").await;
+        ui.key("space").await;
+        ui.update(|view, _, _| {
+            assert!(
+                view.overlay.is_some(),
+                "Shift+Tab from the volume slider reaches the playing song's menu"
+            );
+        });
     })
 }
 

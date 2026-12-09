@@ -859,6 +859,35 @@ pub(in crate::app) fn icon_button(
     hover: Hsla,
     theme: Theme,
 ) -> Stateful<Div> {
+    round_button(id, glyph, hover, theme, PressFeedback::default())
+}
+
+/// An [`icon_button`] drawn the way the web draws its newer button shapes, such as More
+/// and the player bar's thumbs: the press fill goes once a held pointer leaves them.
+pub(in crate::app) fn shape_button(
+    id: impl Into<ElementId>,
+    glyph: Svg,
+    hover: Hsla,
+    theme: Theme,
+) -> Stateful<Div> {
+    round_button(
+        id,
+        glyph,
+        hover,
+        theme,
+        PressFeedback {
+            while_pointed: true,
+        },
+    )
+}
+
+fn round_button(
+    id: impl Into<ElementId>,
+    glyph: Svg,
+    hover: Hsla,
+    theme: Theme,
+    press: PressFeedback,
+) -> Stateful<Div> {
     div()
         .id(id)
         .icon_keyboard_control()
@@ -873,7 +902,7 @@ pub(in crate::app) fn icon_button(
         .cursor_pointer()
         .hover(move |d| d.bg(hover))
         .child(glyph)
-        .child(PressFeedback)
+        .child(press)
 }
 
 /// How long a released icon button's press fill and ring take to fade, as on the web.
@@ -891,7 +920,11 @@ enum Press {
 /// fill at 10% covers the circle while the pointer is down. On release the fill fades out
 /// and a 1px white ring flashes at 20% and fades with it. Frames are requested only
 /// while the fade runs.
-pub(in crate::app) struct PressFeedback;
+#[derive(Default)]
+pub(in crate::app) struct PressFeedback {
+    /// Shows the held fill only while the pointer is on the button.
+    while_pointed: bool,
+}
 
 impl IntoElement for PressFeedback {
     type Element = Self;
@@ -959,26 +992,34 @@ impl Element for PressFeedback {
             (press.clone(), press)
         });
         let view = window.current_view();
-        let hitbox = hitbox.clone();
+        let pressed = hitbox.clone();
         let down = press.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-            if phase.bubble() && event.button == MouseButton::Left && hitbox.is_hovered(window) {
+            if phase.bubble() && event.button == MouseButton::Left && pressed.is_hovered(window) {
                 down.set(Press::Down);
                 cx.notify(view);
             }
         });
         let up = press.clone();
-        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+        let released = hitbox.clone();
+        let while_pointed = self.while_pointed;
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if phase.bubble()
                 && event.button == MouseButton::Left
                 && matches!(up.get(), Press::Down)
             {
-                up.set(Press::Released(Instant::now()));
+                // A button shape released away from the pointer has nothing left to fade.
+                up.set(if while_pointed && !released.is_hovered(window) {
+                    Press::Idle
+                } else {
+                    Press::Released(Instant::now())
+                });
                 cx.notify(view);
             }
         });
         let (fill, ring) = match press.get() {
             Press::Idle => return,
+            Press::Down if self.while_pointed && !hitbox.is_hovered(window) => return,
             Press::Down => (0.1, 0.),
             Press::Released(at) => {
                 let progress = at.elapsed().as_secs_f32() / PRESS_FADE.as_secs_f32();
@@ -1031,7 +1072,7 @@ impl Music {
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let measured = bounds.clone();
         let theme = self.theme;
-        icon_button(id, icon("more", 24., theme.text), hover, theme)
+        shape_button(id, icon("more", 24., theme.text), hover, theme)
             .child(
                 canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
                     .absolute()
@@ -1120,6 +1161,31 @@ pub(in crate::app) fn menu_chip(
         .child(label.into())
         .child(icon("expand-more", 18., theme.text))
 }
+
+/// How a player bar slider holds focus. Either focus takes the slider's keys, as on the
+/// web, but only keyboard focus shows the web's grey circle around the knob.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::app) enum SliderFocus {
+    None,
+    Pointer,
+    Keyboard,
+}
+
+/// The web's keyboard focus for a slider: a circle of `rgb(144, 144, 144)` at 25%
+/// centered on the knob, 34px on the seek bar and 32px on the volume slider. Both
+/// sliders center their knob 16px down their 32px boxes.
+fn slider_ring(diameter: f32, ratio: f32) -> Div {
+    div()
+        .absolute()
+        .top(px(16. - diameter / 2.))
+        .left(relative(ratio))
+        .ml(px(-diameter / 2.))
+        .size(px(diameter))
+        .rounded_full()
+        .bg(rgb(0x909090))
+        .opacity(0.25)
+}
+
 /// The volume slider, drawn as the web's: a 2 px track inset 16 px on each
 /// side of its 100 px box, grey with a white fill, and a 12 px round knob
 /// that grows by half while `dragging`. `bounds` receives the track, so drags
@@ -1127,6 +1193,7 @@ pub(in crate::app) fn menu_chip(
 pub(in crate::app) fn slider(
     ratio: f32,
     dragging: bool,
+    focus: SliderFocus,
     bounds: Rc<Cell<Bounds<Pixels>>>,
 ) -> impl IntoElement {
     let knob = if dragging { 18. } else { 12. };
@@ -1158,6 +1225,9 @@ pub(in crate::app) fn slider(
                             .bg(gpui::white()),
                     ),
             )
+            .when(focus == SliderFocus::Keyboard, |slider| {
+                slider.child(slider_ring(32., ratio))
+            })
             .child(
                 div()
                     .absolute()
@@ -1177,8 +1247,8 @@ pub(in crate::app) fn seek_label(at: f32, duration: f64) -> String {
     clock((f64::from(at) * duration).floor())
 }
 
-/// The player bar's progress line: 2 px at rest, 4 px while hovered or
-/// dragged. The buffered range shows in a lighter grey, and `preview`, set
+/// The player bar's progress line: 2 px at rest, 4 px while hovered, dragged or
+/// focused. The buffered range shows in a lighter grey, and `preview`, set
 /// while the pointer is on the bar, floats the time under it above the bar. Like the
 /// web's, its 32 px hit area is centered on the line's top edge.
 pub(in crate::app) fn seek_bar(
@@ -1187,9 +1257,10 @@ pub(in crate::app) fn seek_bar(
     preview: Option<(f32, String)>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     dragging: bool,
+    focus: SliderFocus,
     theme: Theme,
 ) -> impl IntoElement {
-    let active = preview.is_some() || dragging;
+    let active = preview.is_some() || dragging || focus != SliderFocus::None;
     // The web shows a 12 px knob while the pointer is anywhere on the player
     // bar, 14 px on the seek bar, and scales that by 1.5 while dragging.
     let knob = if dragging {
@@ -1200,6 +1271,7 @@ pub(in crate::app) fn seek_bar(
         12.
     };
     let track = || div().absolute().top_0().left_0().h_full();
+    let width = f32::from(bounds.get().size.width);
     div()
         .size_full()
         .relative()
@@ -1224,6 +1296,9 @@ pub(in crate::app) fn seek_bar(
                     linear_color_stop(rgb(0xff2791), 1.),
                 ))),
         )
+        .when(focus == SliderFocus::Keyboard, |bar| {
+            bar.child(slider_ring(34., ratio))
+        })
         .child(
             div()
                 .absolute()
@@ -1239,12 +1314,14 @@ pub(in crate::app) fn seek_bar(
                 }),
         )
         .when_some(preview, |bar, (at, label)| {
-            // A zero-width anchor at the pointer centers the label on it.
+            // A zero-width anchor at the pointer centers the label on it. Like the web's, it
+            // stays at least 30px inside either edge while the time follows the pointer.
+            let center = (at * width).clamp(30., (width - 30.).max(30.));
             bar.child(
                 div()
                     .absolute()
                     .bottom(px(25.))
-                    .left(relative(at))
+                    .left(px(center))
                     .w_0()
                     .flex()
                     .justify_center()
