@@ -197,7 +197,7 @@ impl Music {
         cx.notify();
     }
 
-    fn seek_by(&mut self, seconds: f64, cx: &mut Context<Self>) {
+    pub(in crate::app) fn seek_by(&mut self, seconds: f64, cx: &mut Context<Self>) {
         let target = (self.playback_position() + seconds)
             .min(self.transport().duration)
             .max(0.);
@@ -214,7 +214,7 @@ impl Music {
 
     /// GPUI focuses a control on mouse down, and Space on a focused control clicks it. As on
     /// the web, Space after a click plays or pauses instead; a control reached with Tab still
-    /// takes Space.
+    /// takes Space. A clicked player bar slider keeps its focus, since Space plays from there.
     pub(in crate::app) fn capture_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -228,7 +228,8 @@ impl Music {
                     && !event.keystroke.modifiers.modified()
                     && self.overlay.is_none()
                     && !self.focus.is_focused(window)
-                    && !self.editing_text(window, cx) =>
+                    && !self.editing_text(window, cx)
+                    && !self.player_bar.read(cx).slider_focused(window) =>
             {
                 // Stops the control from turning this press into a click; `key_down` then
                 // handles Space from the page.
