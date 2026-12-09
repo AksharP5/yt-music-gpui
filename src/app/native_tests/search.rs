@@ -144,15 +144,20 @@ fn an_album_songs_number_plays_it_like_its_title() -> anyhow::Result<()> {
             cx.notify();
         });
         ui.frame().await;
-        // The number column is 48px wide after the row's 16px inset.
-        let number = ui.update(|view, _, _| {
+        // The second song, since the first list item also holds the space above the
+        // rows. The number column starts where the row's content does.
+        let number = ui.update(|view, window, _| {
             let row = view
                 .list_rows
                 .iter()
-                .position(|row| matches!(row, crate::app::ListRow::Item(_)))
-                .unwrap();
+                .position(|row| matches!(row, crate::app::ListRow::Item(1)))
+                .unwrap()
+                + usize::from(view.detail_list.inline_header);
             let bounds = view.detail_list.state.bounds_for_item(row).unwrap();
-            point(bounds.left() + px(40.), bounds.center().y)
+            point(
+                bounds.left() + super::row_left(view, window) + px(16.),
+                bounds.center().y,
+            )
         });
         ui.hover(number).await;
         ui.click(number, MouseButton::Left);
@@ -163,7 +168,7 @@ fn an_album_songs_number_plays_it_like_its_title() -> anyhow::Result<()> {
                     .queue
                     .current()
                     .map(|track| track.title.as_str()),
-                Some("Song 1"),
+                Some("Song 2"),
                 "The play button over an album song's number must play it"
             );
         });
