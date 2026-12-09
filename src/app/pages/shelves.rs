@@ -319,7 +319,15 @@ impl Music {
         let small_arrows = page.window < 500.;
         let small_more = page.window < 480.;
         let title_at_bottom = more.is_some() && !compact_shelf_heading;
-        let header_height = (heading_size * 1.2).max(if small_more { 24. } else { 36. });
+        // Without More or arrows the web's header is just the title's line.
+        let buttons = if more.is_none() && !overflows {
+            0.
+        } else if small_more {
+            24.
+        } else {
+            36.
+        };
+        let header_height = (heading_size * 1.2).max(buttons);
         let arrow = |name, glyph, label, disabled: bool, step: Pixels| {
             let scroll = scroll.clone();
             let hover = if disabled {
