@@ -1343,6 +1343,8 @@ pub(in crate::app) fn apply_track_details(
         }
         details.watch = track.details.watch.clone().or(details.watch);
         details.video |= track.details.video;
+        // A song's own reply leaves out the explicit badge its album or playlist row shows.
+        details.explicit |= track.details.explicit;
         track.details = details;
         // Keep the saved labels paired with their issued credit, including reordered artists.
         if track.details.episode.is_some()
