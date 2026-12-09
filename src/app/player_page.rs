@@ -856,7 +856,11 @@ impl Music {
                     } else {
                         gpui::white().opacity(0.3)
                     })
-                    .when(enabled, |tab| tab.cursor_pointer())
+                    .when(enabled, |tab| {
+                        // The web's ripple fills a held tab with 25% white within a tenth of a second.
+                        tab.cursor_pointer()
+                            .active(|tab| tab.bg(gpui::white().opacity(0.25)))
+                    })
                     .child(label(tab))
                     .when(active && underlined, |tab| {
                         tab.child(
@@ -1494,7 +1498,9 @@ impl Music {
                 .opacity(0.)
                 .w_0()
                 .group_hover("related-row", |style| style.opacity(1.).w(px(40.)))
-                .keyboard_focus_style(self.theme, |style| style.opacity(1.).w(px(40.)))
+                .menu_focus_style(self.theme, self.quiet_menu_button, |style| {
+                    style.opacity(1.).w(px(40.))
+                })
             })
             .page_link(Route::of_item(&target), cx)
             .on_click(cx.listener(move |view, _, window, cx| {

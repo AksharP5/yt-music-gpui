@@ -493,7 +493,9 @@ impl Music {
         })
         .opacity(0.)
         .group_hover(group, |style| style.opacity(1.))
-        .keyboard_focus_style(self.theme, |style| style.opacity(1.))
+        .menu_focus_style(self.theme, self.quiet_menu_button, |style| {
+            style.opacity(1.)
+        })
     }
 
     pub(super) fn compact_title(
@@ -560,7 +562,9 @@ impl Music {
                     self.item_row_menu("quick-menu", id, "music-row", cx)
                         .w_0()
                         .group_hover("music-row", |style| style.opacity(1.).w(px(40.)))
-                        .keyboard_focus_style(self.theme, |style| style.opacity(1.).w(px(40.))),
+                        .menu_focus_style(self.theme, self.quiet_menu_button, |style| {
+                            style.opacity(1.).w(px(40.))
+                        }),
                 );
             if song {
                 return self.song_row_click(row, id, cx).into_any_element();
@@ -747,7 +751,9 @@ impl Music {
                         .size(px(36.))
                         .opacity(0.)
                         .group_hover("music-card", |style| style.opacity(1.))
-                        .keyboard_focus_style(self.theme, |style| style.opacity(1.)),
+                        .menu_focus_style(self.theme, self.quiet_menu_button, |style| {
+                            style.opacity(1.)
+                        }),
                 )
             }))
             .child(
@@ -1165,7 +1171,9 @@ impl Music {
                 .overflow_hidden()
                 .w(px(if keyboard_controls { MENU_WIDTH } else { 0. }))
                 .group_hover("music-row", |style| style.w(px(MENU_WIDTH)))
-                .child(menu.inset_keyboard_control(self.theme));
+                .child(menu.when(!self.quiet_menu_button, |menu| {
+                    menu.inset_keyboard_control(self.theme)
+                }));
             row = row.child(div().flex_shrink_0().flex().items_center().child(controls));
         } else {
             let liked = self.is_liked(&track);
