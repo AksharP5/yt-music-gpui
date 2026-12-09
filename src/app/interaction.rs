@@ -221,6 +221,7 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.keyboard_in_use = true;
         match event.keystroke.key.as_str() {
             "tab" => {
                 self.clicked_since_tab = false;

@@ -856,6 +856,7 @@ impl Music {
     fn show_route(&mut self, route: Route, cx: &mut Context<Self>) {
         self.pending_navigation = None;
         self.focus_after_navigation(cx);
+        self.focus_page = self.keyboard_in_use;
         self.artwork.cancel_pending();
         self.close_player_page();
         self.list_id = self.list_id.wrapping_add(1);
@@ -1116,6 +1117,7 @@ impl Music {
         // Like the web's drawer, the guide closes once it has taken you somewhere.
         self.guide_drawer = false;
         self.focus_after_navigation(cx);
+        self.focus_page = self.keyboard_in_use;
         self.clear_suggestions();
         self.playlist_find = None;
         self.selected_songs.clear();

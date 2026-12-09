@@ -1572,6 +1572,35 @@ fn the_guide_drawer_keeps_keyboard_focus_until_it_closes() -> anyhow::Result<()>
     })
 }
 
+/// As on the web, a page reached from the keyboard takes focus to its first control, so Tab
+/// carries on through the page instead of starting again at the guide button.
+#[test]
+#[ignore = "requires a private native desktop and D-Bus"]
+fn keyboard_navigation_focuses_the_page() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|music, window, cx| {
+            music.account = None;
+            music.navigate(Route::Home, cx);
+            reply(music, crate::app::sync::tests::page(1, false), cx);
+            window.focus(&music.focus, cx);
+        });
+        ui.frame().await;
+        ui.key("alt-left").await;
+        ui.frame().await;
+        ui.update(|music, window, _| {
+            assert!(music.route == Route::Explore);
+            assert!(!music.focus.is_focused(window), "focus moves into the page");
+        });
+        ui.key("tab").await;
+        ui.update(|music, window, _| {
+            assert!(
+                !music.guide_toggle.is_focused(window),
+                "Tab carries on through the page"
+            );
+        });
+    })
+}
+
 /// Like following a link, going back or forward closes the narrow window's guide drawer
 /// instead of leaving it over the new page.
 #[test]
@@ -1593,9 +1622,11 @@ fn back_and_forward_close_the_guide_drawer() -> anyhow::Result<()> {
         ui.key("enter").await;
         ui.update(|music, _, _| assert!(music.guide_drawer));
         ui.key("alt-left").await;
-        ui.update(|music, _, _| {
+        ui.update(|music, window, cx| {
             assert!(music.route == Route::Explore);
             assert!(!music.guide_drawer, "Back closes the drawer");
+            // Back from the keyboard focused the page; start again from the top.
+            window.focus(&music.focus, cx);
         });
 
         ui.key("tab").await;
@@ -2132,7 +2163,10 @@ fn tab_carries_on_from_a_focused_row_that_scrolled_away() -> anyhow::Result<()> 
         keys(&["shift-tab", "alt-left"], ui.cx).await;
         ui.update(|view, window, _| {
             assert!(view.route == Route::Explore);
-            assert!(view.focus.is_focused(window));
+            assert!(
+                !view.focus.is_focused(window),
+                "Back from the keyboard focuses the page"
+            );
         });
         let after = list.logical_scroll_top();
         assert_eq!(before.item_ix, after.item_ix);
