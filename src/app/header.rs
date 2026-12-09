@@ -250,10 +250,14 @@ impl Music {
                                         .items_center()
                                         .gap(px(8.))
                                         .child(
-                                            button(
+                                            // Like the web's, this button and Sign in don't
+                                            // change on hover.
+                                            tinted_button_with_hover(
                                                 "guest-account-menu",
                                                 "more",
                                                 "Settings",
+                                                self.theme.text,
+                                                gpui::transparent_black(),
                                                 self.theme,
                                             )
                                             // The web's button is only as big as its 24px icon,
@@ -295,7 +299,6 @@ impl Music {
                                                 .items_center()
                                                 .justify_center()
                                                 .cursor_pointer()
-                                                .hover(|button| button.bg(rgb(0xd9d9d9)))
                                                 .child("Sign in")
                                                 .on_click(cx.listener(|view, _, window, cx| {
                                                     view.connect_account(window, cx)
