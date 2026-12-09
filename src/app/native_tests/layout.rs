@@ -833,19 +833,25 @@ fn the_page_scrollbar_pages_where_a_wider_windows_seek_bar_was() -> anyhow::Resu
         });
         ui.update(|_, win, _| win.resize(size(px(500.), height)));
         ui.frame().await;
+        let page = ui.update(|view, _, _| view.scroll_areas.page.clone().unwrap());
+        let scrolled = || match &page {
+            crate::app::Scroller::List(list) => -list.scroll_px_offset_for_scrollbar().y,
+            crate::app::Scroller::Div(handle) | crate::app::Scroller::Stacked(handle, _) => {
+                -handle.offset().y
+            }
+        };
         let edge = ui.update(|_, win, _| win.viewport_size().width - px(4.));
         ui.hover(point(edge, px(120.))).await;
+        let before = scrolled();
         let press = point(edge, strip);
         ui.hover(press).await;
         ui.press(press).await;
         ui.release(press);
         ui.frame().await;
-        ui.update(|view, _, _| {
-            assert!(
-                view.detail_list.state.scroll_px_offset_for_scrollbar().y < px(0.),
-                "a press low on the scrollbar's track pages down"
-            );
-        });
+        assert!(
+            scrolled() > before,
+            "a press low on the scrollbar's track pages down, from {before:?} at {press:?}"
+        );
     })
 }
 
