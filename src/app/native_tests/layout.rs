@@ -764,6 +764,44 @@ fn hovering_a_cut_short_song_title_shows_all_of_it() -> anyhow::Result<()> {
     })
 }
 
+/// The page's thumb travels the whole window, over the player bar. Where thumbs always
+/// show, as on Linux, the seek bar's end must still seek instead of reaching the thumb.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn the_seek_bars_end_seeks_beside_the_page_scrollbar() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            view.route = Route::Browse(BrowseLink::new("VLPLseekend", "Playlist"));
+            view.page = page(80, false);
+            view.rebuild_rows();
+            view.library.queue.replace(page(1, false).tracks(), 0);
+            view.active_id = Some(1);
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            view.measured_duration = Some((view.library.queue.current().unwrap().id.clone(), 100.));
+            view.position = 10.;
+            win.focus(&view.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.frame().await;
+        let end = ui.update(|view, _, _| {
+            let seek = view.seek_bounds.get();
+            point(seek.right() - px(4.), seek.center().y)
+        });
+        ui.click(end, MouseButton::Left);
+        ui.update(|view, _, _| {
+            let position = view.playback_position();
+            assert!(
+                position > 95.,
+                "the seek bar's end seeks to its end, not {position}"
+            );
+        });
+    })
+}
+
 /// Below 1150 wide the bar folds volume, repeat and shuffle behind one button, named as on the web.
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
