@@ -820,6 +820,17 @@ mod focus_return {
                 );
                 assert!(!view.playback.is_paused(), "Space plays");
             });
+
+            // The web takes Shift+Enter as Enter.
+            ui.key("shift-enter").await;
+            ui.frame().await;
+            ui.update(|view, _, _| {
+                assert_eq!(
+                    view.library.queue.index,
+                    Some(0),
+                    "Shift+Enter presses Previous"
+                );
+            });
         })
     }
 }

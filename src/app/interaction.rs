@@ -221,6 +221,30 @@ impl Music {
         self.keyboard_in_use = true;
         match event.keystroke.key.as_str() {
             "tab" => self.quiet_menu_button = false,
+            // GPUI clicks a focused control only on a bare Enter, but the web takes Shift+Enter
+            // as Enter, so it goes round again without Shift.
+            "enter"
+                if event.keystroke.modifiers == Modifiers::shift()
+                    && !Self::editing_text(window) =>
+            {
+                window.prevent_default();
+                cx.stop_propagation();
+                let keystroke = Keystroke {
+                    modifiers: Modifiers::none(),
+                    ..event.keystroke.clone()
+                };
+                window.defer(cx, move |window, cx| {
+                    window.dispatch_event(
+                        PlatformInput::KeyDown(KeyDownEvent {
+                            keystroke: keystroke.clone(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        }),
+                        cx,
+                    );
+                    window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+                });
+            }
             "enter" => {
                 let modifiers = event.keystroke.modifiers;
                 self.prompt_enter = !modifiers.control
