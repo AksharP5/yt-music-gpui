@@ -791,6 +791,10 @@ fn the_seek_bars_end_seeks_beside_the_page_scrollbar() -> anyhow::Result<()> {
             let seek = view.seek_bounds.get();
             point(seek.right() - px(4.), seek.center().y)
         });
+        // The pointer passing over the page shows its thumb, which is when it could take the press.
+        let width = ui.update(|_, win, _| win.viewport_size().width);
+        ui.hover(point(width - px(4.), px(120.))).await;
+        ui.hover(end).await;
         // The test window has no player to finish a seek, so check where the press aims it.
         ui.press(end).await;
         ui.update(|view, _, _| {
