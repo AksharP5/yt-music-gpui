@@ -30,8 +30,12 @@ impl Music {
             .when(compact, |d| d.line_height(px(12.)))
             .text_color(self.theme.text)
             .when(active, |d| d.bg(self.theme.selection))
-            // The web's guide entries light up on hover, except the selected one.
-            .when(!active, |d| d.hover(|d| d.bg(gpui::white().opacity(0.2))))
+            // The web's guide entries light up on hover, except the selected one, and dim
+            // back to 10% white while held.
+            .when(!active, |d| {
+                d.hover(|d| d.bg(gpui::white().opacity(0.2)))
+                    .active(|d| d.bg(gpui::white().opacity(0.1)))
+            })
             .cursor_pointer()
             .when(active, |d| d.font_weight(FontWeight::MEDIUM))
             .child(icon(
@@ -223,6 +227,8 @@ impl Music {
                             .rounded_full()
                             .bg(gpui::white().opacity(0.1))
                             .hover(|d| d.bg(gpui::white().opacity(0.2)))
+                            // The web adds another 10% white over the hover while held.
+                            .active(|d| d.bg(gpui::white().opacity(0.28)))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -296,6 +302,7 @@ impl Music {
                     .when(self.route == route, |d| d.bg(self.theme.selection))
                     .when(self.route != route, |d| {
                         d.hover(|d| d.bg(gpui::white().opacity(0.2)))
+                            .active(|d| d.bg(gpui::white().opacity(0.1)))
                     })
                     .child(entry_lines(title, subtitle, self.theme))
                     .page_link(route.clone(), cx)
@@ -318,6 +325,7 @@ impl Music {
                     .justify_center()
                     .cursor_pointer()
                     .hover(|d| d.bg(gpui::white().opacity(0.2)))
+                    .active(|d| d.bg(gpui::white().opacity(0.1)))
                     .child(entry_lines(
                         "Episodes for Later",
                         "Auto playlist",
@@ -370,6 +378,7 @@ impl Music {
                                 .justify_center()
                                 .cursor_pointer()
                                 .hover(|d| d.bg(gpui::white().opacity(0.2)))
+                                .active(|d| d.bg(gpui::white().opacity(0.1)))
                                 .child(entry_lines(
                                     playlist.title.clone(),
                                     playlist.subtitle.clone(),
