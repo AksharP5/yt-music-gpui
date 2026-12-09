@@ -786,7 +786,9 @@ impl Music {
             .size(px(36.))
             .opacity(0.)
             .group_hover("up-next-row", |menu| menu.opacity(1.))
-            .keyboard_focus_style(theme, move |menu| menu.opacity(1.).bg(theme.raised))
+            .menu_focus_style(theme, self.quiet_menu_button, move |menu| {
+                menu.opacity(1.).bg(theme.raised)
+            })
             .into_any_element()
     }
 

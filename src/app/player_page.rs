@@ -1500,7 +1500,9 @@ impl Music {
                 .opacity(0.)
                 .w_0()
                 .group_hover("related-row", |style| style.opacity(1.).w(px(40.)))
-                .keyboard_focus_style(self.theme, |style| style.opacity(1.).w(px(40.)))
+                .menu_focus_style(self.theme, self.quiet_menu_button, |style| {
+                    style.opacity(1.).w(px(40.))
+                })
             })
             .page_link(Route::of_item(&target), cx)
             .on_click(cx.listener(move |view, _, window, cx| {

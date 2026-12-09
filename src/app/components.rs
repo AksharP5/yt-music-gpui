@@ -111,6 +111,21 @@ pub(in crate::app) trait KeyboardControl:
         })
     }
 
+    /// [`Self::keyboard_focus_style`] for a More button, whose ring stays hidden while
+    /// `quiet`: back on the button from a menu opened with the pointer, as on the web.
+    fn menu_focus_style(
+        self,
+        theme: Theme,
+        quiet: bool,
+        update: impl FnOnce(StyleRefinement) -> StyleRefinement,
+    ) -> Self {
+        if quiet {
+            self.focus_visible(update)
+        } else {
+            self.keyboard_focus_style(theme, update)
+        }
+    }
+
     fn keyboard_focus_style(
         self,
         theme: Theme,
@@ -1023,16 +1038,17 @@ impl Music {
                     .absolute()
                     .inset_0(),
             )
+            // Either way the menu closes, focus returns to this button, as on the web. Only
+            // a menu opened with a key leaves the button showing keyboard focus.
+            .when(self.quiet_menu_button, |button| {
+                button.focus_visible(|style| style)
+            })
             .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                // A pointer click returns focus to the app when the menu closes; a keyboard
-                // activation returns it to this button.
-                if !matches!(event, ClickEvent::Keyboard(_)) {
-                    window.focus(&view.focus, cx);
-                }
                 open(view, window, cx);
                 if view.overlay.is_some() {
                     view.overlay_button = Some(bounds.get());
+                    view.overlay_clicked = !matches!(event, ClickEvent::Keyboard(_));
                 }
             }))
     }
