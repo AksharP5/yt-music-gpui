@@ -842,6 +842,35 @@ pub(in crate::app) fn icon_button(
     hover: Hsla,
     theme: Theme,
 ) -> Stateful<Div> {
+    round_button(id, glyph, hover, theme, PressFeedback::default())
+}
+
+/// An [`icon_button`] drawn the way the web draws its newer button shapes, such as More
+/// and the player bar's thumbs: the press fill goes once a held pointer leaves them.
+pub(in crate::app) fn shape_button(
+    id: impl Into<ElementId>,
+    glyph: Svg,
+    hover: Hsla,
+    theme: Theme,
+) -> Stateful<Div> {
+    round_button(
+        id,
+        glyph,
+        hover,
+        theme,
+        PressFeedback {
+            while_pointed: true,
+        },
+    )
+}
+
+fn round_button(
+    id: impl Into<ElementId>,
+    glyph: Svg,
+    hover: Hsla,
+    theme: Theme,
+    press: PressFeedback,
+) -> Stateful<Div> {
     div()
         .id(id)
         .icon_keyboard_control()
@@ -856,7 +885,7 @@ pub(in crate::app) fn icon_button(
         .cursor_pointer()
         .hover(move |d| d.bg(hover))
         .child(glyph)
-        .child(PressFeedback)
+        .child(press)
 }
 
 /// How long a released icon button's press fill and ring take to fade, as on the web.
@@ -874,7 +903,11 @@ enum Press {
 /// fill at 10% covers the circle while the pointer is down. On release the fill fades out
 /// and a 1px white ring flashes at 20% and fades with it. Frames are requested only
 /// while the fade runs.
-pub(in crate::app) struct PressFeedback;
+#[derive(Default)]
+pub(in crate::app) struct PressFeedback {
+    /// Shows the held fill only while the pointer is on the button.
+    while_pointed: bool,
+}
 
 impl IntoElement for PressFeedback {
     type Element = Self;
@@ -942,26 +975,34 @@ impl Element for PressFeedback {
             (press.clone(), press)
         });
         let view = window.current_view();
-        let hitbox = hitbox.clone();
+        let pressed = hitbox.clone();
         let down = press.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-            if phase.bubble() && event.button == MouseButton::Left && hitbox.is_hovered(window) {
+            if phase.bubble() && event.button == MouseButton::Left && pressed.is_hovered(window) {
                 down.set(Press::Down);
                 cx.notify(view);
             }
         });
         let up = press.clone();
-        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+        let released = hitbox.clone();
+        let while_pointed = self.while_pointed;
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if phase.bubble()
                 && event.button == MouseButton::Left
                 && matches!(up.get(), Press::Down)
             {
-                up.set(Press::Released(Instant::now()));
+                // A button shape released away from the pointer has nothing left to fade.
+                up.set(if while_pointed && !released.is_hovered(window) {
+                    Press::Idle
+                } else {
+                    Press::Released(Instant::now())
+                });
                 cx.notify(view);
             }
         });
         let (fill, ring) = match press.get() {
             Press::Idle => return,
+            Press::Down if self.while_pointed && !hitbox.is_hovered(window) => return,
             Press::Down => (0.1, 0.),
             Press::Released(at) => {
                 let progress = at.elapsed().as_secs_f32() / PRESS_FADE.as_secs_f32();
@@ -1017,7 +1058,7 @@ impl Music {
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let measured = bounds.clone();
         let theme = self.theme;
-        icon_button(id, icon("more", 24., theme.text), hover, theme)
+        shape_button(id, icon("more", 24., theme.text), hover, theme)
             .child(
                 canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
                     .absolute()
