@@ -1323,7 +1323,7 @@ fn compact_playlist_menu_focus_reveals_the_last_action() -> anyhow::Result<()> {
                 assert!(!visible(view, last));
                 assert!(view.menu_scroll.bounds_for_item(last + 1).is_none());
             });
-            for (press, expected) in [("end", last), ("home", first), ("shift-tab", last)] {
+            for (press, expected) in [("end", last), ("home", first), ("up", last)] {
                 ui.key(press).await;
                 ui.update(|view, _, _| {
                     assert!(
