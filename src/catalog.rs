@@ -528,10 +528,14 @@ pub(crate) struct ArtistSubscription {
 
 impl ArtistSubscription {
     pub(crate) fn from_response(data: &Value) -> Result<Self> {
-        let button = data
-            .pointer(
-                "/header/musicImmersiveHeaderRenderer/subscriptionButton/subscribeButtonRenderer",
-            )
+        // Artists carry it in their hero, users' channels beside their photo.
+        let button = ["musicImmersiveHeaderRenderer", "musicVisualHeaderRenderer"]
+            .iter()
+            .find_map(|header| {
+                data.pointer(&format!(
+                    "/header/{header}/subscriptionButton/subscribeButtonRenderer"
+                ))
+            })
             .context("YouTube did not provide this artist's subscription")?;
         Self::from_button(button)
     }
@@ -774,6 +778,9 @@ pub enum HeaderArtist {
 pub struct PageHeader {
     pub collection: CollectionDetails,
     pub thumbnail: Option<String>,
+    /// A user's channel rather than an artist's: its photo sits beside the
+    /// name instead of behind it.
+    pub profile: bool,
     pub artist: Option<HeaderArtist>,
     pub artist_thumbnail: Option<String>,
     /// The playlist owner the web prints under the title, such as "YouTube Music".
@@ -2443,7 +2450,14 @@ pub fn parse_page(data: &Value, fallback_title: &str) -> Result<Page> {
     ]
     .iter()
     .find_map(|key| find(editable_header.unwrap_or(data), key));
-    let artist_header = data.pointer("/header/musicImmersiveHeaderRenderer");
+    // A user's channel names itself beside its photo, with Subscribe but no artist hero.
+    let profile_header = data
+        .pointer("/header/musicVisualHeaderRenderer")
+        .filter(|_| header.is_none());
+    let header = header.or(profile_header);
+    let artist_header = data
+        .pointer("/header/musicImmersiveHeaderRenderer")
+        .or(profile_header);
     let subscription_button = artist_header
         .and_then(|header| header.pointer("/subscriptionButton/subscribeButtonRenderer"))
         .filter(|button| ArtistSubscription::from_button(button).is_ok());
@@ -2553,7 +2567,9 @@ pub fn parse_page(data: &Value, fallback_title: &str) -> Result<Page> {
                     });
                 details
             },
-            thumbnail: thumbnail(&header["thumbnail"]),
+            thumbnail: thumbnail(&header["thumbnail"])
+                .or_else(|| thumbnail(&header["foregroundThumbnail"])),
+            profile: profile_header.is_some(),
             artist: {
                 let artist = text(&header["straplineTextOne"]);
                 (!artist.is_empty()).then(|| {
@@ -4326,6 +4342,35 @@ pub(crate) mod tests {
             response.as_object_mut().unwrap().remove("header");
             assert!(ArtistSubscription::from_response(&response).is_err());
         }
+    }
+
+    #[test]
+    fn profile_header_keeps_its_photo_and_subscription() {
+        let channel_id = "UCSlnsQUBikORRV_P0W9pf2A";
+        let response = json!({"header":{"musicVisualHeaderRenderer":{
+            "title":{"runs":[{"text":"taylor swift lyrics"}]},
+            "foregroundThumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[
+                {"url":"https://yt3.googleusercontent.com/photo=w226","width":226,"height":226}
+            ]}}},
+            "subscriptionButton":{"subscribeButtonRenderer":{
+                "channelId":channel_id, "subscribed":false,
+                "unsubscribedButtonText":{"runs":[{"text":"Subscribe"}]},
+                "subscribedButtonText":{"runs":[{"text":"Subscribed"}]},
+                "shortSubscriberCountText":{"runs":[{"text":"21"}]}
+            }}
+        }},"contents":[]});
+        let page = parse_page(&response, "").unwrap();
+        assert_eq!(page.title, "taylor swift lyrics");
+        let header = page.header.unwrap();
+        assert!(header.profile);
+        assert_eq!(
+            header.thumbnail.as_deref(),
+            Some("https://yt3.googleusercontent.com/photo=w226")
+        );
+        assert_eq!(header.subscribed, Some(false));
+        assert_eq!(header.subscriber_count, "21");
+        let subscription = ArtistSubscription::from_response(&response).unwrap();
+        assert_eq!(subscription.channel_id, channel_id);
     }
 
     #[test]
