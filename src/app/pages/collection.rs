@@ -35,10 +35,6 @@ impl PlaylistFind {
         self.input.read(cx).value().trim().to_owned()
     }
 
-    pub(in crate::app) fn is_focused(&self, window: &Window, cx: &App) -> bool {
-        self.input.focus_handle(cx).is_focused(window)
-    }
-
     pub(in crate::app) fn filtering(&self) -> bool {
         !self.query.is_empty()
     }

@@ -540,7 +540,7 @@ async fn library_sort_and_compact_layouts(ui: &mut NativeWindow<'_>) {
         ui.frame().await;
         ui.update(|music, window, cx| music.queue_focus.focus(0, window, cx));
         ui.key("shift-tab").await;
-        ui.key("space").await;
+        ui.key("enter").await;
         ui.update(|music, _, cx| {
             assert!(
                 !music.library.autoplay,
