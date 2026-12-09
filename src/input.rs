@@ -68,6 +68,7 @@ pub struct SearchInput {
     focus_handle: FocusHandle,
     content: SharedString,
     placeholder: SharedString,
+    placeholder_color: Hsla,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -178,6 +179,7 @@ impl SearchInput {
             focus_handle: cx.focus_handle().tab_stop(true),
             content: "".into(),
             placeholder: "Search songs, albums, artists, podcasts".into(),
+            placeholder_color: theme.muted,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -210,6 +212,9 @@ impl SearchInput {
     ) {
         self.placeholder = placeholder.into();
         cx.notify();
+    }
+    pub fn set_placeholder_color(&mut self, color: impl Into<Hsla>) {
+        self.placeholder_color = color.into();
     }
     pub fn set_text_size(&mut self, size: Pixels) {
         self.text_size = size;
@@ -602,7 +607,7 @@ impl SearchInput {
 
     fn display_text(&self, color: Hsla) -> (SharedString, Hsla) {
         if self.content.is_empty() {
-            return (self.placeholder.clone(), self.theme.muted);
+            return (self.placeholder.clone(), self.placeholder_color);
         }
         // Preserve byte offsets. Only a multi-line field gives LF a visible break.
         let spaces: &[_] = if self.multiline {
