@@ -1067,7 +1067,16 @@ pub(in crate::app) fn filter_chip(
                 gpui::white().opacity(0.2)
             })
         })
+        .active(move |style| style.bg(chip_pressed(selected)))
         .child(label.into())
+}
+/// While held, the web lightens a chip to 30% white, or darkens a selected one by a fifth.
+pub(in crate::app) fn chip_pressed(selected: bool) -> Hsla {
+    if selected {
+        rgb(0xcdcdcd).into()
+    } else {
+        gpui::white().opacity(0.3)
+    }
 }
 /// The web's translucent pill that opens a menu, such as Library's sort and
 /// the Charts country.
