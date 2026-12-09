@@ -577,8 +577,11 @@ impl Music {
         let stop = self.up_next_layout().autoplay_stop(index);
         let row_focus = self.queue_focus.handle(stop, cx);
         let context_track = track.clone();
+        let key_track = track.clone();
+        let bounds = Rc::new(Cell::new(Bounds::default()));
+        let measured = bounds.clone();
         // The web keeps an autoplay song's duration on hover, with no menu button;
-        // a right-click still opens its menu.
+        // a right-click still opens its menu, and so do the keys that stand in for one.
         self.track_row(
             ("autoplay-row", index),
             &track,
@@ -590,6 +593,11 @@ impl Music {
             cx,
         )
         .track_focus(&row_focus)
+        .child(
+            canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
+                .absolute()
+                .inset_0(),
+        )
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |view, _, window, cx| {
@@ -597,6 +605,23 @@ impl Music {
                 view.open_track_menu(context_track.clone(), None, window, cx);
             }),
         )
+        .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+            let keystroke = &event.keystroke;
+            let menu_key = match keystroke.key.as_str() {
+                "menu" => !keystroke.modifiers.modified(),
+                "f10" => keystroke.modifiers == Modifiers::shift(),
+                _ => false,
+            };
+            if !menu_key {
+                return;
+            }
+            cx.stop_propagation();
+            view.open_track_menu(key_track.clone(), None, window, cx);
+            if view.overlay.is_some() {
+                // Under the row, as a menu button's menu opens under the button.
+                view.overlay_button = Some(bounds.get());
+            }
+        }))
         .on_click(cx.listener(move |view, _, _, cx| view.play_recommendation(index, cx)))
         .into_any_element()
     }
