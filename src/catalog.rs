@@ -20,9 +20,20 @@ const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 const SECONDARY_SECTIONS: &str =
     "/contents/twoColumnBrowseResultsRenderer/secondaryContents/sectionListRenderer";
 
+/// A client builder for YouTube's hosts. Their requests share one HTTP/2 connection per
+/// host, which sleep or a network change can leave silently dead. Pinging it while
+/// requests wait closes a dead one within 15 s, so the next request opens a fresh
+/// connection instead of timing out on the dead one too.
+pub(crate) fn client_builder() -> reqwest::blocking::ClientBuilder {
+    reqwest::Client::builder()
+        .http2_keep_alive_interval(Duration::from_secs(5))
+        .http2_keep_alive_timeout(Duration::from_secs(10))
+        .into()
+}
+
 // Share only transport; account and continuation authority belongs to each request.
 static CLIENT: LazyLock<Result<Client, String>> = LazyLock::new(|| {
-    Client::builder()
+    client_builder()
         .user_agent(
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36",
         )
@@ -80,7 +91,7 @@ impl Track {
             return None;
         }
         // Music videos and uploads have no credits, so the web's menus leave the entry out.
-        let video = self.details.is_video();
+        let video = self.details.video;
         self.details
             .credits_id
             .clone()
@@ -350,17 +361,12 @@ impl Rating {
 pub struct TrackDetails {
     #[serde(skip)]
     pub plays: Option<String>,
-    /// Saved queues keep only whether this is a video, as `video`.
-    #[serde(
-        rename = "video",
-        skip_deserializing,
-        serialize_with = "save_video",
-        skip_serializing_if = "not_video"
-    )]
+    #[serde(skip)]
     pub watch: Option<Arc<WatchTarget>>,
-    /// Whether a track restored from a saved queue, which has no watch target, is a video.
-    #[serde(rename = "video", skip_serializing)]
-    saved_video: bool,
+    /// A video rather than a song, read from the row's watch target.
+    /// It outlives that target, which queue rows and saved queues drop.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) video: bool,
     #[serde(skip)]
     pub rating: Option<Rating>,
     #[serde(skip)]
@@ -406,25 +412,7 @@ pub struct TrackDetails {
     pub unavailable: bool,
 }
 
-fn not_video(watch: &Option<Arc<WatchTarget>>) -> bool {
-    !watch.as_deref().is_some_and(WatchTarget::is_video)
-}
-
-fn save_video<S: serde::Serializer>(
-    watch: &Option<Arc<WatchTarget>>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.serialize_bool(!not_video(watch))
-}
-
 impl TrackDetails {
-    /// A music video or an upload rather than a song.
-    pub(crate) fn is_video(&self) -> bool {
-        self.watch
-            .as_deref()
-            .map_or(self.saved_video, WatchTarget::is_video)
-    }
-
     pub(crate) fn set_library_from(&mut self, source: &Self, saved: Option<bool>) {
         self.in_library = saved;
         self.add_library.clone_from(&source.add_library);
@@ -528,10 +516,14 @@ pub(crate) struct ArtistSubscription {
 
 impl ArtistSubscription {
     pub(crate) fn from_response(data: &Value) -> Result<Self> {
-        let button = data
-            .pointer(
-                "/header/musicImmersiveHeaderRenderer/subscriptionButton/subscribeButtonRenderer",
-            )
+        // Artists carry it in their hero, users' channels beside their photo.
+        let button = ["musicImmersiveHeaderRenderer", "musicVisualHeaderRenderer"]
+            .iter()
+            .find_map(|header| {
+                data.pointer(&format!(
+                    "/header/{header}/subscriptionButton/subscribeButtonRenderer"
+                ))
+            })
             .context("YouTube did not provide this artist's subscription")?;
         Self::from_button(button)
     }
@@ -774,6 +766,11 @@ pub enum HeaderArtist {
 pub struct PageHeader {
     pub collection: CollectionDetails,
     pub thumbnail: Option<String>,
+    /// A playlist led by a video takes its 16:9 frame, which the web keeps uncropped.
+    pub wide_thumbnail: bool,
+    /// A user's channel rather than an artist's: its photo sits beside the
+    /// name instead of behind it.
+    pub profile: bool,
     pub artist: Option<HeaderArtist>,
     pub artist_thumbnail: Option<String>,
     /// The playlist owner the web prints under the title, such as "YouTube Music".
@@ -2069,6 +2066,7 @@ pub(crate) fn track_details(
     credits: Option<Credits>,
 ) -> TrackDetails {
     let byline_ids = runs.iter().filter_map(|run| run_browse_id(run));
+    let watch = WatchTarget::from_row(row, video_id);
     let mut details = TrackDetails {
         plays: flex_columns(row)
             .skip(1)
@@ -2084,7 +2082,8 @@ pub(crate) fn track_details(
                     .map(|key| text(&row[key]))
                     .find(|label| !label.is_empty())
             }),
-        watch: WatchTarget::from_row(row, video_id).map(Arc::new),
+        video: watch.as_ref().is_some_and(WatchTarget::is_video),
+        watch: watch.map(Arc::new),
         rating: item_rating(row),
         resume_seconds: crate::listening::account_progress(row),
         set_video_id: row
@@ -2443,7 +2442,14 @@ pub fn parse_page(data: &Value, fallback_title: &str) -> Result<Page> {
     ]
     .iter()
     .find_map(|key| find(editable_header.unwrap_or(data), key));
-    let artist_header = data.pointer("/header/musicImmersiveHeaderRenderer");
+    // A user's channel names itself beside its photo, with Subscribe but no artist hero.
+    let profile_header = data
+        .pointer("/header/musicVisualHeaderRenderer")
+        .filter(|_| header.is_none());
+    let header = header.or(profile_header);
+    let artist_header = data
+        .pointer("/header/musicImmersiveHeaderRenderer")
+        .or(profile_header);
     let subscription_button = artist_header
         .and_then(|header| header.pointer("/subscriptionButton/subscribeButtonRenderer"))
         .filter(|button| ArtistSubscription::from_button(button).is_ok());
@@ -2553,7 +2559,10 @@ pub fn parse_page(data: &Value, fallback_title: &str) -> Result<Page> {
                     });
                 details
             },
-            thumbnail: thumbnail(&header["thumbnail"]),
+            thumbnail: thumbnail(&header["thumbnail"])
+                .or_else(|| thumbnail(&header["foregroundThumbnail"])),
+            wide_thumbnail: wide_thumbnail(&header["thumbnail"]),
+            profile: profile_header.is_some(),
             artist: {
                 let artist = text(&header["straplineTextOne"]);
                 (!artist.is_empty()).then(|| {
@@ -4092,6 +4101,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn playlist_header_art_keeps_its_shape() {
+        for (dims, wide) in [([544, 544], false), ([853, 479], true)] {
+            let page = parse_page(
+                &json!({"header":{"musicResponsiveHeaderRenderer":{
+                    "title":{"simpleText":"Disco Songs"},
+                    "thumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[{
+                        "url":"https://i.ytimg.com/art.jpg", "width":dims[0], "height":dims[1]
+                    }]}}}
+                }},"contents":[]}),
+                "Disco Songs",
+            )
+            .unwrap();
+            assert_eq!(page.header.unwrap().wide_thumbnail, wide);
+        }
+    }
+
+    #[test]
     fn responsive_header_keeps_linked_artist_and_stats_on_separate_lines() {
         let page = parse_page(&json!({
             "header":{"musicResponsiveHeaderRenderer":{
@@ -4326,6 +4352,35 @@ pub(crate) mod tests {
             response.as_object_mut().unwrap().remove("header");
             assert!(ArtistSubscription::from_response(&response).is_err());
         }
+    }
+
+    #[test]
+    fn profile_header_keeps_its_photo_and_subscription() {
+        let channel_id = "UCSlnsQUBikORRV_P0W9pf2A";
+        let response = json!({"header":{"musicVisualHeaderRenderer":{
+            "title":{"runs":[{"text":"taylor swift lyrics"}]},
+            "foregroundThumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[
+                {"url":"https://yt3.googleusercontent.com/photo=w226","width":226,"height":226}
+            ]}}},
+            "subscriptionButton":{"subscribeButtonRenderer":{
+                "channelId":channel_id, "subscribed":false,
+                "unsubscribedButtonText":{"runs":[{"text":"Subscribe"}]},
+                "subscribedButtonText":{"runs":[{"text":"Subscribed"}]},
+                "shortSubscriberCountText":{"runs":[{"text":"21"}]}
+            }}
+        }},"contents":[]});
+        let page = parse_page(&response, "").unwrap();
+        assert_eq!(page.title, "taylor swift lyrics");
+        let header = page.header.unwrap();
+        assert!(header.profile);
+        assert_eq!(
+            header.thumbnail.as_deref(),
+            Some("https://yt3.googleusercontent.com/photo=w226")
+        );
+        assert_eq!(header.subscribed, Some(false));
+        assert_eq!(header.subscriber_count, "21");
+        let subscription = ArtistSubscription::from_response(&response).unwrap();
+        assert_eq!(subscription.channel_id, channel_id);
     }
 
     #[test]

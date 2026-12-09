@@ -21,7 +21,7 @@ const REPLAY_TIMEOUT: Duration = Duration::from_secs(3);
 // per image host. Streams are cheap on that connection, so 8 workers load a page
 // of artwork faster than 3 without opening more sockets.
 static CLIENT: LazyLock<Option<reqwest::blocking::Client>> = LazyLock::new(|| {
-    reqwest::blocking::Client::builder()
+    crate::catalog::client_builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(12))
