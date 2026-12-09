@@ -7,7 +7,7 @@ use crate::catalog::{BrowseLink, Item, Shelf, ShelfLayout};
 use gpui::{AppContext, PlatformInput, ScrollDelta, ScrollWheelEvent, TouchPhase, point, px, size};
 use std::time::Duration;
 
-fn cards(count: usize) -> Shelf {
+pub(super) fn cards(count: usize) -> Shelf {
     Shelf {
         rows_per_column: None,
         strapline: String::new(),

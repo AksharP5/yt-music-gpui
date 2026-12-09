@@ -496,17 +496,15 @@ async fn library_sort_and_compact_layouts(ui: &mut NativeWindow<'_>) {
                 paused: true,
                 buffering: false,
             };
-            music.player_page.hovered_row = None;
             window.focus(&music.focus, cx);
             cx.notify();
         });
         ui.frame().await;
-        ui.update(|music, window, cx| {
+        let queue = ui.update(|music, window, _| {
             capture(window, &format!("queue-paused-{width}"));
-            music.player_page.hovered_row = Some(0);
-            cx.notify();
+            music.player_page.queue_bounds.get()
         });
-        ui.frame().await;
+        ui.hover(queue.origin + point(px(120.), px(28.))).await;
         capture_frame(ui.window, ui.cx, &format!("queue-hover-{width}"));
         // Reach the filled Save pill with actual Tab input and capture its ring.
         for _ in 0..30 {
@@ -1809,7 +1807,6 @@ async fn player_chrome(ui: &mut NativeWindow<'_>) {
             window.resize(size(px(width), px(800.)));
             music.sidebar_collapsed = compact;
             music.player_open = true;
-            music.player_page.hovered_row = None;
             cx.notify();
         });
         // Up next lays its rows below the header measured on the previous frame, so
@@ -1822,7 +1819,7 @@ async fn player_chrome(ui: &mut NativeWindow<'_>) {
                 break;
             }
         }
-        ui.update(|music, window, cx| {
+        let queue = ui.update(|music, window, _| {
             capture(window, &format!("chrome-queue-{width}-{compact}"));
             let bounds = music.player_page.queue_bounds.get();
             assert_eq!(
@@ -1831,10 +1828,9 @@ async fn player_chrome(ui: &mut NativeWindow<'_>) {
                 "Queue must align with the web's tabs and Autoplay header"
             );
             println!("PLAYER_CHROME width={width} queue={bounds:?}");
-            music.player_page.hovered_row = Some(0);
-            cx.notify();
+            bounds
         });
-        ui.frame().await;
+        ui.hover(queue.origin + point(px(120.), px(28.))).await;
         capture_frame(
             ui.window,
             ui.cx,
