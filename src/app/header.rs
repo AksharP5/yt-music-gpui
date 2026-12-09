@@ -417,9 +417,7 @@ impl Music {
             return true;
         }
         let top = self.detail_list.state.logical_scroll_top();
-        top.item_ix > 0
-            || top.offset_in_item > px(0.)
-            || self.list_scroll.0.borrow().base_handle.offset().y < px(0.)
+        top.item_ix > 0 || top.offset_in_item > px(0.)
     }
 
     /// The 1px rule under a solid header, drawn over the page below it.

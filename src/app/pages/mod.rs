@@ -249,9 +249,15 @@ impl DetailList {
         self.reset(rows + usize::from(self.inline_header));
         self.state.scroll_to(top);
     }
-    /// Sizes the list to `rows` plus its inline header, keeping its position.
+    /// Sizes the list to `rows` plus its inline header, keeping its position. Rows added
+    /// at the end, such as the next page of a library, keep the earlier rows' sizes and
+    /// keyboard focus.
     pub(in crate::app) fn set_rows(&mut self, rows: usize) {
-        if self.state.item_count() != rows + usize::from(self.inline_header) {
+        let count = self.state.item_count();
+        let wanted = rows + usize::from(self.inline_header);
+        if wanted > count {
+            self.splice(count..count, wanted - count);
+        } else if wanted < count {
             self.reset_rows(rows);
         }
     }
@@ -685,6 +691,15 @@ impl Music {
                 .rows
                 .iter()
                 .all(|item| matches!(item, Item::Collection(_)))
+    }
+
+    /// A page that lists its rows one per list item, such as Liked songs.
+    pub(in crate::app) fn flat_list(&self) -> bool {
+        !self.route.is_home()
+            && !matches!(self.route, Route::Explore)
+            && !self.grouped_rows()
+            && !self.collection_grid()
+            && !self.video_grid()
     }
 
     /// A page that is one grid of 16:9 videos, such as New releases' Music videos.
@@ -1231,38 +1246,25 @@ impl Music {
                 })
                 .into_any_element()
             } else if library && self.collection_grid() {
-                self.scroll_areas.page = Some(Scroller::from(&self.list_scroll));
                 let (columns, gap, card_width, layout) = layout.small_grid();
                 let row_height = card_width + layout.card_text_height() + 24.;
-                uniform_list(
-                    ("collection-grid", self.list_id),
-                    self.rows.len().div_ceil(columns),
-                    cx.processor(move |view, range: std::ops::Range<usize>, window, cx| {
-                        view.prefetch_page(range.end, view.rows.len().div_ceil(columns), 2, cx);
-                        range
-                            .map(|row| {
-                                view.card_row(
-                                    row,
-                                    CardGrid {
-                                        columns,
-                                        width: card_width,
-                                        gap,
-                                        layout,
-                                        shelf: ShelfLayout::Cards,
-                                    },
-                                    window,
-                                    cx,
-                                )
-                                .h(px(row_height))
-                                .px(px(inset))
-                                .into_any_element()
-                            })
-                            .collect::<Vec<_>>()
-                    }),
-                )
-                .track_scroll(&self.list_scroll)
-                .flex_1()
-                .min_h_0()
+                let grid = CardGrid {
+                    columns,
+                    width: card_width,
+                    gap,
+                    layout,
+                    shelf: ShelfLayout::Cards,
+                };
+                let rows = self.rows.len().div_ceil(columns);
+                self.detail_list.set_inline_header(false);
+                self.detail_list.set_rows(rows);
+                self.page_list(cx, move |view, row: usize, window, cx| {
+                    view.prefetch_page(row + 1, rows, 2, cx);
+                    view.card_row(row, grid, window, cx)
+                        .h(px(row_height))
+                        .px(px(inset))
+                        .into_any_element()
+                })
                 .into_any_element()
             } else if title_scrolls {
                 // A grid page such as Albums & singles or Music videos: its
@@ -1306,20 +1308,13 @@ impl Music {
                 .into_any_element()
             } else {
                 let row_inset = if stacked { 0. } else { inset };
-                self.scroll_areas.page = Some(Scroller::from(&self.list_scroll));
-                uniform_list(
-                    ("music-results", self.list_id),
-                    self.rows.len(),
-                    cx.processor(move |view, range: std::ops::Range<usize>, window, cx| {
-                        view.prefetch_page(range.end, view.rows.len(), LIST_ROWS_AHEAD, cx);
-                        range
-                            .map(|i| view.row(i, row_inset, window, cx))
-                            .collect::<Vec<_>>()
-                    }),
-                )
-                .track_scroll(&self.list_scroll)
-                .flex_1()
-                .min_h_0()
+                let rows = self.rows.len();
+                self.detail_list.set_inline_header(false);
+                self.detail_list.set_rows(rows);
+                self.page_list(cx, move |view, index: usize, window, cx| {
+                    view.prefetch_page(index + 1, rows, LIST_ROWS_AHEAD, cx);
+                    view.row(index, row_inset, window, cx)
+                })
                 .into_any_element()
             };
             if stacked && header_overflows {

@@ -211,6 +211,12 @@ fn isolate_playback(view: &mut Music) {
     view.library.volume = 0.;
 }
 
+/// The page list's first visible item and how far into it the page has scrolled.
+fn page_top(view: &Music) -> (usize, Pixels) {
+    let top = view.detail_list.state.logical_scroll_top();
+    (top.item_ix, top.offset_in_item)
+}
+
 fn session_cursor(view: &Music, value: &str) -> crate::catalog::Continuation {
     crate::catalog::Continuation::from_response(
         value,

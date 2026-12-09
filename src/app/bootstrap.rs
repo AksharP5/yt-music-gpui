@@ -305,7 +305,6 @@ impl Music {
             hero_heading: None,
             #[cfg(test)]
             shelf_render_times: Vec::new(),
-            list_scroll: UniformListScrollHandle::new(),
             detail_list: DetailList::new(),
             pending_detail_tabs: None,
             scroll_areas: Default::default(),

@@ -2464,37 +2464,8 @@ fn tab_walks_rows_below_and_above_the_screen() -> anyhow::Result<()> {
         ui.frame().await;
         ui.update(|view, window, cx| view.open_playlist_find(window, cx));
         ui.frame().await;
-        // Press until focus reaches the row, checking that every step stays on the rows
-        // and moves the right way.
         let tabs = async |key_name: &str, row: usize, cx: &mut gpui::AsyncApp| {
-            let mut last = None;
-            for _ in 0..200 {
-                key(window, cx, key_name).await;
-                // A Tab that brings the next row on screen moves focus a frame later.
-                wait_for_presented_frame(window, cx).await;
-                wait_for_presented_frame(window, cx).await;
-                let item = window
-                    .update(cx, |view, window, cx| {
-                        view.detail_list.focused_item(window, cx)
-                    })
-                    .unwrap();
-                assert!(item.is_some(), "{key_name} must stay on the page's rows");
-                if let Some(last) = last {
-                    assert!(
-                        if key_name == "tab" {
-                            item >= last
-                        } else {
-                            item <= last
-                        },
-                        "{key_name} went from item {last:?} to {item:?}"
-                    );
-                }
-                if item == Some(row) {
-                    return;
-                }
-                last = Some(item);
-            }
-            panic!("{key_name} never reached item {row}");
+            walk_rows(window, cx, key_name, row).await
         };
         key(window, ui.cx, "tab").await; // Cancel
         tabs("tab", 20, ui.cx).await;
@@ -2507,5 +2478,96 @@ fn tab_walks_rows_below_and_above_the_screen() -> anyhow::Result<()> {
         });
         tabs("shift-tab", 1, ui.cx).await;
         ui.update(|view, _, _| assert!(view.detail_list.shows(1)));
+    })
+}
+
+/// Presses the key until focus reaches the page list's item, checking that every step
+/// stays on the list and moves the right way.
+async fn walk_rows(
+    window: gpui::WindowHandle<crate::app::Music>,
+    cx: &mut gpui::AsyncApp,
+    key_name: &str,
+    item: usize,
+) {
+    let mut last = None;
+    for _ in 0..200 {
+        key(window, cx, key_name).await;
+        // A Tab that brings the next item on screen moves focus a frame later.
+        wait_for_presented_frame(window, cx).await;
+        wait_for_presented_frame(window, cx).await;
+        let focused = window
+            .update(cx, |view, window, cx| {
+                view.detail_list.focused_item(window, cx)
+            })
+            .unwrap();
+        assert!(focused.is_some(), "{key_name} must stay on the page's rows");
+        if let Some(last) = last {
+            assert!(
+                if key_name == "tab" {
+                    focused >= last
+                } else {
+                    focused <= last
+                },
+                "{key_name} went from item {last:?} to {focused:?}"
+            );
+        }
+        if focused == Some(item) {
+            return;
+        }
+        last = Some(focused);
+    }
+    panic!("{key_name} never reached item {item}");
+}
+
+/// The Library's grid of cards and a plain list of songs are long pages too: Tab carries
+/// on past the cards and songs on screen, and Shift+Tab back.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn tab_walks_library_cards_and_liked_songs_below_the_screen() -> anyhow::Result<()> {
+    use crate::{app::sync::tests::page, catalog::Collection};
+
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        ui.update(|view, window, _| {
+            window.resize(gpui::size(gpui::px(1470.), gpui::px(760.)));
+            view.sidebar_collapsed = true;
+            view.account = None;
+            view.library.saved = (0..60)
+                .map(|index| Collection {
+                    id: format!("VLPLsaved{index}"),
+                    title: format!("Saved playlist {index}"),
+                    subtitle: "Playlist".into(),
+                    thumbnail: None,
+                    details: Default::default(),
+                })
+                .collect();
+            view.library.liked = page(60, false).tracks();
+        });
+        for (route, last) in [(Route::Saved, None), (Route::Liked, Some(30))] {
+            ui.update(|view, _, cx| view.navigate(route, cx));
+            ui.frame().await;
+            // Tab from the top of the page into its first row of cards or songs.
+            let mut first = None;
+            for _ in 0..100 {
+                ui.key("tab").await;
+                first = ui.update(|view, window, cx| view.detail_list.focused_item(window, cx));
+                if first.is_some() {
+                    break;
+                }
+            }
+            assert_eq!(first, Some(0), "Tab must reach the page's first row");
+            let last = last
+                .unwrap_or_else(|| ui.update(|view, _, _| view.detail_list.state.item_count() - 1));
+            walk_rows(window, ui.cx, "tab", last).await;
+            ui.update(|view, _, _| {
+                assert!(view.detail_list.shows(last), "the page must follow focus");
+                assert!(
+                    !view.detail_list.shows(0),
+                    "item {last} must be below the first screen"
+                );
+            });
+            walk_rows(window, ui.cx, "shift-tab", 0).await;
+            ui.update(|view, _, _| assert!(view.detail_list.shows(0)));
+        }
     })
 }

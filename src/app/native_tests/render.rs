@@ -410,8 +410,9 @@ async fn library_sort_and_compact_layouts(ui: &mut NativeWindow<'_>) {
         assert_eq!(music.page.library.as_ref().unwrap().sort.len(), 2);
         music.rebuild_rows();
         music
-            .list_scroll
-            .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
+            .detail_list
+            .state
+            .scroll_to(gpui::ListOffset::default());
         music.library.volume = 0.;
         music.error = None;
         window.resize(size(px(850.), px(560.)));
@@ -474,8 +475,9 @@ async fn library_sort_and_compact_layouts(ui: &mut NativeWindow<'_>) {
             window.resize(size(px(width), px(560.)));
             music.catalog_requests = CatalogRequests::new();
             music
-                .list_scroll
-                .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
+                .detail_list
+                .state
+                .scroll_to(gpui::ListOffset::default());
             window.focus(&music.sort_focus, cx);
             cx.notify();
         });
@@ -1300,7 +1302,6 @@ fn set_responsive_page(music: &mut Music, route: Route, page: crate::catalog::Pa
     music.account = None;
     music.catalog_requests = crate::app::CatalogRequests::new();
     music.pending_navigation = None;
-    music.list_scroll = gpui::UniformListScrollHandle::new();
     music.player_open = false;
     music.library.queue = Default::default();
     music.route = route;
@@ -1881,12 +1882,6 @@ async fn player_chrome(ui: &mut NativeWindow<'_>) {
                 .detail_list
                 .state
                 .scroll_to(gpui::ListOffset::default());
-            music
-                .list_scroll
-                .0
-                .borrow()
-                .base_handle
-                .set_offset(point(px(0.), px(0.)));
             music.route = if search {
                 Route::Search(Search {
                     query: "daft punk".into(),
@@ -2205,15 +2200,13 @@ fn position_samples_only_render_the_player_bar() -> Result<()> {
                     .await;
                 scroll_wheel(&mut ui, 10, 0.75, px(400.), point(px(0.), px(-5000.))).await;
                 ui.update(|music, _, _| {
-                    assert!(music.list_scroll.0.borrow().base_handle.offset().y < px(-1000.));
+                    let offset = music.detail_list.state.scroll_px_offset_for_scrollbar();
+                    assert!(offset.y < px(-1000.));
                     assert!(
                         !music.catalog_requests.pending.is_empty(),
                         "Scrolling near the end must request the next page"
                     );
-                    println!(
-                        "SCROLL_PREFETCH offset={:?} pending=true",
-                        music.list_scroll.0.borrow().base_handle.offset()
-                    );
+                    println!("SCROLL_PREFETCH offset={:?} pending=true", offset);
                 });
                 ui.update(|music, _, cx| {
                     music.route = crate::app::Route::Home;

@@ -251,7 +251,8 @@ enum RowAnchor {
 
 pub(super) struct PageAnchor {
     detail: Option<(RowAnchor, ListOffset)>,
-    uniform: Option<(ItemKey, Pixels, Pixels)>,
+    /// The song or item at the top of a flat list, and how far into it the page has scrolled.
+    flat: Option<(ItemKey, Pixels)>,
     shelves: Vec<(String, ShelfLayout, ScrollHandle)>,
 }
 
@@ -858,26 +859,12 @@ impl Music {
             None
         }
         .map(|anchor| (anchor, top));
-        let scroll = self.list_scroll.0.borrow();
-        let uniform = scroll.last_item_size.and_then(|size| {
-            // Collection grids use one scroll item per grid row, not per item.
-            if detailed
-                || self
-                    .rows
-                    .iter()
-                    .all(|item| matches!(item, Item::Collection(_)))
-                || self.rows.is_empty()
-                || size.contents.height <= px(0.)
-            {
-                return None;
-            }
-            let height = size.contents.height / self.rows.len() as f32;
-            let offset = -scroll.base_handle.offset().y;
-            let index = (f32::from(offset) / f32::from(height)).floor().max(0.) as usize;
-            self.rows
-                .get(index)
-                .map(|item| (owned_item_key(item), offset - height * index as f32, height))
-        });
+        // Grids hold a row of cards in each list item, so only flat lists keep their place.
+        let flat = self
+            .rows
+            .get(top.item_ix)
+            .filter(|_| self.flat_list())
+            .map(|item| (owned_item_key(item), top.offset_in_item));
         let shelves = self
             .shelf_scroll
             .iter()
@@ -888,7 +875,7 @@ impl Music {
             .collect();
         PageAnchor {
             detail,
-            uniform,
+            flat,
             shelves,
         }
     }
@@ -906,17 +893,17 @@ impl Music {
             })
             .collect();
         let mut found = true;
-        if let Some((key, offset_in_item, height)) = &anchor.uniform {
+        if let Some((key, offset_in_item)) = &anchor.flat {
             found = false;
             if let Some(index) = self
                 .rows
                 .iter()
                 .position(|item| item_key(item) == (key.0.as_str(), key.1.as_deref(), key.2))
             {
-                let scroll = self.list_scroll.0.borrow();
-                let mut offset = scroll.base_handle.offset();
-                offset.y = -(*height * index as f32 + *offset_in_item);
-                scroll.base_handle.set_offset(offset);
+                self.detail_list.state.scroll_to(ListOffset {
+                    item_ix: index,
+                    offset_in_item: *offset_in_item,
+                });
                 found = true;
             }
         }

@@ -107,7 +107,6 @@ impl Music {
         self.search
             .update(cx, |search, cx| search.set_session(session, cx));
         self.ratings.clear();
-        self.list_scroll = UniformListScrollHandle::new();
         self.detail_list = DetailList::new();
         self.shelf_scroll.clear();
         self.account_revision = self.account_revision.wrapping_add(1);
@@ -653,7 +652,6 @@ impl Music {
         self.active_id = None;
         self.playback = Playback::Stopped;
         self.open_account_home(cx);
-        self.list_scroll = UniformListScrollHandle::new();
         self.detail_list = DetailList::new();
         self.shelf_scroll.clear();
         let operation = Operation::default();
