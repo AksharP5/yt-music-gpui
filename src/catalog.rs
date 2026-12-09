@@ -80,7 +80,7 @@ impl Track {
             return None;
         }
         // Music videos and uploads have no credits, so the web's menus leave the entry out.
-        let video = self.details.is_video();
+        let video = self.details.video;
         self.details
             .credits_id
             .clone()
@@ -350,17 +350,12 @@ impl Rating {
 pub struct TrackDetails {
     #[serde(skip)]
     pub plays: Option<String>,
-    /// Saved queues keep only whether this is a video, as `video`.
-    #[serde(
-        rename = "video",
-        skip_deserializing,
-        serialize_with = "save_video",
-        skip_serializing_if = "not_video"
-    )]
+    #[serde(skip)]
     pub watch: Option<Arc<WatchTarget>>,
-    /// Whether a track restored from a saved queue, which has no watch target, is a video.
-    #[serde(rename = "video", skip_serializing)]
-    saved_video: bool,
+    /// A video rather than a song, read from the row's watch target.
+    /// It outlives that target, which queue rows and saved queues drop.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) video: bool,
     #[serde(skip)]
     pub rating: Option<Rating>,
     #[serde(skip)]
@@ -406,25 +401,7 @@ pub struct TrackDetails {
     pub unavailable: bool,
 }
 
-fn not_video(watch: &Option<Arc<WatchTarget>>) -> bool {
-    !watch.as_deref().is_some_and(WatchTarget::is_video)
-}
-
-fn save_video<S: serde::Serializer>(
-    watch: &Option<Arc<WatchTarget>>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.serialize_bool(!not_video(watch))
-}
-
 impl TrackDetails {
-    /// A music video or an upload rather than a song.
-    pub(crate) fn is_video(&self) -> bool {
-        self.watch
-            .as_deref()
-            .map_or(self.saved_video, WatchTarget::is_video)
-    }
-
     pub(crate) fn set_library_from(&mut self, source: &Self, saved: Option<bool>) {
         self.in_library = saved;
         self.add_library.clone_from(&source.add_library);
@@ -2069,6 +2046,7 @@ pub(crate) fn track_details(
     credits: Option<Credits>,
 ) -> TrackDetails {
     let byline_ids = runs.iter().filter_map(|run| run_browse_id(run));
+    let watch = WatchTarget::from_row(row, video_id);
     let mut details = TrackDetails {
         plays: flex_columns(row)
             .skip(1)
@@ -2084,7 +2062,8 @@ pub(crate) fn track_details(
                     .map(|key| text(&row[key]))
                     .find(|label| !label.is_empty())
             }),
-        watch: WatchTarget::from_row(row, video_id).map(Arc::new),
+        video: watch.as_ref().is_some_and(WatchTarget::is_video),
+        watch: watch.map(Arc::new),
         rating: item_rating(row),
         resume_seconds: crate::listening::account_progress(row),
         set_video_id: row
