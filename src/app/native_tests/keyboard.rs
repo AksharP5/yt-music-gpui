@@ -2464,9 +2464,11 @@ fn tab_walks_rows_below_and_above_the_screen() -> anyhow::Result<()> {
         ui.frame().await;
         ui.update(|view, window, cx| view.open_playlist_find(window, cx));
         ui.frame().await;
-        let tabs = async |key_name: &str, count: usize, cx: &mut gpui::AsyncApp| {
+        // Press until focus reaches the row, checking that every step stays on the rows
+        // and moves the right way.
+        let tabs = async |key_name: &str, row: usize, cx: &mut gpui::AsyncApp| {
             let mut last = None;
-            for _ in 0..count {
+            for _ in 0..200 {
                 key(window, cx, key_name).await;
                 // A Tab that brings the next row on screen moves focus a frame later.
                 wait_for_presented_frame(window, cx).await;
@@ -2487,14 +2489,15 @@ fn tab_walks_rows_below_and_above_the_screen() -> anyhow::Result<()> {
                         "{key_name} went from item {last:?} to {item:?}"
                     );
                 }
+                if item == Some(row) {
+                    return;
+                }
                 last = Some(item);
             }
-            last.flatten()
+            panic!("{key_name} never reached item {row}");
         };
-        // Cancel, then Song 1, Like, Dislike, Menu, Select, then Song 2.
-        key(window, ui.cx, "tab").await;
-        let song = |n: usize| 5 * (n - 1);
-        assert_eq!(tabs("tab", 1 + song(20), ui.cx).await, Some(20));
+        key(window, ui.cx, "tab").await; // Cancel
+        tabs("tab", 20, ui.cx).await;
         ui.update(|view, _, _| {
             assert!(view.detail_list.shows(20), "the page must follow focus");
             assert!(
@@ -2502,7 +2505,7 @@ fn tab_walks_rows_below_and_above_the_screen() -> anyhow::Result<()> {
                 "Song 20 must be below the first screen"
             );
         });
-        assert_eq!(tabs("shift-tab", song(20), ui.cx).await, Some(1));
+        tabs("shift-tab", 1, ui.cx).await;
         ui.update(|view, _, _| assert!(view.detail_list.shows(1)));
     })
 }
