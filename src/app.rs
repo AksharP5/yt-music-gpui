@@ -260,6 +260,11 @@ pub struct Music {
     settings_selection_focus: FocusHandle,
     /// The control focused when the overlay opened, which regains focus when it closes.
     overlay_opener: Option<FocusHandle>,
+    /// A click on a More button opened the overlay, rather than a key.
+    overlay_clicked: bool,
+    /// A click opened the menu that just closed and handed focus back to its More button.
+    /// The web shows no focus ring there, so More buttons hide theirs until Tab moves on.
+    quiet_menu_button: bool,
     overlay_subscription: Option<Subscription>,
     drag: Option<Drag>,
     seek_bounds: Rc<Cell<Bounds<Pixels>>>,

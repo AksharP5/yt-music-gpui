@@ -132,6 +132,14 @@ impl Overlay {
         matches!(self, Self::PageSort(_) | Self::CommentSort)
     }
 
+    /// The menus a More button opens.
+    pub(in crate::app) fn is_more_menu(&self) -> bool {
+        matches!(
+            self,
+            Self::Track { .. } | Self::Collection(_) | Self::Selection
+        )
+    }
+
     /// Arrow keys move between a menu's items, and choosing one closes the menu.
     pub(in crate::app) fn is_menu(&self) -> bool {
         matches!(
@@ -394,6 +402,13 @@ impl Music {
         self.menu_scroll = ScrollHandle::new();
     }
 
+    /// As on the web, Tab moves on from a sign-in prompt into the page and leaves the prompt
+    /// open; the page then takes keys as usual until Escape or a click closes the prompt.
+    pub(in crate::app) fn focus_left_prompt(&self, window: &Window, cx: &App) -> bool {
+        matches!(self.overlay, Some(Overlay::SignInPrompt(_)))
+            && !self.overlay_focus.contains_focused(window, cx)
+    }
+
     pub(in crate::app) fn focus_scope(&self, window: &Window) -> &FocusHandle {
         match self.overlay {
             Some(Overlay::SettingChoices(..)) => &self.settings_focus,
@@ -512,7 +527,8 @@ impl Music {
     }
 
     /// Each top-level dialog, menu and popover opens here. It takes keyboard focus, Tab stays inside
-    /// it (`move_overlay_focus`), and `close_overlay` or `drop_overlay` returns focus to the
+    /// it (`move_overlay_focus`) except that Tab closes a More menu and moves on from a sign-in
+    /// prompt, and `close_overlay` or `drop_overlay` returns focus to the
     /// control focused now, or to the page when that control has gone.
     pub(in crate::app) fn open_overlay(
         &mut self,
@@ -533,6 +549,8 @@ impl Music {
                 | Overlay::PageSort(_)
         );
         self.overlay_opener = window.focused(cx);
+        self.overlay_clicked = false;
+        self.quiet_menu_button = false;
         self.overlay = Some(overlay);
         self.overlay_scroll = ScrollHandle::new();
         window.focus(&self.overlay_focus, cx);
@@ -564,7 +582,10 @@ impl Music {
         self.overlay_anchor = None;
         self.overlay_button = None;
         self.overlay_subscription = None;
-        return_focus(self.overlay_opener.take(), &self.focus, window, cx);
+        let opener = self.overlay_opener.take();
+        return_focus(opener.clone(), &self.focus, window, cx);
+        self.quiet_menu_button = std::mem::take(&mut self.overlay_clicked)
+            && opener.is_some_and(|opener| opener.is_focused(window));
         cx.notify();
     }
 
@@ -669,8 +690,13 @@ impl Music {
             .items_center()
             .cursor_pointer()
             .text_size(px(14.))
-            .hover(|d| d.bg(self.theme.raised))
-            .children(glyph.map(|glyph| div().mx(px(8.)).child(icon(glyph, 18., self.theme.text))))
+            // The web's menu items light up by a faint 5% white and draw their icons a shade off white.
+            .hover(|d| d.bg(gpui::white().opacity(0.05)))
+            .children(glyph.map(|glyph| {
+                div()
+                    .mx(px(8.))
+                    .child(icon(glyph, 18., rgb(0xf1f1f1).into()))
+            }))
             .child(div().mx(px(8.)).flex_1().min_w_0().child(label.into()))
             .on_click(
                 cx.listener(move |view, _, window, cx| view.choose_menu_item(&action, window, cx)),
