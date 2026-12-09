@@ -482,6 +482,24 @@ mod focus_return {
                 back: Back::Opener,
             },
             Row {
+                name: "Playlist menu, Tab",
+                prepare: collection,
+                tabs: 13,
+                open: Input::Keys(&["enter"]),
+                opened: |view| matches!(view.overlay, Some(Overlay::Collection(_))),
+                close: &[Input::Keys(&["tab"])],
+                back: Back::Opener,
+            },
+            Row {
+                name: "Playlist menu, Shift+Tab",
+                prepare: collection,
+                tabs: 13,
+                open: Input::Keys(&["enter"]),
+                opened: |view| matches!(view.overlay, Some(Overlay::Collection(_))),
+                close: &[Input::Keys(&["shift-tab"])],
+                back: Back::Opener,
+            },
+            Row {
                 name: "Edit playlist form, Escape",
                 prepare: collection,
                 tabs: 15,
@@ -674,6 +692,52 @@ mod focus_return {
                 }
             }
             assert!(failures.is_empty(), "{failures:#?}");
+        })
+    }
+
+    /// As on the web, Tab moves on from a sign-in prompt into the page and leaves the prompt
+    /// open, and Escape then closes it, back on the control that opened it.
+    #[test]
+    #[ignore = "requires an isolated native window"]
+    fn tab_moves_on_from_a_sign_in_prompt_and_leaves_it_open() -> anyhow::Result<()> {
+        use crate::app::dialogs::SignInPrompt;
+
+        check_cache_window(async |mut ui| {
+            for keys in [&["tab", "tab"][..], &["shift-tab"]] {
+                ui.update(|view, window, cx| {
+                    view.close_overlay(window, cx);
+                    songs(view, window, cx);
+                    view.account = None;
+                    cx.notify();
+                });
+                ui.frame().await;
+                ui.key("tab").await;
+                let opener = ui.update(|view, window, cx| {
+                    let opener = window.focused(cx).unwrap();
+                    view.open_sign_in_prompt(SignInPrompt::SaveToPlaylist, window, cx);
+                    opener
+                });
+                ui.frame().await;
+                for key in keys {
+                    ui.key(key).await;
+                }
+                ui.update(|view, window, cx| {
+                    assert!(
+                        matches!(view.overlay, Some(Overlay::SignInPrompt(_))),
+                        "{keys:?} leaves the prompt open"
+                    );
+                    assert!(
+                        window.focused(cx).is_some()
+                            && !view.overlay_focus.contains_focused(window, cx),
+                        "{keys:?} moves focus on into the page"
+                    );
+                });
+                ui.key("escape").await;
+                ui.update(|view, window, _| {
+                    assert!(view.overlay.is_none(), "Escape closes the prompt");
+                    assert!(opener.is_focused(window), "Escape returns to the opener");
+                });
+            }
         })
     }
 
@@ -1259,7 +1323,7 @@ fn compact_playlist_menu_focus_reveals_the_last_action() -> anyhow::Result<()> {
                 assert!(!visible(view, last));
                 assert!(view.menu_scroll.bounds_for_item(last + 1).is_none());
             });
-            for (press, expected) in [("end", last), ("home", first), ("shift-tab", last)] {
+            for (press, expected) in [("end", last), ("home", first), ("up", last)] {
                 ui.key(press).await;
                 ui.update(|view, _, _| {
                     assert!(

@@ -132,6 +132,14 @@ impl Overlay {
         matches!(self, Self::PageSort(_) | Self::CommentSort)
     }
 
+    /// The menus a More button opens.
+    pub(in crate::app) fn is_more_menu(&self) -> bool {
+        matches!(
+            self,
+            Self::Track { .. } | Self::Collection(_) | Self::Selection
+        )
+    }
+
     /// Arrow keys move between a menu's items, and choosing one closes the menu.
     pub(in crate::app) fn is_menu(&self) -> bool {
         matches!(
@@ -394,6 +402,13 @@ impl Music {
         self.menu_scroll = ScrollHandle::new();
     }
 
+    /// As on the web, Tab moves on from a sign-in prompt into the page and leaves the prompt
+    /// open; the page then takes keys as usual until Escape or a click closes the prompt.
+    pub(in crate::app) fn focus_left_prompt(&self, window: &Window, cx: &App) -> bool {
+        matches!(self.overlay, Some(Overlay::SignInPrompt(_)))
+            && !self.overlay_focus.contains_focused(window, cx)
+    }
+
     pub(in crate::app) fn focus_scope(&self, window: &Window) -> &FocusHandle {
         match self.overlay {
             Some(Overlay::SettingChoices(..)) => &self.settings_focus,
@@ -512,7 +527,8 @@ impl Music {
     }
 
     /// Each top-level dialog, menu and popover opens here. It takes keyboard focus, Tab stays inside
-    /// it (`move_overlay_focus`), and `close_overlay` or `drop_overlay` returns focus to the
+    /// it (`move_overlay_focus`) except that Tab closes a More menu and moves on from a sign-in
+    /// prompt, and `close_overlay` or `drop_overlay` returns focus to the
     /// control focused now, or to the page when that control has gone.
     pub(in crate::app) fn open_overlay(
         &mut self,

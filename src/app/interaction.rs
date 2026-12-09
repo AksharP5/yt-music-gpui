@@ -256,9 +256,30 @@ impl Music {
             cx.quit();
             return;
         }
+        let tab = key == "tab" && !modifiers.control && !modifiers.alt && !modifiers.platform;
         if let Some(overlay) = &self.overlay
             && key != "escape"
+            && !self.focus_left_prompt(window, cx)
         {
+            if tab && overlay.is_more_menu() {
+                // The web closes a More menu on Tab or Shift+Tab, back on its button.
+                self.close_overlay(window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if tab && matches!(overlay, Overlay::SignInPrompt(_)) {
+                // The prompt itself takes no Tab stop: Tab reaches its Sign in, and Tab from
+                // there, or Shift+Tab from either, moves on into the page.
+                let on_prompt = self.overlay_focus.is_focused(window);
+                if on_prompt {
+                    self.move_overlay_focus(false, window, cx);
+                }
+                if !on_prompt || modifiers.shift {
+                    self.move_keyboard_focus(modifiers.shift, window, cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
             let menu = overlay.is_menu();
             if !modifiers.control
                 && !modifiers.alt
@@ -275,7 +296,7 @@ impl Music {
             }
             return;
         }
-        if key == "tab" && !modifiers.control && !modifiers.alt && !modifiers.platform {
+        if tab {
             self.move_keyboard_focus(modifiers.shift, window, cx);
             cx.stop_propagation();
             return;
