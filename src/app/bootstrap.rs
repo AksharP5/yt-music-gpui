@@ -344,6 +344,7 @@ impl Music {
             go_chord: Default::default(),
             keyboard_in_use: false,
             focus_page: false,
+            card_focus: None,
             watch_pending: None,
             song_text,
             artwork,

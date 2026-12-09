@@ -618,6 +618,11 @@ impl Music {
             })
             .read(cx)
             .clone();
+        if self.card_focus == Some(id) {
+            self.card_focus = None;
+            let focus = focus.clone();
+            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        }
         let creator_focus = window
             .use_keyed_state(("card-creator-focus", id), cx, |_, cx| {
                 cx.focus_handle().tab_index(0).tab_stop(true)
