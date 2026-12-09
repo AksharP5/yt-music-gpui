@@ -1101,7 +1101,9 @@ impl Music {
             .or_else(|| (!self.page.countries.is_empty()).then(|| "Country".into()));
         div()
             .px(px(inset))
-            .py(px(16.))
+            .pt(px(16.))
+            // The web leaves 24px under the country menu.
+            .pb(px(if country.is_some() { 24. } else { 16. }))
             .flex_shrink_0()
             .flex()
             .flex_col()
