@@ -741,12 +741,12 @@ mod focus_return {
         })
     }
 
-    /// GPUI focuses a clicked control, and Space on a focused control clicks it. After clicking
-    /// Previous, Space must pause, as on the web, not go back another song; a control reached
-    /// with Tab still takes Space.
+    /// GPUI turns Space on a focused control into a click. On the web Space only plays or
+    /// pauses: after clicking Previous, or with Previous reached by Tab, it must not go back
+    /// another song, and focus stays on Previous.
     #[test]
     #[ignore = "requires an isolated native window; records player commands without loading media"]
-    fn space_after_clicking_previous_pauses_instead_of_going_back_again() -> anyhow::Result<()> {
+    fn space_on_a_focused_previous_pauses_instead_of_going_back_again() -> anyhow::Result<()> {
         use crate::app::Playback;
         use crate::player::record_play_requests;
 
@@ -795,7 +795,7 @@ mod focus_return {
             });
 
             ui.key("space").await;
-            ui.update(|view, window, _| {
+            ui.update(|view, window, cx| {
                 assert_eq!(
                     view.library.queue.index,
                     Some(1),
@@ -803,19 +803,22 @@ mod focus_return {
                 );
                 assert!(requests().is_empty());
                 assert!(view.playback.is_paused(), "Space pauses");
-                assert!(view.focus.is_focused(window));
+                assert_eq!(window.focused(cx), Some(previous_focus.clone()));
             });
 
+            ui.key("shift-tab").await;
             ui.key("tab").await;
-            ui.update(|_, window, cx| window.focus(&previous_focus, cx));
-            ui.frame().await;
+            ui.update(|_, window, cx| {
+                assert_eq!(window.focused(cx), Some(previous_focus.clone()));
+            });
             ui.key("space").await;
             ui.update(|view, _, _| {
                 assert_eq!(
                     view.library.queue.index,
-                    Some(0),
-                    "Space presses Previous reached by keyboard"
+                    Some(1),
+                    "Space doesn't press Previous reached by keyboard either"
                 );
+                assert!(!view.playback.is_paused(), "Space plays");
             });
         })
     }
@@ -1056,7 +1059,7 @@ fn player_bar_sliders_take_the_webs_keys() -> anyhow::Result<()> {
             assert_eq!(slider.focus, SliderFocus::Keyboard);
         });
         ui.key("tab").await;
-        ui.key("space").await;
+        ui.key("enter").await;
         ui.update(|view, _, _| {
             commands();
             assert_eq!(
@@ -1102,7 +1105,7 @@ fn player_bar_sliders_take_the_webs_keys() -> anyhow::Result<()> {
         });
 
         ui.key("tab").await;
-        ui.key("space").await;
+        ui.key("enter").await;
         ui.update(|view, _, _| {
             commands();
             assert!(
@@ -1113,7 +1116,7 @@ fn player_bar_sliders_take_the_webs_keys() -> anyhow::Result<()> {
         ui.update(focus_volume);
         ui.frame().await;
         ui.key("shift-tab").await;
-        ui.key("space").await;
+        ui.key("enter").await;
         ui.update(|view, _, _| {
             assert!(
                 view.overlay.is_some(),

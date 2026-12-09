@@ -372,7 +372,6 @@ impl Render for Music {
             .on_key_down(cx.listener(Self::key_down))
             .capture_key_up(cx.listener(Self::capture_key_up))
             .capture_any_mouse_down(cx.listener(|view, _, _, _| {
-                view.clicked_since_tab = true;
                 view.keyboard_in_use = false;
                 view.focus_page = false;
                 view.guide_takes_scroll_keys = false;
