@@ -459,7 +459,7 @@ impl Music {
                         40.,
                         rgb(0x212121).into(),
                     ))
-                    .child(PressFeedback)
+                    .child(PressFeedback::default())
                     .on_click(cx.listener(|view, _, _, cx| view.toggle_play(cx))),
             )
             .child(
@@ -583,7 +583,7 @@ fn mobile_button(
                 .cursor_pointer()
                 .hover(|button| button.bg(hover_fill()))
                 .hint(label, theme)
-                .child(PressFeedback)
+                .child(PressFeedback::default())
                 .on_click(cx.listener(move |view, _, _, cx| action(view, cx)))
         })
 }

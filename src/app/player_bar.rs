@@ -184,6 +184,22 @@ fn control(
     tinted_control(id, name, label, theme.text, theme, cx, action)
 }
 
+/// A thumb in the bar, which the web draws as a button shape without a tooltip.
+fn thumb_control(
+    id: &'static str,
+    name: &'static str,
+    theme: Theme,
+    cx: &mut Context<Music>,
+    action: impl Fn(&mut Music, &mut Window, &mut Context<Music>) + 'static,
+) -> Stateful<Div> {
+    shape_button(id, icon(name, 24., theme.text), hover_fill(), theme)
+        .size(px(36.))
+        .on_click(cx.listener(move |view, _, window, cx| {
+            cx.stop_propagation();
+            action(view, window, cx);
+        }))
+}
+
 fn transport_control(
     name: &'static str,
     label: &'static str,
@@ -525,22 +541,20 @@ impl Music {
                                         .absolute()
                                         .inset_0(),
                                     )
-                                    .child(control(
+                                    .child(thumb_control(
                                         "like-current",
                                         if liked { "thumb-up-filled" } else { "thumb-up" },
-                                        "",
                                         theme,
                                         cx,
                                         move |view, _, cx| view.toggle_like(&like_track, cx),
                                     ))
-                                    .child(control(
+                                    .child(thumb_control(
                                         "dislike-current",
                                         if disliked {
                                             "thumb-down-filled"
                                         } else {
                                             "thumb-down"
                                         },
-                                        "",
                                         theme,
                                         cx,
                                         |view, window, cx| view.dislike_playing(window, cx),
@@ -677,7 +691,7 @@ impl Music {
                                         40.,
                                         theme.text,
                                     ))
-                                    .child(PressFeedback)
+                                    .child(PressFeedback::default())
                                     .on_click(cx.listener(|view, _, _, cx| {
                                         cx.stop_propagation();
                                         view.toggle_play(cx);
@@ -946,7 +960,7 @@ impl Music {
                                 24.,
                                 theme.text,
                             ))
-                            .child(PressFeedback)
+                            .child(PressFeedback::default())
                             .on_click(cx.listener(|view, _, _, cx| {
                                 cx.stop_propagation();
                                 view.toggle_play(cx);
