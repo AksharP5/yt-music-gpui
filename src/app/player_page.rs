@@ -97,7 +97,6 @@ pub(in crate::app) struct PlayerPage {
     /// Up next's Playing from and Autoplay header, measured on the last frame.
     pub(in crate::app) queue_header: Rc<Cell<Pixels>>,
     pub(in crate::app) reorder: Option<Reorder>,
-    pub(in crate::app) hovered_row: Option<usize>,
     /// The pointer while reordering Up next, kept for edge auto-scroll between moves.
     pub(in crate::app) drag_pointer: Point<Pixels>,
     /// Where a queue row was pressed, until the pointer moves far enough to drag it.
@@ -171,7 +170,6 @@ impl PlayerPage {
             queue_bounds: Rc::new(Cell::new(Bounds::default())),
             queue_header: Rc::new(Cell::new(px(132.))),
             reorder: None,
-            hovered_row: None,
             drag_pointer: Point::default(),
             press: None,
             autoscrolling: false,

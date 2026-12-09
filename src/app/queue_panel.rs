@@ -467,22 +467,6 @@ impl Music {
                 .and_then(|watch| watch.current.as_ref()?.duration);
         }
         let playing = active && self.transport().status == media_controls::PlaybackStatus::Playing;
-        // As on the web, the hover handle takes its own 24 px slot and 8 px gap before
-        // the thumbnail, pushing the rest of the row aside. It only shows that the row
-        // moves: a press anywhere on the row can drag it.
-        let show_handle = dragged || self.player_page.hovered_row == Some(index);
-        let handle = show_handle.then(|| {
-            div()
-                .id(("queue-handle", index))
-                .size(px(24.))
-                .mr(px(8.))
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .cursor_grab()
-                .child(icon("drag-handle", 24., rgb(0xf1f1f1).into()))
-        });
         let row_focus = self.queue_focus.handle(row * 2, cx);
         let menu_focus = self.queue_focus.handle(row * 2 + 1, cx);
         let menu = self.row_menu(
@@ -499,7 +483,6 @@ impl Music {
             text,
             active.then_some(playing),
             dragged,
-            handle,
             Some(menu),
             row_focus,
             move |view, cx| view.play_queue_row(index, cx),
@@ -524,16 +507,6 @@ impl Music {
                 view.open_queue_menu(index, window, cx);
             }),
         )
-        .on_hover(cx.listener(move |view, hovered: &bool, _, cx| {
-            let hovered_row = &mut view.player_page.hovered_row;
-            if *hovered && *hovered_row != Some(index) {
-                *hovered_row = Some(index);
-                cx.notify();
-            } else if !*hovered && *hovered_row == Some(index) {
-                *hovered_row = None;
-                cx.notify();
-            }
-        }))
         .on_click(cx.listener(move |view, _, _, cx| {
             // A press that moved, or whose drag was cancelled, is no longer a click.
             if view.player_page.press.is_some() {
@@ -589,7 +562,6 @@ impl Music {
             None,
             false,
             None,
-            None,
             row_focus,
             move |view, cx| view.play_recommendation(index, cx),
             cx,
@@ -639,7 +611,6 @@ impl Music {
         // `Some(playing)` for the current track.
         current: Option<bool>,
         dragged: bool,
-        handle: Option<Stateful<Div>>,
         menu: Option<AnyElement>,
         focus: FocusHandle,
         play: impl Fn(&mut Self, &mut Context<Self>) + 'static,
@@ -711,7 +682,6 @@ impl Music {
                         .bg(gpui::white().opacity(0.1)),
                 )
             })
-            .children(handle)
             .child(
                 div()
                     .relative()
