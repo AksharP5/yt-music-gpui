@@ -1928,3 +1928,99 @@ fn scroll_keys_keep_moving_the_guide_after_its_focused_playlist_scrolls_away() -
         assert_eq!(guide.offset().y, -guide.max_offset().y);
     })
 }
+
+/// As on the web, Left and Right scroll a shelf a line while focus is in it, and seek
+/// everywhere else.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn left_and_right_scroll_a_focused_shelf_instead_of_seeking() -> anyhow::Result<()> {
+    use super::performance::cards;
+    use crate::app::sync::tests::page;
+    use crate::library::LastPosition;
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, px, size};
+
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let shelf = ui.update(|view, window, cx| {
+            window.resize(size(px(1280.), px(800.)));
+            view.route = Route::Browse(BrowseLink::new("UCshelfkeys", "Shelf keys"));
+            view.page = page(0, false);
+            view.page.shelves = vec![cards(20)];
+            view.shelf_scroll.clear();
+            let mut song = page(1, false).tracks().remove(0);
+            song.duration = Some(200);
+            view.library.queue.replace(vec![song.clone()], 0);
+            // A restored song seeks without a player.
+            view.listening.restored = Some(LastPosition {
+                track_id: song.id,
+                seconds: 100.,
+                duration: None,
+            });
+            view.position = 100.;
+            view.rebuild_rows();
+            window.focus(&view.focus, cx);
+            cx.notify();
+            view.shelf_scroll.entry(0).or_default().clone()
+        });
+        ui.frame().await;
+        // Pressed on the first card and released off it: focus stays on the card, unclicked.
+        let card = ui.update(|_, _, _| {
+            let row = shelf.bounds_for_item(0).unwrap();
+            point(row.left() + px(40.), row.top() + px(40.))
+        });
+        ui.cx
+            .update_window(window.into(), |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: card,
+                        click_count: 1,
+                        first_mouse: false,
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: point(px(2.), px(2.)),
+                        click_count: 1,
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+        ui.frame().await;
+        ui.update(|view, window, cx| {
+            assert!(
+                window
+                    .focused(cx)
+                    .is_some_and(|focused| focused != view.focus)
+            );
+        });
+
+        for (press, offset) in [("right", -40.), ("right", -80.), ("left", -40.)] {
+            ui.key(press).await;
+            ui.update(|view, _, _| {
+                assert_eq!(shelf.offset().x, px(offset), "{press} scrolls the shelf");
+                assert_eq!(
+                    view.playback_position(),
+                    100.,
+                    "{press} leaves the song alone"
+                );
+            });
+        }
+
+        ui.update(|view, window, cx| window.focus(&view.focus, cx));
+        ui.key("right").await;
+        ui.update(|view, _, _| {
+            assert_eq!(
+                view.playback_position(),
+                105.,
+                "Right seeks away from shelves"
+            );
+            assert_eq!(shelf.offset().x, px(-40.));
+        });
+    })
+}

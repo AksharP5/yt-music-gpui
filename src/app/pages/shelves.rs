@@ -297,6 +297,25 @@ impl Music {
             .overflow_x_scroll()
             .restrict_scroll_to_axis()
             .track_scroll(&scroll)
+            .on_key_down({
+                let scroll = scroll.clone();
+                // As in a browser, Left and Right scroll the shelf holding focus a line,
+                // where elsewhere they seek.
+                cx.listener(move |_, event: &KeyDownEvent, _, cx| {
+                    let step = match event.keystroke.key.as_str() {
+                        "left" => px(scrolling::LINE),
+                        "right" => px(-scrolling::LINE),
+                        _ => return,
+                    };
+                    if event.keystroke.modifiers.modified() {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    let offset = scroll.offset();
+                    scroll.set_offset(point((offset.x + step).clamp(-end, px(0.)), offset.y));
+                    cx.notify();
+                })
+            })
             .child(
                 div()
                     .flex()

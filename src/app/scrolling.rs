@@ -5,7 +5,7 @@ use super::*;
 use std::cell::RefCell;
 
 /// Chrome's arrow-key step.
-const LINE: f32 = 40.;
+pub(in crate::app) const LINE: f32 = 40.;
 /// Chrome pages by 87.5% of the viewport, so the lines at the edge stay in view.
 const PAGE: f32 = 0.875;
 
