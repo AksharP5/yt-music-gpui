@@ -10,7 +10,7 @@ use std::{
     fmt,
     io::Read,
     num::NonZeroUsize,
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, OnceLock},
     time::Duration,
 };
 
@@ -30,6 +30,12 @@ pub(crate) fn client_builder() -> reqwest::blocking::ClientBuilder {
         .http2_keep_alive_timeout(Duration::from_secs(10))
         .into()
 }
+
+/// YouTube Music tries page layouts on a share of visitors, such as a playlist
+/// header with or without Shuffle, and the website keeps its visitor in a
+/// cookie. Guest reads keep the first visitor YouTube assigns, so each page
+/// keeps one layout for the whole run.
+static GUEST_VISITOR: OnceLock<HeaderValue> = OnceLock::new();
 
 // Share only transport; account and continuation authority belongs to each request.
 static CLIENT: LazyLock<Result<Client, String>> = LazyLock::new(|| {
@@ -399,7 +405,8 @@ pub struct TrackDetails {
     pub links: Vec<BrowseLink>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) credits: Option<Credits>,
-    #[serde(skip)]
+    /// Saved with the queue, so a restored queue keeps its badges.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub explicit: bool,
     /// Video and episode frames are 16:9 and must not be cropped square.
     #[serde(skip)]
@@ -1296,6 +1303,9 @@ impl Catalog {
                 error["message"].as_str().unwrap_or("request failed")
             );
         }
+        if self.session.is_none() {
+            remember_guest_visitor(&value);
+        }
         Ok(value)
     }
 
@@ -1342,7 +1352,10 @@ impl Catalog {
                     .map_or(CLIENT_VERSION, |s| s.client_version.as_str()),
             )
             .json(&body);
-        let request = match continuation.and_then(|continuation| continuation.visitor.as_ref()) {
+        let visitor = continuation
+            .and_then(|continuation| continuation.visitor.as_ref())
+            .or_else(|| session.is_none().then(|| GUEST_VISITOR.get()).flatten());
+        let request = match visitor {
             Some(visitor) => request.header("X-Goog-Visitor-Id", visitor),
             None => request,
         };
@@ -1392,6 +1405,14 @@ pub(crate) fn read_response(response: impl Read) -> Result<Value> {
         "YouTube Music returned an oversized response"
     );
     serde_json::from_slice(&bytes).context("YouTube Music returned an unreadable response")
+}
+
+fn remember_guest_visitor(response: &Value) {
+    if GUEST_VISITOR.get().is_none()
+        && let Ok(Some(visitor)) = page_visitor(response, None)
+    {
+        let _ = GUEST_VISITOR.set(visitor);
+    }
 }
 
 fn page_visitor(response: &Value, previous: Option<&Continuation>) -> Result<Option<HeaderValue>> {
@@ -3951,7 +3972,11 @@ pub(crate) mod tests {
         assert!(track.details.wide_thumbnail);
         let restored: Track =
             serde_json::from_value(serde_json::to_value(&track).unwrap()).unwrap();
-        assert!(restored.details.byline.is_none() && !restored.details.explicit);
+        assert!(restored.details.byline.is_none());
+        assert!(
+            restored.details.explicit,
+            "a saved queue keeps the explicit badge"
+        );
 
         let mut mood = navigation("Chill", "ggMPOg1uX1JOQWZFeDByc2Jm");
         mood["musicNavigationButtonRenderer"]["solid"] = json!({"leftStripeColor": 4288988671u64});
@@ -4213,8 +4238,12 @@ pub(crate) mod tests {
                 .build()
                 .unwrap()
         };
+        // Guests keep their first visitor, so YouTube's layout trials stay put.
+        let visitor = |id| json!({"responseContext":{"visitorData":id}});
+        remember_guest_visitor(&visitor("guest-visitor"));
         let first = request(&first);
         let guest = request(&Catalog::new().unwrap());
+        remember_guest_visitor(&visitor("later-guest-visitor"));
         let second = request(&second);
         let next_guest = request(&Catalog::new().unwrap());
         for guest in [&guest, &next_guest] {
@@ -4223,10 +4252,10 @@ pub(crate) mod tests {
                 "Authorization",
                 "X-Goog-AuthUser",
                 "X-Goog-PageId",
-                "X-Goog-Visitor-Id",
             ] {
                 assert!(guest.headers().get(header).is_none());
             }
+            assert_eq!(guest.headers()["X-Goog-Visitor-Id"], "guest-visitor");
             let body: Value =
                 serde_json::from_slice(guest.body().unwrap().as_bytes().unwrap()).unwrap();
             assert_eq!(body["context"]["client"]["clientVersion"], CLIENT_VERSION);
@@ -4244,6 +4273,7 @@ pub(crate) mod tests {
             second.headers()["Authorization"]
         );
         for request in [&first, &second] {
+            assert!(request.headers().get("X-Goog-Visitor-Id").is_none());
             assert!(request.headers()["Cookie"].is_sensitive());
             assert!(request.headers()["Authorization"].is_sensitive());
         }
