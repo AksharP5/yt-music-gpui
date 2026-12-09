@@ -9,6 +9,9 @@ impl AssetSource for Assets {
         Ok(match path {
             "sort" => Some(Cow::Borrowed(include_bytes!("../assets/icons/sort.svg"))),
             "error" => Some(Cow::Borrowed(include_bytes!("../assets/icons/error.svg"))),
+            "error-filled" => Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/error-filled.svg"
+            ))),
             "chart-up" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/chart-up.svg"
             ))),
