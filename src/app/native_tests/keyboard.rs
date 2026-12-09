@@ -16,6 +16,53 @@ pub(super) fn destination(music: &crate::app::Music) -> &Route {
     }
 }
 
+/// Autoplay songs have no menu button, as on the web, so the keys that stand in for a
+/// right-click open a focused one's menu, and closing it returns focus to the row.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn menu_keys_open_a_focused_autoplay_songs_menu() -> anyhow::Result<()> {
+    use crate::app::{Playback, player_page::PlayerTab, sync::tests::page};
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            view.account = None;
+            view.library.queue.replace(page(2, false).tracks(), 0);
+            let mut autoplay = page(3, false).tracks();
+            for (index, track) in autoplay.iter_mut().enumerate() {
+                track.id = format!("autoplay{index:03}");
+                track.title = format!("Autoplay {}", index + 1);
+            }
+            view.autoplay_tracks = autoplay.into();
+            view.player_open = true;
+            view.select_player_tab(PlayerTab::UpNext, cx);
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            cx.notify();
+        });
+        ui.frame().await;
+        for menu_key in ["shift-f10", "menu"] {
+            let last = ui.update(|view, window, cx| {
+                let last = view.up_next_layout().stops() - 1;
+                view.queue_focus.focus(last, window, cx);
+                last
+            });
+            ui.frame().await;
+            ui.key(menu_key).await;
+            ui.update(|view, _, _| match &view.overlay {
+                Some(Overlay::Track { track, .. }) => assert_eq!(track.title, "Autoplay 3"),
+                _ => panic!("{menu_key} must open the focused autoplay song's menu"),
+            });
+            ui.key("escape").await;
+            ui.update(|view, window, _| {
+                assert!(view.overlay.is_none());
+                assert_eq!(view.queue_focus.focused(window), Some(last));
+            });
+        }
+    })
+}
+
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn tab_reaches_a_stacked_playlist_header_before_its_songs() -> anyhow::Result<()> {

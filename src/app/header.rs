@@ -121,10 +121,18 @@ impl Music {
                     .items_center()
                     .gap(px(12.))
                     .child(
-                        button("guide-toggle", "menu", "Guide", self.theme)
-                            .track_focus(&self.guide_toggle)
-                            .size(px(40.))
-                            .on_click(cx.listener(move |view, _, window, cx| {
+                        tinted_button_with_hover(
+                            "guide-toggle",
+                            "menu",
+                            "Guide",
+                            self.theme.text,
+                            gpui::white().opacity(0.1),
+                            self.theme,
+                        )
+                        .track_focus(&self.guide_toggle)
+                        .size(px(40.))
+                        .on_click(cx.listener(
+                            move |view, _, window, cx| {
                                 if f32::from(window.viewport_size().width) < GUIDE_DRAWER_BELOW {
                                     view.guide_drawer = true;
                                     window.focus(&view.guide_focus, cx);
@@ -132,7 +140,8 @@ impl Music {
                                     view.sidebar_collapsed = !compact;
                                 }
                                 cx.notify();
-                            })),
+                            },
+                        )),
                     )
                     .child(self.brand_home("brand-home", cx)),
             )
@@ -240,11 +249,53 @@ impl Music {
                                         .flex()
                                         .items_center()
                                         .gap(px(8.))
+                                        // On library pages the web offers guests History here.
+                                        // Hovered, its icon only brightens to white.
+                                        .when(
+                                            matches!(self.route, Route::Saved | Route::Library(_)),
+                                            |header| {
+                                                header.child(
+                                                    div()
+                                                        .id("guest-history")
+                                                        .group("guest-history")
+                                                        .icon_keyboard_control()
+                                                        .w(px(40.))
+                                                        .h(px(40.))
+                                                        .flex_shrink_0()
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .cursor_pointer()
+                                                        .hint("History", self.theme)
+                                                        .child(
+                                                            icon(
+                                                                "history",
+                                                                24.,
+                                                                rgb(0xf1f1f1).into(),
+                                                            )
+                                                            .group_hover("guest-history", |icon| {
+                                                                icon.text_color(gpui::white())
+                                                            }),
+                                                        )
+                                                        .page_link(Route::Recent, cx)
+                                                        .on_click(cx.listener(
+                                                            |view, _, window, cx| {
+                                                                window.focus(&view.focus, cx);
+                                                                view.navigate(Route::Recent, cx);
+                                                            },
+                                                        )),
+                                                )
+                                            },
+                                        )
                                         .child(
-                                            button(
+                                            // Like the web's, this button and Sign in don't
+                                            // change on hover.
+                                            tinted_button_with_hover(
                                                 "guest-account-menu",
                                                 "more",
                                                 "Settings",
+                                                self.theme.text,
+                                                gpui::transparent_black(),
                                                 self.theme,
                                             )
                                             // The web's button is only as big as its 24px icon,
@@ -286,7 +337,6 @@ impl Music {
                                                 .items_center()
                                                 .justify_center()
                                                 .cursor_pointer()
-                                                .hover(|button| button.bg(rgb(0xd9d9d9)))
                                                 .child("Sign in")
                                                 .on_click(cx.listener(|view, _, window, cx| {
                                                     view.connect_account(window, cx)
