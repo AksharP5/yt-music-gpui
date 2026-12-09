@@ -1023,16 +1023,17 @@ impl Music {
                     .absolute()
                     .inset_0(),
             )
+            // Either way the menu closes, focus returns to this button, as on the web. Only
+            // a menu opened with a key leaves the button showing keyboard focus.
+            .when(self.quiet_menu_button, |button| {
+                button.focus_visible(|style| style)
+            })
             .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                // A pointer click returns focus to the app when the menu closes; a keyboard
-                // activation returns it to this button.
-                if !matches!(event, ClickEvent::Keyboard(_)) {
-                    window.focus(&view.focus, cx);
-                }
                 open(view, window, cx);
                 if view.overlay.is_some() {
                     view.overlay_button = Some(bounds.get());
+                    view.overlay_clicked = !matches!(event, ClickEvent::Keyboard(_));
                 }
             }))
     }

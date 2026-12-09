@@ -222,7 +222,10 @@ impl Music {
         cx: &mut Context<Self>,
     ) {
         match event.keystroke.key.as_str() {
-            "tab" => self.clicked_since_tab = false,
+            "tab" => {
+                self.clicked_since_tab = false;
+                self.quiet_menu_button = false;
+            }
             "space"
                 if self.clicked_since_tab
                     && !event.keystroke.modifiers.modified()

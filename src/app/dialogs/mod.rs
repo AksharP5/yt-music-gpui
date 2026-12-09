@@ -525,6 +525,8 @@ impl Music {
                 | Overlay::PageSort(_)
         );
         self.overlay_opener = window.focused(cx);
+        self.overlay_clicked = false;
+        self.quiet_menu_button = false;
         self.overlay = Some(overlay);
         self.overlay_scroll = ScrollHandle::new();
         window.focus(&self.overlay_focus, cx);
@@ -556,7 +558,10 @@ impl Music {
         self.overlay_anchor = None;
         self.overlay_button = None;
         self.overlay_subscription = None;
-        return_focus(self.overlay_opener.take(), &self.focus, window, cx);
+        let opener = self.overlay_opener.take();
+        return_focus(opener.clone(), &self.focus, window, cx);
+        self.quiet_menu_button = std::mem::take(&mut self.overlay_clicked)
+            && opener.is_some_and(|opener| opener.is_focused(window));
         cx.notify();
     }
 
