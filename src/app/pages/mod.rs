@@ -211,20 +211,28 @@ impl DetailList {
         }
     }
 
-    /// The item holding keyboard focus while it is scrolled entirely out of view.
-    pub(in crate::app) fn hidden_focus(&self, window: &Window, cx: &App) -> Option<usize> {
+    /// The item holding keyboard focus.
+    pub(in crate::app) fn focused_item(&self, window: &Window, cx: &App) -> Option<usize> {
         let focused = window.focused(cx)?;
-        let item = self.focus.iter().position(|focus| {
+        self.focus.iter().position(|focus| {
             focus
                 .as_ref()
                 .is_some_and(|focus| focus.contains(&focused, window))
-        })?;
-        let viewport = self.state.viewport_bounds();
-        let shown = self
-            .state
+        })
+    }
+
+    /// Whether the item is on screen, which is what gives its controls Tab stops: GPUI's
+    /// list renders only the items in view, plus one that holds focus.
+    pub(in crate::app) fn shows(&self, item: usize) -> bool {
+        self.state
             .bounds_for_item(item)
-            .is_some_and(|bounds| bounds.intersects(&viewport));
-        (!shown).then_some(item)
+            .is_some_and(|bounds| bounds.intersects(&self.state.viewport_bounds()))
+    }
+
+    /// The item holding keyboard focus while it is scrolled entirely out of view.
+    pub(in crate::app) fn hidden_focus(&self, window: &Window, cx: &App) -> Option<usize> {
+        self.focused_item(window, cx)
+            .filter(|item| !self.shows(*item))
     }
 
     pub(in crate::app) fn retain_episode_focus(&mut self, window: &Window) {
