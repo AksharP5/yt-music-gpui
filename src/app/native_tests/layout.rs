@@ -808,6 +808,47 @@ fn the_seek_bars_end_seeks_beside_the_page_scrollbar() -> anyhow::Result<()> {
     })
 }
 
+/// The phone-width player bar has no seek bar, so the page scrollbar keeps the strip a wider
+/// window's seek bar took.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn the_page_scrollbar_pages_where_a_wider_windows_seek_bar_was() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            view.route = Route::Browse(BrowseLink::new("VLPLseekgone", "Playlist"));
+            view.page = page(80, false);
+            view.rebuild_rows();
+            view.library.queue.replace(page(1, false).tracks(), 0);
+            view.active_id = Some(1);
+            win.focus(&view.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.frame().await;
+        let (strip, height) = ui.update(|view, win, _| {
+            (
+                view.seek_bounds.get().center().y,
+                win.viewport_size().height,
+            )
+        });
+        ui.update(|_, win, _| win.resize(size(px(500.), height)));
+        ui.frame().await;
+        let edge = ui.update(|_, win, _| win.viewport_size().width - px(4.));
+        ui.hover(point(edge, px(120.))).await;
+        let press = point(edge, strip);
+        ui.hover(press).await;
+        ui.press(press).await;
+        ui.release(press);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(
+                view.detail_list.state.scroll_px_offset_for_scrollbar().y < px(0.),
+                "a press low on the scrollbar's track pages down"
+            );
+        });
+    })
+}
+
 /// Below 1150 wide the bar folds volume, repeat and shuffle behind one button, named as on the web.
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
