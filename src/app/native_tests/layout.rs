@@ -999,6 +999,33 @@ fn the_mobile_player_page_raises_and_lowers_its_sheet() -> anyhow::Result<()> {
     })
 }
 
+/// The full-window player page covers the header, so `/` must not leave a search field
+/// open behind it for the page to reveal when it closes.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn search_shortcut_leaves_no_field_open_behind_the_mobile_player_page() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            win.resize(size(px(400.), px(800.)));
+            view.library.queue.replace(page(1, false).tracks(), 0);
+            view.player_open = true;
+            win.focus(&view.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.key("/").await;
+        ui.update(|view, _, cx| view.toggle_player_page(cx));
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(!view.player_open);
+            assert!(
+                !view.search_open,
+                "closing the page must not reveal an open search field"
+            );
+        });
+    })
+}
+
 // Both the glyph and its background must be visible inside the button's circular edge.
 async fn glyph_after_move(
     ui: &mut NativeWindow<'_>,
