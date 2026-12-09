@@ -193,7 +193,43 @@ impl Music {
         )
         .absolute()
         .inset_0();
-        let description = if open && !header.description_links.is_empty() {
+        let blue = rgb(0x3ea6ff).into();
+        let follow = |url: &reqwest::Url, cx: &mut App| {
+            #[cfg(all(test, unix))]
+            if crate::app::native_tests::render::record_biography_open(url, cx) {
+                return;
+            }
+            cx.open_url(url.as_str());
+        };
+        let description = if header.description_links.is_empty() {
+            #[cfg(all(test, unix))]
+            crate::app::native_tests::render::observe_biography(&toggle, &[], None, cx);
+            self.page.description.clone().into_any_element()
+        } else if !open {
+            // The web shows and opens links in the clamped two lines too.
+            #[cfg(all(test, unix))]
+            crate::app::native_tests::render::observe_biography(&toggle, &[], None, cx);
+            let text = StyledText::new(self.page.description.clone()).with_highlights(
+                header.description_links.iter().map(|(range, _)| {
+                    (
+                        range.clone(),
+                        HighlightStyle {
+                            color: Some(blue),
+                            ..Default::default()
+                        },
+                    )
+                }),
+            );
+            primary_text_links(
+                "artist-biography",
+                text,
+                header.description_links,
+                follow,
+                window,
+                cx,
+            )
+            .into_any_element()
+        } else {
             let focus_first_link = biography.update(cx, |state, cx| {
                 state.links.resize_with(header.description_links.len(), || {
                     cx.focus_handle().tab_index(0).tab_stop(true)
@@ -201,7 +237,6 @@ impl Music {
                 std::mem::take(&mut state.focus_first_link)
             });
             let handles = &biography.read(cx).links;
-            let blue = rgb(0x3ea6ff).into();
             let text = StyledText::new(self.page.description.clone()).with_highlights(
                 header
                     .description_links
@@ -227,13 +262,6 @@ impl Music {
                     .map(|(focus, (range, _))| (focus.clone(), range.start))
             } else {
                 None
-            };
-            let follow = |url: &reqwest::Url, cx: &mut App| {
-                #[cfg(all(test, unix))]
-                if crate::app::native_tests::render::record_biography_open(url, cx) {
-                    return;
-                }
-                cx.open_url(url.as_str());
             };
             let controls = header
                 .description_links
@@ -298,10 +326,6 @@ impl Music {
                     })
                 })
                 .into_any_element()
-        } else {
-            #[cfg(all(test, unix))]
-            crate::app::native_tests::render::observe_biography(&toggle, &[], None, cx);
-            self.page.description.clone().into_any_element()
         };
         div()
             .relative()
