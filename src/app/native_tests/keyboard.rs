@@ -2436,3 +2436,76 @@ fn enter_on_a_page_control_closes_an_open_sign_in_prompt() -> anyhow::Result<()>
         );
     })
 }
+
+/// A browser's Tab order runs through every row of a long page, not only the rows on
+/// screen: Tab past the last one scrolls the page on to the next, and Shift+Tab back up.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn tab_walks_rows_below_and_above_the_screen() -> anyhow::Result<()> {
+    use crate::app::sync::tests::page;
+
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        ui.update(|view, window, cx| {
+            window.resize(gpui::size(gpui::px(1470.), gpui::px(760.)));
+            view.sidebar_collapsed = true;
+            let mut playlist = page(60, false);
+            playlist.header = crate::catalog::parse_page(
+                &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
+                        "title":{"simpleText":"Playlist"}
+                    }},"contents":[]}),
+                "Playlist",
+            )
+            .unwrap()
+            .header;
+            view.navigate(Route::Browse(BrowseLink::new("VLtest", "Playlist")), cx);
+            reply(view, playlist, cx);
+        });
+        ui.frame().await;
+        ui.update(|view, window, cx| view.open_playlist_find(window, cx));
+        ui.frame().await;
+        // Press until focus reaches the row, checking that every step stays on the rows
+        // and moves the right way.
+        let tabs = async |key_name: &str, row: usize, cx: &mut gpui::AsyncApp| {
+            let mut last = None;
+            for _ in 0..200 {
+                key(window, cx, key_name).await;
+                // A Tab that brings the next row on screen moves focus a frame later.
+                wait_for_presented_frame(window, cx).await;
+                wait_for_presented_frame(window, cx).await;
+                let item = window
+                    .update(cx, |view, window, cx| {
+                        view.detail_list.focused_item(window, cx)
+                    })
+                    .unwrap();
+                assert!(item.is_some(), "{key_name} must stay on the page's rows");
+                if let Some(last) = last {
+                    assert!(
+                        if key_name == "tab" {
+                            item >= last
+                        } else {
+                            item <= last
+                        },
+                        "{key_name} went from item {last:?} to {item:?}"
+                    );
+                }
+                if item == Some(row) {
+                    return;
+                }
+                last = Some(item);
+            }
+            panic!("{key_name} never reached item {row}");
+        };
+        key(window, ui.cx, "tab").await; // Cancel
+        tabs("tab", 20, ui.cx).await;
+        ui.update(|view, _, _| {
+            assert!(view.detail_list.shows(20), "the page must follow focus");
+            assert!(
+                !view.detail_list.shows(1),
+                "Song 20 must be below the first screen"
+            );
+        });
+        tabs("shift-tab", 1, ui.cx).await;
+        ui.update(|view, _, _| assert!(view.detail_list.shows(1)));
+    })
+}
