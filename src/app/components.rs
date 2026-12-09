@@ -1177,6 +1177,7 @@ pub(in crate::app) fn seek_bar(
         12.
     };
     let track = || div().absolute().top_0().left_0().h_full();
+    let width = f32::from(bounds.get().size.width);
     div()
         .size_full()
         .relative()
@@ -1216,12 +1217,14 @@ pub(in crate::app) fn seek_bar(
                 }),
         )
         .when_some(preview, |bar, (at, label)| {
-            // A zero-width anchor at the pointer centers the label on it.
+            // A zero-width anchor at the pointer centers the label on it. Like the web's, it
+            // stays at least 30px inside either edge while the time follows the pointer.
+            let center = (at * width).clamp(30., (width - 30.).max(30.));
             bar.child(
                 div()
                     .absolute()
                     .bottom(px(25.))
-                    .left(relative(at))
+                    .left(px(center))
                     .w_0()
                     .flex()
                     .justify_center()
