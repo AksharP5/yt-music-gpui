@@ -249,6 +249,44 @@ impl Music {
                                         .flex()
                                         .items_center()
                                         .gap(px(8.))
+                                        // On library pages the web offers guests History here.
+                                        // Hovered, its icon only brightens to white.
+                                        .when(
+                                            matches!(self.route, Route::Saved | Route::Library(_)),
+                                            |header| {
+                                                header.child(
+                                                    div()
+                                                        .id("guest-history")
+                                                        .group("guest-history")
+                                                        .icon_keyboard_control()
+                                                        .w(px(40.))
+                                                        .h(px(40.))
+                                                        .flex_shrink_0()
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .cursor_pointer()
+                                                        .hint("History", self.theme)
+                                                        .child(
+                                                            icon(
+                                                                "history",
+                                                                24.,
+                                                                rgb(0xf1f1f1).into(),
+                                                            )
+                                                            .group_hover("guest-history", |icon| {
+                                                                icon.text_color(gpui::white())
+                                                            }),
+                                                        )
+                                                        .page_link(Route::Recent, cx)
+                                                        .on_click(cx.listener(
+                                                            |view, _, window, cx| {
+                                                                window.focus(&view.focus, cx);
+                                                                view.navigate(Route::Recent, cx);
+                                                            },
+                                                        )),
+                                                )
+                                            },
+                                        )
                                         .child(
                                             // Like the web's, this button and Sign in don't
                                             // change on hover.
