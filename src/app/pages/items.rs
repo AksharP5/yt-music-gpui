@@ -386,7 +386,8 @@ impl Music {
             .border_color(accent)
             .overflow_hidden()
             .bg(gpui::white().opacity(0.15))
-            .hover(|style| style.bg(gpui::white().opacity(0.2)))
+            // The web darkens these on hover rather than lightening them.
+            .hover(|style| style.bg(rgb(0x212121)))
             .flex()
             .items_center()
             .cursor_pointer()
