@@ -699,7 +699,8 @@ impl SearchBox {
                 let item = item.as_ref().clone();
                 row.h(px(56.))
                     .pl(px(12.))
-                    .pr(px(if actions { 12. } else { 16. }))
+                    // The web's hidden menu keeps its 16px margin inside the row's 12px.
+                    .pr(px(if actions { 12. } else { 28. }))
                     .gap(px(16.))
                     .child(thumbnail)
                     .child(
