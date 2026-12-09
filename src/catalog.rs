@@ -766,6 +766,8 @@ pub enum HeaderArtist {
 pub struct PageHeader {
     pub collection: CollectionDetails,
     pub thumbnail: Option<String>,
+    /// A playlist led by a video takes its 16:9 frame, which the web keeps uncropped.
+    pub wide_thumbnail: bool,
     /// A user's channel rather than an artist's: its photo sits beside the
     /// name instead of behind it.
     pub profile: bool,
@@ -2559,6 +2561,7 @@ pub fn parse_page(data: &Value, fallback_title: &str) -> Result<Page> {
             },
             thumbnail: thumbnail(&header["thumbnail"])
                 .or_else(|| thumbnail(&header["foregroundThumbnail"])),
+            wide_thumbnail: wide_thumbnail(&header["thumbnail"]),
             profile: profile_header.is_some(),
             artist: {
                 let artist = text(&header["straplineTextOne"]);
@@ -4095,6 +4098,23 @@ pub(crate) mod tests {
         assert_eq!(details.playlist_id.as_deref(), Some("PLpodcast"));
         assert_eq!(details.saved, Some(false));
         assert!(details.play.is_none());
+    }
+
+    #[test]
+    fn playlist_header_art_keeps_its_shape() {
+        for (dims, wide) in [([544, 544], false), ([853, 479], true)] {
+            let page = parse_page(
+                &json!({"header":{"musicResponsiveHeaderRenderer":{
+                    "title":{"simpleText":"Disco Songs"},
+                    "thumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[{
+                        "url":"https://i.ytimg.com/art.jpg", "width":dims[0], "height":dims[1]
+                    }]}}}
+                }},"contents":[]}),
+                "Disco Songs",
+            )
+            .unwrap();
+            assert_eq!(page.header.unwrap().wide_thumbnail, wide);
+        }
     }
 
     #[test]
