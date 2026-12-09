@@ -10,7 +10,7 @@ use std::{
     fmt,
     io::Read,
     num::NonZeroUsize,
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, OnceLock},
     time::Duration,
 };
 
@@ -20,9 +20,26 @@ const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 const SECONDARY_SECTIONS: &str =
     "/contents/twoColumnBrowseResultsRenderer/secondaryContents/sectionListRenderer";
 
+/// A client builder for YouTube's hosts. Their requests share one HTTP/2 connection per
+/// host, which sleep or a network change can leave silently dead. Pinging it while
+/// requests wait closes a dead one within 15 s, so the next request opens a fresh
+/// connection instead of timing out on the dead one too.
+pub(crate) fn client_builder() -> reqwest::blocking::ClientBuilder {
+    reqwest::Client::builder()
+        .http2_keep_alive_interval(Duration::from_secs(5))
+        .http2_keep_alive_timeout(Duration::from_secs(10))
+        .into()
+}
+
+/// YouTube Music tries page layouts on a share of visitors, such as a playlist
+/// header with or without Shuffle, and the website keeps its visitor in a
+/// cookie. Guest reads keep the first visitor YouTube assigns, so each page
+/// keeps one layout for the whole run.
+static GUEST_VISITOR: OnceLock<HeaderValue> = OnceLock::new();
+
 // Share only transport; account and continuation authority belongs to each request.
 static CLIENT: LazyLock<Result<Client, String>> = LazyLock::new(|| {
-    Client::builder()
+    client_builder()
         .user_agent(
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36",
         )
@@ -388,7 +405,8 @@ pub struct TrackDetails {
     pub links: Vec<BrowseLink>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) credits: Option<Credits>,
-    #[serde(skip)]
+    /// Saved with the queue, so a restored queue keeps its badges.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub explicit: bool,
     /// Video and episode frames are 16:9 and must not be cropped square.
     #[serde(skip)]
@@ -505,10 +523,14 @@ pub(crate) struct ArtistSubscription {
 
 impl ArtistSubscription {
     pub(crate) fn from_response(data: &Value) -> Result<Self> {
-        let button = data
-            .pointer(
-                "/header/musicImmersiveHeaderRenderer/subscriptionButton/subscribeButtonRenderer",
-            )
+        // Artists carry it in their hero, users' channels beside their photo.
+        let button = ["musicImmersiveHeaderRenderer", "musicVisualHeaderRenderer"]
+            .iter()
+            .find_map(|header| {
+                data.pointer(&format!(
+                    "/header/{header}/subscriptionButton/subscribeButtonRenderer"
+                ))
+            })
             .context("YouTube did not provide this artist's subscription")?;
         Self::from_button(button)
     }
@@ -751,6 +773,11 @@ pub enum HeaderArtist {
 pub struct PageHeader {
     pub collection: CollectionDetails,
     pub thumbnail: Option<String>,
+    /// A playlist led by a video takes its 16:9 frame, which the web keeps uncropped.
+    pub wide_thumbnail: bool,
+    /// A user's channel rather than an artist's: its photo sits beside the
+    /// name instead of behind it.
+    pub profile: bool,
     pub artist: Option<HeaderArtist>,
     pub artist_thumbnail: Option<String>,
     /// The playlist owner the web prints under the title, such as "YouTube Music".
@@ -1276,6 +1303,9 @@ impl Catalog {
                 error["message"].as_str().unwrap_or("request failed")
             );
         }
+        if self.session.is_none() {
+            remember_guest_visitor(&value);
+        }
         Ok(value)
     }
 
@@ -1322,7 +1352,10 @@ impl Catalog {
                     .map_or(CLIENT_VERSION, |s| s.client_version.as_str()),
             )
             .json(&body);
-        let request = match continuation.and_then(|continuation| continuation.visitor.as_ref()) {
+        let visitor = continuation
+            .and_then(|continuation| continuation.visitor.as_ref())
+            .or_else(|| session.is_none().then(|| GUEST_VISITOR.get()).flatten());
+        let request = match visitor {
             Some(visitor) => request.header("X-Goog-Visitor-Id", visitor),
             None => request,
         };
@@ -1372,6 +1405,14 @@ pub(crate) fn read_response(response: impl Read) -> Result<Value> {
         "YouTube Music returned an oversized response"
     );
     serde_json::from_slice(&bytes).context("YouTube Music returned an unreadable response")
+}
+
+fn remember_guest_visitor(response: &Value) {
+    if GUEST_VISITOR.get().is_none()
+        && let Ok(Some(visitor)) = page_visitor(response, None)
+    {
+        let _ = GUEST_VISITOR.set(visitor);
+    }
 }
 
 fn page_visitor(response: &Value, previous: Option<&Continuation>) -> Result<Option<HeaderValue>> {
@@ -2422,7 +2463,14 @@ pub fn parse_page(data: &Value, fallback_title: &str) -> Result<Page> {
     ]
     .iter()
     .find_map(|key| find(editable_header.unwrap_or(data), key));
-    let artist_header = data.pointer("/header/musicImmersiveHeaderRenderer");
+    // A user's channel names itself beside its photo, with Subscribe but no artist hero.
+    let profile_header = data
+        .pointer("/header/musicVisualHeaderRenderer")
+        .filter(|_| header.is_none());
+    let header = header.or(profile_header);
+    let artist_header = data
+        .pointer("/header/musicImmersiveHeaderRenderer")
+        .or(profile_header);
     let subscription_button = artist_header
         .and_then(|header| header.pointer("/subscriptionButton/subscribeButtonRenderer"))
         .filter(|button| ArtistSubscription::from_button(button).is_ok());
@@ -2532,7 +2580,10 @@ pub fn parse_page(data: &Value, fallback_title: &str) -> Result<Page> {
                     });
                 details
             },
-            thumbnail: thumbnail(&header["thumbnail"]),
+            thumbnail: thumbnail(&header["thumbnail"])
+                .or_else(|| thumbnail(&header["foregroundThumbnail"])),
+            wide_thumbnail: wide_thumbnail(&header["thumbnail"]),
+            profile: profile_header.is_some(),
             artist: {
                 let artist = text(&header["straplineTextOne"]);
                 (!artist.is_empty()).then(|| {
@@ -3921,7 +3972,11 @@ pub(crate) mod tests {
         assert!(track.details.wide_thumbnail);
         let restored: Track =
             serde_json::from_value(serde_json::to_value(&track).unwrap()).unwrap();
-        assert!(restored.details.byline.is_none() && !restored.details.explicit);
+        assert!(restored.details.byline.is_none());
+        assert!(
+            restored.details.explicit,
+            "a saved queue keeps the explicit badge"
+        );
 
         let mut mood = navigation("Chill", "ggMPOg1uX1JOQWZFeDByc2Jm");
         mood["musicNavigationButtonRenderer"]["solid"] = json!({"leftStripeColor": 4288988671u64});
@@ -4071,6 +4126,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn playlist_header_art_keeps_its_shape() {
+        for (dims, wide) in [([544, 544], false), ([853, 479], true)] {
+            let page = parse_page(
+                &json!({"header":{"musicResponsiveHeaderRenderer":{
+                    "title":{"simpleText":"Disco Songs"},
+                    "thumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[{
+                        "url":"https://i.ytimg.com/art.jpg", "width":dims[0], "height":dims[1]
+                    }]}}}
+                }},"contents":[]}),
+                "Disco Songs",
+            )
+            .unwrap();
+            assert_eq!(page.header.unwrap().wide_thumbnail, wide);
+        }
+    }
+
+    #[test]
     fn responsive_header_keeps_linked_artist_and_stats_on_separate_lines() {
         let page = parse_page(&json!({
             "header":{"musicResponsiveHeaderRenderer":{
@@ -4166,8 +4238,12 @@ pub(crate) mod tests {
                 .build()
                 .unwrap()
         };
+        // Guests keep their first visitor, so YouTube's layout trials stay put.
+        let visitor = |id| json!({"responseContext":{"visitorData":id}});
+        remember_guest_visitor(&visitor("guest-visitor"));
         let first = request(&first);
         let guest = request(&Catalog::new().unwrap());
+        remember_guest_visitor(&visitor("later-guest-visitor"));
         let second = request(&second);
         let next_guest = request(&Catalog::new().unwrap());
         for guest in [&guest, &next_guest] {
@@ -4176,10 +4252,10 @@ pub(crate) mod tests {
                 "Authorization",
                 "X-Goog-AuthUser",
                 "X-Goog-PageId",
-                "X-Goog-Visitor-Id",
             ] {
                 assert!(guest.headers().get(header).is_none());
             }
+            assert_eq!(guest.headers()["X-Goog-Visitor-Id"], "guest-visitor");
             let body: Value =
                 serde_json::from_slice(guest.body().unwrap().as_bytes().unwrap()).unwrap();
             assert_eq!(body["context"]["client"]["clientVersion"], CLIENT_VERSION);
@@ -4197,6 +4273,7 @@ pub(crate) mod tests {
             second.headers()["Authorization"]
         );
         for request in [&first, &second] {
+            assert!(request.headers().get("X-Goog-Visitor-Id").is_none());
             assert!(request.headers()["Cookie"].is_sensitive());
             assert!(request.headers()["Authorization"].is_sensitive());
         }
@@ -4305,6 +4382,35 @@ pub(crate) mod tests {
             response.as_object_mut().unwrap().remove("header");
             assert!(ArtistSubscription::from_response(&response).is_err());
         }
+    }
+
+    #[test]
+    fn profile_header_keeps_its_photo_and_subscription() {
+        let channel_id = "UCSlnsQUBikORRV_P0W9pf2A";
+        let response = json!({"header":{"musicVisualHeaderRenderer":{
+            "title":{"runs":[{"text":"taylor swift lyrics"}]},
+            "foregroundThumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[
+                {"url":"https://yt3.googleusercontent.com/photo=w226","width":226,"height":226}
+            ]}}},
+            "subscriptionButton":{"subscribeButtonRenderer":{
+                "channelId":channel_id, "subscribed":false,
+                "unsubscribedButtonText":{"runs":[{"text":"Subscribe"}]},
+                "subscribedButtonText":{"runs":[{"text":"Subscribed"}]},
+                "shortSubscriberCountText":{"runs":[{"text":"21"}]}
+            }}
+        }},"contents":[]});
+        let page = parse_page(&response, "").unwrap();
+        assert_eq!(page.title, "taylor swift lyrics");
+        let header = page.header.unwrap();
+        assert!(header.profile);
+        assert_eq!(
+            header.thumbnail.as_deref(),
+            Some("https://yt3.googleusercontent.com/photo=w226")
+        );
+        assert_eq!(header.subscribed, Some(false));
+        assert_eq!(header.subscriber_count, "21");
+        let subscription = ArtistSubscription::from_response(&response).unwrap();
+        assert_eq!(subscription.channel_id, channel_id);
     }
 
     #[test]

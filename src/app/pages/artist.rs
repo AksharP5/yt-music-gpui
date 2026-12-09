@@ -2,7 +2,7 @@
 
 use super::super::*;
 use super::{PageLayout, Tier};
-use crate::catalog::CollectionDetails;
+use crate::catalog::{CollectionDetails, PageHeader};
 
 struct ArtistBiography {
     open: bool,
@@ -21,6 +21,9 @@ impl Music {
         let (Some(header), Route::Browse(link)) = (self.page.header.clone(), &self.route) else {
             return div().into_any_element();
         };
+        if header.profile {
+            return self.profile_heading(&header, &link.id.clone(), inset, window, cx);
+        }
         let layout = self.page_layout(window);
         let tier = layout.tier;
         let (_, top) = hero_lines(tier);
@@ -92,66 +95,7 @@ impl Music {
                 );
             }
         }
-        let mut subscription = None;
-        if let Some(subscribed) = header.subscribed {
-            let label = if header.subscription_label.is_empty() {
-                if subscribed {
-                    "Subscribed"
-                } else {
-                    "Subscribe"
-                }
-                .to_owned()
-            } else {
-                header.subscription_label
-            };
-            let label = if header.subscriber_count.is_empty() {
-                label
-            } else {
-                format!("{label} {}", header.subscriber_count)
-            };
-            let accent: Hsla = rgb(0xff5577).into();
-            let subscribe = div()
-                .id("artist-subscribe")
-                .keyboard_control(self.theme)
-                .h(px(36.))
-                .px(px(15.))
-                .rounded_full()
-                .border_1()
-                .border_color(if subscribed { self.theme.muted } else { accent })
-                .text_color(if subscribed { self.theme.muted } else { accent })
-                .font_weight(FontWeight::MEDIUM)
-                .hover(|style| style.bg(gpui::white().opacity(0.1)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .child(label)
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    window.focus(&view.focus, cx);
-                    if view.account.is_none() {
-                        view.open_sign_in_prompt(SignInPrompt::Subscribe, window, cx);
-                        return;
-                    }
-                    let Route::Browse(link) = &view.route else {
-                        return;
-                    };
-                    let collection = Collection {
-                        id: link.id.clone(),
-                        title: view.page.title.clone(),
-                        subtitle: String::new(),
-                        thumbnail: None,
-                        details: Default::default(),
-                    };
-                    view.mutate(
-                        Mutation::CollectionLibrary {
-                            collection,
-                            save: !subscribed,
-                        },
-                        cx,
-                    );
-                }));
-            subscription = Some(subscribe);
-        }
+        let subscription = self.subscribe_button(&header, cx);
         let menu = self
             .menu_button("artist-menu", cx, move |view, window, cx| {
                 view.open_collection_menu(artist.clone(), window, cx);
@@ -201,34 +145,32 @@ impl Music {
             }
             cx.open_url(url.as_str());
         };
-        let description = if header.description_links.is_empty() {
-            #[cfg(all(test, unix))]
-            crate::app::native_tests::render::observe_biography(&toggle, &[], None, cx);
-            self.page.description.clone().into_any_element()
-        } else if !open {
+        let description = if !open {
             // The web shows and opens links in the clamped two lines too.
             #[cfg(all(test, unix))]
             crate::app::native_tests::render::observe_biography(&toggle, &[], None, cx);
-            let text = StyledText::new(self.page.description.clone()).with_highlights(
-                header.description_links.iter().map(|(range, _)| {
-                    (
-                        range.clone(),
-                        HighlightStyle {
-                            color: Some(blue),
-                            ..Default::default()
-                        },
-                    )
-                }),
-            );
-            primary_text_links(
-                "artist-biography",
-                text,
-                header.description_links,
-                follow,
-                window,
-                cx,
-            )
-            .into_any_element()
+            let (preview, links) =
+                collapse_spaces(&self.page.description, header.description_links);
+            if links.is_empty() {
+                preview.into_any_element()
+            } else {
+                let text =
+                    StyledText::new(preview).with_highlights(links.iter().map(|(range, _)| {
+                        (
+                            range.clone(),
+                            HighlightStyle {
+                                color: Some(blue),
+                                ..Default::default()
+                            },
+                        )
+                    }));
+                primary_text_links("artist-biography", text, links, follow, window, cx)
+                    .into_any_element()
+            }
+        } else if header.description_links.is_empty() {
+            #[cfg(all(test, unix))]
+            crate::app::native_tests::render::observe_biography(&toggle, &[], None, cx);
+            self.page.description.clone().into_any_element()
         } else {
             let focus_first_link = biography.update(cx, |state, cx| {
                 state.links.resize_with(header.description_links.len(), || {
@@ -393,6 +335,202 @@ impl Music {
             .into_any_element()
     }
 
+    /// The web's Subscribe button with its count; a guest is asked to sign in.
+    fn subscribe_button(
+        &self,
+        header: &PageHeader,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let subscribed = header.subscribed?;
+        let label = subscription_text(header, subscribed);
+        let accent: Hsla = rgb(0xff5577).into();
+        let subscribe = div()
+            .id("artist-subscribe")
+            .keyboard_control(self.theme)
+            .h(px(36.))
+            .px(px(15.))
+            .rounded_full()
+            .border_1()
+            .border_color(if subscribed { self.theme.muted } else { accent })
+            .text_color(if subscribed { self.theme.muted } else { accent })
+            .font_weight(FontWeight::MEDIUM)
+            .hover(|style| style.bg(gpui::white().opacity(0.1)))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .child(label)
+            .on_click(cx.listener(move |view, _, window, cx| {
+                window.focus(&view.focus, cx);
+                if view.account.is_none() {
+                    view.open_sign_in_prompt(SignInPrompt::Subscribe, window, cx);
+                    return;
+                }
+                let Route::Browse(link) = &view.route else {
+                    return;
+                };
+                let collection = Collection {
+                    id: link.id.clone(),
+                    title: view.page.title.clone(),
+                    subtitle: String::new(),
+                    thumbnail: None,
+                    details: Default::default(),
+                };
+                view.mutate(
+                    Mutation::CollectionLibrary {
+                        collection,
+                        save: !subscribed,
+                    },
+                    cx,
+                );
+            }));
+        Some(subscribe)
+    }
+
+    /// A user's channel: their round photo beside the name, Subscribe and
+    /// Share, where an artist has a hero. Below 616px the buttons move under
+    /// the name, and the photo shrinks to leave them their width.
+    fn profile_heading(
+        &mut self,
+        header: &PageHeader,
+        id: &str,
+        inset: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let layout = self.page_layout(window);
+        let phone = layout.window < 616.;
+        let title_size = if layout.tier >= Tier::Wide { 28. } else { 24. };
+        let photo = if layout.tier >= Tier::Medium {
+            140.
+        } else if phone {
+            // The web's photo yields to the wider of the name and the buttons,
+            // which keep 8px clear of the edge.
+            let measure = |text: String, size: f32, weight: FontWeight| {
+                let font = Font {
+                    weight,
+                    ..window.text_style().font()
+                };
+                let run = TextRun {
+                    len: text.len(),
+                    font,
+                    ..Default::default()
+                };
+                f32::from(
+                    window
+                        .text_system()
+                        .shape_line(text.into(), px(size), &[run], None)
+                        .width,
+                )
+            };
+            let title = measure(self.page.title.to_string(), title_size, FontWeight::BOLD);
+            let share = 10. + 24. + 6. + measure("Share".into(), 14., FontWeight::MEDIUM) + 16.;
+            let subscribe = header.subscribed.map_or(0., |subscribed| {
+                let label = subscription_text(header, subscribed);
+                32. + measure(label, 14., FontWeight::MEDIUM) + 8.
+            });
+            let details = title.max(subscribe + share + 8.);
+            (layout.column - 24. - details).clamp(48., 112.)
+        } else {
+            112.
+        };
+        let channel = Collection {
+            id: id.to_owned(),
+            title: self.page.title.to_string(),
+            subtitle: String::new(),
+            thumbnail: header.thumbnail.clone(),
+            details: Default::default(),
+        };
+        let ink: Hsla = rgb(0x0f0f0f).into();
+        let share = tinted_button_with_hover(
+            "profile-share",
+            "menu-share",
+            "Share",
+            ink,
+            rgb(0xd9d9d9).into(),
+            self.theme,
+        )
+        .w_auto()
+        .h(px(36.))
+        .pl(px(10.))
+        .pr(px(16.))
+        .gap(px(6.))
+        .bg(rgb(0xf1f1f1))
+        .text_color(ink)
+        .font_weight(FontWeight::MEDIUM)
+        .child("Share")
+        .on_click(cx.listener(move |view, _, window, cx| {
+            view.share_collection(&channel, window, cx);
+        }));
+        let buttons = div()
+            .flex()
+            .flex_shrink_0()
+            .gap(px(8.))
+            .children(self.subscribe_button(header, cx))
+            .child(share);
+        let title = div()
+            .min_w_0()
+            .truncate()
+            .text_size(px(title_size))
+            .line_height(relative(1.2))
+            .font_weight(FontWeight::BOLD)
+            .child(left_to_right(self.page.title.clone()));
+        // The name and buttons share a 36px row centered on the photo, the
+        // buttons 8px in from the column's end.
+        let details = if phone {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(title)
+                .child(buttons)
+        } else {
+            div()
+                .flex_1()
+                .min_w_0()
+                .h(px(36.))
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap(px(16.))
+                .child(title)
+                .child(buttons.mr(px(8.)))
+        };
+        let image = header
+            .thumbnail
+            .as_deref()
+            .and_then(|url| self.artwork.get(url, size(px(photo), px(photo))));
+        let edge = if phone { 16. } else { 24. };
+        div()
+            .w_full()
+            .px(px(inset))
+            .pt(px(edge))
+            .pb(px(edge))
+            .flex()
+            .items_center()
+            .gap(px(24.))
+            .child(
+                div()
+                    .size(px(photo))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .overflow_hidden()
+                    .bg(self.theme.raised)
+                    .when_some(image, |frame, image| {
+                        frame.child(
+                            img(image)
+                                .size_full()
+                                .rounded_full()
+                                .object_fit(ObjectFit::Cover),
+                        )
+                    }),
+            )
+            .child(details)
+            .into_any_element()
+    }
+
     /// Below 936px the web hides the biography in the hero and shows it in an
     /// About section at the bottom of the artist page instead.
     pub(super) fn artist_about(
@@ -480,10 +618,20 @@ impl Music {
         self.page.header.as_ref()?.thumbnail.clone()
     }
 
+    /// An artist's page, whose photo spans the header; a user's channel has none.
+    fn artist_hero(&self) -> bool {
+        self.route.is_artist()
+            && self
+                .page
+                .header
+                .as_ref()
+                .is_some_and(|header| !header.profile)
+    }
+
     /// Artwork-backed pages draw behind a transparent header.
     pub(in crate::app) fn immersive_header(&self) -> bool {
         !self.player_open
-            && (self.route.is_artist()
+            && (self.artist_hero()
                 || self.wash_url().is_some()
                 || (self.route.is_home() && self.page.background.is_some()))
     }
@@ -588,7 +736,7 @@ impl Music {
                     ))),
             );
         }
-        if !self.route.is_artist() {
+        if !self.artist_hero() {
             return None;
         }
         // The hero spans the header and the artist heading in list row 0.
@@ -678,5 +826,74 @@ fn hero_lines(tier: Tier) -> (f32, f32) {
         Tier::Wide => (228., 228.),
         Tier::Large => (288., 303.),
         Tier::Huge => (368., 405.),
+    }
+}
+
+/// Subscribe's label with the count beside it, as the web writes it.
+fn subscription_text(header: &PageHeader, subscribed: bool) -> String {
+    let label = if !header.subscription_label.is_empty() {
+        header.subscription_label.as_str()
+    } else if subscribed {
+        "Subscribed"
+    } else {
+        "Subscribe"
+    };
+    if header.subscriber_count.is_empty() {
+        return label.to_owned();
+    }
+    format!("{label} {}", header.subscriber_count)
+}
+
+/// The web's two-line biography preview collapses each run of spaces and line
+/// breaks to one space, as CSS does by default; opened, the biography keeps
+/// them. Here a run with a line break keeps one break instead: GPUI wraps at
+/// `/`, so running a link onto the line before splits the URL where the web
+/// moves it whole to the next line. Link ranges move with the text they cover.
+fn collapse_spaces<T>(
+    text: &str,
+    links: Vec<(std::ops::Range<usize>, T)>,
+) -> (SharedString, Vec<(std::ops::Range<usize>, T)>) {
+    let mut out = String::with_capacity(text.len());
+    // Where each byte of `text` lands in `out`; only char boundaries are read.
+    let mut moved = vec![0; text.len() + 1];
+    let mut gap = None;
+    for (index, ch) in text.char_indices() {
+        moved[index] = out.len();
+        if matches!(ch, ' ' | '\t' | '\n' | '\r') {
+            if !out.is_empty() {
+                let breaks = matches!(ch, '\n' | '\r') || gap == Some('\n');
+                gap = Some(if breaks { '\n' } else { ' ' });
+            }
+            continue;
+        }
+        if let Some(gap) = gap.take() {
+            out.push(gap);
+            moved[index] = out.len();
+        }
+        out.push(ch);
+    }
+    moved[text.len()] = out.len();
+    let links = links
+        .into_iter()
+        .map(|(range, target)| (moved[range.start]..moved[range.end], target))
+        .collect();
+    (out.into(), links)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::collapse_spaces;
+
+    #[test]
+    fn biography_preview_collapses_spaces_and_keeps_links_on_their_words() {
+        let text = "Out October 3  ❤️‍🔥 \n\nhttps://example.com  Tour\tdates ";
+        let link = text.find("https").unwrap();
+        let (preview, links) =
+            collapse_spaces(text, vec![(link..link + "https://example.com".len(), ())]);
+        assert_eq!(
+            preview.as_ref(),
+            "Out October 3 ❤️‍🔥\nhttps://example.com Tour dates"
+        );
+        assert_eq!(preview.get(links[0].0.clone()), Some("https://example.com"));
     }
 }

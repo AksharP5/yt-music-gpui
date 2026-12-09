@@ -94,7 +94,7 @@ impl Music {
                             .p(px(text_size))
                             .rounded(px(16.))
                             .bg(gpui::white().opacity(0.15))
-                            .hover(|style| style.bg(gpui::white().opacity(0.2)))
+                            .hover(|style| style.bg(rgb(0x212121)))
                             .flex()
                             .flex_col()
                             .justify_between()
