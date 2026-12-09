@@ -926,6 +926,47 @@ mod tests {
     }
 
     #[test]
+    fn saved_queues_keep_videos_out_of_song_credits() {
+        // A queue file written before videos were marked, as the app saved it then.
+        let old: Library = serde_json::from_value(serde_json::json!({
+            "queue": {
+                "tracks": [{
+                    "id": "abcdefghijk", "title": "Song", "artist": "Artist", "album": null,
+                    "duration": 200, "thumbnail": null,
+                    "details": { "artist_id": null, "album_id": null, "credits_id": null }
+                }],
+                "index": 0
+            }
+        }))
+        .unwrap();
+        let song = old.queue.current().unwrap();
+        assert_eq!(song.title, "Song");
+        assert_eq!(song.credits_id().as_deref(), Some("MPTCabcdefghijk"));
+
+        let mut library = Library::default();
+        let mut video = track("lmnopqrstuv");
+        video.details.watch = Some(Arc::new(
+            crate::catalog::WatchTarget::try_from(serde_json::json!({
+                "videoId": "lmnopqrstuv",
+                "watchEndpointMusicSupportedConfigs": {
+                    "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_OMV" }
+                }
+            }))
+            .unwrap(),
+        ));
+        assert_eq!(video.credits_id(), None);
+        library.queue.replace(vec![video, track("abcdefghijk")], 0);
+        let restored: Library =
+            serde_json::from_slice(&serde_json::to_vec(&library).unwrap()).unwrap();
+        assert!(restored.queue.tracks[0].details.watch.is_none());
+        assert_eq!(restored.queue.tracks[0].credits_id(), None);
+        assert_eq!(
+            restored.queue.tracks[1].credits_id().as_deref(),
+            Some("MPTCabcdefghijk")
+        );
+    }
+
+    #[test]
     fn playback_preferences_migrate_and_round_trip() {
         assert!(Library::default().autoplay);
         assert!(Library::new().autoplay);
