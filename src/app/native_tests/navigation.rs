@@ -12,7 +12,7 @@ use crate::{
     track_state,
 };
 use anyhow::Result;
-use gpui::{AppContext, Context, ScrollStrategy, Window, point, px, size};
+use gpui::{AppContext, Context, Window, point, px, size};
 use std::{
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
@@ -1072,7 +1072,7 @@ fn native_navigation_reuses_pages_and_preserves_account_isolation() -> Result<()
                 view.request(Query::More { token, search: None }, cx);
                 reply(view, crate::app::sync::tests::response(&[("Songs", (100..150).collect())], Some("deeper-tail"), false), cx);
                 assert_eq!(view.forward_page.as_ref().unwrap().fetched_at, Some(fetched_at), "Loading a continuation must not renew the first page's cache age");
-                view.list_scroll.scroll_to_item_strict(80, ScrollStrategy::Top);
+                view.detail_list.state.scroll_to(gpui::ListOffset { item_ix: 80, offset_in_item: px(0.) });
                 cx.notify();
             }).unwrap();
             wait_for_presented_frame(window, cx).await;
@@ -1083,7 +1083,7 @@ fn native_navigation_reuses_pages_and_preserves_account_isolation() -> Result<()
                 view.navigate(playlist.clone(), cx);
                 assert!(view.page_loading(), "The reply issued before the rating must not be cached");
                 reply(view, page("Fresh playlist", "fresh-tail"), cx);
-                assert_eq!(view.list_scroll.0.borrow().base_handle.offset().y, px(0.), "Forward navigation resets scroll");
+                assert_eq!(super::page_top(view), (0, px(0.)), "Forward navigation resets scroll");
                 view.forward_page.as_mut().unwrap().fetched_at = Some(Instant::now().checked_sub(Duration::from_secs(181)).unwrap());
                 view.navigate(Route::Explore, cx);
                 view.navigate(playlist.clone(), cx);
@@ -1375,13 +1375,10 @@ struct Viewport {
 }
 
 fn song_viewport(view: &Music) -> Viewport {
-    let scroll = view.list_scroll.0.borrow();
-    let height = scroll.last_item_size.unwrap().contents.height / view.rows.len() as f32;
-    let offset = -scroll.base_handle.offset().y;
-    let row = (f32::from(offset) / f32::from(height)).floor() as usize;
+    let top = view.detail_list.state.logical_scroll_top();
     Viewport {
-        top_song: view.rows[row].id().into(),
-        offset_in_row: offset - height * row as f32,
+        top_song: view.rows[top.item_ix].id().into(),
+        offset_in_row: top.offset_in_item,
     }
 }
 
@@ -2163,8 +2160,8 @@ fn playlist_picker_scrolls_its_full_width_without_moving_the_background() -> Res
         });
         ui.frame().await;
         let background = ui.update(|view, _, _| {
-            assert!(view.list_scroll.0.borrow().base_handle.max_offset().y > px(0.));
-            view.list_scroll.0.borrow().base_handle.offset()
+            assert!(view.detail_list.state.max_offset_for_scrollbar().y > px(0.));
+            super::page_top(view)
         });
         let before =
             ui.update(|_, window, _| super::render::capture(window, "playlist-scroll-before"));
@@ -2192,7 +2189,7 @@ fn playlist_picker_scrolls_its_full_width_without_moving_the_background() -> Res
             });
             ui.update(|view, _, _| {
                 assert_eq!(
-                    view.list_scroll.0.borrow().base_handle.offset(),
+                    super::page_top(view),
                     background,
                     "Scrolling {name} must not move the page behind Save to playlist"
                 );

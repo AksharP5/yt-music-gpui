@@ -522,7 +522,6 @@ pub(in crate::app) struct NavigationState {
     pub(in crate::app) fetched_at: Option<Instant>,
     pub(in crate::app) coverage: sync::PageCoverage,
     pub(in crate::app) page_error: Option<String>,
-    pub(in crate::app) list_scroll: UniformListScrollHandle,
     pub(in crate::app) detail_list: DetailList,
     pub(in crate::app) shelf_scroll: HashMap<usize, ScrollHandle>,
 }
@@ -848,7 +847,6 @@ impl Music {
             fetched_at: self.sync.page_fetched_at,
             coverage: self.sync.page_coverage,
             page_error: self.sync.page_error.take(),
-            list_scroll: std::mem::replace(&mut self.list_scroll, UniformListScrollHandle::new()),
             shelf_scroll: std::mem::take(&mut self.shelf_scroll),
             detail_list: std::mem::replace(&mut self.detail_list, DetailList::new()),
         }
@@ -861,7 +859,6 @@ impl Music {
         self.artwork.cancel_pending();
         self.close_player_page();
         self.list_id = self.list_id.wrapping_add(1);
-        self.list_scroll = UniformListScrollHandle::new();
         self.detail_list = DetailList::new();
         self.shelf_scroll.clear();
         self.sync.page_fetched_at = None;
@@ -935,11 +932,12 @@ impl Music {
             self.detail_list.state.remeasure();
         } else if self.grouped_rows() {
             self.detail_list.reset_rows(self.list_rows.len());
-        } else if self.collection_grid() {
-            // The grid sizes its rows from the window when it renders.
-            self.detail_list.state.remeasure();
         } else {
-            self.detail_list = DetailList::new();
+            // A flat list has an item per row. Grids size theirs from the window when they render.
+            if self.flat_list() {
+                self.detail_list.set_rows(self.rows.len());
+            }
+            self.detail_list.state.remeasure();
         }
     }
 
@@ -1156,7 +1154,6 @@ impl Music {
             self.route = state.route.clone();
             self.load_route(state.route, None, cx);
         }
-        self.list_scroll = state.list_scroll;
         self.detail_list = state.detail_list;
         self.shelf_scroll = state.shelf_scroll;
         if self.grouped_rows() {
@@ -1420,6 +1417,8 @@ impl Music {
                         if was_grouped {
                             self.detail_list
                                 .replace_tail(start, self.list_rows.len() - start);
+                        } else if self.flat_list() {
+                            self.detail_list.set_rows(self.rows.len());
                         }
                     }
                     self.update_playlist_rows_snapshot();

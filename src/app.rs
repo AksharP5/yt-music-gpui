@@ -147,7 +147,6 @@ pub struct Music {
     shelf_heights: Vec<Option<pages::shelves::ShelfHeight>>,
     /// The artist heading height the hero photo was last sized from.
     hero_heading: Option<Pixels>,
-    list_scroll: UniformListScrollHandle,
     detail_list: DetailList,
     pending_detail_tabs: Option<PendingDetailTabs>,
     scroll_areas: ScrollAreas,

@@ -10,10 +10,7 @@ use crate::{
     catalog::{Account, BrowseLink, Page, Rating, Track},
 };
 use anyhow::Result;
-use gpui::{
-    AppContext, Context, KeyDownEvent, Keystroke, ListOffset, Modifiers, ScrollStrategy, point, px,
-    size,
-};
+use gpui::{AppContext, Context, KeyDownEvent, Keystroke, ListOffset, Modifiers, point, px, size};
 use serde_json::json;
 use std::{
     sync::atomic::Ordering,
@@ -2004,7 +2001,7 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
         cx.activate(true);
         cx.spawn(async move |cx| {
             window.update(cx,|view,_,cx| {
-                view.list_scroll.scroll_to_item(450,ScrollStrategy::Top);
+                view.detail_list.state.scroll_to(ListOffset { item_ix:450, offset_in_item:px(0.) });
                 let track = view.page.tracks()[450].clone();
                 view.overlay = Some(Overlay::Track { track, index: Some(450), queue_entry: None });
                 cx.notify();
@@ -2014,7 +2011,7 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
             cx.background_executor().timer(Duration::from_millis(800)).await;
             window.update(cx,|view,window,cx| {
                 let revision = view.account_revision;
-                let scroll = view.list_scroll.0.borrow().base_handle.offset();
+                let scroll = super::page_top(view);
                 view.refresh_remote(cx);
                 assert_eq!(view.account_revision,revision,"Refresh is not an account switch");
                 let job = view.catalog_requests.pending.try_recv().unwrap();
@@ -2022,7 +2019,7 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 view.catalog_result(CatalogResult::fixture(job, Ok(page(50,true))), cx);
                 assert_eq!(view.rows.len(),500);
                 assert!(matches!(view.overlay,Some(Overlay::Track { index:Some(450),.. })));
-                assert_eq!(view.list_scroll.0.borrow().base_handle.offset(),scroll);
+                assert_eq!(super::page_top(view), scroll);
                 view.overlay = None;
                 assert!(view.error.is_none(),"Synthetic fixture error: {:?}",view.error);
                 view.navigate(Route::Explore,cx);
@@ -2128,7 +2125,7 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 assert_eq!(view.error,view.sync.page_error,"An accepted edit must leave the page failure and its retry path visible");
                 view.prefetch_page(500,500,12,cx);
                 assert!(view.catalog_requests.pending.try_recv().is_err(),"Page errors block automatic retry even if playback replaces the banner");
-                view.list_scroll.scroll_to_item_strict(450,ScrollStrategy::Top);
+                view.detail_list.state.scroll_to(ListOffset { item_ix:450, offset_in_item:px(0.) });
                 cx.notify();
             }).unwrap();
             cx.background_executor().timer(Duration::from_millis(400)).await;
@@ -2152,10 +2149,7 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 assert!(matches!(view.overlay,Some(Overlay::Track { index:Some(99),.. })),"Menu follows the occurrence after the server reorder");
                 assert!(view.sync.page_reload.is_none());
                 view.overlay = None;
-                let scroll = view.list_scroll.0.borrow();
-                let height = scroll.last_item_size.unwrap().contents.height / 500.;
-                assert_eq!(scroll.base_handle.offset().y,-height*99.,"Scroll follows occurrence 450 into row 99");
-                drop(scroll);
+                assert_eq!(super::page_top(view),(99,px(0.)),"Scroll follows occurrence 450 into row 99");
                 let event = KeyDownEvent { keystroke:Keystroke { key:"r".into(),modifiers:Modifiers { control:true,..Default::default() },..Default::default() },is_held:false,prefer_character_input:false };
                 view.key_down(&event,window,cx);
                 let job = std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok()).collect::<Vec<_>>().into_iter().find(|job| job.query.target()==CatalogTarget::Page).unwrap();
