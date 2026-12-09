@@ -521,6 +521,7 @@ impl Music {
             .child(self.byline(explicit, byline, text_size, cx))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::app) fn card(
         &mut self,
         item: Item,
@@ -528,7 +529,8 @@ impl Music {
         width: f32,
         layout: ShelfLayout,
         page: PageLayout,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         if let Item::Navigation(link) = item {
             return self.mood_button(link, id, width, cx);
@@ -610,6 +612,23 @@ impl Music {
             Item::Collection(collection) => Some(Arc::new(collection)),
             _ => None,
         };
+        let focus = window
+            .use_keyed_state(("card-focus", id), cx, |_, cx| {
+                cx.focus_handle().tab_index(0).tab_stop(true)
+            })
+            .read(cx)
+            .clone();
+        let creator_focus = window
+            .use_keyed_state(("card-creator-focus", id), cx, |_, cx| {
+                cx.focus_handle().tab_index(0).tab_stop(true)
+            })
+            .read(cx)
+            .clone();
+        // As on the web, a card reached with a key shows its play button and More, without
+        // the hover scrim; its creator link alone shows neither.
+        let keyboard_focus = window.last_input_was_keyboard()
+            && focus.contains_focused(window, cx)
+            && !creator_focus.is_focused(window);
         let menu_collection = collection.clone();
         let open_menu = move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             match &menu_collection {
@@ -642,18 +661,21 @@ impl Music {
         };
         // One hover layer holds the web's top scrim and play button.
         let mut hover = div()
-            .invisible()
-            .group_hover("music-card", |style| style.visible())
-            .absolute()
-            .inset_0()
-            .rounded(px(radius))
-            .when(!artist, |layer| {
-                layer.bg(linear_gradient(
+            .when(!keyboard_focus, Styled::invisible)
+            .group_hover("music-card", |style| {
+                let style = style.visible();
+                if artist {
+                    return style;
+                }
+                style.bg(linear_gradient(
                     180.,
                     linear_color_stop(rgba(0x00000080), 0.),
                     linear_color_stop(rgba(0x00000000), 0.5),
                 ))
-            });
+            })
+            .absolute()
+            .inset_0()
+            .rounded(px(radius));
         if playable {
             let play_button = div()
                 .id(("card-play", id))
@@ -710,7 +732,8 @@ impl Music {
             art = art.child(
                 div()
                     .id(("card-creator", id))
-                    .keyboard_control(self.theme)
+                    .track_focus(&creator_focus)
+                    .keyboard_focus_style(self.theme, |style| style)
                     .absolute()
                     .left(px(8.))
                     .bottom(px(8.))
@@ -734,7 +757,8 @@ impl Music {
         }
         div()
             .id(("card", id))
-            .keyboard_control(self.theme)
+            .track_focus(&focus)
+            .keyboard_focus_style(self.theme, |style| style)
             .group("music-card")
             .w(px(width))
             .flex_shrink_0()
@@ -751,6 +775,7 @@ impl Music {
                         .size(px(36.))
                         .opacity(0.)
                         .group_hover("music-card", |style| style.opacity(1.))
+                        .when(keyboard_focus, |menu| menu.opacity(1.))
                         .menu_focus_style(self.theme, self.quiet_menu_button, |style| {
                             style.opacity(1.)
                         }),

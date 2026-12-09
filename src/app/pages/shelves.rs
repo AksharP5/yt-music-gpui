@@ -117,7 +117,7 @@ impl Music {
         &mut self,
         index: usize,
         inset: f32,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         #[cfg(test)]
@@ -264,9 +264,9 @@ impl Music {
         let mut cards = visible.into_iter().enumerate().map(|(offset, item)| {
             let id = start + first + offset;
             if layout == ShelfLayout::Episodes {
-                self.episode_row(item, id, width, page, cx)
+                self.episode_row(item, id, width, page, window, cx)
             } else {
-                let card = self.card(item, id, width, layout, page, cx);
+                let card = self.card(item, id, width, layout, page, window, cx);
                 if rows > 1 && card_height > 0. {
                     div().min_h(px(card_height)).child(card).into_any_element()
                 } else {
@@ -569,7 +569,7 @@ impl Music {
         &mut self,
         index: usize,
         inset: f32,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(shelf) = self.display_shelf(index) else {
@@ -591,7 +591,15 @@ impl Music {
         };
         let rows = items.len().div_ceil(columns);
         let mut cards = items.into_iter().enumerate().map(|(offset, item)| {
-            self.card(item, start + offset, width, ShelfLayout::Cards, page, cx)
+            self.card(
+                item,
+                start + offset,
+                width,
+                ShelfLayout::Cards,
+                page,
+                window,
+                cx,
+            )
         });
         let narrow = page.tier == Tier::Narrow;
         div()
@@ -636,10 +644,11 @@ impl Music {
         id: usize,
         width: f32,
         page: PageLayout,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let Item::Track(track) = item else {
-            return self.card(item, id, width, ShelfLayout::Cards, page, cx);
+            return self.card(item, id, width, ShelfLayout::Cards, page, window, cx);
         };
         let stats = [
             track.details.byline.clone().unwrap_or_default(),

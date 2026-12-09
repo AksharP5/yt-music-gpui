@@ -1229,7 +1229,7 @@ impl Music {
                 uniform_list(
                     ("collection-grid", self.list_id),
                     self.rows.len().div_ceil(columns),
-                    cx.processor(move |view, range: std::ops::Range<usize>, _, cx| {
+                    cx.processor(move |view, range: std::ops::Range<usize>, window, cx| {
                         view.prefetch_page(range.end, view.rows.len().div_ceil(columns), 2, cx);
                         range
                             .map(|row| {
@@ -1242,6 +1242,7 @@ impl Music {
                                         layout,
                                         shelf: ShelfLayout::Cards,
                                     },
+                                    window,
                                     cx,
                                 )
                                 .h(px(row_height))
@@ -1276,7 +1277,7 @@ impl Music {
                 let rows = self.rows.len().div_ceil(columns);
                 self.detail_list.set_inline_header(true);
                 self.detail_list.set_rows(rows);
-                self.page_list(cx, move |view, index: usize, _, cx| {
+                self.page_list(cx, move |view, index: usize, window, cx| {
                     let Some(row) = index.checked_sub(1) else {
                         let header = div()
                             .w_full()
@@ -1289,7 +1290,7 @@ impl Music {
                     };
                     view.prefetch_page(row + 1, rows, 2, cx);
                     // The web's grid pages leave 40px between rows.
-                    view.card_row(row, grid, cx)
+                    view.card_row(row, grid, window, cx)
                         .px(px(inset))
                         .pb(px(40.))
                         .into_any_element()
@@ -1378,7 +1379,13 @@ impl Music {
 
 impl Music {
     /// One row of a collection grid's cards.
-    fn card_row(&mut self, row: usize, grid: CardGrid, cx: &Context<Self>) -> Div {
+    fn card_row(
+        &mut self,
+        row: usize,
+        grid: CardGrid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let first = row * grid.columns;
         let items = self
             .rows
@@ -1398,6 +1405,7 @@ impl Music {
                         grid.width,
                         grid.shelf,
                         grid.layout,
+                        window,
                         cx,
                     )
                 })
