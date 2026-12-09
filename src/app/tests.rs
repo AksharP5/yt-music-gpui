@@ -375,6 +375,20 @@ fn pause_and_resume_keep_the_clock_frozen_until_buffering_finishes() {
 }
 
 #[test]
+fn the_playing_song_keeps_its_explicit_badge_when_its_details_arrive() {
+    let song: Track = serde_json::from_value(serde_json::json!({
+        "id": "abcdefghijk", "title": "Song", "artist": "Artist"
+    }))
+    .unwrap();
+    let mut queued = song.clone();
+    queued.details.explicit = true;
+    let mut queue = Queue::default();
+    queue.replace(vec![queued], 0);
+    apply_track_details(queue.tracks_mut(), &mut HashMap::new(), &song, true);
+    assert!(queue.tracks[0].details.explicit);
+}
+
+#[test]
 fn acknowledged_song_state_survives_old_reads_and_fresh_reads_can_remove_it() {
     let mut song: Track = serde_json::from_value(serde_json::json!({
         "id": "abcdefghijk", "title": "Song", "artist": "Artist"
