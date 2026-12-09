@@ -105,6 +105,9 @@ impl Music {
         let viewport = window.viewport_size();
         let width: f32 = viewport.width.into();
         let height: f32 = viewport.height.into();
+        // Scroll keys and scrollbars follow only what this frame draws, so the page hidden
+        // under a full-window player page never scrolls.
+        self.scroll_areas = Default::default();
         if player_page && width < MOBILE_BELOW {
             return self.player_page(width, 0., height, window, cx);
         }
@@ -119,7 +122,6 @@ impl Music {
             .then(|| self.guide_rule(sidebar_width))
             .flatten();
         let divider = (!fullscreen).then(|| self.header_divider()).flatten();
-        self.scroll_areas = Default::default();
         let content = if player_page {
             let body =
                 height - player_bar_height(width) - if fullscreen { 0. } else { HEADER_HEIGHT };

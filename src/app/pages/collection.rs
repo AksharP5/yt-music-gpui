@@ -934,6 +934,15 @@ impl Music {
                             .child(title),
                     )
                     .when(!episode.description.is_empty(), |row| {
+                        // Like the web's `white-space: normal`, line breaks run on
+                        // as spaces so the two lines fill instead of ending at the
+                        // first paragraph.
+                        let description = episode
+                            .description
+                            .split(|c: char| c.is_ascii_whitespace())
+                            .filter(|word| !word.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" ");
                         row.child(
                             div()
                                 .mb(px(16.))
@@ -942,7 +951,7 @@ impl Music {
                                 .line_clamp(2)
                                 .text_ellipsis()
                                 .text_color(self.theme.muted)
-                                .child(left_to_right(episode.description.clone())),
+                                .child(left_to_right(description)),
                         )
                     })
                     .when(!byline.is_empty(), |row| {
@@ -1101,7 +1110,9 @@ impl Music {
             .or_else(|| (!self.page.countries.is_empty()).then(|| "Country".into()));
         div()
             .px(px(inset))
-            .py(px(16.))
+            .pt(px(16.))
+            // The web leaves 24px under the country menu.
+            .pb(px(if country.is_some() { 24. } else { 16. }))
             .flex_shrink_0()
             .flex()
             .flex_col()
