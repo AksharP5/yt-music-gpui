@@ -103,7 +103,12 @@ impl EventEmitter<SearchBoxEvent> for SearchBox {}
 
 impl SearchBox {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(SearchInput::new);
+        let input = cx.new(|cx| {
+            let mut input = SearchInput::new(cx);
+            // The web draws its hint at half white over the field.
+            input.set_placeholder_color(gpui::white().opacity(0.5));
+            input
+        });
         let focus = input.focus_handle(cx);
         let (jobs, completed, error) = suggestion_workers(|request| {
             Catalog::with_session(request.session.clone())

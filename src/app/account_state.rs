@@ -1342,6 +1342,7 @@ pub(in crate::app) fn apply_track_details(
             details.remove_history = track.details.remove_history.clone();
         }
         details.watch = track.details.watch.clone().or(details.watch);
+        details.video |= track.details.video;
         track.details = details;
         // Keep the saved labels paired with their issued credit, including reordered artists.
         if track.details.episode.is_some()
