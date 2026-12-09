@@ -878,7 +878,7 @@ impl Music {
             "music-row"
         };
         let art = if style == RowStyle::Album {
-            div()
+            let number = div()
                 // Below 616px the web narrows the track number column to 32px.
                 .size(px(if page.window < 616. { 32. } else { 48. }))
                 .flex_shrink_0()
@@ -903,8 +903,14 @@ impl Music {
                             .child(icon("play", 24., self.theme.text)),
                     )
                 })
-                .relative()
-                .into_any_element()
+                .relative();
+            // The play button that replaces the number on hover plays the song, as on the web.
+            if song {
+                self.song_play_target("song-number", index, number, cx)
+                    .into_any_element()
+            } else {
+                number.into_any_element()
+            }
         } else {
             let thumbnail = item.thumbnail().map(str::to_owned).or_else(|| {
                 self.page
