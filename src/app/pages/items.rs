@@ -381,20 +381,15 @@ impl Music {
             .h(px(48.))
             .flex_shrink_0()
             .rounded(px(8.))
+            // A border, as on the web, so the fill curves where it meets the color.
+            .border_l(px(6.))
+            .border_color(accent)
             .overflow_hidden()
             .bg(gpui::white().opacity(0.15))
             .hover(|style| style.bg(gpui::white().opacity(0.2)))
             .flex()
             .items_center()
             .cursor_pointer()
-            .child(
-                div()
-                    .w(px(6.))
-                    .h_full()
-                    .flex_shrink_0()
-                    .rounded_l(px(7.))
-                    .bg(accent),
-            )
             .child(
                 div()
                     .flex_1()
