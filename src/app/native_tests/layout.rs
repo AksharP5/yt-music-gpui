@@ -999,6 +999,39 @@ fn the_mobile_player_page_raises_and_lowers_its_sheet() -> anyhow::Result<()> {
     })
 }
 
+/// The full-window player page hides the page under it, so scroll keys must leave that page
+/// where it was.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn scroll_keys_leave_the_page_under_the_mobile_player_page() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            win.resize(size(px(400.), px(800.)));
+            view.route = Route::Browse(BrowseLink::new("VLPLunder", "Playlist"));
+            view.page = page(80, false);
+            view.rebuild_rows();
+            win.focus(&view.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|view, _, cx| {
+            view.library.queue.replace(page(1, false).tracks(), 0);
+            view.player_open = true;
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.key("end").await;
+        ui.key("pagedown").await;
+        ui.update(|view, _, _| {
+            assert_eq!(
+                view.detail_list.state.logical_scroll_top().item_ix,
+                0,
+                "the hidden page must not scroll"
+            );
+        });
+    })
+}
+
 /// The full-window player page covers the header, so `/` must not leave a search field
 /// open behind it for the page to reveal when it closes.
 #[test]
