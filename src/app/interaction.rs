@@ -204,17 +204,14 @@ impl Music {
         self.seek_current(target, cx);
     }
 
-    fn editing_text(&self, window: &Window, cx: &App) -> bool {
-        self.search.focus_handle(cx).is_focused(window)
-            || self
-                .playlist_find
-                .as_ref()
-                .is_some_and(|find| find.is_focused(window, cx))
+    /// Whether a text field has focus: the search box, playlist Find, or a dialog's field.
+    fn editing_text(window: &Window) -> bool {
+        window
+            .context_stack()
+            .iter()
+            .any(|context| context.contains("SearchInput"))
     }
 
-    /// GPUI focuses a control on mouse down, and Space on a focused control clicks it. As on
-    /// the web, Space after a click plays or pauses instead; a control reached with Tab still
-    /// takes Space. A clicked player bar slider keeps its focus, since Space plays from there.
     pub(in crate::app) fn capture_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -222,9 +219,30 @@ impl Music {
         cx: &mut Context<Self>,
     ) {
         match event.keystroke.key.as_str() {
-            "tab" => {
-                self.clicked_since_tab = false;
-                self.quiet_menu_button = false;
+            "tab" => self.quiet_menu_button = false,
+            // GPUI clicks a focused control only on a bare Enter, but the web takes Shift+Enter
+            // as Enter, so it goes round again without Shift.
+            "enter"
+                if event.keystroke.modifiers == Modifiers::shift()
+                    && !Self::editing_text(window) =>
+            {
+                window.prevent_default();
+                cx.stop_propagation();
+                let keystroke = Keystroke {
+                    modifiers: Modifiers::none(),
+                    ..event.keystroke.clone()
+                };
+                window.defer(cx, move |window, cx| {
+                    window.dispatch_event(
+                        PlatformInput::KeyDown(KeyDownEvent {
+                            keystroke: keystroke.clone(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        }),
+                        cx,
+                    );
+                    window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+                });
             }
             "enter" => {
                 let modifiers = event.keystroke.modifiers;
@@ -233,18 +251,13 @@ impl Music {
                     && !modifiers.platform
                     && self.focus_left_prompt(window, cx);
             }
-            "space"
-                if self.clicked_since_tab
-                    && !event.keystroke.modifiers.modified()
-                    && self.overlay.is_none()
-                    && !self.focus.is_focused(window)
-                    && !self.editing_text(window, cx)
-                    && !self.player_bar.read(cx).slider_focused(window) =>
-            {
-                // Stops the control from turning this press into a click; `key_down` then
-                // handles Space from the page.
+            // On the web Space plays or pauses wherever focus is, short of a text field. It
+            // never clicks the focused control, and an open menu, prompt or dialog stays open.
+            "space" if !event.keystroke.modifiers.modified() && !Self::editing_text(window) => {
+                // Stops GPUI from turning this press into a click on the focused control.
                 window.prevent_default();
-                window.focus(&self.focus, cx);
+                cx.stop_propagation();
+                self.toggle_play(cx);
             }
             _ => {}
         }
@@ -340,7 +353,7 @@ impl Music {
             cx.stop_propagation();
             return;
         }
-        let editing_text = self.editing_text(window, cx);
+        let editing_text = Self::editing_text(window);
         if (secondary && key == "k") || (key == "/" && !modifiers.modified() && !editing_text) {
             if self.player_open && window.is_fullscreen() {
                 self.toggle_video_fullscreen(window, cx);
@@ -376,9 +389,6 @@ impl Music {
             return;
         }
         if editing_text {
-            return;
-        }
-        if key == "space" && !self.focus.is_focused(window) {
             return;
         }
         if secondary {
@@ -417,7 +427,7 @@ impl Music {
         // Linux reports Shift+= as "+" and Shift+/ as "?" without Shift; other
         // platforms may keep the base key and the modifier.
         match (key, shift) {
-            ("space" | ";", false) => self.toggle_play(cx),
+            (";", false) => self.toggle_play(cx),
             ("j", false) | ("n", true) => self.skip_next(cx),
             ("k", false) | ("p", true) => self.previous(cx),
             ("right", false) => self.seek_by(5., cx),

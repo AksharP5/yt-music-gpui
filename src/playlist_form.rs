@@ -118,7 +118,7 @@ impl PlaylistForm {
             cx.stop_propagation();
             return;
         }
-        if modifiers.shift || !matches!(key, "enter" | "space") {
+        if modifiers.shift || key != "enter" {
             return;
         }
         if let Some(index) = self
