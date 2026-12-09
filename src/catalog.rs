@@ -20,9 +20,20 @@ const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 const SECONDARY_SECTIONS: &str =
     "/contents/twoColumnBrowseResultsRenderer/secondaryContents/sectionListRenderer";
 
+/// A client builder for YouTube's hosts. Their requests share one HTTP/2 connection per
+/// host, which sleep or a network change can leave silently dead. Pinging it while
+/// requests wait closes a dead one within 15 s, so the next request opens a fresh
+/// connection instead of timing out on the dead one too.
+pub(crate) fn client_builder() -> reqwest::blocking::ClientBuilder {
+    reqwest::Client::builder()
+        .http2_keep_alive_interval(Duration::from_secs(5))
+        .http2_keep_alive_timeout(Duration::from_secs(10))
+        .into()
+}
+
 // Share only transport; account and continuation authority belongs to each request.
 static CLIENT: LazyLock<Result<Client, String>> = LazyLock::new(|| {
-    Client::builder()
+    client_builder()
         .user_agent(
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36",
         )
