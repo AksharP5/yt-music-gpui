@@ -133,6 +133,7 @@ impl Music {
         &mut self,
         content: Div,
         layout: PageLayout,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let count = self.page.shelves.len() + 1;
@@ -142,21 +143,23 @@ impl Music {
             std::cmp::Ordering::Greater => self.detail_list.reset(count),
             std::cmp::Ordering::Equal => {}
         }
-        content.child(self.page_list(cx, move |view, index: usize, window, cx| {
-            if index == 0 {
-                return view.home_filters(div(), layout, cx).into_any_element();
-            }
-            view.prefetch_page(index, view.page.shelves.len(), 2, cx);
-            let shelf = &view.page.shelves[index - 1];
-            if shelf.title.is_empty()
-                && shelf
-                    .items
-                    .iter()
-                    .all(|item| matches!(item, Item::Navigation(_)))
-            {
-                return view.explore_tiles(index - 1, layout, cx);
-            }
-            view.shelf(index - 1, layout.inset, window, cx)
-        }))
+        content.child(
+            self.page_list(window, cx, move |view, index: usize, window, cx| {
+                if index == 0 {
+                    return view.home_filters(div(), layout, cx).into_any_element();
+                }
+                view.prefetch_page(index, view.page.shelves.len(), 2, cx);
+                let shelf = &view.page.shelves[index - 1];
+                if shelf.title.is_empty()
+                    && shelf
+                        .items
+                        .iter()
+                        .all(|item| matches!(item, Item::Navigation(_)))
+                {
+                    return view.explore_tiles(index - 1, layout, cx);
+                }
+                view.shelf(index - 1, layout.inset, window, cx)
+            }),
+        )
     }
 }

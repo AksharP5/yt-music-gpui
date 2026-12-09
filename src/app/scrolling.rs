@@ -257,17 +257,19 @@ fn rows_above(start: ListOffset, distance: Pixels, row: Pixels) -> ListOffset {
 pub(in crate::app) struct RowEstimate {
     stale: bool,
     width: Pixels,
+    redraw_requested: bool,
 }
 
 impl RowEstimate {
     /// Rows were added, or the list was reset.
     pub(in crate::app) fn invalidate(&mut self) {
         self.stale = true;
+        self.redraw_requested = false;
     }
 
     /// Sizes rows from the last frame's layout. GPUI forgets every size when the list's width
     /// changes, so this also runs on the frame after a resize.
-    pub(in crate::app) fn apply(&mut self, list: &ListState) {
+    pub(in crate::app) fn apply(&mut self, list: &ListState, window: &Window) {
         let width = list.viewport_bounds().size.width;
         if !self.stale && self.width == width {
             return;
@@ -277,6 +279,12 @@ impl RowEstimate {
             .map_while(|row| list.bounds_for_item(row))
             .last()
         else {
+            // Nothing is laid out after a reset. The next frame sizes the rest from the rows this
+            // one lays out. Without it nothing draws again until the first input, so a long wheel
+            // would stop at the rows drawn so far.
+            if !std::mem::replace(&mut self.redraw_requested, true) {
+                window.request_animation_frame();
+            }
             return;
         };
         // Keeps the size of every row already laid out, and hints the rest.

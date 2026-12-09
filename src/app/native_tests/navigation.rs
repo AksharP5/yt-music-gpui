@@ -1503,9 +1503,6 @@ async fn load_song_visit(
         generation
     }).unwrap();
     wait_for_presented_frame(window, cx).await;
-    // The page list sizes rows it has not drawn yet from the rows the previous frame laid out.
-    window.update(cx, |_, _, cx| cx.notify()).unwrap();
-    wait_for_presented_frame(window, cx).await;
     let viewport = scroll_song_visit(window, cx, distance).await;
     assert!(
         tail.contains(&viewport.top_song.parse().unwrap()),

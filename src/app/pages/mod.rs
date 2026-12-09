@@ -715,11 +715,14 @@ impl Music {
     /// Gives the page scroller and each focusable row the same virtual list.
     fn page_list(
         &mut self,
+        window: &Window,
         cx: &mut Context<Self>,
         render: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) -> AnyElement + 'static,
     ) -> List {
         self.detail_list.attach_focus(cx);
-        self.detail_list.estimate.apply(&self.detail_list.state);
+        self.detail_list
+            .estimate
+            .apply(&self.detail_list.state, window);
         self.scroll_areas.page = Some(Scroller::List(self.detail_list.state.clone()));
         list(
             self.detail_list.state.clone(),
@@ -1133,7 +1136,7 @@ impl Music {
                 .into_any_element();
         }
         if home {
-            content = self.home_content(content, layout, cx);
+            content = self.home_content(content, layout, window, cx);
         } else {
             let grouped = self.grouped_rows();
             let empty_collection =
@@ -1154,7 +1157,7 @@ impl Music {
             } else if collection {
                 self.detail_list.set_inline_header(!stacked);
                 let inline = self.detail_list.inline_header;
-                self.page_list(cx, move |view, index: usize, window, cx| {
+                self.page_list(window, cx, move |view, index: usize, window, cx| {
                     if artist {
                         return if index == 0 {
                             view.artist_heading(inset, window, cx)
@@ -1226,7 +1229,7 @@ impl Music {
                 // pages their title.
                 let inline = search || title_scrolls;
                 self.detail_list.set_inline_header(inline);
-                self.page_list(cx, move |view, index: usize, window, cx| {
+                self.page_list(window, cx, move |view, index: usize, window, cx| {
                     if search && index == 0 {
                         return view
                             .search_filters(div().w_full().flex().flex_col(), inset, cx)
@@ -1258,7 +1261,7 @@ impl Music {
                 let rows = self.rows.len().div_ceil(columns);
                 self.detail_list.set_inline_header(false);
                 self.detail_list.set_rows(rows);
-                self.page_list(cx, move |view, row: usize, window, cx| {
+                self.page_list(window, cx, move |view, row: usize, window, cx| {
                     view.prefetch_page(row + 1, rows, 2, cx);
                     view.card_row(row, grid, window, cx)
                         .h(px(row_height))
@@ -1287,7 +1290,7 @@ impl Music {
                 let rows = self.rows.len().div_ceil(columns);
                 self.detail_list.set_inline_header(true);
                 self.detail_list.set_rows(rows);
-                self.page_list(cx, move |view, index: usize, window, cx| {
+                self.page_list(window, cx, move |view, index: usize, window, cx| {
                     let Some(row) = index.checked_sub(1) else {
                         let header = div()
                             .w_full()
@@ -1311,7 +1314,7 @@ impl Music {
                 let rows = self.rows.len();
                 self.detail_list.set_inline_header(false);
                 self.detail_list.set_rows(rows);
-                self.page_list(cx, move |view, index: usize, window, cx| {
+                self.page_list(window, cx, move |view, index: usize, window, cx| {
                     view.prefetch_page(index + 1, rows, LIST_ROWS_AHEAD, cx);
                     view.row(index, row_inset, window, cx)
                 })
