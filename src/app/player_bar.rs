@@ -75,10 +75,6 @@ impl SliderStop {
 }
 
 impl PlayerBar {
-    pub(super) fn slider_focused(&self, window: &Window) -> bool {
-        self.seek.handle.is_focused(window) || self.volume.handle.is_focused(window)
-    }
-
     pub(super) fn new(music: WeakEntity<Music>, cx: &Context<Self>) -> Self {
         Self {
             music,
@@ -147,13 +143,11 @@ pub(super) struct Sliders {
 }
 
 /// The web's slider keys: the arrows and Page Up and Page Down step by one, Home and
-/// End jump to either end, and Space still plays or pauses. A key with a modifier
-/// is left to the page's shortcuts.
+/// End jump to either end. A key with a modifier is left to the page's shortcuts.
 enum SliderKey {
     Step(f64),
     Start,
     End,
-    TogglePlay,
 }
 
 impl SliderKey {
@@ -166,7 +160,6 @@ impl SliderKey {
             "left" | "down" | "pagedown" => Self::Step(-1.),
             "home" => Self::Start,
             "end" => Self::End,
-            "space" => Self::TogglePlay,
             _ => return None,
         })
     }
@@ -623,7 +616,6 @@ impl Music {
                             SliderKey::Step(seconds) => view.seek_by(seconds, cx),
                             SliderKey::Start => view.seek_current(0., cx),
                             SliderKey::End => view.seek_current(duration, cx),
-                            SliderKey::TogglePlay => view.toggle_play(cx),
                         }
                     }))
                     .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
@@ -1045,10 +1037,6 @@ impl Music {
                                     }
                                     SliderKey::Start => view.set_volume(0., cx),
                                     SliderKey::End => view.set_volume(100., cx),
-                                    SliderKey::TogglePlay => {
-                                        view.toggle_play(cx);
-                                        false
-                                    }
                                 };
                                 if changed {
                                     view.save_preferences();
