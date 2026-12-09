@@ -1676,7 +1676,7 @@ async fn guide_chrome(ui: &mut NativeWindow<'_>) {
                                 compact,
                                 "Hamburger must override the automatic guide size"
                             );
-                            assert_eq!(music.page_scrolled(), scrolled);
+                            assert_eq!(music.header_solid(), scrolled);
                             let name = format!(
                                 "guide-{}-{}-{}-{}",
                                 if compact { "mini" } else { "expanded" },

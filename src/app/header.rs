@@ -81,7 +81,7 @@ impl Music {
             } else {
                 100.
             };
-        let scrolled = self.page_scrolled();
+        let solid = self.header_solid();
         let brand_width = match (compact, width < 1150.) {
             (true, true) => 148.,
             (true, false) => 72.,
@@ -90,7 +90,7 @@ impl Music {
         // Below the wide breakpoint, a collapsed guide's search field centers in the
         // room between the logo and the account controls.
         let centered = !narrow && !search && compact && width < 1150.;
-        // Only an expanded, unscrolled guide has its own header background.
+        // Only an expanded guide under a clear header has its own header background.
         div()
             .h(px(HEADER_HEIGHT))
             .w_full()
@@ -98,7 +98,7 @@ impl Music {
             .relative()
             .flex()
             .items_center()
-            .when(!compact && !scrolled, |header| {
+            .when(!compact && !solid, |header| {
                 header.child(
                     div()
                         .absolute()
@@ -111,9 +111,7 @@ impl Music {
                         .border_color(self.theme.border),
                 )
             })
-            .when(scrolled || !self.immersive_header(), |d| {
-                d.bg(self.theme.bg)
-            })
+            .when(solid || !self.immersive_header(), |d| d.bg(self.theme.bg))
             .child(
                 div()
                     .w(px(brand_width))
@@ -362,11 +360,11 @@ impl Music {
             .on_click(cx.listener(|view, _, _, cx| view.navigate(Route::Home, cx)))
     }
 
-    /// Whether the page has scrolled away from its top, where the web turns
-    /// the header solid and draws a divider under it.
-    pub(in crate::app) fn page_scrolled(&self) -> bool {
+    /// Whether the web turns the header solid and draws a divider under it:
+    /// over the player page, and once a page scrolls away from its top.
+    pub(in crate::app) fn header_solid(&self) -> bool {
         if self.player_open {
-            return false;
+            return true;
         }
         let top = self.detail_list.state.logical_scroll_top();
         top.item_ix > 0
@@ -374,9 +372,9 @@ impl Music {
             || self.list_scroll.0.borrow().base_handle.offset().y < px(0.)
     }
 
-    /// The 1px rule under a scrolled header, drawn over the page below it.
+    /// The 1px rule under a solid header, drawn over the page below it.
     pub(in crate::app) fn header_divider(&self) -> Option<Div> {
-        self.page_scrolled().then(|| {
+        self.header_solid().then(|| {
             div()
                 .absolute()
                 .top(px(64.))
@@ -384,6 +382,20 @@ impl Music {
                 .right_0()
                 .h(px(1.))
                 .bg(self.theme.border)
+        })
+    }
+
+    /// The fainter rule just outside the guide under a solid header, drawn over
+    /// the page beside it, which would otherwise paint over it.
+    pub(in crate::app) fn guide_rule(&self, guide: f32) -> Option<Div> {
+        (guide > 0. && self.header_solid()).then(|| {
+            div()
+                .absolute()
+                .top(px(HEADER_HEIGHT))
+                .bottom_0()
+                .left(px(guide))
+                .w(px(1.))
+                .bg(self.theme.bg.blend(gpui::white().opacity(0.1)))
         })
     }
 }

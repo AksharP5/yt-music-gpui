@@ -115,6 +115,9 @@ impl Music {
         let header = (!fullscreen).then(|| self.header(compact, width, cx));
         let sidebar = (!fullscreen && sidebar_width > 0.)
             .then(|| self.sidebar(compact, false, cx).into_any_element());
+        let rule = (!fullscreen)
+            .then(|| self.guide_rule(sidebar_width))
+            .flatten();
         let divider = (!fullscreen).then(|| self.header_divider()).flatten();
         self.scroll_areas = Default::default();
         let content = if player_page {
@@ -142,6 +145,7 @@ impl Music {
                     .children(sidebar)
                     .child(content),
             )
+            .children(rule)
             .children(divider)
             .into_any_element()
     }
@@ -685,9 +689,9 @@ impl Render for PageProgress {
         if run.done.is_some() || width < ProgressRun::WAIT {
             window.request_animation_frame();
         }
-        // The web draws the bar under its header, which hides it once the page has
-        // scrolled, and over an expanded guide, where the header has its own background.
-        if music.player_open || music.page_scrolled() {
+        // The web draws the bar under its header, which hides it once the header
+        // turns solid, and over an expanded guide, where the header has its own background.
+        if music.header_solid() {
             return div();
         }
         let window_width: f32 = window.viewport_size().width.into();
