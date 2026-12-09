@@ -674,11 +674,14 @@ pub(in crate::app) fn search_chip(
         .text_size(px(14.))
         .cursor_pointer()
         .when(selected || label.is_none(), |chip| {
-            chip.bg(theme.text).text_color(theme.bg)
+            chip.bg(theme.text)
+                .text_color(theme.bg)
+                .active(|style| style.bg(chip_pressed(true)))
         })
         .when(!selected && label.is_some(), |chip| {
             chip.bg(gpui::white().opacity(0.1))
                 .hover(|style| style.bg(gpui::white().opacity(0.2)))
+                .active(|style| style.bg(chip_pressed(false)))
         })
         .map(|chip| match label {
             Some(label) => chip.child(label),

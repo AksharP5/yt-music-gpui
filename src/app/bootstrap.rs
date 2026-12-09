@@ -394,6 +394,8 @@ impl Music {
             settings_focus: cx.focus_handle(),
             settings_selection_focus: cx.focus_handle().tab_stop(true),
             overlay_opener: None,
+            overlay_clicked: false,
+            quiet_menu_button: false,
             overlay_subscription: None,
             drag: None,
             seek_bounds: Rc::new(Cell::new(Bounds::default())),
