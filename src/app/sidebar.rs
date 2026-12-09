@@ -30,7 +30,8 @@ impl Music {
             .when(compact, |d| d.line_height(px(12.)))
             .text_color(self.theme.text)
             .when(active, |d| d.bg(self.theme.selection))
-            .hover(|d| d.bg(gpui::white().opacity(0.1)))
+            // The web's guide entries light up on hover, except the selected one.
+            .when(!active, |d| d.hover(|d| d.bg(gpui::white().opacity(0.2))))
             .cursor_pointer()
             .when(active, |d| d.font_weight(FontWeight::MEDIUM))
             .child(icon(
@@ -293,7 +294,9 @@ impl Music {
                     .justify_center()
                     .cursor_pointer()
                     .when(self.route == route, |d| d.bg(self.theme.selection))
-                    .hover(|d| d.bg(gpui::white().opacity(0.1)))
+                    .when(self.route != route, |d| {
+                        d.hover(|d| d.bg(gpui::white().opacity(0.2)))
+                    })
                     .child(entry_lines(title, subtitle, self.theme))
                     .page_link(route.clone(), cx)
                     .on_click(cx.listener(move |view, _, window, cx| {
@@ -314,7 +317,7 @@ impl Music {
                     .flex_col()
                     .justify_center()
                     .cursor_pointer()
-                    .hover(|d| d.bg(gpui::white().opacity(0.1)))
+                    .hover(|d| d.bg(gpui::white().opacity(0.2)))
                     .child(entry_lines(
                         "Episodes for Later",
                         "Auto playlist",
@@ -366,7 +369,7 @@ impl Music {
                                 .flex_col()
                                 .justify_center()
                                 .cursor_pointer()
-                                .hover(|d| d.bg(view.theme.raised))
+                                .hover(|d| d.bg(gpui::white().opacity(0.2)))
                                 .child(entry_lines(
                                     playlist.title.clone(),
                                     playlist.subtitle.clone(),
