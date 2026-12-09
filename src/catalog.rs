@@ -388,7 +388,8 @@ pub struct TrackDetails {
     pub links: Vec<BrowseLink>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) credits: Option<Credits>,
-    #[serde(skip)]
+    /// Saved with the queue, so a restored queue keeps its badges.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub explicit: bool,
     /// Video and episode frames are 16:9 and must not be cropped square.
     #[serde(skip)]
@@ -3921,7 +3922,11 @@ pub(crate) mod tests {
         assert!(track.details.wide_thumbnail);
         let restored: Track =
             serde_json::from_value(serde_json::to_value(&track).unwrap()).unwrap();
-        assert!(restored.details.byline.is_none() && !restored.details.explicit);
+        assert!(restored.details.byline.is_none());
+        assert!(
+            restored.details.explicit,
+            "a saved queue keeps the explicit badge"
+        );
 
         let mut mood = navigation("Chill", "ggMPOg1uX1JOQWZFeDByc2Jm");
         mood["musicNavigationButtonRenderer"]["solid"] = json!({"leftStripeColor": 4288988671u64});
