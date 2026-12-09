@@ -1944,9 +1944,11 @@ fn left_and_right_scroll_a_focused_shelf_instead_of_seeking() -> anyhow::Result<
         let window = ui.window;
         ui.update(|view, window, cx| {
             window.resize(size(px(1280.), px(800.)));
-            view.route = Route::Browse(BrowseLink::new("UCshelfkeys", "Shelf keys"));
+            view.route = Route::Home;
             view.page = page(0, false);
             view.page.shelves = vec![cards(20)];
+            view.player_open = false;
+            view.error = None;
             view.shelf_scroll.clear();
             let mut song = page(1, false).tracks().remove(0);
             song.duration = Some(200);
