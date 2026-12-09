@@ -15,8 +15,8 @@ const SECONDARY: u32 = 0xaaaaaa;
 const SCROLLBAR_GUTTER: f32 = 15.;
 /// The web floats a dragged row as a copy 16 px wider than the rows, in this grey. The copy
 /// starts at its content's natural width, 65 px, and floats as far left of the row as the
-/// grab is into that width. A grab further right counts as the same fraction of 65 px as of
-/// the row's width.
+/// grab is into that width. A grab at 65 px or further right counts as the same fraction of
+/// 65 px as of the row's width, so the copy jumps back right there, as it does on the web.
 const FLOAT_NATURAL_WIDTH: f32 = 65.;
 const FLOAT_EXTRA_WIDTH: f32 = 16.;
 const FLOAT_BG: u32 = 0x212121;
@@ -577,7 +577,7 @@ impl Music {
         let row_width = self.player_page.queue_bounds.get().size.width;
         let grab = self.player_page.grab;
         let natural = px(FLOAT_NATURAL_WIDTH);
-        let shift = if grab.x <= natural {
+        let shift = if grab.x < natural {
             grab.x
         } else {
             natural * (grab.x / row_width)
