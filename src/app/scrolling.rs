@@ -338,6 +338,9 @@ pub(in crate::app) struct ScrollbarArea {
     pub(in crate::app) spans_window: bool,
     /// The page visit it scrolls, so landing on a page doesn't count as a scroll.
     pub(in crate::app) visit: usize,
+    /// The seek bar's strip, which a track spanning the window crosses. The seek bar keeps
+    /// the pointer there, or its end would be out of reach wherever thumbs always show.
+    pub(in crate::app) seek: Option<Rc<Cell<Bounds<Pixels>>>>,
 }
 
 impl Scroller {
@@ -448,8 +451,8 @@ impl BarState {
 
 /// Where a shown thumb sits this frame.
 struct Thumb {
-    /// The strip the pointer can use: the widest thumb plus its insets.
-    hitbox: Hitbox,
+    /// The strip the pointer can use: the widest thumb plus its insets, less the seek bar's.
+    hitboxes: Vec<Hitbox>,
     track: Bounds<Pixels>,
     /// The thumb's travel, ends included, before the insets.
     top: Pixels,
@@ -459,6 +462,10 @@ struct Thumb {
 }
 
 impl Thumb {
+    fn hovered(hitboxes: &[Hitbox], window: &Window) -> bool {
+        hitboxes.iter().any(|hitbox| hitbox.is_hovered(window))
+    }
+
     fn contains_y(&self, y: Pixels) -> bool {
         (self.top..self.top + self.length).contains(&y)
     }
@@ -519,6 +526,7 @@ fn scrollbar(
         scroller,
         spans_window,
         visit,
+        seek,
         ..
     } = area;
     let paint_state = state.clone();
@@ -557,10 +565,27 @@ fn scrollbar(
                 point(track.right() - width, track.top()),
                 size(width, height),
             );
+            let strips = match seek.map(|seek| seek.get()) {
+                Some(seek) if seek.intersects(&strip) => vec![
+                    Bounds::from_corners(strip.origin, point(strip.right(), seek.top())),
+                    Bounds::from_corners(point(strip.left(), seek.bottom()), strip.bottom_right()),
+                ],
+                _ => vec![strip],
+            };
+            let strips: Vec<_> = strips
+                .into_iter()
+                .filter(|strip| strip.size.height > px(0.))
+                .collect();
             // A thumb that appears under a resting pointer is hovered at once.
-            bar.hovered |= !bar.pointer_out && strip.contains(&window.mouse_position());
+            let mouse = window.mouse_position();
+            bar.hovered |= !bar.pointer_out && strips.iter().any(|strip| strip.contains(&mouse));
             Some(Thumb {
-                hitbox: window.insert_hitbox(strip, HitboxBehavior::BlockMouseExceptScroll),
+                hitboxes: strips
+                    .into_iter()
+                    .map(|strip| {
+                        window.insert_hitbox(strip, HitboxBehavior::BlockMouseExceptScroll)
+                    })
+                    .collect(),
                 track,
                 top,
                 length,
@@ -650,7 +675,7 @@ fn scrollbar(
                 }
             }
 
-            let hitbox = thumb.hitbox.clone();
+            let hitboxes = thumb.hitboxes.clone();
             let move_state = state.clone();
             let move_scroller = scroller.clone();
             let move_music = music.clone();
@@ -684,7 +709,7 @@ fn scrollbar(
                         });
                     }
                     None => {
-                        let hovered = hitbox.is_hovered(window);
+                        let hovered = Thumb::hovered(&hitboxes, window);
                         if hovered != bar.hovered {
                             if hovered {
                                 bar.hovered = true;
@@ -697,14 +722,14 @@ fn scrollbar(
                 }
             });
 
-            let up_hitbox = thumb.hitbox.clone();
+            let up_hitboxes = thumb.hitboxes.clone();
             let down_state = state.clone();
             let down_scroller = scroller.clone();
             let down_music = music.clone();
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble
                     || event.button != MouseButton::Left
-                    || !thumb.hitbox.is_hovered(window)
+                    || !Thumb::hovered(&thumb.hitboxes, window)
                 {
                     return;
                 }
@@ -741,7 +766,7 @@ fn scrollbar(
                 scroller.set_dragging(false);
                 let now = Instant::now();
                 bar.scrolled = Some(now);
-                bar.hovered = up_hitbox.is_hovered(window);
+                bar.hovered = Thumb::hovered(&up_hitboxes, window);
                 cx.notify(view);
             });
         },
@@ -820,18 +845,23 @@ impl Music {
                 scroller,
                 spans_window: !player_page,
                 visit: self.list_id,
+                // With the player page closed, a current song means the player bar shows.
+                seek: (!player_page && self.library.queue.current().is_some())
+                    .then(|| self.seek_bounds.clone()),
             });
         let guide = (self.guide_drawer || self.guide_shown(window)).then(|| ScrollbarArea {
             surface: Surface::Guide,
             scroller: Scroller::from(&self.sidebar_scroll),
             spans_window: false,
             visit: 0,
+            seek: None,
         });
         let dialog = self.dialog_scroller().map(|scroller| ScrollbarArea {
             surface: Surface::Dialog,
             scroller,
             spans_window: false,
             visit: 0,
+            seek: None,
         });
         page.into_iter().chain(guide).chain(dialog).collect()
     }

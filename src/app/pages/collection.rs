@@ -418,19 +418,22 @@ impl Music {
                 }
             });
             if let Some(url) = header.thumbnail {
-                // The web sizes an episode's 16:9 art by tier, not by the cover column.
-                let width = match (episode.is_some(), layout.tier) {
-                    (false, _) => edge,
-                    (true, Tier::Huge) => 317.,
-                    (true, Tier::Large) => 245.,
-                    (true, Tier::Wide) => 264.,
-                    (true, _) => 128. * 16. / 9.,
+                // The web sizes 16:9 art, an episode's or a playlist's led by a
+                // video, by tier beside the tracks. Above them an episode's is
+                // 128px tall and a playlist's as tall as a cover, within the web's
+                // 500px column less 8px each side.
+                let wide = episode.is_some() || header.wide_thumbnail;
+                let width = match (wide, episode.is_some(), layout.tier) {
+                    (false, _, _) => edge,
+                    (true, _, Tier::Huge) => 317.,
+                    (true, _, Tier::Large) => 245.,
+                    (true, _, Tier::Wide) => 264.,
+                    (true, true, _) => 128. * 16. / 9.,
+                    (true, false, _) => {
+                        (edge * 16. / 9.).min((layout.column + layout.inset * 2.).min(500.) - 16.)
+                    }
                 };
-                let height = if episode.is_some() {
-                    width * 9. / 16.
-                } else {
-                    edge
-                };
+                let height = if wide { width * 9. / 16. } else { edge };
                 let size = size(px(width), px(height));
                 cover = Some(match self.artwork.get(&url, size) {
                     Some(image) => img(image)
