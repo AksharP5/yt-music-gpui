@@ -197,7 +197,7 @@ impl Music {
         cx.notify();
     }
 
-    fn seek_by(&mut self, seconds: f64, cx: &mut Context<Self>) {
+    pub(in crate::app) fn seek_by(&mut self, seconds: f64, cx: &mut Context<Self>) {
         let target = (self.playback_position() + seconds)
             .min(self.transport().duration)
             .max(0.);
@@ -214,7 +214,7 @@ impl Music {
 
     /// GPUI focuses a control on mouse down, and Space on a focused control clicks it. As on
     /// the web, Space after a click plays or pauses instead; a control reached with Tab still
-    /// takes Space.
+    /// takes Space. A clicked player bar slider keeps its focus, since Space plays from there.
     pub(in crate::app) fn capture_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -222,13 +222,17 @@ impl Music {
         cx: &mut Context<Self>,
     ) {
         match event.keystroke.key.as_str() {
-            "tab" => self.clicked_since_tab = false,
+            "tab" => {
+                self.clicked_since_tab = false;
+                self.quiet_menu_button = false;
+            }
             "space"
                 if self.clicked_since_tab
                     && !event.keystroke.modifiers.modified()
                     && self.overlay.is_none()
                     && !self.focus.is_focused(window)
-                    && !self.editing_text(window, cx) =>
+                    && !self.editing_text(window, cx)
+                    && !self.player_bar.read(cx).slider_focused(window) =>
             {
                 // Stops the control from turning this press into a click; `key_down` then
                 // handles Space from the page.
@@ -252,9 +256,30 @@ impl Music {
             cx.quit();
             return;
         }
+        let tab = key == "tab" && !modifiers.control && !modifiers.alt && !modifiers.platform;
         if let Some(overlay) = &self.overlay
             && key != "escape"
+            && !self.focus_left_prompt(window, cx)
         {
+            if tab && overlay.is_more_menu() {
+                // The web closes a More menu on Tab or Shift+Tab, back on its button.
+                self.close_overlay(window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if tab && matches!(overlay, Overlay::SignInPrompt(_)) {
+                // The prompt itself takes no Tab stop: Tab reaches its Sign in, and Tab from
+                // there, or Shift+Tab from either, moves on into the page.
+                let on_prompt = self.overlay_focus.is_focused(window);
+                if on_prompt {
+                    self.move_overlay_focus(false, window, cx);
+                }
+                if !on_prompt || modifiers.shift {
+                    self.move_keyboard_focus(modifiers.shift, window, cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
             let menu = overlay.is_menu();
             if !modifiers.control
                 && !modifiers.alt
@@ -271,7 +296,7 @@ impl Music {
             }
             return;
         }
-        if key == "tab" && !modifiers.control && !modifiers.alt && !modifiers.platform {
+        if tab {
             self.move_keyboard_focus(modifiers.shift, window, cx);
             cx.stop_propagation();
             return;

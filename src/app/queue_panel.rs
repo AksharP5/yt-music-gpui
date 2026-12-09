@@ -502,9 +502,10 @@ impl Music {
             text,
             active.then_some(playing),
             Some(menu),
+            row_focus,
+            move |view, cx| view.play_queue_row(index, cx),
             cx,
         )
-        .track_focus(&row_focus)
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |view, event: &MouseDownEvent, _, _| {
@@ -525,12 +526,11 @@ impl Music {
                 view.open_queue_menu(index, window, cx);
             }),
         )
-        .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
+        .on_click(cx.listener(move |view, _, _, cx| {
             // A press that moved, or whose drag was cancelled, is no longer a click.
-            if matches!(event, ClickEvent::Mouse(_)) && view.player_page.press.is_none() {
-                return;
+            if view.player_page.press.is_some() {
+                view.play_queue_row(index, cx);
             }
-            view.play_queue_row(index, cx);
         }))
         .into_any_element()
     }
@@ -582,6 +582,7 @@ impl Music {
             .invisible()
             .group_hover("up-next-row", |more| more.visible())
             .child(icon("more", 24., self.theme.text));
+        // A picture of the row, not a Tab stop: it takes a focus handle of its own.
         let row = self
             .track_row(
                 ("queue-float", reorder.from),
@@ -589,6 +590,8 @@ impl Music {
                 up_next_text(window),
                 active.then_some(playing),
                 Some(more.into_any_element()),
+                cx.focus_handle(),
+                |_, _| {},
                 cx,
             )
             .w(width)
@@ -636,42 +639,52 @@ impl Music {
         let measured = bounds.clone();
         // The web keeps an autoplay song's duration on hover, with no menu button;
         // a right-click still opens its menu, and so do the keys that stand in for one.
-        self.track_row(("autoplay-row", index), &track, text, None, None, cx)
-            .track_focus(&row_focus)
-            .child(
-                canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
-                    .absolute()
-                    .inset_0(),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |view, _, window, cx| {
-                    cx.stop_propagation();
-                    view.open_track_menu(context_track.clone(), None, window, cx);
-                }),
-            )
-            .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
-                let keystroke = &event.keystroke;
-                let menu_key = match keystroke.key.as_str() {
-                    "menu" => !keystroke.modifiers.modified(),
-                    "f10" => keystroke.modifiers == Modifiers::shift(),
-                    _ => false,
-                };
-                if !menu_key {
-                    return;
-                }
+        self.track_row(
+            ("autoplay-row", index),
+            &track,
+            text,
+            None,
+            None,
+            row_focus,
+            move |view, cx| view.play_recommendation(index, cx),
+            cx,
+        )
+        .child(
+            canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
+                .absolute()
+                .inset_0(),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |view, _, window, cx| {
                 cx.stop_propagation();
-                view.open_track_menu(key_track.clone(), None, window, cx);
-                if view.overlay.is_some() {
-                    // Under the row, as a menu button's menu opens under the button.
-                    view.overlay_button = Some(bounds.get());
-                }
-            }))
-            .on_click(cx.listener(move |view, _, _, cx| view.play_recommendation(index, cx)))
-            .into_any_element()
+                view.open_track_menu(context_track.clone(), None, window, cx);
+            }),
+        )
+        .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+            let keystroke = &event.keystroke;
+            let menu_key = match keystroke.key.as_str() {
+                "menu" => !keystroke.modifiers.modified(),
+                "f10" => keystroke.modifiers == Modifiers::shift(),
+                _ => false,
+            };
+            if !menu_key {
+                return;
+            }
+            cx.stop_propagation();
+            view.open_track_menu(key_track.clone(), None, window, cx);
+            if view.overlay.is_some() {
+                // Under the row, as a menu button's menu opens under the button.
+                view.overlay_button = Some(bounds.get());
+            }
+        }))
+        .on_click(cx.listener(move |view, _, _, cx| view.play_recommendation(index, cx)))
+        .into_any_element()
     }
 
-    /// The shared row: thumbnail with its play state, title, artist and duration.
+    /// The shared row: thumbnail with its play state, title, artist and duration. As on
+    /// the web, the Tab stop is the play button over the thumbnail, which `play` presses
+    /// from the keyboard and which takes the focus ring and shows its icon.
     #[allow(clippy::too_many_arguments)]
     fn track_row(
         &mut self,
@@ -681,7 +694,9 @@ impl Music {
         // `Some(playing)` for the current track.
         current: Option<bool>,
         menu: Option<AnyElement>,
-        cx: &Context<Self>,
+        focus: FocusHandle,
+        play: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let active = current.is_some();
         let playing = current == Some(true);
@@ -702,14 +717,28 @@ impl Music {
                 .bg(gpui::black().opacity(0.8))
                 .child(icon(name, 24., gpui::white()))
         };
+        let theme = self.theme;
+        // Transparent rather than invisible, so it stays a Tab stop until hovered.
+        let play_button = |name: &'static str| {
+            overlay(name)
+                .id("play-button")
+                .track_focus(&focus)
+                .opacity(0.)
+                .group_hover("up-next-row", |overlay| overlay.opacity(1.))
+                .keyboard_focus_style(theme, |overlay| overlay.opacity(1.))
+                .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
+                    // The row takes pointer clicks, so a drag can still start from here.
+                    if matches!(event, ClickEvent::Keyboard(_)) {
+                        play(view, cx);
+                    }
+                }))
+        };
         let duration = track
             .duration
             .map(|seconds| clock(seconds as f64))
             .unwrap_or_default();
         div()
             .id(id)
-            .keyboard_control(self.theme)
-            .border_0()
             .group("up-next-row")
             .relative()
             .w_full()
@@ -740,24 +769,12 @@ impl Music {
                     .flex_shrink_0()
                     .child(art)
                     .when(active, |thumb| {
-                        thumb
-                            .child(
-                                overlay(if playing { "volume" } else { "play" })
-                                    .group_hover("up-next-row", |overlay| overlay.invisible()),
-                            )
-                            .child(
-                                overlay(if playing { "pause" } else { "play" })
-                                    .invisible()
-                                    .group_hover("up-next-row", |overlay| overlay.visible()),
-                            )
-                    })
-                    .when(!active, |thumb| {
                         thumb.child(
-                            overlay("play")
-                                .invisible()
-                                .group_hover("up-next-row", |overlay| overlay.visible()),
+                            overlay(if playing { "volume" } else { "play" })
+                                .group_hover("up-next-row", |overlay| overlay.invisible()),
                         )
-                    }),
+                    })
+                    .child(play_button(if playing { "pause" } else { "play" })),
             )
             .child(
                 div()
@@ -826,7 +843,9 @@ impl Music {
             .size(px(36.))
             .opacity(0.)
             .group_hover("up-next-row", |menu| menu.opacity(1.))
-            .keyboard_focus_style(theme, move |menu| menu.opacity(1.).bg(theme.raised))
+            .menu_focus_style(theme, self.quiet_menu_button, move |menu| {
+                menu.opacity(1.).bg(theme.raised)
+            })
             .into_any_element()
     }
 
