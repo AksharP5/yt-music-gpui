@@ -757,6 +757,44 @@ mod focus_return {
     }
 }
 
+/// As on the web, an Up next row's Tab stop is the play button on its thumbnail rather
+/// than the whole row, and Enter there still plays the row.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn enter_on_an_up_next_play_button_plays_its_row() -> anyhow::Result<()> {
+    use crate::app::{Playback, player_page::PlayerTab, sync::tests::page};
+    use crate::player::record_play_requests;
+
+    check_cache_window(async |mut ui| {
+        let requests = ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.account_operation = None;
+            view.library.queue.replace(page(3, false).tracks(), 0);
+            view.player_open = true;
+            view.select_player_tab(PlayerTab::UpNext, cx);
+            view.active_id = Some(1);
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            let (player, requests) = record_play_requests();
+            view.player = Some(player);
+            cx.notify();
+            requests
+        });
+        ui.frame().await;
+        // Each queued row has two stops, its play button and then its menu.
+        ui.update(|view, window, cx| view.queue_focus.focus(2, window, cx));
+        ui.frame().await;
+        ui.key("enter").await;
+        ui.update(|view, _, _| {
+            assert_eq!(view.library.queue.index, Some(1));
+            assert_eq!(requests().len(), 1, "Enter plays the focused row");
+        });
+    })
+}
+
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn mute_preserves_the_chosen_volume_and_slider_changes_unmute() -> anyhow::Result<()> {
