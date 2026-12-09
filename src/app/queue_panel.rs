@@ -575,13 +575,26 @@ impl Music {
             MouseButton::Right,
             cx.listener(move |view, _, window, cx| {
                 cx.stop_propagation();
-                view.open_track_menu(key_track.clone(), None, window, cx);
-                if view.overlay.is_some() {
-                    // Under the row, as a menu button's menu opens under the button.
-                    view.overlay_button = Some(bounds.get());
-                }
+                view.open_track_menu(context_track.clone(), None, window, cx);
             }),
         )
+        .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+            let keystroke = &event.keystroke;
+            let menu_key = match keystroke.key.as_str() {
+                "menu" => !keystroke.modifiers.modified(),
+                "f10" => keystroke.modifiers == Modifiers::shift(),
+                _ => false,
+            };
+            if !menu_key {
+                return;
+            }
+            cx.stop_propagation();
+            view.open_track_menu(key_track.clone(), None, window, cx);
+            if view.overlay.is_some() {
+                // Under the row, as a menu button's menu opens under the button.
+                view.overlay_button = Some(bounds.get());
+            }
+        }))
         .on_click(cx.listener(move |view, _, _, cx| view.play_recommendation(index, cx)))
         .into_any_element()
     }
