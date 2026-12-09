@@ -1070,7 +1070,7 @@ pub(in crate::app) fn filter_chip(
         .child(label.into())
 }
 /// The web's translucent pill that opens a menu, such as Library's sort and
-/// the Charts country.
+/// the Charts country. Unlike the chips, it doesn't change on hover or press.
 pub(in crate::app) fn menu_chip(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -1087,7 +1087,6 @@ pub(in crate::app) fn menu_chip(
         .border_1()
         .border_color(gpui::white().opacity(0.1))
         .bg(gpui::white().opacity(0.1))
-        .hover(|button| button.bg(gpui::white().opacity(0.2)))
         .flex()
         .items_center()
         .gap(px(8.))
