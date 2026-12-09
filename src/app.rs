@@ -265,6 +265,9 @@ pub struct Music {
     /// A click opened the menu that just closed and handed focus back to its More button.
     /// The web shows no focus ring there, so More buttons hide theirs until Tab moves on.
     quiet_menu_button: bool,
+    /// Enter went to a page control while a sign-in prompt stayed open. Like a click
+    /// outside, it closes the prompt once the control has acted, as on the web.
+    prompt_enter: bool,
     /// Where Tab goes from a More menu opened with a key: a song row's Like, as on the web.
     menu_tab_target: Option<FocusHandle>,
     overlay_subscription: Option<Subscription>,

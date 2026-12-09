@@ -396,6 +396,7 @@ impl Music {
             overlay_opener: None,
             overlay_clicked: false,
             quiet_menu_button: false,
+            prompt_enter: false,
             menu_tab_target: None,
             overlay_subscription: None,
             drag: None,
