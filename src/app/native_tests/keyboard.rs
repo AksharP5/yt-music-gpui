@@ -1935,13 +1935,14 @@ fn scroll_keys_keep_moving_the_guide_after_its_focused_playlist_scrolls_away() -
 #[ignore = "requires a native window and isolated guest data"]
 fn left_and_right_scroll_a_focused_shelf_instead_of_seeking() -> anyhow::Result<()> {
     use super::performance::cards;
+    use crate::app::CatalogTarget;
     use crate::app::sync::tests::page;
     use crate::library::LastPosition;
     use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, px, size};
 
     check_cache_window(async |mut ui| {
         let window = ui.window;
-        let shelf = ui.update(|view, window, cx| {
+        ui.update(|view, window, cx| {
             window.resize(size(px(1280.), px(800.)));
             view.route = Route::Browse(BrowseLink::new("UCshelfkeys", "Shelf keys"));
             view.page = page(0, false);
@@ -1957,17 +1958,28 @@ fn left_and_right_scroll_a_focused_shelf_instead_of_seeking() -> anyhow::Result<
                 duration: None,
             });
             view.position = 100.;
+            // Explore, where the window opens, may still be loading over this page.
+            view.catalog_requests.cancel(CatalogTarget::Page);
             view.rebuild_rows();
             window.focus(&view.focus, cx);
             cx.notify();
-            view.shelf_scroll.entry(0).or_default().clone()
         });
-        ui.frame().await;
+        // The resized window lays the shelf out over the next frames.
+        let mut row = None;
+        for _ in 0..10 {
+            ui.frame().await;
+            row = ui.update(|view, _, _| {
+                view.shelf_scroll
+                    .get(&0)
+                    .and_then(|shelf| shelf.bounds_for_item(0))
+            });
+            if row.is_some() {
+                break;
+            }
+        }
+        let row = row.expect("the shelf is drawn");
         // Pressed on the first card and released off it: focus stays on the card, unclicked.
-        let card = ui.update(|_, _, _| {
-            let row = shelf.bounds_for_item(0).unwrap();
-            point(row.left() + px(40.), row.top() + px(40.))
-        });
+        let card = point(row.left() + px(40.), row.top() + px(40.));
         ui.cx
             .update_window(window.into(), |_, window, cx| {
                 window.dispatch_event(
@@ -2003,7 +2015,11 @@ fn left_and_right_scroll_a_focused_shelf_instead_of_seeking() -> anyhow::Result<
         for (press, offset) in [("right", -40.), ("right", -80.), ("left", -40.)] {
             ui.key(press).await;
             ui.update(|view, _, _| {
-                assert_eq!(shelf.offset().x, px(offset), "{press} scrolls the shelf");
+                assert_eq!(
+                    view.shelf_scroll[&0].offset().x,
+                    px(offset),
+                    "{press} scrolls the shelf"
+                );
                 assert_eq!(
                     view.playback_position(),
                     100.,
@@ -2020,7 +2036,7 @@ fn left_and_right_scroll_a_focused_shelf_instead_of_seeking() -> anyhow::Result<
                 105.,
                 "Right seeks away from shelves"
             );
-            assert_eq!(shelf.offset().x, px(-40.));
+            assert_eq!(view.shelf_scroll[&0].offset().x, px(-40.));
         });
     })
 }
