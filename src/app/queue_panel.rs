@@ -13,8 +13,11 @@ const SECONDARY: u32 = 0xaaaaaa;
 /// `scrollbar-color` makes Chrome draw the platform's own scrollbar, which is 15 px wide;
 /// an overlay takes no width.
 const SCROLLBAR_GUTTER: f32 = 15.;
-/// The web floats a dragged row 25 px left of its list, 16 px wider than the rows, in this grey.
-const FLOAT_SHIFT: f32 = 25.;
+/// The web floats a dragged row as a copy 16 px wider than the rows, in this grey. The copy
+/// starts at its content's natural width, 65 px, and floats as far left of the row as the
+/// grab is into that width. A grab further right counts as the same fraction of 65 px as of
+/// the row's width.
+const FLOAT_NATURAL_WIDTH: f32 = 65.;
 const FLOAT_EXTRA_WIDTH: f32 = 16.;
 const FLOAT_BG: u32 = 0x212121;
 
@@ -571,9 +574,16 @@ impl Music {
                 .and_then(|watch| watch.current.as_ref()?.duration);
         }
         let playing = active && self.transport().status == media_controls::PlaybackStatus::Playing;
-        let width = self.player_page.queue_bounds.get().size.width + px(FLOAT_EXTRA_WIDTH);
-        let origin =
-            self.player_page.drag_pointer - self.player_page.grab - point(px(FLOAT_SHIFT), px(0.));
+        let row_width = self.player_page.queue_bounds.get().size.width;
+        let grab = self.player_page.grab;
+        let natural = px(FLOAT_NATURAL_WIDTH);
+        let shift = if grab.x <= natural {
+            grab.x
+        } else {
+            natural * (grab.x / row_width)
+        };
+        let width = row_width + px(FLOAT_EXTRA_WIDTH);
+        let origin = self.player_page.drag_pointer - grab - point(shift, px(0.));
         let more = div()
             .size(px(36.))
             .flex()
