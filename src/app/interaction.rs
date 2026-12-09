@@ -293,8 +293,16 @@ impl Music {
             && !self.focus_left_prompt(window, cx)
         {
             if tab && overlay.is_more_menu() {
-                // The web closes a More menu on Tab or Shift+Tab, back on its button.
+                // The web closes a More menu on Tab or Shift+Tab, back on its button, or on
+                // its song row's Like when the menu was opened with a key.
+                let like = self
+                    .menu_tab_target
+                    .take()
+                    .filter(|_| !self.overlay_clicked);
                 self.close_overlay(window, cx);
+                if let Some(like) = like {
+                    window.focus(&like, cx);
+                }
                 cx.stop_propagation();
                 return;
             }

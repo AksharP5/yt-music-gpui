@@ -552,6 +552,7 @@ impl Music {
         self.overlay_clicked = false;
         self.quiet_menu_button = false;
         self.prompt_enter = false;
+        self.menu_tab_target = None;
         self.overlay = Some(overlay);
         self.overlay_scroll = ScrollHandle::new();
         window.focus(&self.overlay_focus, cx);

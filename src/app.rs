@@ -268,6 +268,8 @@ pub struct Music {
     /// Enter went to a page control while a sign-in prompt stayed open. Like a click
     /// outside, it closes the prompt once the control has acted, as on the web.
     prompt_enter: bool,
+    /// Where Tab goes from a More menu opened with a key: a song row's Like, as on the web.
+    menu_tab_target: Option<FocusHandle>,
     overlay_subscription: Option<Subscription>,
     drag: Option<Drag>,
     seek_bounds: Rc<Cell<Bounds<Pixels>>>,
