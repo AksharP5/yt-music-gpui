@@ -443,7 +443,9 @@ impl Music {
         let Some(mut pending) = self.pending_detail_tabs.take() else {
             return;
         };
-        if self.overlay.is_some() || !pending.is_current(self.list_id, window) {
+        if (self.overlay.is_some() && !self.focus_left_prompt(window, cx))
+            || !pending.is_current(self.list_id, window)
+        {
             return;
         }
         let Some(&reverse) = pending.directions.front() else {
@@ -1012,10 +1014,7 @@ impl Music {
         cx: &Context<Self>,
         open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        let menu_open = matches!(
-            self.overlay,
-            Some(Overlay::Track { .. } | Overlay::Collection(_) | Overlay::Selection)
-        );
+        let menu_open = self.overlay.as_ref().is_some_and(Overlay::is_more_menu);
         let theme = self.theme;
         self.menu_trigger(id, theme.raised, cx, open)
             .when(!menu_open, |button| button.hint("More options", theme))
