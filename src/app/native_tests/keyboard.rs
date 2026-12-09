@@ -593,6 +593,19 @@ mod focus_return {
                 back: Back::Opener,
             },
             Row {
+                name: "Player bar More click, Escape",
+                prepare: songs,
+                tabs: 0,
+                // The playing song's More button sits 16px past its rating buttons.
+                open: Input::Click(|view, _| {
+                    let ratings = view.rating_bounds.get();
+                    point(ratings.right() + px(34.), ratings.center().y)
+                }),
+                opened: |view| matches!(view.overlay, Some(Overlay::Track { .. })),
+                close: ESCAPE,
+                back: Back::Opener,
+            },
+            Row {
                 name: "Sidebar New playlist click, Escape",
                 prepare: |view, window, cx| {
                     songs(view, window, cx);
