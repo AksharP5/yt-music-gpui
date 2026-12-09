@@ -669,8 +669,13 @@ impl Music {
             .items_center()
             .cursor_pointer()
             .text_size(px(14.))
-            .hover(|d| d.bg(self.theme.raised))
-            .children(glyph.map(|glyph| div().mx(px(8.)).child(icon(glyph, 18., self.theme.text))))
+            // The web's menu items light up by a faint 5% white and draw their icons a shade off white.
+            .hover(|d| d.bg(gpui::white().opacity(0.05)))
+            .children(glyph.map(|glyph| {
+                div()
+                    .mx(px(8.))
+                    .child(icon(glyph, 18., rgb(0xf1f1f1).into()))
+            }))
             .child(div().mx(px(8.)).flex_1().min_w_0().child(label.into()))
             .on_click(
                 cx.listener(move |view, _, window, cx| view.choose_menu_item(&action, window, cx)),
