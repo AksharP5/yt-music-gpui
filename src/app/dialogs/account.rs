@@ -270,16 +270,18 @@ impl Music {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
+        const WIDTH: f32 = 320.;
         let (title, description) = prompt.copy();
         let ink = rgb(0x0f0f0f);
-        let (title_size, title_line) = if window.viewport_size().width < px(616.) {
+        let viewport = window.viewport_size();
+        let (title_size, title_line) = if viewport.width < px(616.) {
             (24., 32.)
         } else {
             (28., 38.)
         };
         let body = overlay_surface()
             .id("overlay-body")
-            .w(px(320.))
+            .w(px(WIDTH))
             .p(px(16.))
             .rounded(px(2.))
             .bg(rgb(0x3ea6ff))
@@ -323,17 +325,43 @@ impl Music {
                         ),
                 ),
             );
+        // The web hangs the prompt from the menu button that opened it: below the button,
+        // or above when there's no room, lined up with its left edge, or with its right edge
+        // when that would run past the window.
+        if let Some(button) = self.overlay_button {
+            let left = if button.left() + px(WIDTH) <= viewport.width {
+                button.left()
+            } else {
+                (button.right() - px(WIDTH)).max(px(8.))
+            };
+            // The spacer covers the button, so the anchor's flip to fit lands the prompt
+            // just above it.
+            return Self::dismiss_layer(Self::close_overlay, cx)
+                .occlude()
+                .child(
+                    anchored().position(point(left, button.top())).child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(div().h(button.size.height))
+                            .child(
+                                div()
+                                    .on_children_prepainted(self.covers_video())
+                                    .child(body),
+                            ),
+                    ),
+                )
+                .id("dialog-focus")
+                .into_any_element();
+        }
         let ratings = self.rating_bounds.get();
-        let (position, anchor) = match (self.overlay_button, self.overlay_anchor) {
-            // The web hangs the prompt from the menu button's bottom-right corner.
-            (Some(button), _) => (point(button.right(), button.bottom()), Anchor::TopRight),
-            (None, Some(pointer)) => (pointer, Anchor::TopLeft),
+        let (position, anchor) = match self.overlay_anchor {
+            Some(pointer) => (pointer, Anchor::TopLeft),
             // Only the player bar's Dislike opens without a pointer anchor. The web shows
             // its prompt just above the bar's Like and Dislike.
-            (None, None) if !ratings.is_empty() => (ratings.origin, Anchor::BottomLeft),
-            (None, None) => {
-                let viewport = window.viewport_size();
-                let centered = point((viewport.width - px(320.)) / 2., viewport.height / 3.);
+            None if !ratings.is_empty() => (ratings.origin, Anchor::BottomLeft),
+            None => {
+                let centered = point((viewport.width - px(WIDTH)) / 2., viewport.height / 3.);
                 (centered, Anchor::TopLeft)
             }
         };
