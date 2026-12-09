@@ -1027,6 +1027,22 @@ mod tests {
     }
 
     #[test]
+    fn up_next_videos_offer_no_song_credits() {
+        let response = watch_response(json!([
+            media_row("abcdefghijk", true, "MUSIC_VIDEO_TYPE_ATV"),
+            media_row("lmnopqrstuv", false, "MUSIC_VIDEO_TYPE_OMV"),
+        ]));
+        let watch =
+            parse_playlist_watch(&response, json!({"playlistId":"PLissued"}), None).unwrap();
+        assert_eq!(
+            watch.queue[0].credits_id().as_deref(),
+            Some("MPTCabcdefghijk")
+        );
+        assert_eq!(watch.queue[1].id, "lmnopqrstuv");
+        assert_eq!(watch.queue[1].credits_id(), None);
+    }
+
+    #[test]
     fn service_media_pairs_keep_each_recordings_own_identity_and_account_state() {
         for video_kind in ["MUSIC_VIDEO_TYPE_OMV", "MUSIC_VIDEO_TYPE_UGC"] {
             let song = media_row("abcdefghijk", true, "MUSIC_VIDEO_TYPE_ATV");
