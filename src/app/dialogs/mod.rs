@@ -551,6 +551,7 @@ impl Music {
         self.overlay_opener = window.focused(cx);
         self.overlay_clicked = false;
         self.quiet_menu_button = false;
+        self.prompt_enter = false;
         self.overlay = Some(overlay);
         self.overlay_scroll = ScrollHandle::new();
         window.focus(&self.overlay_focus, cx);

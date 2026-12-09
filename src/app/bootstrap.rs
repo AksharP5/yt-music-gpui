@@ -396,6 +396,7 @@ impl Music {
             overlay_opener: None,
             overlay_clicked: false,
             quiet_menu_button: false,
+            prompt_enter: false,
             overlay_subscription: None,
             drag: None,
             seek_bounds: Rc::new(Cell::new(Bounds::default())),

@@ -226,6 +226,13 @@ impl Music {
                 self.clicked_since_tab = false;
                 self.quiet_menu_button = false;
             }
+            "enter" => {
+                let modifiers = event.keystroke.modifiers;
+                self.prompt_enter = !modifiers.control
+                    && !modifiers.alt
+                    && !modifiers.platform
+                    && self.focus_left_prompt(window, cx);
+            }
             "space"
                 if self.clicked_since_tab
                     && !event.keystroke.modifiers.modified()
@@ -241,6 +248,30 @@ impl Music {
             }
             _ => {}
         }
+    }
+
+    /// Enter past an open sign-in prompt closes it, as a click outside does. A focused
+    /// control clicks on Enter's release, so the prompt closes after that click.
+    pub(in crate::app) fn capture_key_up(
+        &mut self,
+        event: &KeyUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.key != "enter" || !self.prompt_enter {
+            return;
+        }
+        let view = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            let _ = view.update(cx, |view, cx| {
+                // An overlay the control opened clears the flag and stays.
+                if std::mem::take(&mut view.prompt_enter)
+                    && matches!(view.overlay, Some(Overlay::SignInPrompt(_)))
+                {
+                    view.close_overlay(window, cx);
+                }
+            });
+        });
     }
 
     pub(in crate::app) fn key_down(

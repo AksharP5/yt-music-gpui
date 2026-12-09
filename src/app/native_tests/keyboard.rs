@@ -2185,3 +2185,80 @@ fn scroll_keys_keep_moving_the_guide_after_its_focused_playlist_scrolls_away() -
         assert_eq!(guide.offset().y, -guide.max_offset().y);
     })
 }
+
+/// As on the web, Enter on a page control past an open sign-in prompt works the control and
+/// closes the prompt, back on its opener, as a click there would. A prompt or menu the
+/// control opens stays.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn enter_on_a_page_control_closes_an_open_sign_in_prompt() -> anyhow::Result<()> {
+    use crate::app::{dialogs::SignInPrompt, sync::tests::page};
+
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let focused = |cx: &mut gpui::AsyncApp| {
+            window
+                .update(cx, |_, window, cx| window.focused(cx).unwrap())
+                .unwrap()
+        };
+        ui.update(|view, window, cx| {
+            window.resize(gpui::size(gpui::px(1470.), gpui::px(760.)));
+            view.sidebar_collapsed = true;
+            view.account = None;
+            let mut playlist = page(3, false);
+            playlist.header = crate::catalog::parse_page(
+                &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
+                        "title":{"simpleText":"Playlist"}
+                    }},"contents":[]}),
+                "Playlist",
+            )
+            .unwrap()
+            .header;
+            view.navigate(Route::Browse(BrowseLink::new("VLtest", "Playlist")), cx);
+            reply(view, playlist, cx);
+        });
+        ui.frame().await;
+        ui.update(|view, window, cx| view.open_playlist_find(window, cx));
+        ui.frame().await;
+        // Find, then Cancel, Song 1, Like, Dislike and More.
+        for _ in 0..3 {
+            ui.key("tab").await;
+        }
+        let like = focused(ui.cx);
+        ui.key("tab").await;
+        let dislike = focused(ui.cx);
+        ui.key("tab").await;
+        let more = focused(ui.cx);
+
+        let mut enter_past_prompt = async |control: &gpui::FocusHandle| {
+            ui.update(|view, window, cx| {
+                window.focus(&more, cx);
+                view.open_sign_in_prompt(SignInPrompt::SaveToPlaylist, window, cx);
+                // Where Tab from the prompt's Sign in would take it.
+                window.focus(control, cx);
+            });
+            ui.frame().await;
+            ui.key("enter").await;
+            ui.update(|view, window, cx| {
+                let focused = window.focused(cx);
+                (view.overlay.clone(), focused)
+            })
+        };
+
+        let (overlay, focus) = enter_past_prompt(&like).await;
+        assert!(overlay.is_none(), "Enter on Like closes the prompt");
+        assert_eq!(focus.as_ref(), Some(&more), "back on the prompt's opener");
+
+        let (overlay, _) = enter_past_prompt(&dislike).await;
+        assert!(
+            matches!(overlay, Some(Overlay::SignInPrompt(SignInPrompt::Dislike))),
+            "Dislike's own prompt stays open"
+        );
+
+        let (overlay, _) = enter_past_prompt(&more).await;
+        assert!(
+            matches!(overlay, Some(Overlay::Track { .. })),
+            "the menu More opens stays open"
+        );
+    })
+}
