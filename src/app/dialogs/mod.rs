@@ -297,6 +297,13 @@ impl Music {
         let dismiss = cx.spawn(async move |view, cx| {
             cx.background_executor().timer(TOAST_DURATION).await;
             let _ = view.update(cx, |view, cx| {
+                if let Some(toast) = &mut view.toast {
+                    toast.closing = true;
+                }
+                cx.notify();
+            });
+            cx.background_executor().timer(TOAST_SLIDE).await;
+            let _ = view.update(cx, |view, cx| {
                 view.toast = None;
                 cx.notify();
             });
@@ -304,6 +311,7 @@ impl Music {
         self.toast = Some(Toast {
             id,
             text: text.into(),
+            closing: false,
             _dismiss: dismiss,
         });
         cx.notify();
@@ -1622,16 +1630,22 @@ impl Music {
 pub(in crate::app) struct Toast {
     id: u64,
     pub(in crate::app) text: SharedString,
+    closing: bool,
     _dismiss: Task<()>,
 }
 
 impl Toast {
-    /// YouTube Music's light toast, rising into place over 300 ms like the web's paper
-    /// toast. It sits 12 px from the left and above the player bar, or 16 px from the
-    /// window's corner when nothing is playing.
+    /// YouTube Music's light toast, rising into place and later sinking away like the
+    /// web's paper toast. It sits 12 px from the left and above the player bar, or 16 px
+    /// from the window's corner when nothing is playing.
     pub(in crate::app) fn render(&self, player_height: f32, width: f32) -> impl IntoElement {
         let margin = if player_height > 0. { 12. } else { 16. };
         let bottom = player_height + margin;
+        let (name, closing) = if self.closing {
+            ("toast-closing", true)
+        } else {
+            ("toast", false)
+        };
         div()
             .absolute()
             .left(px(margin))
@@ -1652,12 +1666,13 @@ impl Toast {
             .line_height(px(20.))
             .child(self.text.clone())
             .with_animation(
-                ElementId::NamedInteger("toast".into(), self.id),
-                Animation::new(Duration::from_millis(300)).with_easing(ease_in_out),
+                ElementId::NamedInteger(name.into(), self.id),
+                Animation::new(TOAST_SLIDE).with_easing(ease_in_out),
                 move |toast, delta| {
+                    let shown = if closing { 1. - delta } else { delta };
                     toast
-                        .opacity(delta)
-                        .bottom(px(bottom - 100. * (1. - delta)))
+                        .opacity(shown)
+                        .bottom(px(bottom - 100. * (1. - shown)))
                 },
             )
     }
@@ -1666,6 +1681,7 @@ impl Toast {
 /// On music.youtube.com a toast without an action button closes three seconds after it opens
 /// (its paper toast's `duration` is 3000).
 const TOAST_DURATION: Duration = Duration::from_secs(3);
+const TOAST_SLIDE: Duration = Duration::from_millis(300);
 /// The web's `--ytmusic-playlist-item-height`.
 const PICKER_ROW: f32 = 64.;
 const PICKER_COVER: f32 = 44.;

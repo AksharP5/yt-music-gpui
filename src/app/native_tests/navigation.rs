@@ -2375,11 +2375,14 @@ fn save_to_playlist_opens_from_loaded_playlists_and_confirms_with_a_toast() -> R
         });
         ui.cx
             .background_executor()
-            .timer(Duration::from_millis(3000))
+            .timer(Duration::from_millis(3500))
             .await;
         ui.frame().await;
         ui.update(|view, _, _| {
-            assert!(view.toast.is_none(), "The toast closes after three seconds")
+            assert!(
+                view.toast.is_none(),
+                "The toast slides away after three seconds"
+            )
         });
     })
 }
