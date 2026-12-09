@@ -764,6 +764,50 @@ fn hovering_a_cut_short_song_title_shows_all_of_it() -> anyhow::Result<()> {
     })
 }
 
+/// The page's thumb travels the whole window, over the player bar. Where thumbs always
+/// show, as on Linux, the seek bar's end must still seek instead of reaching the thumb.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn the_seek_bars_end_seeks_beside_the_page_scrollbar() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            view.route = Route::Browse(BrowseLink::new("VLPLseekend", "Playlist"));
+            view.page = page(80, false);
+            view.rebuild_rows();
+            view.library.queue.replace(page(1, false).tracks(), 0);
+            view.active_id = Some(1);
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            view.measured_duration = Some((view.library.queue.current().unwrap().id.clone(), 100.));
+            view.position = 10.;
+            win.focus(&view.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.frame().await;
+        let end = ui.update(|view, _, _| {
+            let seek = view.seek_bounds.get();
+            point(seek.right() - px(4.), seek.center().y)
+        });
+        // The pointer passing over the page shows its thumb, which is when it could take the press.
+        let width = ui.update(|_, win, _| win.viewport_size().width);
+        ui.hover(point(width - px(4.), px(120.))).await;
+        ui.hover(end).await;
+        // The test window has no player to finish a seek, so check where the press aims it.
+        ui.press(end).await;
+        ui.update(|view, _, _| {
+            let target = view.seek_drag_position();
+            assert!(
+                target.is_some_and(|seconds| seconds > 95.),
+                "the seek bar's end aims at its end, not {target:?}"
+            );
+        });
+        ui.release(end);
+    })
+}
+
 /// Below 1150 wide the bar folds volume, repeat and shuffle behind one button, named as on the web.
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
@@ -1027,6 +1071,33 @@ fn scroll_keys_leave_the_page_under_the_mobile_player_page() -> anyhow::Result<(
                 view.detail_list.state.logical_scroll_top().item_ix,
                 0,
                 "the hidden page must not scroll"
+            );
+        });
+    })
+}
+
+/// The full-window player page covers the header, so `/` must not leave a search field
+/// open behind it for the page to reveal when it closes.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn search_shortcut_leaves_no_field_open_behind_the_mobile_player_page() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            win.resize(size(px(400.), px(800.)));
+            view.library.queue.replace(page(1, false).tracks(), 0);
+            view.player_open = true;
+            win.focus(&view.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.key("/").await;
+        ui.update(|view, _, cx| view.toggle_player_page(cx));
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(!view.player_open);
+            assert!(
+                !view.search_open,
+                "closing the page must not reveal an open search field"
             );
         });
     })
