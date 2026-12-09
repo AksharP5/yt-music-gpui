@@ -858,7 +858,11 @@ impl Music {
                     } else {
                         gpui::white().opacity(0.3)
                     })
-                    .when(enabled, |tab| tab.cursor_pointer())
+                    .when(enabled, |tab| {
+                        // The web's ripple fills a held tab with 25% white within a tenth of a second.
+                        tab.cursor_pointer()
+                            .active(|tab| tab.bg(gpui::white().opacity(0.25)))
+                    })
                     .child(label(tab))
                     .when(active && underlined, |tab| {
                         tab.child(
