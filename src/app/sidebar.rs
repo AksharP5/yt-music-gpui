@@ -123,7 +123,7 @@ impl Music {
     ) -> impl IntoElement {
         let width = if compact { 72. } else { 240. };
         // The drawer draws its own background and edge.
-        let scrolled = !drawer && self.page_scrolled();
+        let solid = !drawer && self.header_solid();
         let mut sidebar = div()
             .id("sidebar")
             .relative()
@@ -140,20 +140,7 @@ impl Music {
             })
             // The rail shows the page under it, except beside the player page, whose
             // video draws through a transparent window.
-            .when(!compact || scrolled || self.player_open, |sidebar| {
-                sidebar.bg(self.theme.bg)
-            })
-            .when(scrolled, |sidebar| {
-                sidebar.child(
-                    div()
-                        .absolute()
-                        .left(px(width))
-                        .top_0()
-                        .bottom_0()
-                        .w(px(1.))
-                        .bg(self.theme.bg.blend(gpui::white().opacity(0.1))),
-                )
-            })
+            .when(!compact || solid, |sidebar| sidebar.bg(self.theme.bg))
             .child(self.nav(
                 "home-nav",
                 ("home-outlined", "home-filled"),
