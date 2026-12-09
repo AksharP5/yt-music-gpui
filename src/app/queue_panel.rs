@@ -13,6 +13,10 @@ const SECONDARY: u32 = 0xaaaaaa;
 /// `scrollbar-color` makes Chrome draw the platform's own scrollbar, which is 15 px wide;
 /// an overlay takes no width.
 const SCROLLBAR_GUTTER: f32 = 15.;
+/// The web floats a dragged row 25 px left of its list, 16 px wider than the rows, in this grey.
+const FLOAT_SHIFT: f32 = 25.;
+const FLOAT_EXTRA_WIDTH: f32 = 16.;
+const FLOAT_BG: u32 = 0x212121;
 
 /// A queue row being dragged from `from`, previewed at `to` until it is dropped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +117,15 @@ fn measure_height(measured: Rc<Cell<Pixels>>) -> impl IntoElement {
     .size_full()
 }
 
+/// music.youtube.com enlarges Up next's row text at its large breakpoint.
+fn up_next_text(window: &Window) -> f32 {
+    if window.viewport_size().width >= px(1364.) {
+        16.
+    } else {
+        14.
+    }
+}
+
 impl Music {
     pub(in crate::app) fn up_next_layout(&self) -> UpNextLayout {
         UpNextLayout {
@@ -130,8 +143,13 @@ impl Music {
         }
     }
 
-    pub(in crate::app) fn up_next(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::app) fn up_next(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         self.follow_current_row();
+        let floating = self.floating_queue_row(window, cx);
         let rows = self.up_next_layout().rows();
         self.scroll_areas.page = Some(Scroller::from(&self.player_page.queue_scroll));
         let bounds = self.player_page.queue_bounds.clone();
@@ -174,12 +192,7 @@ impl Music {
                             "up-next",
                             rows,
                             cx.processor(move |view, range: std::ops::Range<usize>, window, cx| {
-                                // music.youtube.com enlarges row text at its large breakpoint.
-                                let text = if window.viewport_size().width >= px(1364.) {
-                                    16.
-                                } else {
-                                    14.
-                                };
+                                let text = up_next_text(window);
                                 let layout = view.up_next_layout();
                                 view.queue_focus
                                     .retain(range.clone(), window, |stop| layout.stop_row(stop));
@@ -212,7 +225,8 @@ impl Music {
                         .pt(header)
                         .pr(gutter)
                         .size_full(),
-                    ),
+                    )
+                    .children(floating),
             )
             .when_some(
                 self.visible_queue_error().map(str::to_owned),
@@ -457,6 +471,11 @@ impl Music {
         // A press only drags once it moves; until then it is a click.
         let dragged =
             self.player_page.press.is_none() && reorder.is_some_and(|reorder| reorder.to == row);
+        // As on the web, the dragged row leaves an empty slot where it will land while a
+        // copy of it follows the pointer.
+        if dragged {
+            return div().h(px(self.up_next_row_height())).into_any_element();
+        }
         let Some(mut track) = self.library.queue.tracks.get(index).cloned() else {
             return div().h(px(self.up_next_row_height())).into_any_element();
         };
@@ -482,7 +501,6 @@ impl Music {
             &track,
             text,
             active.then_some(playing),
-            dragged,
             Some(menu),
             row_focus,
             move |view, cx| view.play_queue_row(index, cx),
@@ -495,6 +513,7 @@ impl Music {
                     from: index,
                     to: index,
                 });
+                view.player_page.grab = event.position - view.queue_row_origin(row);
                 view.player_page.drag_pointer = event.position;
                 view.player_page.press = Some(event.position);
                 view.drag = Some(Drag::Queue);
@@ -514,6 +533,71 @@ impl Music {
             }
         }))
         .into_any_element()
+    }
+
+    /// Where queue row `row` sits in the window, as last drawn.
+    fn queue_row_origin(&self, row: usize) -> Point<Pixels> {
+        let bounds = self.player_page.queue_bounds.get();
+        let scrolled = self
+            .player_page
+            .queue_scroll
+            .0
+            .borrow()
+            .base_handle
+            .offset()
+            .y;
+        point(
+            bounds.left(),
+            bounds.top() + scrolled + px(self.up_next_row_height() * row as f32),
+        )
+    }
+
+    /// The copy of a dragged queue row that follows the pointer: the web's hovered row,
+    /// with its play glyph and More button, on an opaque grey.
+    fn floating_queue_row(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let reorder = self
+            .player_page
+            .reorder
+            .filter(|_| self.player_page.press.is_none())?;
+        let mut track = self.library.queue.tracks.get(reorder.from)?.clone();
+        let active = self.library.queue.index == Some(reorder.from);
+        if active && track.duration.is_none() {
+            track.duration = self
+                .current_watch()
+                .and_then(|watch| watch.current.as_ref()?.duration);
+        }
+        let playing = active && self.transport().status == media_controls::PlaybackStatus::Playing;
+        let width = self.player_page.queue_bounds.get().size.width + px(FLOAT_EXTRA_WIDTH);
+        let origin =
+            self.player_page.drag_pointer - self.player_page.grab - point(px(FLOAT_SHIFT), px(0.));
+        let more = div()
+            .size(px(36.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .invisible()
+            .group_hover("up-next-row", |more| more.visible())
+            .child(icon("more", 24., self.theme.text));
+        // A picture of the row, not a Tab stop: it takes a focus handle of its own.
+        let row = self
+            .track_row(
+                ("queue-float", reorder.from),
+                &track,
+                up_next_text(window),
+                active.then_some(playing),
+                Some(more.into_any_element()),
+                cx.focus_handle(),
+                |_, _| {},
+                cx,
+            )
+            .w(width)
+            .bg(rgb(FLOAT_BG))
+            .cursor_move();
+        Some(deferred(anchored().position(origin).snap_to_window().child(row)).into_any_element())
     }
 
     fn play_queue_row(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -560,7 +644,6 @@ impl Music {
             &track,
             text,
             None,
-            false,
             None,
             row_focus,
             move |view, cx| view.play_recommendation(index, cx),
@@ -610,7 +693,6 @@ impl Music {
         text: f32,
         // `Some(playing)` for the current track.
         current: Option<bool>,
-        dragged: bool,
         menu: Option<AnyElement>,
         focus: FocusHandle,
         play: impl Fn(&mut Self, &mut Context<Self>) + 'static,
@@ -669,8 +751,6 @@ impl Music {
             .line_height(px(text * 1.2))
             .cursor_pointer()
             .when(active, |row| row.bg(gpui::white().opacity(0.1)))
-            // The web darkens the row being dragged.
-            .when(dragged, |row| row.bg(gpui::black().opacity(0.3)))
             .when(!phone, |row| {
                 row.child(
                     div()
@@ -788,6 +868,8 @@ impl Music {
             cx.notify();
         }
         self.player_page.drag_pointer = position;
+        // The floating row follows every move.
+        cx.notify();
         self.retarget_queue_row(cx);
         if self.queue_edge_speed() != 0. && !self.player_page.autoscrolling {
             self.player_page.autoscrolling = true;

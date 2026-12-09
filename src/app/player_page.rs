@@ -101,6 +101,9 @@ pub(in crate::app) struct PlayerPage {
     pub(in crate::app) drag_pointer: Point<Pixels>,
     /// Where a queue row was pressed, until the pointer moves far enough to drag it.
     pub(in crate::app) press: Option<Point<Pixels>>,
+    /// Where in its row a dragged queue row was pressed, so its floating copy keeps that spot
+    /// under the pointer.
+    pub(in crate::app) grab: Point<Pixels>,
     pub(in crate::app) autoscrolling: bool,
     pub(in crate::app) video_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The dialogs and menus drawn over the page this frame, collected by `covers_video`.
@@ -172,6 +175,7 @@ impl PlayerPage {
             reorder: None,
             drag_pointer: Point::default(),
             press: None,
+            grab: Point::default(),
             autoscrolling: false,
             video_bounds: Rc::new(Cell::new(None)),
             video_covers: Rc::default(),
@@ -946,7 +950,7 @@ impl Music {
         let pending = self.watch_pending.is_some() && watch.is_none();
         let (id, slot, query, unavailable): (_, _, fn(String) -> TextQuery, _) =
             match self.player_page.tab {
-                PlayerTab::UpNext => return self.up_next(cx),
+                PlayerTab::UpNext => return self.up_next(window, cx),
                 PlayerTab::Comments => {
                     self.load_comments();
                     return self.comments_tab(side, window, cx);
