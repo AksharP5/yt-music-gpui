@@ -2672,10 +2672,17 @@ impl AlbumMetadata {
             if track.details.episode.is_some() {
                 continue;
             }
+            // A row that names no artist shows its play count instead, even
+            // when its menu's Go to artist links one.
+            let named = track
+                .details
+                .credits
+                .as_ref()
+                .is_some_and(Credits::has_artist_link);
+            if !named && let Some(artist) = &self.artist {
+                track.artist.clone_from(artist);
+            }
             if track.details.artist_id.is_none() {
-                if let Some(artist) = &self.artist {
-                    track.artist.clone_from(artist);
-                }
                 track.details.artist_id.clone_from(&self.artist_id);
             }
             if track.album.is_none() {
@@ -3464,7 +3471,11 @@ pub(crate) mod tests {
                         {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Hold Me Up (Thank You)","navigationEndpoint":{"watchEndpoint":{"videoId":"csILUDfmtqM"}}}]}}},
                         {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"171K plays"}]}}}
                     ],
-                    "fixedColumns":[{"musicResponsiveListItemFixedColumnRenderer":{"text":{"simpleText":"3:52"}}}]
+                    "fixedColumns":[{"musicResponsiveListItemFixedColumnRenderer":{"text":{"simpleText":"3:52"}}}],
+                    "menu":{"menuRenderer":{"items":[{"menuNavigationItemRenderer":{
+                        "text":{"runs":[{"text":"Go to artist"}]},"icon":{"iconType":"ARTIST"},
+                        "navigationEndpoint":{"browseEndpoint":{"browseId":"UCu_artist"}}
+                    }}]}}
                 }}],"continuations":[{"nextContinuationData":{"continuation":"album-tail"}}]}}
             ]}}}}]}}
         });
