@@ -145,34 +145,32 @@ impl Music {
             }
             cx.open_url(url.as_str());
         };
-        let description = if header.description_links.is_empty() {
-            #[cfg(all(test, unix))]
-            crate::app::native_tests::render::observe_biography(&toggle, &[], None, cx);
-            self.page.description.clone().into_any_element()
-        } else if !open {
+        let description = if !open {
             // The web shows and opens links in the clamped two lines too.
             #[cfg(all(test, unix))]
             crate::app::native_tests::render::observe_biography(&toggle, &[], None, cx);
-            let text = StyledText::new(self.page.description.clone()).with_highlights(
-                header.description_links.iter().map(|(range, _)| {
-                    (
-                        range.clone(),
-                        HighlightStyle {
-                            color: Some(blue),
-                            ..Default::default()
-                        },
-                    )
-                }),
-            );
-            primary_text_links(
-                "artist-biography",
-                text,
-                header.description_links,
-                follow,
-                window,
-                cx,
-            )
-            .into_any_element()
+            let (preview, links) =
+                collapse_spaces(&self.page.description, header.description_links);
+            if links.is_empty() {
+                preview.into_any_element()
+            } else {
+                let text =
+                    StyledText::new(preview).with_highlights(links.iter().map(|(range, _)| {
+                        (
+                            range.clone(),
+                            HighlightStyle {
+                                color: Some(blue),
+                                ..Default::default()
+                            },
+                        )
+                    }));
+                primary_text_links("artist-biography", text, links, follow, window, cx)
+                    .into_any_element()
+            }
+        } else if header.description_links.is_empty() {
+            #[cfg(all(test, unix))]
+            crate::app::native_tests::render::observe_biography(&toggle, &[], None, cx);
+            self.page.description.clone().into_any_element()
         } else {
             let focus_first_link = biography.update(cx, |state, cx| {
                 state.links.resize_with(header.description_links.len(), || {
@@ -844,4 +842,58 @@ fn subscription_text(header: &PageHeader, subscribed: bool) -> String {
         return label.to_owned();
     }
     format!("{label} {}", header.subscriber_count)
+}
+
+/// The web's two-line biography preview collapses each run of spaces and line
+/// breaks to one space, as CSS does by default; opened, the biography keeps
+/// them. Here a run with a line break keeps one break instead: GPUI wraps at
+/// `/`, so running a link onto the line before splits the URL where the web
+/// moves it whole to the next line. Link ranges move with the text they cover.
+fn collapse_spaces<T>(
+    text: &str,
+    links: Vec<(std::ops::Range<usize>, T)>,
+) -> (SharedString, Vec<(std::ops::Range<usize>, T)>) {
+    let mut out = String::with_capacity(text.len());
+    // Where each byte of `text` lands in `out`; only char boundaries are read.
+    let mut moved = vec![0; text.len() + 1];
+    let mut gap = None;
+    for (index, ch) in text.char_indices() {
+        moved[index] = out.len();
+        if matches!(ch, ' ' | '\t' | '\n' | '\r') {
+            if !out.is_empty() {
+                let breaks = matches!(ch, '\n' | '\r') || gap == Some('\n');
+                gap = Some(if breaks { '\n' } else { ' ' });
+            }
+            continue;
+        }
+        if let Some(gap) = gap.take() {
+            out.push(gap);
+            moved[index] = out.len();
+        }
+        out.push(ch);
+    }
+    moved[text.len()] = out.len();
+    let links = links
+        .into_iter()
+        .map(|(range, target)| (moved[range.start]..moved[range.end], target))
+        .collect();
+    (out.into(), links)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::collapse_spaces;
+
+    #[test]
+    fn biography_preview_collapses_spaces_and_keeps_links_on_their_words() {
+        let text = "Out October 3  ❤️‍🔥 \n\nhttps://example.com  Tour\tdates ";
+        let link = text.find("https").unwrap();
+        let (preview, links) =
+            collapse_spaces(text, vec![(link..link + "https://example.com".len(), ())]);
+        assert_eq!(
+            preview.as_ref(),
+            "Out October 3 ❤️‍🔥\nhttps://example.com Tour dates"
+        );
+        assert_eq!(preview.get(links[0].0.clone()), Some("https://example.com"));
+    }
 }

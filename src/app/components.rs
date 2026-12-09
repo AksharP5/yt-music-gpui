@@ -111,6 +111,21 @@ pub(in crate::app) trait KeyboardControl:
         })
     }
 
+    /// [`Self::keyboard_focus_style`] for a More button, whose ring stays hidden while
+    /// `quiet`: back on the button from a menu opened with the pointer, as on the web.
+    fn menu_focus_style(
+        self,
+        theme: Theme,
+        quiet: bool,
+        update: impl FnOnce(StyleRefinement) -> StyleRefinement,
+    ) -> Self {
+        if quiet {
+            self.focus_visible(update)
+        } else {
+            self.keyboard_focus_style(theme, update)
+        }
+    }
+
     fn keyboard_focus_style(
         self,
         theme: Theme,
@@ -1064,16 +1079,17 @@ impl Music {
                     .absolute()
                     .inset_0(),
             )
+            // Either way the menu closes, focus returns to this button, as on the web. Only
+            // a menu opened with a key leaves the button showing keyboard focus.
+            .when(self.quiet_menu_button, |button| {
+                button.focus_visible(|style| style)
+            })
             .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                // A pointer click returns focus to the app when the menu closes; a keyboard
-                // activation returns it to this button.
-                if !matches!(event, ClickEvent::Keyboard(_)) {
-                    window.focus(&view.focus, cx);
-                }
                 open(view, window, cx);
                 if view.overlay.is_some() {
                     view.overlay_button = Some(bounds.get());
+                    view.overlay_clicked = !matches!(event, ClickEvent::Keyboard(_));
                 }
             }))
     }
@@ -1108,10 +1124,19 @@ pub(in crate::app) fn filter_chip(
                 gpui::white().opacity(0.2)
             })
         })
+        .active(move |style| style.bg(chip_pressed(selected)))
         .child(label.into())
 }
+/// While held, the web lightens a chip to 30% white, or darkens a selected one by a fifth.
+pub(in crate::app) fn chip_pressed(selected: bool) -> Hsla {
+    if selected {
+        rgb(0xcdcdcd).into()
+    } else {
+        gpui::white().opacity(0.3)
+    }
+}
 /// The web's translucent pill that opens a menu, such as Library's sort and
-/// the Charts country.
+/// the Charts country. Unlike the chips, it doesn't change on hover or press.
 pub(in crate::app) fn menu_chip(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -1128,7 +1153,6 @@ pub(in crate::app) fn menu_chip(
         .border_1()
         .border_color(gpui::white().opacity(0.1))
         .bg(gpui::white().opacity(0.1))
-        .hover(|button| button.bg(gpui::white().opacity(0.2)))
         .flex()
         .items_center()
         .gap(px(8.))
@@ -1138,6 +1162,31 @@ pub(in crate::app) fn menu_chip(
         .child(label.into())
         .child(icon("expand-more", 18., theme.text))
 }
+
+/// How a player bar slider holds focus. Either focus takes the slider's keys, as on the
+/// web, but only keyboard focus shows the web's grey circle around the knob.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::app) enum SliderFocus {
+    None,
+    Pointer,
+    Keyboard,
+}
+
+/// The web's keyboard focus for a slider: a circle of `rgb(144, 144, 144)` at 25%
+/// centered on the knob, 34px on the seek bar and 32px on the volume slider. Both
+/// sliders center their knob 16px down their 32px boxes.
+fn slider_ring(diameter: f32, ratio: f32) -> Div {
+    div()
+        .absolute()
+        .top(px(16. - diameter / 2.))
+        .left(relative(ratio))
+        .ml(px(-diameter / 2.))
+        .size(px(diameter))
+        .rounded_full()
+        .bg(rgb(0x909090))
+        .opacity(0.25)
+}
+
 /// The volume slider, drawn as the web's: a 2 px track inset 16 px on each
 /// side of its 100 px box, grey with a white fill, and a 12 px round knob
 /// that grows by half while `dragging`. `bounds` receives the track, so drags
@@ -1145,6 +1194,7 @@ pub(in crate::app) fn menu_chip(
 pub(in crate::app) fn slider(
     ratio: f32,
     dragging: bool,
+    focus: SliderFocus,
     bounds: Rc<Cell<Bounds<Pixels>>>,
 ) -> impl IntoElement {
     let knob = if dragging { 18. } else { 12. };
@@ -1176,6 +1226,9 @@ pub(in crate::app) fn slider(
                             .bg(gpui::white()),
                     ),
             )
+            .when(focus == SliderFocus::Keyboard, |slider| {
+                slider.child(slider_ring(32., ratio))
+            })
             .child(
                 div()
                     .absolute()
@@ -1195,8 +1248,8 @@ pub(in crate::app) fn seek_label(at: f32, duration: f64) -> String {
     clock((f64::from(at) * duration).floor())
 }
 
-/// The player bar's progress line: 2 px at rest, 4 px while hovered or
-/// dragged. The buffered range shows in a lighter grey, and `preview`, set
+/// The player bar's progress line: 2 px at rest, 4 px while hovered, dragged or
+/// focused. The buffered range shows in a lighter grey, and `preview`, set
 /// while the pointer is on the bar, floats the time under it above the bar. Like the
 /// web's, its 32 px hit area is centered on the line's top edge.
 pub(in crate::app) fn seek_bar(
@@ -1205,9 +1258,10 @@ pub(in crate::app) fn seek_bar(
     preview: Option<(f32, String)>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     dragging: bool,
+    focus: SliderFocus,
     theme: Theme,
 ) -> impl IntoElement {
-    let active = preview.is_some() || dragging;
+    let active = preview.is_some() || dragging || focus != SliderFocus::None;
     // The web shows a 12 px knob while the pointer is anywhere on the player
     // bar, 14 px on the seek bar, and scales that by 1.5 while dragging.
     let knob = if dragging {
@@ -1218,6 +1272,7 @@ pub(in crate::app) fn seek_bar(
         12.
     };
     let track = || div().absolute().top_0().left_0().h_full();
+    let width = f32::from(bounds.get().size.width);
     div()
         .size_full()
         .relative()
@@ -1242,6 +1297,9 @@ pub(in crate::app) fn seek_bar(
                     linear_color_stop(rgb(0xff2791), 1.),
                 ))),
         )
+        .when(focus == SliderFocus::Keyboard, |bar| {
+            bar.child(slider_ring(34., ratio))
+        })
         .child(
             div()
                 .absolute()
@@ -1257,12 +1315,14 @@ pub(in crate::app) fn seek_bar(
                 }),
         )
         .when_some(preview, |bar, (at, label)| {
-            // A zero-width anchor at the pointer centers the label on it.
+            // A zero-width anchor at the pointer centers the label on it. Like the web's, it
+            // stays at least 30px inside either edge while the time follows the pointer.
+            let center = (at * width).clamp(30., (width - 30.).max(30.));
             bar.child(
                 div()
                     .absolute()
                     .bottom(px(25.))
-                    .left(relative(at))
+                    .left(px(center))
                     .w_0()
                     .flex()
                     .justify_center()

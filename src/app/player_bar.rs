@@ -9,6 +9,9 @@ pub(super) struct PlayerBar {
     controls_focus: FocusHandle,
     /// Where the pointer rests on the seek bar, as a fraction of its width.
     seek_hover: Option<f32>,
+    pub(super) seek: SliderStop,
+    pub(super) volume: SliderStop,
+    volume_hovered: bool,
     volume_fade: VolumeFade,
     #[cfg(test)]
     pub(super) renders: usize,
@@ -44,13 +47,47 @@ impl VolumeFade {
     }
 }
 
+/// A player bar slider's Tab stop, which the web puts before Previous for the seek bar
+/// and before Mute for the volume slider.
+#[derive(Clone)]
+pub(super) struct SliderStop {
+    pub(super) handle: FocusHandle,
+    pub(super) focus: SliderFocus,
+}
+
+impl SliderStop {
+    fn new(cx: &Context<PlayerBar>) -> Self {
+        Self {
+            handle: cx.focus_handle().tab_index(0).tab_stop(true),
+            focus: SliderFocus::None,
+        }
+    }
+
+    /// Notes how focus arrived, since a key pressed after a click must not show the ring.
+    fn refresh(&mut self, window: &Window) {
+        self.focus = match (self.handle.is_focused(window), self.focus) {
+            (false, _) => SliderFocus::None,
+            (true, SliderFocus::None) if window.last_input_was_keyboard() => SliderFocus::Keyboard,
+            (true, SliderFocus::None) => SliderFocus::Pointer,
+            (true, held) => held,
+        };
+    }
+}
+
 impl PlayerBar {
+    pub(super) fn slider_focused(&self, window: &Window) -> bool {
+        self.seek.handle.is_focused(window) || self.volume.handle.is_focused(window)
+    }
+
     pub(super) fn new(music: WeakEntity<Music>, cx: &Context<Self>) -> Self {
         Self {
             music,
             controls_expanded: false,
             controls_focus: cx.focus_handle(),
             seek_hover: None,
+            seek: SliderStop::new(cx),
+            volume: SliderStop::new(cx),
+            volume_hovered: false,
             volume_fade: VolumeFade {
                 start: Instant::now(),
                 from: 0.,
@@ -75,15 +112,63 @@ impl Render for PlayerBar {
         let expanded = self.controls_expanded && width < COMPACT_BELOW;
         let focus = self.controls_focus.clone();
         let hover = self.seek_hover;
+        self.seek.refresh(window);
+        self.volume.refresh(window);
+        // Like the web's, the volume slider stays shown while it has focus.
+        let shown = if self.volume_hovered || self.volume.focus != SliderFocus::None {
+            1.
+        } else {
+            0.
+        };
+        if self.volume_fade.to != shown {
+            self.volume_fade.retarget(shown);
+        }
         if self.volume_fade.progress() < 1. {
             window.request_animation_frame();
         }
-        let volume = self.volume_fade.opacity();
+        let sliders = Sliders {
+            seek: self.seek.clone(),
+            volume: self.volume.clone(),
+            volume_opacity: self.volume_fade.opacity(),
+        };
         self.music
             .update(cx, |music, cx| {
-                music.player_bar(width, expanded, focus, hover, volume, cx)
+                music.player_bar(width, expanded, focus, hover, sliders, cx)
             })
             .unwrap_or_else(|_| div().into_any_element())
+    }
+}
+
+pub(super) struct Sliders {
+    seek: SliderStop,
+    volume: SliderStop,
+    /// How far the volume slider has faded in.
+    volume_opacity: f32,
+}
+
+/// The web's slider keys: the arrows and Page Up and Page Down step by one, Home and
+/// End jump to either end, and Space still plays or pauses. A key with a modifier
+/// is left to the page's shortcuts.
+enum SliderKey {
+    Step(f64),
+    Start,
+    End,
+    TogglePlay,
+}
+
+impl SliderKey {
+    fn parse(event: &KeyDownEvent) -> Option<Self> {
+        if event.keystroke.modifiers.modified() {
+            return None;
+        }
+        Some(match event.keystroke.key.as_str() {
+            "right" | "up" | "pageup" => Self::Step(1.),
+            "left" | "down" | "pagedown" => Self::Step(-1.),
+            "home" => Self::Start,
+            "end" => Self::End,
+            "space" => Self::TogglePlay,
+            _ => return None,
+        })
     }
 }
 
@@ -287,7 +372,7 @@ impl Music {
         expanded: bool,
         controls_focus: FocusHandle,
         seek_hover: Option<f32>,
-        volume_opacity: f32,
+        sliders: Sliders,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if width < MOBILE_BELOW {
@@ -495,6 +580,7 @@ impl Music {
                 );
         }
         let seek_bounds = self.seek_bounds.clone();
+        let seek_focus = sliders.seek.handle.clone();
         div()
             .id("player-bar")
             .group("player-bar")
@@ -510,6 +596,7 @@ impl Music {
             .child(
                 div()
                     .id("seek-track")
+                    .track_focus(&sliders.seek.handle)
                     .absolute()
                     .top(px(-15.))
                     .left_0()
@@ -519,11 +606,26 @@ impl Music {
                     .occlude()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|view, event: &MouseDownEvent, _, cx| {
+                        cx.listener(move |view, event: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
+                            // A click focuses the slider on the web too, so the arrows then step it.
+                            window.focus(&seek_focus, cx);
                             view.start_seek_drag(event.position, cx);
                         }),
                     )
+                    .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
+                        let Some(key) = SliderKey::parse(event) else {
+                            return;
+                        };
+                        cx.stop_propagation();
+                        let duration = view.transport().duration;
+                        match key {
+                            SliderKey::Step(seconds) => view.seek_by(seconds, cx),
+                            SliderKey::Start => view.seek_current(0., cx),
+                            SliderKey::End => view.seek_current(duration, cx),
+                            SliderKey::TogglePlay => view.toggle_play(cx),
+                        }
+                    }))
                     .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
                         let bounds = view.seek_bounds.get();
                         let at =
@@ -547,6 +649,7 @@ impl Music {
                         preview,
                         seek_bounds,
                         seek_position.is_some(),
+                        sliders.seek.focus,
                         theme,
                     )),
             )
@@ -632,7 +735,7 @@ impl Music {
                                 },
                             ))
                             .when(!compact, |group| {
-                                group.child(self.player_controls(false, volume_opacity, cx))
+                                group.child(self.player_controls(false, &sliders, cx))
                             })
                             .when(compact, |group| {
                                 group.child(
@@ -664,7 +767,7 @@ impl Music {
                                         .h(px(36.))
                                         .px(px(12.))
                                         .bg(theme.panel)
-                                        .child(self.player_controls(true, 1., cx))
+                                        .child(self.player_controls(true, &sliders, cx))
                                         .occlude()
                                         .on_click(|_, _, cx| cx.stop_propagation())
                                         .on_mouse_down_out(cx.listener(|view, _, _, cx| {
@@ -878,14 +981,14 @@ impl Music {
             .into_any_element()
     }
 
-    /// `volume_opacity` is how far the volume slider has faded in.
     fn player_controls(
         &self,
         expanded: bool,
-        volume_opacity: f32,
+        sliders: &Sliders,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
+        let volume_focus = sliders.volume.handle.clone();
         let volume_bounds = self.volume_bounds.clone();
         let adjusting_volume = self.drag == Some(Drag::Volume);
         let repeat = self.library.repeat;
@@ -901,9 +1004,8 @@ impl Music {
                 div()
                     .id("volume")
                     .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
-                        let to = if *hovered { 1. } else { 0. };
                         view.player_bar.update(cx, |bar, cx| {
-                            bar.volume_fade.retarget(to);
+                            bar.volume_hovered = *hovered;
                             cx.notify();
                         });
                     }))
@@ -914,24 +1016,44 @@ impl Music {
                     .child(
                         div()
                             .id("volume-track")
+                            .track_focus(&sliders.volume.handle)
                             .hint("Volume", theme)
                             .w(px(100.))
                             .h(px(32.))
+                            // Transparent rather than invisible, so it stays a Tab stop while hidden.
                             .when(!expanded && !adjusting_volume, |d| {
-                                if volume_opacity == 0. {
-                                    d.invisible()
-                                } else {
-                                    d.opacity(volume_opacity)
-                                }
+                                d.opacity(sliders.volume_opacity)
                             })
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|view, event: &MouseDownEvent, _, cx| {
+                                cx.listener(move |view, event: &MouseDownEvent, window, cx| {
                                     cx.stop_propagation();
+                                    window.focus(&volume_focus, cx);
                                     view.drag = Some(Drag::Volume);
                                     view.drag_to(event.position, cx);
                                 }),
                             )
+                            .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
+                                let Some(key) = SliderKey::parse(event) else {
+                                    return;
+                                };
+                                cx.stop_propagation();
+                                // A muted slider sits at zero, and the keys step from there.
+                                let changed = match key {
+                                    SliderKey::Step(step) => {
+                                        view.set_volume(view.library.effective_volume() + step, cx)
+                                    }
+                                    SliderKey::Start => view.set_volume(0., cx),
+                                    SliderKey::End => view.set_volume(100., cx),
+                                    SliderKey::TogglePlay => {
+                                        view.toggle_play(cx);
+                                        false
+                                    }
+                                };
+                                if changed {
+                                    view.save_preferences();
+                                }
+                            }))
                             .on_scroll_wheel(cx.listener(
                                 |view, event: &ScrollWheelEvent, _, cx| {
                                     // Like the web, each wheel event steps the volume by 10, whatever its size.
@@ -953,6 +1075,7 @@ impl Music {
                             .child(slider(
                                 (self.library.effective_volume() / 100.) as f32,
                                 adjusting_volume,
+                                sliders.volume.focus,
                                 volume_bounds,
                             )),
                     )
