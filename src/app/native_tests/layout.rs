@@ -791,14 +791,16 @@ fn the_seek_bars_end_seeks_beside_the_page_scrollbar() -> anyhow::Result<()> {
             let seek = view.seek_bounds.get();
             point(seek.right() - px(4.), seek.center().y)
         });
-        ui.click(end, MouseButton::Left);
+        // The test window has no player to finish a seek, so check where the press aims it.
+        ui.press(end).await;
         ui.update(|view, _, _| {
-            let position = view.playback_position();
+            let target = view.seek_drag_position();
             assert!(
-                position > 95.,
-                "the seek bar's end seeks to its end, not {position}"
+                target.is_some_and(|seconds| seconds > 95.),
+                "the seek bar's end aims at its end, not {target:?}"
             );
         });
+        ui.release(end);
     })
 }
 
