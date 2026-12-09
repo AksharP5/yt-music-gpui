@@ -1663,8 +1663,9 @@ impl Toast {
     }
 }
 
-/// On music.youtube.com a toast without an action button closes after four seconds.
-const TOAST_DURATION: Duration = Duration::from_secs(4);
+/// On music.youtube.com a toast without an action button closes three seconds after it opens
+/// (its paper toast's `duration` is 3000).
+const TOAST_DURATION: Duration = Duration::from_secs(3);
 /// The web's `--ytmusic-playlist-item-height`.
 const PICKER_ROW: f32 = 64.;
 const PICKER_COVER: f32 = 44.;
