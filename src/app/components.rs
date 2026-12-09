@@ -111,6 +111,21 @@ pub(in crate::app) trait KeyboardControl:
         })
     }
 
+    /// [`Self::keyboard_focus_style`] for a More button, whose ring stays hidden while
+    /// `quiet`: back on the button from a menu opened with the pointer, as on the web.
+    fn menu_focus_style(
+        self,
+        theme: Theme,
+        quiet: bool,
+        update: impl FnOnce(StyleRefinement) -> StyleRefinement,
+    ) -> Self {
+        if quiet {
+            self.focus_visible(update)
+        } else {
+            self.keyboard_focus_style(theme, update)
+        }
+    }
+
     fn keyboard_focus_style(
         self,
         theme: Theme,
