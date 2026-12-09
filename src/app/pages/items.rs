@@ -921,13 +921,25 @@ impl Music {
             // The web offers no play button on an artist's or profile's row.
             let channel =
                 matches!(&item, Item::Collection(collection) if collection.id.starts_with("UC"));
-            let art = self.row_thumbnail(
-                thumbnail.as_deref(),
-                style.thumbnail(),
-                item.artwork_shape(),
-                wide,
-                if channel { "channel-row" } else { group },
-            );
+            // The web marks a song it won't play with an error sign, not its art.
+            let art = if unavailable {
+                div()
+                    .size(px(style.thumbnail()))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon("error-filled", 24., rgb(0xaaaaaa).into()))
+                    .into_any_element()
+            } else {
+                self.row_thumbnail(
+                    thumbnail.as_deref(),
+                    style.thumbnail(),
+                    item.artwork_shape(),
+                    wide,
+                    if channel { "channel-row" } else { group },
+                )
+            };
             let art = if song {
                 self.song_play_target("song-art", index, art, cx)
                     .into_any_element()
@@ -973,7 +985,7 @@ impl Music {
                 index,
                 cx,
             )
-            .when(unavailable, |row| row.opacity(0.5).cursor_default())
+            .when(unavailable, |row| row.opacity(0.6).cursor_default())
             .relative()
             .w_full()
             .h(px(style.height()))
