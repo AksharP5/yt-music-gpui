@@ -2185,3 +2185,63 @@ fn scroll_keys_keep_moving_the_guide_after_its_focused_playlist_scrolls_away() -
         assert_eq!(guide.offset().y, -guide.max_offset().y);
     })
 }
+
+/// As on the web, Tab or Shift+Tab from a song's menu opened with a key closes it on the
+/// song's Like button, which comes just before More.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn tab_from_a_song_menu_opened_with_a_key_lands_on_its_like() -> anyhow::Result<()> {
+    use crate::app::sync::tests::page;
+
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let focused = |cx: &mut gpui::AsyncApp| {
+            window
+                .update(cx, |_, window, cx| window.focused(cx))
+                .unwrap()
+        };
+        ui.update(|view, window, cx| {
+            window.resize(gpui::size(gpui::px(1470.), gpui::px(760.)));
+            view.sidebar_collapsed = true;
+            let mut playlist = page(3, false);
+            playlist.header = crate::catalog::parse_page(
+                &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
+                        "title":{"simpleText":"Playlist"}
+                    }},"contents":[]}),
+                "Playlist",
+            )
+            .unwrap()
+            .header;
+            view.navigate(Route::Browse(BrowseLink::new("VLtest", "Playlist")), cx);
+            reply(view, playlist, cx);
+        });
+        ui.frame().await;
+        ui.update(|view, window, cx| view.open_playlist_find(window, cx));
+        ui.frame().await;
+        // Find, then Cancel, Song 1, Like, Dislike and More.
+        for _ in 0..3 {
+            ui.key("tab").await;
+        }
+        let like = focused(ui.cx);
+        ui.key("tab").await;
+        let dislike = focused(ui.cx);
+        ui.key("tab").await;
+        let more = focused(ui.cx);
+        assert_ne!(like, more);
+
+        for close in ["tab", "shift-tab"] {
+            ui.key("enter").await;
+            ui.update(|view, _, _| {
+                assert!(matches!(&view.overlay, Some(Overlay::Track { track, .. }) if track.title == "Song 1"));
+            });
+            ui.key(close).await;
+            ui.update(|view, _, _| assert!(view.overlay.is_none(), "{close} closes the menu"));
+            assert_eq!(focused(ui.cx), like, "{close} lands on the song's Like");
+            // On from Like as usual, back to More for the next pass.
+            ui.key("tab").await;
+            assert_eq!(focused(ui.cx), dislike);
+            ui.key("tab").await;
+            assert_eq!(focused(ui.cx), more);
+        }
+    })
+}

@@ -1157,13 +1157,24 @@ impl Music {
         };
         let menu_track = track.clone();
         let artist_table = style.artist();
+        // Signed-out search rows on the web show only the action menu on hover.
+        let menu_only = style == RowStyle::Search && self.account.is_none();
+        let like_focus = (!menu_only).then(|| {
+            window
+                .use_keyed_state(("song-like-focus", index), cx, |_, cx| {
+                    cx.focus_handle().tab_index(0).tab_stop(true)
+                })
+                .read(cx)
+                .clone()
+        });
+        let menu_like = like_focus.clone();
         let menu = self
             .menu_button(("track-menu", index), cx, move |view, window, cx| {
                 view.open_track_menu(menu_track.clone(), Some(index), window, cx);
+                view.menu_tab_target = menu_like.clone();
             })
             .size(px(36.));
-        if style == RowStyle::Search && self.account.is_none() {
-            // Signed-out search rows on the web show only the action menu on hover.
+        if menu_only {
             const MENU_WIDTH: f32 = 36.;
             let controls = div()
                 .id(("track-controls", index))
@@ -1190,6 +1201,7 @@ impl Music {
                 self.theme,
             )
             .size(px(36.))
+            .when_some(like_focus, |like, focus| like.track_focus(&focus))
             .on_click(cx.listener(move |view, _, _, cx| {
                 cx.stop_propagation();
                 view.toggle_like(&like_track, cx);

@@ -265,6 +265,8 @@ pub struct Music {
     /// A click opened the menu that just closed and handed focus back to its More button.
     /// The web shows no focus ring there, so More buttons hide theirs until Tab moves on.
     quiet_menu_button: bool,
+    /// Where Tab goes from a More menu opened with a key: a song row's Like, as on the web.
+    menu_tab_target: Option<FocusHandle>,
     overlay_subscription: Option<Subscription>,
     drag: Option<Drag>,
     seek_bounds: Rc<Cell<Bounds<Pixels>>>,
