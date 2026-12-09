@@ -281,7 +281,14 @@ impl Music {
             if self.player_open && window.is_fullscreen() {
                 self.toggle_video_fullscreen(window, cx);
             }
-            self.open_search(window, cx);
+            // The web's phone-width player page covers the header, so there the shortcut
+            // shows nothing and leaves no search field open behind the page.
+            let covered = self.player_open
+                && self.library.queue.current().is_some()
+                && f32::from(window.viewport_size().width) < MOBILE_BELOW;
+            if !covered {
+                self.open_search(window, cx);
+            }
             cx.stop_propagation();
             return;
         }
