@@ -2493,7 +2493,7 @@ fn tab_walks_rows_below_and_above_the_screen() -> anyhow::Result<()> {
         };
         // Cancel, then Song 1, Like, Dislike, Menu, Select, then Song 2.
         key(window, ui.cx, "tab").await;
-        let song = |n: usize| 6 * (n - 1);
+        let song = |n: usize| 5 * (n - 1);
         assert_eq!(tabs("tab", 1 + song(20), ui.cx).await, Some(20));
         ui.update(|view, _, _| {
             assert!(view.detail_list.shows(20), "the page must follow focus");
