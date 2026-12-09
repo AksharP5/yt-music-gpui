@@ -124,6 +124,59 @@ fn a_song_row_plays_from_its_title_not_its_empty_space() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn an_album_songs_number_plays_it_like_its_title() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            view.account = None;
+            let mut album = crate::app::sync::tests::page(3, false);
+            album.header = crate::catalog::parse_page(
+                &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{"title":{"simpleText":"Album"}}},"contents":[]}),
+                "Album",
+            )
+            .unwrap()
+            .header;
+            view.navigate_with_page(
+                Route::Browse(crate::catalog::BrowseLink::new("MPREbnumber", "Album")),
+                Some(album),
+                cx,
+            );
+            window.focus(&view.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        // The second song, since the first list item also holds the space above the
+        // rows. The number column starts where the row's content does.
+        let number = ui.update(|view, window, _| {
+            let row = view
+                .list_rows
+                .iter()
+                .position(|row| matches!(row, crate::app::ListRow::Item(1)))
+                .unwrap()
+                + usize::from(view.detail_list.inline_header);
+            let bounds = view.detail_list.state.bounds_for_item(row).unwrap();
+            point(
+                bounds.left() + super::row_left(view, window) + px(16.),
+                bounds.center().y,
+            )
+        });
+        ui.hover(number).await;
+        ui.click(number, MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert_eq!(
+                view.library
+                    .queue
+                    .current()
+                    .map(|track| track.title.as_str()),
+                Some("Song 2"),
+                "The play button over an album song's number must play it"
+            );
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn episode_title_opens_notes_and_its_thumbnail_plays() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         let show_search =
