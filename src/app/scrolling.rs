@@ -845,8 +845,11 @@ impl Music {
                 scroller,
                 spans_window: !player_page,
                 visit: self.list_id,
-                // With the player page closed, a current song means the player bar shows.
-                seek: (!player_page && self.library.queue.current().is_some())
+                // With the player page closed, a current song means the player bar shows. The
+                // phone-width bar has no seek strip, so the last one measured is stale there.
+                seek: (!player_page
+                    && self.library.queue.current().is_some()
+                    && f32::from(window.viewport_size().width) >= MOBILE_BELOW)
                     .then(|| self.seek_bounds.clone()),
             });
         let guide = (self.guide_drawer || self.guide_shown(window)).then(|| ScrollbarArea {

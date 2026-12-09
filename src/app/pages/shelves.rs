@@ -330,17 +330,17 @@ impl Music {
         let header_height = (heading_size * 1.2).max(buttons);
         let arrow = |name, glyph, label, disabled: bool, step: Pixels| {
             let scroll = scroll.clone();
-            let hover = if disabled {
-                gpui::transparent_black()
-            } else {
-                gpui::white().opacity(0.1)
-            };
             tinted_button_with_hover(
                 (name, index),
                 glyph,
                 label,
-                self.theme.text,
-                hover,
+                // The web greys a disabled arrow, then still hovers it, all at 40%.
+                if disabled {
+                    rgb(0x9b9b9b).into()
+                } else {
+                    self.theme.text
+                },
+                gpui::white().opacity(0.1),
                 self.theme,
             )
             .size(px(if small_arrows { 24. } else { 36. }))
