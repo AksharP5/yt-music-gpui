@@ -467,22 +467,6 @@ impl Music {
                 .and_then(|watch| watch.current.as_ref()?.duration);
         }
         let playing = active && self.transport().status == media_controls::PlaybackStatus::Playing;
-        // As on the web, the hover handle takes its own 24 px slot and 8 px gap before
-        // the thumbnail, pushing the rest of the row aside. It only shows that the row
-        // moves: a press anywhere on the row can drag it.
-        let show_handle = dragged || self.player_page.hovered_row == Some(index);
-        let handle = show_handle.then(|| {
-            div()
-                .id(("queue-handle", index))
-                .size(px(24.))
-                .mr(px(8.))
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .cursor_grab()
-                .child(icon("drag-handle", 24., rgb(0xf1f1f1).into()))
-        });
         let row_focus = self.queue_focus.handle(row * 2, cx);
         let menu_focus = self.queue_focus.handle(row * 2 + 1, cx);
         let menu = self.row_menu(
@@ -499,7 +483,6 @@ impl Music {
             text,
             active.then_some(playing),
             dragged,
-            handle,
             Some(menu),
             cx,
         )
@@ -523,16 +506,6 @@ impl Music {
                 view.open_queue_menu(index, window, cx);
             }),
         )
-        .on_hover(cx.listener(move |view, hovered: &bool, _, cx| {
-            let hovered_row = &mut view.player_page.hovered_row;
-            if *hovered && *hovered_row != Some(index) {
-                *hovered_row = Some(index);
-                cx.notify();
-            } else if !*hovered && *hovered_row == Some(index) {
-                *hovered_row = None;
-                cx.notify();
-            }
-        }))
         .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
             // A press that moved, or whose drag was cancelled, is no longer a click.
             if matches!(event, ClickEvent::Mouse(_)) && view.player_page.press.is_none() {
@@ -582,48 +555,39 @@ impl Music {
         let measured = bounds.clone();
         // The web keeps an autoplay song's duration on hover, with no menu button;
         // a right-click still opens its menu, and so do the keys that stand in for one.
-        self.track_row(
-            ("autoplay-row", index),
-            &track,
-            text,
-            None,
-            false,
-            None,
-            None,
-            cx,
-        )
-        .track_focus(&row_focus)
-        .child(
-            canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
-                .absolute()
-                .inset_0(),
-        )
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |view, _, window, cx| {
+        self.track_row(("autoplay-row", index), &track, text, None, false, None, cx)
+            .track_focus(&row_focus)
+            .child(
+                canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |view, _, window, cx| {
+                    cx.stop_propagation();
+                    view.open_track_menu(context_track.clone(), None, window, cx);
+                }),
+            )
+            .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+                let keystroke = &event.keystroke;
+                let menu_key = match keystroke.key.as_str() {
+                    "menu" => !keystroke.modifiers.modified(),
+                    "f10" => keystroke.modifiers == Modifiers::shift(),
+                    _ => false,
+                };
+                if !menu_key {
+                    return;
+                }
                 cx.stop_propagation();
-                view.open_track_menu(context_track.clone(), None, window, cx);
-            }),
-        )
-        .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
-            let keystroke = &event.keystroke;
-            let menu_key = match keystroke.key.as_str() {
-                "menu" => !keystroke.modifiers.modified(),
-                "f10" => keystroke.modifiers == Modifiers::shift(),
-                _ => false,
-            };
-            if !menu_key {
-                return;
-            }
-            cx.stop_propagation();
-            view.open_track_menu(key_track.clone(), None, window, cx);
-            if view.overlay.is_some() {
-                // Under the row, as a menu button's menu opens under the button.
-                view.overlay_button = Some(bounds.get());
-            }
-        }))
-        .on_click(cx.listener(move |view, _, _, cx| view.play_recommendation(index, cx)))
-        .into_any_element()
+                view.open_track_menu(key_track.clone(), None, window, cx);
+                if view.overlay.is_some() {
+                    // Under the row, as a menu button's menu opens under the button.
+                    view.overlay_button = Some(bounds.get());
+                }
+            }))
+            .on_click(cx.listener(move |view, _, _, cx| view.play_recommendation(index, cx)))
+            .into_any_element()
     }
 
     /// The shared row: thumbnail with its play state, title, artist and duration.
@@ -636,7 +600,6 @@ impl Music {
         // `Some(playing)` for the current track.
         current: Option<bool>,
         dragged: bool,
-        handle: Option<Stateful<Div>>,
         menu: Option<AnyElement>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -692,7 +655,6 @@ impl Music {
                         .bg(gpui::white().opacity(0.1)),
                 )
             })
-            .children(handle)
             .child(
                 div()
                     .relative()

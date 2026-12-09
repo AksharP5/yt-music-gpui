@@ -3132,7 +3132,7 @@ fn clicking_a_queued_row_plays_it_and_dragging_reorders() -> Result<()> {
         });
         ui.frame().await;
         let queue = ui.update(|view, _, _| view.player_page.queue_bounds.get());
-        // A 57 px row whose hover handle fills 8-32 px, before the artwork and title.
+        // A 57 px row with its artwork at 8-40 px, then its title.
         let row = |index: usize, x: f32| {
             point(
                 queue.left() + px(x),
@@ -3167,7 +3167,7 @@ fn clicking_a_queued_row_plays_it_and_dragging_reorders() -> Result<()> {
                 assert_eq!(order(view), ids, "A click must not reorder the queue");
             });
         }
-        // A row drags from anywhere on it, such as its title, not only from the handle.
+        // A row drags from anywhere on it, such as its title.
         let (start, end) = (row(1, 120.), row(3, 120.));
 
         ui.hover(start).await;
