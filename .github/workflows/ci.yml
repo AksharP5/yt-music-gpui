@@ -154,10 +154,16 @@ jobs:
         run: xvfb-run -a -s "-screen 0 1920x1080x24" bin/check-performance "$BASE"
 
   # Opens real windows in a virtual display, rendered with Mesa's software Vulkan. The runner has
-  # no audio server, so playback stays silent.
+  # no audio server, so playback stays silent. The tests run one at a time, so four machines
+  # split them.
   native:
+    name: native (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -178,7 +184,19 @@ jobs:
       - name: Keep /tmp in RAM
         run: sudo mount -t tmpfs -o mode=1777,size=4g tmpfs /tmp
       - name: Run the native window tests
-        run: xvfb-run -a -s "-screen 0 1920x1080x24" bin/test-native --offline
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" bin/test-native --offline --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+
+  # The required check: passes only when every shard passed. The shards keep the job id native
+  # so they restore the Rust cache main saved under it.
+  native-shards:
+    name: native
+    needs: native
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          RESULT: ${{ needs.native.result }}
+        run: test "$RESULT" = success
 
   release-test:
     if: github.event_name == 'workflow_dispatch'

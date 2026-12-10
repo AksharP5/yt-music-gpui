@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compare two locked Linux release builds: size, local playback, lookup requests and startup."""
 import ast
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -301,6 +302,9 @@ def report(base, candidate, before, after, startup_note):
 def main():
     if not 2 <= len(sys.argv) <= 3:
         sys.exit("Usage: bin/check-performance BASE_COMMIT [REVIEWED_YT_DLP]")
+    if subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT, text=True):
+        sys.exit("Commit your changes first: the candidate is measured and labelled as HEAD, so uncommitted "
+                 "changes would be credited to the wrong commit or compared against themselves.")
     base = subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options", sys.argv[1] + "^{commit}"],
                                    cwd=ROOT, text=True).strip()
     candidate = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
@@ -314,16 +318,25 @@ def main():
         for folder in [home, local, share, helpers]:
             folder.mkdir(mode=0o700)
         stage_extractor(helpers / "yt-dlp", sys.argv[2] if len(sys.argv) == 3 else None)
-        candidate_size, candidate_test, candidate_app = build(ROOT, target, candidate, scratch, "candidate")
-        apps = {"candidate": candidate_app}
         if base == candidate:
+            candidate_size, candidate_test, candidate_app = build(ROOT, target, candidate, scratch, "candidate")
+            apps = {"candidate": candidate_app}
             after = dict(measure(candidate_test, home), binary_bytes=candidate_size)
             before = after
         else:
             base_tree = scratch / "base"
             subprocess.run(["git", "worktree", "add", "--detach", base_tree, base], cwd=ROOT, check=True)
             try:
-                base_size, base_test, apps["base"] = build(base_tree, target, base, scratch, "base")
+                # Compiling the app is mostly single-threaded, so the base builds alongside the
+                # candidate, in a copy of the target that already holds the release dependencies.
+                base_target = scratch / "base-target"
+                if (target / "release").is_dir():
+                    shutil.copytree(target / "release", base_target / "release", symlinks=True)
+                with ThreadPoolExecutor() as pool:
+                    base_build = pool.submit(build, base_tree, base_target, base, scratch, "base")
+                    candidate_size, candidate_test, candidate_app = build(ROOT, target, candidate, scratch, "candidate")
+                    base_size, base_test, base_app = base_build.result()
+                apps = {"candidate": candidate_app, "base": base_app}
                 before = dict(measure(base_test, home), binary_bytes=base_size)
                 after = dict(measure(candidate_test, home), binary_bytes=candidate_size)
             finally:

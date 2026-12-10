@@ -891,8 +891,9 @@ fn retry_reloads_explore_after_the_first_request_fails() -> Result<()> {
             view.error = Some("Could not load the playlist".into());
         });
         ui.frame().await;
-        // The offline page's two lines and 36 px Retry button, centered in the page.
-        let retry = point(px(480.), px(468.));
+        // Retry sits 428 to 464 px from the window's top, where the web's offline page
+        // puts "Go to downloads".
+        let retry = point(px(480.), px(446.));
         ui.hover(retry).await;
         ui.click(retry, gpui::MouseButton::Left);
         ui.update(|view, _, cx| {
@@ -911,6 +912,32 @@ fn retry_reloads_explore_after_the_first_request_fails() -> Result<()> {
             assert_eq!(view.page.title, "Explore recovered");
             assert!(view.sync.page_error.is_none());
         });
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn back_online_reloads_the_offline_page_without_retry() -> Result<()> {
+    check_cache(|view, _, cx| {
+        view.account = None;
+        view.navigate(Route::Explore, cx);
+        let request = take_page_request(view);
+        deliver_page(view, request, Err("Connection refused".into()), cx);
+        assert!(matches!(
+            view.network,
+            super::super::window::Network::Offline(_)
+        ));
+        view.back_online(cx);
+        assert!(matches!(
+            view.network,
+            super::super::window::Network::BackOnline(_)
+        ));
+        assert!(matches!(
+            reply(view, page("Explore recovered", "explore-tail"), cx),
+            Query::Revalidate(query) if matches!(*query, Query::Explore)
+        ));
+        assert_eq!(view.page.title, "Explore recovered");
+        assert!(view.sync.page_error.is_none());
     })
 }
 
@@ -3186,6 +3213,40 @@ fn clicking_a_queued_row_plays_it_and_dragging_reorders() -> Result<()> {
                 "A drag must not change the playing song"
             );
         });
+        // As on the web, a row also drags from its More button, which still opens its menu
+        // on a click.
+        let more = |index: usize| row(index, f32::from(queue.size.width) - 26.);
+        ui.hover(more(3)).await;
+        ui.press(more(3)).await;
+        ui.drag_to(row(2, 120.)).await;
+        ui.drag_to(more(1)).await;
+        ui.release(more(1));
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert_eq!(
+                order(view),
+                ids,
+                "Dragging row 3 by its More button onto row 1 must reorder the queue"
+            );
+            assert!(view.overlay.is_none(), "A drag must not open the menu");
+        });
+        ui.hover(more(2)).await;
+        ui.press(more(2)).await;
+        ui.release(more(2));
+        ui.frame().await;
+        ui.update(|view, window, cx| {
+            assert!(
+                matches!(&view.overlay, Some(crate::app::Overlay::Track { track, .. }) if track.id == ids[2]),
+                "Clicking More must open its row's menu"
+            );
+            assert_eq!(order(view), ids, "A click on More must not reorder the queue");
+            assert!(
+                view.player_page.reorder.is_none(),
+                "A click on More must not leave its row following the pointer"
+            );
+            view.close_overlay(window, cx);
+        });
+        ui.frame().await;
 
         let start_drag = async |cx: &mut gpui::AsyncApp| {
             let mut ui = NativeWindow { window, cx };

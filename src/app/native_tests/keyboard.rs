@@ -174,19 +174,19 @@ fn settings_dropdown_arrows_start_at_the_selected_option() -> anyhow::Result<()>
     type SelectedIndex = fn(&Music) -> usize;
     check_cache_window(async |mut ui| {
         let choices: [(_, _, _, _, SelectedIndex); 3] = [
-            ("Audio quality", 5, 1, 2, |view| {
+            ("Audio quality", 3, 1, 2, |view| {
                 AudioQuality::ALL
                     .iter()
                     .position(|choice| *choice == view.library.quality)
                     .unwrap()
             }),
-            ("Video quality", 6, 4, 7, |view| {
+            ("Video quality", 4, 4, 7, |view| {
                 VideoQuality::ALL
                     .iter()
                     .position(|choice| *choice == view.library.video_quality)
                     .unwrap()
             }),
-            ("Playback speed", 7, 3, 7, |view| {
+            ("Playback speed", 5, 3, 7, |view| {
                 PlaybackSpeed::ALL
                     .iter()
                     .position(|choice| *choice == view.library.speed)
@@ -234,6 +234,41 @@ fn settings_dropdown_arrows_start_at_the_selected_option() -> anyhow::Result<()>
                     assert!(opener.is_focused(window), "{label} focus returned");
                 });
             }
+        }
+    })
+}
+
+/// The category list is one Tab stop, as on the web: Tab lands on the selected section, Up and
+/// Down move focus round the list without selecting, Enter selects, and Shift+Tab from the
+/// section returns to the category focus last moved to.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn settings_categories_are_one_tab_stop_moved_with_arrows() -> anyhow::Result<()> {
+    use crate::app::SettingsSection::{About, General, Playback};
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| view.open_overlay(Overlay::Settings, window, cx));
+        ui.frame().await;
+        for (keys, focused, selected) in [
+            (&["tab", "tab"][..], Some(General), General),
+            (&["down"][..], Some(Playback), General),
+            (&["tab"][..], None, General),
+            (&["shift-tab"][..], Some(Playback), General),
+            (&["up", "up"][..], Some(About), General),
+            (&["enter"][..], Some(About), About),
+            (&["down", "tab", "tab", "tab"][..], Some(About), About),
+        ] {
+            for name in keys {
+                ui.key(name).await;
+            }
+            ui.update(|view, window, _| {
+                assert_eq!(
+                    view.focused_settings_category(window),
+                    focused,
+                    "focus after {keys:?}"
+                );
+                assert_eq!(view.settings_section, selected, "section after {keys:?}");
+            });
         }
     })
 }
@@ -587,7 +622,7 @@ mod focus_return {
                     view.settings_section = SettingsSection::Playback;
                     view.open_overlay(Overlay::Settings, window, cx);
                 },
-                tabs: 5,
+                tabs: 3,
                 open: Input::Keys(&["enter"]),
                 opened: |view| matches!(view.overlay, Some(Overlay::SettingChoices(..))),
                 close: ESCAPE,
@@ -1249,9 +1284,27 @@ fn country_arrows_choose_the_highlighted_country_after_tabbing_into_rows() -> an
             music.country_picker(window, cx);
         });
         ui.frame().await;
+        let opened = super::render::capture_frame(window, ui.cx, "country-opened");
+
+        // Like the web, no row is highlighted until focus moves onto one, which
+        // then gets a 5% white fill and Chrome's #3ea6ff focus ring.
+        ui.key("tab").await;
+        let focused = super::render::capture_frame(window, ui.cx, "country-focused");
+        let count = |image: &image::RgbaImage, color: [u8; 3]| {
+            image.pixels().filter(|pixel| pixel.0[..3] == color).count()
+        };
+        let fill = [0x2c, 0x2c, 0x2c];
+        let ring = [0x3e, 0xa6, 0xff];
+        assert!(
+            count(&focused, fill) > count(&opened, fill) + 5000,
+            "Only a focused country row gets the web's 5% fill"
+        );
+        assert!(
+            count(&focused, ring) > count(&opened, ring) + 300,
+            "A focused country row must show the web's blue focus ring"
+        );
 
         // Tab onto the second country row.
-        ui.key("tab").await;
         ui.key("tab").await;
         super::render::capture_frame(window, ui.cx, "country-before-arrow");
         ui.key("down").await;

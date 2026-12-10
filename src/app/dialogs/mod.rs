@@ -65,7 +65,10 @@ pub(in crate::app) enum PageSort {
 }
 
 // Music holds a single overlay, so the inline song in `Track` costs nothing worth a box.
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "only one overlay is open at a time, so its largest variant costs no memory worth boxing"
+)]
 #[derive(Clone)]
 pub(in crate::app) enum Overlay {
     Help,
@@ -441,6 +444,7 @@ impl Music {
         {
             return;
         }
+        let from_category = self.focused_settings_category(window);
         let root = self.focus_scope(window);
         let current = window.focused(cx);
         // Only tab stops inside the dialog participate. Keep this derived from the
@@ -458,6 +462,13 @@ impl Music {
             controls.push(focus);
             window.focus_next(cx);
         }
+        if matches!(self.overlay, Some(Overlay::Settings)) {
+            let stop = from_category
+                .or(self.settings_category_stop.filter(|_| backward))
+                .unwrap_or(self.settings_section);
+            let stop = &self.settings_categories[stop as usize];
+            controls.retain(|focus| focus == stop || !self.settings_categories.contains(focus));
+        }
         if controls.is_empty() {
             window.focus(root, cx);
             return;
@@ -471,6 +482,10 @@ impl Music {
             index.map_or(0, |index| (index + 1) % controls.len())
         };
         window.focus(&controls[next], cx);
+        let to_category = self.focused_settings_category(window);
+        if to_category.is_some() || (backward && from_category.is_some()) {
+            self.settings_category_stop = to_category;
+        }
         // The scroll children start with the hidden title and optional episode subtitle.
         let menu_preamble = match &self.overlay {
             Some(Overlay::Track { track, .. }) => {
@@ -540,6 +555,7 @@ impl Music {
         self.close_overlay(window, cx);
         if matches!(overlay, Overlay::Settings) {
             self.settings_listed = true;
+            self.settings_category_stop = None;
         }
         let first_item = matches!(
             overlay,
@@ -684,7 +700,7 @@ impl Music {
         };
         div()
             .id(id)
-            .keyboard_control(self.theme)
+            .keyboard_control_on(self.theme, self.theme.panel)
             .w_full()
             .h(px(48.))
             .px(px(8.))
@@ -767,10 +783,16 @@ impl Music {
             .on_click(cx.listener(|view, _, window, cx| view.close_overlay(window, cx)))
     }
 
-    /// Dims the page with music.youtube.com's 30% black dialog backdrop.
+    /// Dims the page, and the video with it, with music.youtube.com's 30% black dialog
+    /// backdrop.
     pub(in crate::app) fn backdrop(&self, body: AnyElement, cx: &Context<Self>) -> AnyElement {
+        let covers = self.covers_video();
+        let dimmed = self.player_page.video_dimmed.clone();
         Self::dismiss_layer(Self::close_overlay, cx)
-            .on_children_prepainted(self.covers_video())
+            .on_children_prepainted(move |bounds, window, cx| {
+                dimmed.set(true);
+                covers(bounds, window, cx);
+            })
             .id("dialog-focus")
             .bg(gpui::black().opacity(0.3))
             .flex()
@@ -1101,7 +1123,7 @@ impl Music {
             let seconds = chapter.start_seconds;
             div()
                 .id(("chapter", index))
-                .keyboard_control(self.theme)
+                .keyboard_control_on(self.theme, self.theme.panel)
                 .py(px(12.))
                 .px(px(8.))
                 .flex()
@@ -1475,7 +1497,7 @@ impl Music {
                                                 ElementId::from("save-liked-music")
                                             }
                                         })
-                                        .keyboard_control(view.theme)
+                                        .keyboard_control_on(view.theme, view.theme.panel)
                                         .track_focus(
                                             &view.picker_focus.handle(destination.clone(), cx),
                                         )

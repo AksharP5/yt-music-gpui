@@ -916,7 +916,10 @@ struct Rows {
 }
 
 // A single-line search field keeps GPUI's inline shaping and decoration storage.
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "an input holds one shaped value; boxing a single line would allocate on every keystroke"
+)]
 enum Lines {
     Single(ShapedLine),
     Wrapped {

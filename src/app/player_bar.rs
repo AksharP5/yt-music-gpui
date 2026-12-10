@@ -235,7 +235,7 @@ fn side_width(width: f32) -> f32 {
     } else if width < COMPACT_BELOW {
         241.
     } else {
-        280.
+        328.
     }
 }
 
@@ -651,7 +651,6 @@ impl Music {
                     .pr(px(16.))
                     .flex()
                     .items_center()
-                    .gap(px(if compact { 0. } else { 32. }))
                     .child({
                         // An hour-long track's time needs more than the web's
                         // width, so it widens the controls instead of covering the artwork.
@@ -707,7 +706,7 @@ impl Music {
                     }))
                     .child(
                         div()
-                            .w(px(if compact { side } else { side + captions_width }))
+                            .w(px(side))
                             .relative()
                             .flex_shrink_0()
                             .flex()
@@ -1297,6 +1296,6 @@ mod tests {
         assert_eq!(super::side_width(935.), 148.);
         assert_eq!(super::side_width(936.), 241.);
         assert_eq!(super::side_width(1149.), 241.);
-        assert_eq!(super::side_width(1150.), 280.);
+        assert_eq!(super::side_width(1150.), 328.);
     }
 }

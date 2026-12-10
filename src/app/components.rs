@@ -74,11 +74,16 @@ pub(in crate::app) trait PageLink: InteractiveElement + Sized {
 
 impl<T: InteractiveElement> PageLink for T {}
 
-pub(in crate::app) trait KeyboardControl:
-    StatefulInteractiveElement + Styled + Sized
-{
+pub(crate) trait KeyboardControl: StatefulInteractiveElement + Styled + Sized {
     fn keyboard_control(self, theme: Theme) -> Self {
-        self.tab_index(0).keyboard_focus_style(theme, |style| style)
+        self.keyboard_control_on(theme, theme.bg)
+    }
+
+    /// [`Self::keyboard_control`] for a control on a menu or dialog, which keeps showing
+    /// that `surface` inside its ring instead of the page color.
+    fn keyboard_control_on(self, theme: Theme, surface: impl Into<Hsla>) -> Self {
+        self.tab_index(0)
+            .focus_ring(theme, surface.into(), |style| style)
     }
 
     /// The web's keyboard focus for an icon button: its circle filled with white at 10%,
@@ -131,18 +136,27 @@ pub(in crate::app) trait KeyboardControl:
         theme: Theme,
         update: impl FnOnce(StyleRefinement) -> StyleRefinement,
     ) -> Self {
+        self.focus_ring(theme, theme.bg, update)
+    }
+
+    fn focus_ring(
+        self,
+        theme: Theme,
+        surface: Hsla,
+        update: impl FnOnce(StyleRefinement) -> StyleRefinement,
+    ) -> Self {
         self.focus_visible(move |style| {
             // Chrome's focus ring, which the web uses for links and buttons: a 2px
             // #3ea6ff band centered on the edge with a 1px white line outside it.
             // Shadows leave inline text and control sizes unchanged, and the inner
             // half stays visible when an ancestor clips the outer ring. GPUI fills
-            // outer shadows edge to edge, so the page color covers the blue under
-            // a transparent control.
+            // outer shadows edge to edge, so the surface behind the control covers
+            // the blue under a transparent control.
             let blue: Hsla = rgb(0x3ea6ff).into();
             update(style).shadow(vec![
                 BoxShadow::new(px(0.), px(0.), theme.text).spread_radius(px(2.)),
                 BoxShadow::new(px(0.), px(0.), blue).spread_radius(px(1.)),
-                BoxShadow::new(px(0.), px(0.), theme.bg),
+                BoxShadow::new(px(0.), px(0.), surface),
                 BoxShadow::new(px(0.), px(0.), blue)
                     .spread_radius(px(1.))
                     .inset(),
@@ -732,7 +746,7 @@ impl HintPlacement {
             anchor: anchor.get(),
             // GPUI lays tooltips out outside the window's element tree, so they
             // don't inherit its font and would draw in the system font.
-            child: div().font_family("Roboto").child(child).into_any_element(),
+            child: div().font(roboto()).child(child).into_any_element(),
         }
     }
 
@@ -847,6 +861,7 @@ pub(in crate::app) fn ltr_mark(text: &str) -> &'static str {
 }
 
 /// Like the web's title attribute: hovering a line that may be cut short shows all of it.
+/// Chrome lays that tooltip out in its line's direction, so it reads left to right too.
 /// Lines with the same text share an ID, which only shares the same tooltip.
 pub(in crate::app) fn full_text(
     line: Div,
@@ -855,7 +870,9 @@ pub(in crate::app) fn full_text(
 ) -> Stateful<Div> {
     let text = text.into();
     line.id(ElementId::Name(text.clone()))
-        .when(!text.trim().is_empty(), |line| line.hint(text, theme))
+        .when(!text.trim().is_empty(), |line| {
+            line.hint(left_to_right(text), theme)
+        })
 }
 /// A round icon button. Its tooltip names what it does, which the icon alone can't:
 /// one icon serves several controls, and one control swaps icons with its state.
