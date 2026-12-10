@@ -496,6 +496,7 @@ impl Actor<'_> {
                     self.state.message(value, self.events)
                 });
             self.video.take();
+            self.state.release_memory_on_load = true;
             if result.is_err() {
                 let _ = self.events.send_blocking(PlayerEvent::VideoError {
                     message: "Could not disable the video track".into(),

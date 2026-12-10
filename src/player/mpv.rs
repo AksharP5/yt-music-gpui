@@ -512,6 +512,19 @@ pub(super) struct PlaybackState {
     pub(super) captions_enabled: bool,
     /// Whether the loaded file has its caption track. mpv drops it with the file.
     pub(super) captions_added: bool,
+    /// Set when video detaches; the next file load returns its freed memory.
+    pub(super) release_memory_on_load: bool,
+}
+
+/// glibc keeps freed memory resident, so the decoder and renderer buffers that
+/// leaving video frees would stay in the process. Trimming holds the allocator
+/// for several milliseconds and slows the switch frame if it overlaps it, so it
+/// waits for the next file load, after the old stream is gone.
+fn release_freed_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::malloc_trim(0);
+    }
 }
 
 impl PlaybackState {
@@ -749,6 +762,9 @@ impl PlaybackState {
                 if let Some(track_id) = self.current.filter(|id| Some(*id) == self.desired) =>
             {
                 self.loaded = true;
+                if std::mem::take(&mut self.release_memory_on_load) {
+                    release_freed_memory();
+                }
                 let _ = events.send_blocking(PlayerEvent::Started {
                     track_id,
                     paused: self.paused,
