@@ -71,7 +71,7 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(Overlay::SettingChoices(_, opener)) = &mut self.overlay {
+        if let Some(Overlay::SettingChoices(_, opener, _)) = &mut self.overlay {
             return_focus(opener.take(), &self.overlay_focus, window, cx);
             self.overlay = Some(Overlay::Settings);
             cx.notify();
@@ -133,17 +133,18 @@ impl Music {
                         Transformation::rotate(Radians(-std::f32::consts::FRAC_PI_2)),
                     ))
                     .on_click(cx.listener(move |view, _, window, cx| {
-                        view.overlay = Some(Overlay::SettingChoices(kind, window.focused(cx)));
-                        window.focus(
-                            if kind.selected_index(&view.library).is_some() {
-                                &view.settings_selection_focus
-                            } else {
-                                &view.settings_focus
-                            },
-                            cx,
-                        );
-                        let bounds = field_bounds.get();
-                        view.overlay_anchor = Some(point(bounds.left(), bounds.bottom()));
+                        view.overlay = Some(Overlay::SettingChoices(
+                            kind,
+                            window.focused(cx),
+                            field_bounds.get(),
+                        ));
+                        view.menu_scroll = ScrollHandle::new();
+                        if let Some(index) = kind.selected_index(&view.library) {
+                            view.menu_scroll.scroll_to_item(index);
+                            window.focus(&view.settings_selection_focus, cx);
+                        } else {
+                            window.focus(&view.settings_focus, cx);
+                        }
                         cx.notify();
                     })),
             )
@@ -381,7 +382,7 @@ impl Music {
             .absolute()
             .inset_0()
             .child(self.backdrop(body.into_any_element(), cx));
-        if let Some(Overlay::SettingChoices(kind, _)) = self.overlay {
+        if let Some(Overlay::SettingChoices(kind, _, field)) = self.overlay {
             let selected = kind.selected_index(&self.library);
             let choices = match kind {
                 SettingMenu::Speed => PlaybackSpeed::ALL
@@ -394,33 +395,40 @@ impl Music {
                     .map(|quality| quality.label().to_owned())
                     .to_vec(),
             };
-            let surface = rgb(0x4e4e4e);
             let menu = div()
                 .id("settings-options")
                 .track_focus(&self.settings_focus)
                 .tab_group()
                 .tab_stop(false)
-                .w(px(186.))
+                .w(field.size.width)
                 .max_h(px(320.))
                 .overflow_y_scroll()
-                .py(px(8.))
-                .bg(surface)
+                .track_scroll(&self.menu_scroll)
+                .bg(rgb(0x4e4e4e))
+                .shadow(vec![
+                    BoxShadow::new(px(0.), px(2.), gpui::black().opacity(0.14)).blur_radius(px(2.)),
+                    BoxShadow::new(px(0.), px(1.), gpui::black().opacity(0.12)).blur_radius(px(5.)),
+                    BoxShadow::new(px(0.), px(3.), gpui::black().opacity(0.2))
+                        .blur_radius(px(1.))
+                        .spread_radius(px(-2.)),
+                ])
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .children(choices.into_iter().enumerate().map(|(index, label)| {
                     div()
                         .id(("setting-option", index))
-                        .keyboard_control_on(self.theme, surface)
+                        .tab_index(0)
+                        .focus_visible(|row| row.bg(rgb(0x636363)))
                         .px(px(16.))
-                        .h(px(40.))
+                        .h(px(48.))
                         .flex()
                         .items_center()
-                        .text_size(px(14.))
+                        .text_size(px(16.))
                         .cursor_pointer()
                         .when(selected == Some(index), |row| {
                             row.track_focus(&self.settings_selection_focus)
-                                .bg(gpui::white().opacity(0.1))
+                                .font_weight(FontWeight::BOLD)
                         })
-                        .hover(|row| row.bg(gpui::white().opacity(0.1)))
+                        .hover(|row| row.bg(rgb(0x636363)))
                         .child(label)
                         .on_click(cx.listener(move |view, _, window, cx| {
                             view.close_settings_menu(window, cx);
@@ -441,11 +449,8 @@ impl Music {
                             }
                         }))
                 }));
-            let position = self
-                .overlay_anchor
-                .unwrap_or_else(|| point(window.viewport_size().width / 2., px(200.)));
             overlay = overlay.child(self.anchored_menu(
-                position,
+                point(field.left(), field.top() - px(4.)),
                 px(24.),
                 menu,
                 Self::close_settings_menu,
