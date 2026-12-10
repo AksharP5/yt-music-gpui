@@ -571,12 +571,17 @@ impl Music {
             ("library-sort-menu", "library-sort-option")
         };
         let highlight = gpui::white().opacity(0.1);
+        let surface = if playlist {
+            rgb(0x282828)
+        } else {
+            rgb(0x212121)
+        };
         let options = choices.iter().enumerate().map(|(index, choice)| {
             let reload = choice.reload.clone();
             let selected = choice.selected;
             div()
                 .id((option_id, index))
-                .keyboard_control(theme)
+                .keyboard_control_on(theme, surface)
                 .h(px(48.))
                 .px(px(16.))
                 .flex()
@@ -626,14 +631,14 @@ impl Music {
                 .left_0()
                 .py(px(8.))
                 .rounded(px(12.))
-                .bg(rgb(0x282828))
+                .bg(surface)
                 .children(options)
         } else {
             menu.top(px(46.))
                 .right_0()
                 .w(px(307.))
                 .rounded(px(2.))
-                .bg(rgb(0x212121))
+                .bg(surface)
                 .border_1()
                 .border_color(highlight)
                 .child(
