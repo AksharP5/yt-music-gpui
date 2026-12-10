@@ -385,6 +385,8 @@ impl Music {
             overlay: (startup == Startup::Connect).then_some(Overlay::SignIn { error: None }),
             settings_section: SettingsSection::General,
             settings_listed: true,
+            settings_categories: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            settings_category_stop: None,
             overlay_anchor: None,
             overlay_button: None,
             overlay_focus: cx.focus_handle(),

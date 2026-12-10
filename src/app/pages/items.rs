@@ -538,7 +538,10 @@ impl Music {
             .child(self.byline(explicit, byline, text_size, cx))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shelves and grids pass each card's item, position, width and layouts separately"
+    )]
     pub(in crate::app) fn card(
         &mut self,
         item: Item,
