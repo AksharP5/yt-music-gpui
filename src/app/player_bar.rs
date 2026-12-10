@@ -1041,23 +1041,21 @@ impl Music {
                                     view.save_preferences();
                                 }
                             }))
-                            .on_scroll_wheel(cx.listener(
-                                |view, event: &ScrollWheelEvent, _, cx| {
-                                    // Like the web, each wheel event steps the volume by 10, whatever its size.
-                                    let delta = event.delta.pixel_delta(px(1.));
-                                    let step = if delta.y != px(0.) { delta.y } else { delta.x };
-                                    if step != px(0.) {
-                                        cx.stop_propagation();
-                                        // A muted slider steps from the volume it will unmute to.
-                                        if view.set_volume(
-                                            view.library.volume + 10. * f64::from(step.signum()),
-                                            cx,
-                                        ) {
-                                            view.save_preferences();
-                                        }
+                            .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
+                                // Like the web, each wheel event steps the volume by 10, whatever its size.
+                                let delta = event.delta.pixel_delta(px(1.));
+                                let step = if delta.y != px(0.) { delta.y } else { delta.x };
+                                if step != px(0.) {
+                                    cx.stop_propagation();
+                                    // A muted slider steps from the volume it will unmute to.
+                                    if view.set_volume(
+                                        view.library.volume + 10. * f64::from(step.signum()),
+                                        cx,
+                                    ) {
+                                        view.save_preferences();
                                     }
-                                },
-                            ))
+                                }
+                            }))
                             // A muted slider sits at zero, as on the web.
                             .child(slider(
                                 (self.library.effective_volume() / 100.) as f32,

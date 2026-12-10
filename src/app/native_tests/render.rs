@@ -70,7 +70,7 @@ pub(super) async fn wait_for_quiescence(
     }
 }
 
-pub(in crate::app) async fn key(window: WindowHandle<Music>, cx: &mut AsyncApp, key: &str) {
+pub(in crate::app) async fn key(window: WindowHandle<Music>, cx: &mut AsyncApp, key: &'static str) {
     cx.update_window(window.into(), |_, window, cx| {
         let keystroke = gpui::Keystroke::parse(key).unwrap();
         window.dispatch_keystroke(keystroke.clone(), cx);
@@ -106,11 +106,12 @@ async fn scroll_wheel(
         ui.cx
             .update_window(ui.window.into(), |_, window, cx| {
                 window.dispatch_event(
-                    gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+                    gpui::PlatformInput::Scroll(gpui::ScrollEvent {
                         position: point(window.viewport_size().width * x_fraction, y),
                         delta: gpui::ScrollDelta::Pixels(delta),
                         modifiers: Default::default(),
                         touch_phase: gpui::TouchPhase::Moved,
+                        source: gpui::ScrollSource::Pointer,
                     }),
                     cx,
                 );
@@ -200,7 +201,7 @@ async fn keyboard_survives_replacement_and_scrolls_lists(ui: &mut NativeWindow<'
         assert!(!music.focus.is_focused(window));
         capture(window, "focused-home-card");
     });
-    ui.key("secondary-r").await;
+    ui.key(crate::input::secondary!("r")).await;
     ui.update(|music, _, cx| {
         let job = super::navigation::take_page_request(music);
         assert!(
@@ -1584,11 +1585,12 @@ async fn home_background(ui: &mut NativeWindow<'_>) {
         "Home art keeps its sharp edge"
     );
     assert_eq!(*baseline.get_pixel(1220, 400), bg, "Home art ends at 49vh");
-    ui.dispatch([gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+    ui.dispatch([gpui::PlatformInput::Scroll(gpui::ScrollEvent {
         position: point(px(1220.), px(500.)),
         delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-260.))),
         modifiers: Default::default(),
         touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
     })]);
     ui.frame().await;
     ui.update(|music, window, cx| {

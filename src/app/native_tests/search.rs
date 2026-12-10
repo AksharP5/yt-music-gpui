@@ -8,7 +8,7 @@ use crate::library::Repeat;
 use crate::search::{Search, SearchFilter, SearchScope};
 use gpui::{
     AppContext, AsyncApp, Focusable, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput,
-    ScrollDelta, ScrollWheelEvent, TouchPhase, WindowHandle, point, px, size,
+    ScrollDelta, ScrollEvent, TouchPhase, WindowHandle, point, px, size,
 };
 
 async fn type_with_suggestions(window: WindowHandle<Music>, cx: &mut AsyncApp) {
@@ -268,7 +268,7 @@ fn mouse_reaches_the_last_filter_in_a_clipped_search_row() -> anyhow::Result<()>
         });
         let row = point(right - px(120.), px(86.));
         ui.hover(row).await;
-        ui.dispatch([PlatformInput::ScrollWheel(ScrollWheelEvent {
+        ui.dispatch([PlatformInput::Scroll(ScrollEvent {
             position: row,
             delta: ScrollDelta::Pixels(point(px(-2000.), px(0.))),
             touch_phase: TouchPhase::Moved,
@@ -335,7 +335,7 @@ fn a_playlist_description_keeps_its_lines_through_an_edit() -> anyhow::Result<()
             commands.is_empty(),
             "Enter in the description must not save"
         );
-        ui.key("secondary-enter").await;
+        ui.key(crate::input::secondary!("enter")).await;
         let Ok(Command::Apply { mutation, .. }) = commands.try_recv() else {
             panic!("Cmd/Ctrl+Enter saves the form")
         };
@@ -464,31 +464,41 @@ fn undo_and_redo_step_through_typed_runs_in_the_search_box() -> anyhow::Result<(
     check_cache_window(async |mut ui| {
         let window = ui.window;
         ui.update(|music, window, cx| window.focus(&music.search.focus_handle(cx), cx));
-        for keystroke in ["l", "o", "f", "i", "secondary-a", "j", "a", "z", "z"] {
+        for keystroke in [
+            "l",
+            "o",
+            "f",
+            "i",
+            crate::input::secondary!("a"),
+            "j",
+            "a",
+            "z",
+            "z",
+        ] {
             ui.key(keystroke).await;
         }
         assert_eq!(field(window, ui.cx), "jazz");
         // Replacing the selection and the typing after it undo together.
-        ui.key("secondary-z").await;
+        ui.key(crate::input::secondary!("z")).await;
         assert_eq!(field(window, ui.cx), "lofi");
-        ui.key("secondary-z").await;
+        ui.key(crate::input::secondary!("z")).await;
         assert_eq!(field(window, ui.cx), "");
-        ui.key("secondary-z").await;
+        ui.key(crate::input::secondary!("z")).await;
         assert_eq!(field(window, ui.cx), "");
-        ui.key("secondary-shift-z").await;
+        ui.key(crate::input::secondary!("shift-z")).await;
         assert_eq!(field(window, ui.cx), "lofi");
-        ui.key("secondary-shift-z").await;
+        ui.key(crate::input::secondary!("shift-z")).await;
         assert_eq!(field(window, ui.cx), "jazz");
         // Undo brings back the selection too, so typing replaces "lofi", and that
         // new edit drops the step Redo would bring back.
-        ui.key("secondary-z").await;
+        ui.key(crate::input::secondary!("z")).await;
         ui.key("s").await;
-        ui.key("secondary-shift-z").await;
+        ui.key(crate::input::secondary!("shift-z")).await;
         assert_eq!(field(window, ui.cx), "s");
         assert!(search_focused(window, ui.cx));
         ui.key("backspace").await;
         assert_eq!(field(window, ui.cx), "");
-        ui.key("secondary-z").await;
+        ui.key(crate::input::secondary!("z")).await;
         ui.key("o").await;
         assert_eq!(field(window, ui.cx), "so");
     })
@@ -611,7 +621,7 @@ fn typing_requests_at_once_then_throttles_to_the_newest_text() -> anyhow::Result
         });
         ui.frame().await;
         // Each key is its own event, without waiting for a frame in between.
-        let typed = |cx: &mut AsyncApp, keys: &[&str]| {
+        let typed = |cx: &mut AsyncApp, keys: &[&'static str]| {
             for key in keys {
                 cx.update_window(window.into(), |_, window, cx| {
                     window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
@@ -916,11 +926,12 @@ fn last_search_suggestion_is_clickable_in_a_short_window() -> anyhow::Result<()>
                 ui.cx
                     .update_window(window.into(), |_, window, cx| {
                         window.dispatch_event(
-                            PlatformInput::ScrollWheel(ScrollWheelEvent {
+                            PlatformInput::Scroll(ScrollEvent {
                                 position: point(px(400.), px(200.)),
                                 delta: ScrollDelta::Pixels(point(px(0.), px(-200.))),
                                 modifiers: Default::default(),
                                 touch_phase: TouchPhase::Moved,
+                                source: gpui::ScrollSource::Pointer,
                             }),
                             cx,
                         );
