@@ -1471,7 +1471,9 @@ impl Music {
 }
 
 impl Music {
-    fn focus_after_navigation(&self, cx: &mut Context<Self>) {
+    fn focus_after_navigation(&mut self, cx: &mut Context<Self>) {
+        // A card a shelf arrow asked to focus belongs to the page being left.
+        self.card_focus = None;
         let focus = self.focus.clone();
         // The activated row or card can disappear with the old page. Restore a
         // stable focus target so shortcuts keep reaching Music after navigation.

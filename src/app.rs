@@ -140,6 +140,8 @@ pub struct Music {
     /// Like the web, a page reached while the keyboard is in use takes focus to its
     /// first control once it has drawn.
     focus_page: bool,
+    /// The card a shelf arrow pressed from the keyboard brought in, to focus once drawn.
+    card_focus: Option<usize>,
     sidebar_focus: VirtualListFocus,
     queue_focus: VirtualListFocus,
     search: Entity<SearchBox>,

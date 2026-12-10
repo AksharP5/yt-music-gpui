@@ -2411,6 +2411,91 @@ fn left_and_right_scroll_a_focused_shelf_instead_of_seeking() -> anyhow::Result<
     })
 }
 
+/// As on the web, Enter on a shelf's Next arrow scrolls the shelf and focuses the card it
+/// brought in, so Tab carries on from there.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn enter_on_a_shelf_arrow_focuses_the_card_it_brings_in() -> anyhow::Result<()> {
+    use super::performance::cards;
+    use crate::app::CatalogTarget;
+    use crate::app::sync::tests::page;
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, px, size};
+
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        ui.update(|view, window, cx| {
+            window.resize(size(px(1280.), px(800.)));
+            view.route = Route::Home;
+            view.page = page(0, false);
+            view.page.shelves = vec![cards(20)];
+            view.player_open = false;
+            view.error = None;
+            view.shelf_scroll.clear();
+            view.catalog_requests.cancel(CatalogTarget::Page);
+            view.rebuild_rows();
+            cx.notify();
+        });
+        let mut row = None;
+        for _ in 0..10 {
+            ui.frame().await;
+            row = ui.update(|view, _, _| {
+                view.shelf_scroll
+                    .get(&0)
+                    .and_then(|shelf| shelf.bounds_for_item(0))
+            });
+            if row.is_some() {
+                break;
+            }
+        }
+        let row = row.expect("the shelf is drawn");
+        // Pressed on the first card and released off it: focus stays on the card, unclicked.
+        let card = point(row.left() + px(40.), row.top() + px(40.));
+        ui.cx
+            .update_window(window.into(), |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: card,
+                        click_count: 1,
+                        first_mouse: false,
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: point(px(2.), px(2.)),
+                        click_count: 1,
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+        ui.frame().await;
+        let first_card = ui.update(|_, window, cx| window.focused(cx).unwrap());
+
+        ui.key("shift-tab").await;
+        let next = ui.update(|view, window, cx| {
+            assert_eq!(view.shelf_scroll[&0].offset().x, px(0.));
+            window.focused(cx).unwrap()
+        });
+        ui.key("enter").await;
+        ui.frame().await;
+        ui.update(|view, window, cx| {
+            assert!(
+                view.shelf_scroll[&0].offset().x < px(0.),
+                "Next scrolls the shelf"
+            );
+            let focused = window.focused(cx).unwrap();
+            assert_ne!(focused, next, "focus leaves the arrow");
+            assert_ne!(focused, first_card, "for a card further along");
+            assert_ne!(focused, view.focus);
+        });
+    })
+}
+
 /// As on the web, Enter on a page control past an open sign-in prompt works the control and
 /// closes the prompt, back on its opener, as a click there would. A prompt or menu the
 /// control opens stays.
