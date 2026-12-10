@@ -65,7 +65,10 @@ pub(in crate::app) enum PageSort {
 }
 
 // Music holds a single overlay, so the inline song in `Track` costs nothing worth a box.
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "only one overlay is open at a time, so its largest variant costs no memory worth boxing"
+)]
 #[derive(Clone)]
 pub(in crate::app) enum Overlay {
     Help,
