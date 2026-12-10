@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs the native window tests, each in its own process with a fresh private runtime, data and
 # cache directory and a private session bus. Pass test names to run only those, or --offline to
-# skip the tests that reach YouTube. Every test runs even after a failure; the files of each run
+# skip the tests that reach YouTube. --shard K/N then keeps every Nth test, starting at the Kth,
+# so N machines can split the suite. Every test runs even after a failure; the files of each run
 # stay in its runtime directory. On Linux these tests require /tmp to be mounted as tmpfs.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
@@ -25,6 +26,13 @@ if [[ ${1:-} == --offline ]]; then
   skip+=("${online[@]}")
   shift
 fi
+shard=1/1
+if [[ ${1:-} == --shard ]]; then
+  shard=$2
+  [[ $shard =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] && ((BASH_REMATCH[1] <= BASH_REMATCH[2])) ||
+    { echo "--shard takes K/N with 1 <= K <= N, not $shard" >&2; exit 1; }
+  shift 2
+fi
 
 if (($#)); then
   tests=("$@")
@@ -37,7 +45,8 @@ else
     printf '%s\n' "${tests[@]}" | grep -xF -- "$name" >/dev/null ||
       { echo "bin/test-native lists $name, which is not a native test" >&2; exit 1; }
   done
-  mapfile -t tests < <(printf '%s\n' "${tests[@]}" | grep -vxF -f <(printf '%s\n' "${skip[@]}"))
+  mapfile -t tests < <(printf '%s\n' "${tests[@]}" | grep -vxF -f <(printf '%s\n' "${skip[@]}") |
+    awk -v shard="$shard" 'BEGIN { split(shard, s, "/") } (NR - s[1]) % s[2] == 0')
 fi
 
 failed=()
