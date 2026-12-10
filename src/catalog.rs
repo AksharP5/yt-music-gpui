@@ -1181,21 +1181,21 @@ impl Catalog {
     }
 
     pub fn more(&self, continuation: &Continuation) -> Result<Page> {
-        self.continuation(continuation, "More music")
+        self.continuation(continuation, true)
     }
 
     pub fn reload(&self, continuation: &Continuation) -> Result<Page> {
-        self.continuation(continuation, "")
+        self.continuation(continuation, false)
     }
 
-    fn continuation(&self, continuation: &Continuation, fallback_title: &str) -> Result<Page> {
+    fn continuation(&self, continuation: &Continuation, append: bool) -> Result<Page> {
         let data = self.request_with_continuation(
             "browse",
             json!({"continuation": continuation.token()}),
             Some(continuation),
         )?;
         self.bind_page(
-            parse_page(&data, fallback_title)?,
+            parse_browse_page(&data, if append { "More music" } else { "" }, append)?,
             &data,
             Some(continuation),
         )
@@ -2451,6 +2451,10 @@ fn suggestion_addable(row: &Value, playlist_id: &str, video_id: &str) -> bool {
 }
 
 pub fn parse_page(data: &Value, fallback_title: &str) -> Result<Page> {
+    parse_browse_page(data, fallback_title, false)
+}
+
+fn parse_browse_page(data: &Value, fallback_title: &str, append: bool) -> Result<Page> {
     let mut shelves = Vec::new();
     parse_shelves(data, &mut shelves);
     let editable_header = find(data, "musicEditablePlaylistDetailHeaderRenderer");
@@ -2511,7 +2515,10 @@ pub fn parse_page(data: &Value, fallback_title: &str) -> Result<Page> {
             .filter(|token| !token.is_empty())
             .map(Continuation::new),
     };
-    if shelves.is_empty() && find(data, "contents").is_none() {
+    if shelves.is_empty()
+        && find(data, "contents").is_none()
+        && !(append && data["responseContext"].is_object())
+    {
         bail!("YouTube Music returned no music. Try again or open a different collection.");
     }
     let (playlist_sort, podcast) = podcast_controls(data).map_or_else(
@@ -3311,6 +3318,21 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>(),
             ["first", "last"]
         );
+    }
+
+    #[test]
+    fn an_empty_browse_continuation_keeps_the_loaded_playlist() {
+        let end = json!({"responseContext": {}, "trackingParams": "tracking"});
+        let tracks = collect_collection_tracks(
+            playlist_page(&["first"], true),
+            || true,
+            |_| parse_browse_page(&end, "More music", true),
+        )
+        .unwrap();
+
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].details.set_video_id.as_deref(), Some("first"));
+        assert!(parse_page(&end, "Playlist").is_err());
     }
 
     #[test]

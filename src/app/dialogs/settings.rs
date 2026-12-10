@@ -23,6 +23,25 @@ const SECTIONS: [(SettingsSection, &str); 3] = [
     (SettingsSection::About, "About"),
 ];
 
+fn settings_row() -> Div {
+    div().py(px(20.)).border_b_1().border_color(rgb(0x4e4e4e))
+}
+
+fn about_row(title: &'static str, summary: impl Into<SharedString>) -> Div {
+    settings_row()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .child(div().text_size(px(16.)).line_height(px(19.)).child(title))
+        .child(
+            div()
+                .text_size(px(14.))
+                .line_height(px(19.6))
+                .text_color(rgb(0xaaaaaa))
+                .child(summary.into()),
+        )
+}
+
 impl SettingMenu {
     fn selected_index(self, library: &Library) -> Option<usize> {
         match self {
@@ -82,7 +101,6 @@ impl Music {
         &self,
         title: &'static str,
         kind: SettingMenu,
-        field_width: f32,
         cx: &Context<Self>,
     ) -> AnyElement {
         let field_bounds = Rc::new(Cell::new(Bounds::default()));
@@ -92,33 +110,28 @@ impl Music {
             SettingMenu::AudioQuality => self.library.quality.label().to_owned(),
             SettingMenu::VideoQuality => self.library.video_quality.label().to_owned(),
         };
-        div()
-            .py(px(20.))
+        settings_row()
             .flex()
             .items_center()
             .justify_between()
             .gap(px(20.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().text_size(px(16.)).child(title)),
-            )
+            .child(div().min_w_0().text_size(px(16.)).child(title))
             .child(
                 div()
                     .id(("setting-value", kind as usize))
                     .keyboard_control_on(self.theme, rgb(DIALOG_SURFACE))
                     .relative()
-                    .w(px(field_width))
+                    .flex_1()
+                    .h(px(42.))
                     .min_w(px(100.))
-                    .flex_shrink_0()
+                    .max_w(px(207.))
                     .py(px(8.))
                     .border_b_1()
                     .border_color(gpui::white().opacity(0.2))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .text_size(px(14.))
+                    .text_size(px(16.))
                     .cursor_pointer()
                     .child(
                         canvas(
@@ -156,11 +169,6 @@ impl Music {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let field_width = if window.viewport_size().width < px(936.) {
-            128.
-        } else {
-            186.
-        };
         // Below 616px the web shows either the list of sections or one section.
         let phone = window.viewport_size().width < px(616.);
         let listed = phone && self.settings_listed;
@@ -220,8 +228,7 @@ impl Music {
         match self.settings_section {
             SettingsSection::General => {
                 content = content.child(
-                    div()
-                        .py(px(20.))
+                    settings_row()
                         .flex()
                         .items_center()
                         .justify_between()
@@ -276,38 +283,21 @@ impl Music {
             }
             SettingsSection::Playback => {
                 content = content
-                    .child(self.setting_row(
-                        "Audio quality",
-                        SettingMenu::AudioQuality,
-                        field_width,
-                        cx,
-                    ))
-                    .child(self.setting_row(
-                        "Video quality",
-                        SettingMenu::VideoQuality,
-                        field_width,
-                        cx,
-                    ))
-                    .child(self.setting_row("Playback speed", SettingMenu::Speed, field_width, cx));
+                    .child(self.setting_row("Audio quality", SettingMenu::AudioQuality, cx))
+                    .child(self.setting_row("Video quality", SettingMenu::VideoQuality, cx))
+                    .child(self.setting_row("Playback speed", SettingMenu::Speed, cx));
             }
             SettingsSection::About => {
                 content = content
-                    .child(div().py(px(20.)).text_size(px(16.)).child("YouTube Music"))
+                    .child(about_row(
+                        "YouTube Music",
+                        format!("Version {}", env!("CARGO_PKG_VERSION")),
+                    ))
                     .child(
-                        div()
-                            .text_size(px(14.))
-                            .text_color(self.theme.muted)
-                            .child(format!("Version {}", env!("CARGO_PKG_VERSION"))),
-                    )
-                    .child(
-                        div()
+                        about_row("Project website", "github.com/AksharP5/yt-music-gpui")
                             .id("music-project")
                             .keyboard_control_on(self.theme, rgb(DIALOG_SURFACE))
-                            .mt(px(24.))
-                            .text_size(px(14.))
-                            .text_color(rgb(0x3ea6ff))
                             .cursor_pointer()
-                            .child("Project website")
                             .on_click(|_, _, cx| {
                                 cx.open_url("https://github.com/AksharP5/yt-music-gpui")
                             }),
