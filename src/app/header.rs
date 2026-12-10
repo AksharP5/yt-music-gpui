@@ -2,6 +2,30 @@
 
 use super::*;
 
+fn header_focus_ring(focus: &FocusHandle, radius: f32, outset: f32) -> impl IntoElement {
+    let focus = focus.clone();
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            if !window.last_input_was_keyboard() || !focus.is_focused(window) {
+                return;
+            }
+            for (outset, width, color) in [(outset + 1., 1., 0xffffff), (outset, 2., 0x3ea6ff)] {
+                window.paint_quad(quad(
+                    bounds.dilate(px(outset)),
+                    if radius == 0. { 0. } else { radius + outset },
+                    gpui::transparent_black(),
+                    width,
+                    rgb(color),
+                    BorderStyle::default(),
+                ));
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 /// Where the header's search field starts, wherever the web places it rather than centering
 /// it between the logo and the account controls.
 pub(in crate::app) fn search_left(width: f32, compact: bool, search: bool) -> f32 {
@@ -82,6 +106,12 @@ impl Music {
                 100.
             };
         let solid = self.header_solid();
+        let transparent = !solid && self.immersive_header();
+        let sign_in_focus_style = |style: StyleRefinement| {
+            style
+                .bg(gpui::transparent_black())
+                .text_color(rgb(0xf1f1f1))
+        };
         let brand_width = match (compact, width < 1150.) {
             (true, true) => 148.,
             (true, false) => 72.,
@@ -111,7 +141,7 @@ impl Music {
                         .border_color(self.theme.border),
                 )
             })
-            .when(solid || !self.immersive_header(), |d| d.bg(self.theme.bg))
+            .when(!transparent, |d| d.bg(self.theme.bg))
             .child(
                 div()
                     .w(px(brand_width))
@@ -143,7 +173,20 @@ impl Music {
                             },
                         )),
                     )
-                    .child(self.brand_home("brand-home", cx)),
+                    .child(
+                        self.brand_home("brand-home", cx)
+                            .track_focus(&self.header_logo_focus)
+                            .when(transparent && compact, |logo| {
+                                logo.relative().child(header_focus_ring(
+                                    &self.header_logo_focus,
+                                    0.,
+                                    2.,
+                                ))
+                            })
+                            .when(!transparent || !compact, |logo| {
+                                logo.keyboard_control(self.theme)
+                            }),
+                    ),
             )
             .child(
                 div()
@@ -225,7 +268,17 @@ impl Music {
                                 header.child(
                                     div()
                                         .id("account-menu")
-                                        .keyboard_control(self.theme)
+                                        .track_focus(&self.header_account_focus)
+                                        .when(transparent, |button| {
+                                            button.relative().child(header_focus_ring(
+                                                &self.header_account_focus,
+                                                0.,
+                                                1.,
+                                            ))
+                                        })
+                                        .when(!transparent, |button| {
+                                            button.keyboard_control(self.theme)
+                                        })
                                         .size(px(40.))
                                         .flex_shrink_0()
                                         .flex()
@@ -318,12 +371,23 @@ impl Music {
                                         .child(
                                             div()
                                                 .id("sign-in")
-                                                .tab_index(0)
+                                                .track_focus(&self.header_account_focus)
                                                 // The web's pill turns clear inside its focus ring.
-                                                .keyboard_focus_style(self.theme, |style| {
-                                                    style
-                                                        .bg(gpui::transparent_black())
-                                                        .text_color(rgb(0xf1f1f1))
+                                                .when(transparent, |button| {
+                                                    button
+                                                        .focus_visible(sign_in_focus_style)
+                                                        .relative()
+                                                        .child(header_focus_ring(
+                                                            &self.header_account_focus,
+                                                            16.,
+                                                            1.,
+                                                        ))
+                                                })
+                                                .when(!transparent, |button| {
+                                                    button.keyboard_focus_style(
+                                                        self.theme,
+                                                        sign_in_focus_style,
+                                                    )
                                                 })
                                                 .h(px(32.))
                                                 .px(px(16.))
@@ -387,7 +451,6 @@ impl Music {
     pub(in crate::app) fn brand_home(&self, id: &'static str, cx: &Context<Self>) -> Stateful<Div> {
         div()
             .id(id)
-            .keyboard_control(self.theme)
             // The focus shadow supplies the ring without a 1px layout inset.
             .border_0()
             .flex_shrink_0()
