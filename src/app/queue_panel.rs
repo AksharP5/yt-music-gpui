@@ -697,7 +697,10 @@ impl Music {
     /// The shared row: thumbnail with its play state, title, artist and duration. As on
     /// the web, the Tab stop is the play button over the thumbnail, which `play` presses
     /// from the keyboard and which takes the focus ring and shows its icon.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Up next rows take their position, text size, playing state and menu from different callers"
+    )]
     fn track_row(
         &mut self,
         id: (&'static str, usize),

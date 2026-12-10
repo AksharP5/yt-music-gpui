@@ -1895,7 +1895,7 @@ fn restoring_an_account_dismisses_the_open_settings_dropdown() -> Result<()> {
             })
             .unwrap();
         // Open Settings with its shortcut, then tab to Audio quality.
-        for name in ["g", ",", "tab", "tab", "tab", "tab", "tab", "enter"] {
+        for name in ["g", ",", "tab", "tab", "tab", "enter"] {
             key(window, cx, name).await;
         }
         window

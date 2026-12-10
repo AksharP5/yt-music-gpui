@@ -1,0 +1,19 @@
+name: Branch name
+
+on:
+  pull_request:
+
+permissions: {}
+
+jobs:
+  branch-name:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Branch is one to three lowercase words joined by hyphens
+        env:
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          if [[ ! $BRANCH =~ ^[a-z0-9]+(-[a-z0-9]+){0,2}$ && ! $BRANCH =~ ^release(-[0-9]+){3}$ ]]; then
+            echo "::error::Branch '$BRANCH' should be one to three lowercase words joined by hyphens, with no slashes or type prefixes, such as 'settings-close-color'. Release branches are release-X-Y-Z."
+            exit 1
+          fi

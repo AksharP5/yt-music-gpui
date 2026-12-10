@@ -891,8 +891,9 @@ fn retry_reloads_explore_after_the_first_request_fails() -> Result<()> {
             view.error = Some("Could not load the playlist".into());
         });
         ui.frame().await;
-        // The offline page's two lines and 36 px Retry button, centered in the page.
-        let retry = point(px(480.), px(468.));
+        // Retry sits 428 to 464 px from the window's top, where the web's offline page
+        // puts "Go to downloads".
+        let retry = point(px(480.), px(446.));
         ui.hover(retry).await;
         ui.click(retry, gpui::MouseButton::Left);
         ui.update(|view, _, cx| {
@@ -911,6 +912,32 @@ fn retry_reloads_explore_after_the_first_request_fails() -> Result<()> {
             assert_eq!(view.page.title, "Explore recovered");
             assert!(view.sync.page_error.is_none());
         });
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn back_online_reloads_the_offline_page_without_retry() -> Result<()> {
+    check_cache(|view, _, cx| {
+        view.account = None;
+        view.navigate(Route::Explore, cx);
+        let request = take_page_request(view);
+        deliver_page(view, request, Err("Connection refused".into()), cx);
+        assert!(matches!(
+            view.network,
+            super::super::window::Network::Offline(_)
+        ));
+        view.back_online(cx);
+        assert!(matches!(
+            view.network,
+            super::super::window::Network::BackOnline(_)
+        ));
+        assert!(matches!(
+            reply(view, page("Explore recovered", "explore-tail"), cx),
+            Query::Revalidate(query) if matches!(*query, Query::Explore)
+        ));
+        assert_eq!(view.page.title, "Explore recovered");
+        assert!(view.sync.page_error.is_none());
     })
 }
 

@@ -548,7 +548,10 @@ impl Music {
 
 /// A transport button: a 48px circle around a `glyph`-sized icon, greyed out when the
 /// action isn't available.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each player-page button differs in id, icon, glyph size, label and state"
+)]
 fn mobile_button(
     id: &'static str,
     name: &'static str,
