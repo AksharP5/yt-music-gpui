@@ -897,7 +897,7 @@ impl Music {
                     len: label.len(),
                     font: Font {
                         weight: FontWeight::MEDIUM,
-                        ..font("Roboto")
+                        ..roboto()
                     },
                     ..Default::default()
                 };
@@ -1542,7 +1542,7 @@ impl Music {
             let text = SharedString::from(label(runs));
             let run = TextRun {
                 len: text.len(),
-                font: font("Roboto"),
+                font: roboto(),
                 ..Default::default()
             };
             f32::from(

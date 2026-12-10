@@ -333,6 +333,15 @@ impl Music {
                 cx.stop_propagation();
                 return;
             }
+            if matches!(overlay, Overlay::Settings)
+                && !modifiers.modified()
+                && matches!(key, "up" | "down")
+                && let Some(category) = self.focused_settings_category(window)
+            {
+                self.step_settings_category(key == "up", category, window, cx);
+                cx.stop_propagation();
+                return;
+            }
             let menu = overlay.is_menu();
             if !modifiers.control
                 && !modifiers.alt

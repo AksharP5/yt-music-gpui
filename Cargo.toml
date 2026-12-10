@@ -1,6 +1,6 @@
 [package]
 name = "yt-music-gpui"
-version = "0.2.44"
+version = "0.2.45"
 edition = "2024"
 description = "A native YouTube Music player for Linux, built with GPUI."
 license = "MIT"
@@ -88,7 +88,10 @@ codegen-units = 1
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ytm_perf)"] }
 
 [lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
 expect_used = "deny"
+ignore_without_reason = "deny"
 panic = "deny"
 string_slice = "deny"
 todo = "deny"

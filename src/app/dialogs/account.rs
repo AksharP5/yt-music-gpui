@@ -2,6 +2,8 @@
 
 use super::{super::*, overlay_surface};
 
+const MENU_SURFACE: u32 = 0x282828;
+
 impl Music {
     pub(in crate::app) fn account_action(
         &self,
@@ -13,7 +15,7 @@ impl Music {
     ) -> impl IntoElement {
         div()
             .id(id)
-            .keyboard_control(self.theme)
+            .keyboard_control_on(self.theme, rgb(MENU_SURFACE))
             .h(px(40.))
             .px(px(16.))
             .flex()
@@ -43,7 +45,7 @@ impl Music {
             .w(px(300.))
             .rounded(px(12.))
             .overflow_hidden()
-            .bg(rgb(0x282828))
+            .bg(rgb(MENU_SURFACE))
             .text_color(rgb(0xf1f1f1));
         let signed_in = account.is_some();
         if let Some(account) = account {
@@ -74,7 +76,7 @@ impl Music {
                                 .child(
                                     div()
                                         .id("manage-google-account")
-                                        .keyboard_control(self.theme)
+                                        .keyboard_control_on(self.theme, rgb(MENU_SURFACE))
                                         .mt(px(8.))
                                         .text_size(px(14.))
                                         .text_color(rgb(0x3ea6ff))

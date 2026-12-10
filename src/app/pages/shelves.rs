@@ -41,10 +41,7 @@ fn measure_shelf_height(shelf: &Shelf, size: ShelfSize, window: &Window) -> f32 
     let text_height = |text: &str, width: f32, weight, clamp| {
         let run = TextRun {
             len: text.len(),
-            font: Font {
-                weight,
-                ..font("Roboto")
-            },
+            font: Font { weight, ..roboto() },
             ..Default::default()
         };
         match window.text_system().shape_text(
@@ -52,12 +49,15 @@ fn measure_shelf_height(shelf: &Shelf, size: ShelfSize, window: &Window) -> f32 
             px(size.text_size),
             &[run],
             Some(px(width)),
-            Some(clamp),
+            // GPUI caches a layout without its clamp, and a clamped last line doesn't
+            // wrap, so shaping clamped here would leave the card's own text unwrapped.
+            None,
         ) {
             Ok(lines) => lines
                 .iter()
                 .map(|line| f32::from(line.size(px(line_height)).height))
-                .sum::<f32>(),
+                .sum::<f32>()
+                .min(line_height * clamp as f32),
             Err(error) => {
                 eprintln!("Could not measure shelf text: {error:#}");
                 line_height * clamp as f32
