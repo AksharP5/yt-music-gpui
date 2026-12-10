@@ -549,6 +549,9 @@ mod focus_return {
                 prepare: arriving_page,
                 tabs: 1,
                 open: Input::Call(|view, window, cx| {
+                    // Opened with a click, which ends keyboard use, so the arriving page
+                    // leaves focus where the menu returns it.
+                    view.keyboard_in_use = false;
                     view.open_track_menu(page(1, false).tracks()[0].clone(), None, window, cx)
                 }),
                 opened: |view| matches!(view.overlay, Some(Overlay::Track { .. })),
@@ -819,6 +822,17 @@ mod focus_return {
                     "Space doesn't press Previous reached by keyboard either"
                 );
                 assert!(!view.playback.is_paused(), "Space plays");
+            });
+
+            // The web takes Shift+Enter as Enter.
+            ui.key("shift-enter").await;
+            ui.frame().await;
+            ui.update(|view, _, _| {
+                assert_eq!(
+                    view.library.queue.index,
+                    Some(0),
+                    "Shift+Enter presses Previous"
+                );
             });
         })
     }
@@ -1575,6 +1589,35 @@ fn the_guide_drawer_keeps_keyboard_focus_until_it_closes() -> anyhow::Result<()>
     })
 }
 
+/// As on the web, a page reached from the keyboard takes focus to its first control, so Tab
+/// carries on through the page instead of starting again at the guide button.
+#[test]
+#[ignore = "requires a private native desktop and D-Bus"]
+fn keyboard_navigation_focuses_the_page() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|music, window, cx| {
+            music.account = None;
+            music.navigate(Route::Home, cx);
+            reply(music, crate::app::sync::tests::page(1, false), cx);
+            window.focus(&music.focus, cx);
+        });
+        ui.frame().await;
+        ui.key("alt-left").await;
+        ui.frame().await;
+        ui.update(|music, window, _| {
+            assert!(music.route == Route::Explore);
+            assert!(!music.focus.is_focused(window), "focus moves into the page");
+        });
+        ui.key("tab").await;
+        ui.update(|music, window, _| {
+            assert!(
+                !music.guide_toggle.is_focused(window),
+                "Tab carries on through the page"
+            );
+        });
+    })
+}
+
 /// Like following a link, going back or forward closes the narrow window's guide drawer
 /// instead of leaving it over the new page.
 #[test]
@@ -1596,9 +1639,11 @@ fn back_and_forward_close_the_guide_drawer() -> anyhow::Result<()> {
         ui.key("enter").await;
         ui.update(|music, _, _| assert!(music.guide_drawer));
         ui.key("alt-left").await;
-        ui.update(|music, _, _| {
+        ui.update(|music, window, cx| {
             assert!(music.route == Route::Explore);
             assert!(!music.guide_drawer, "Back closes the drawer");
+            // Back from the keyboard focused the page; start again from the top.
+            window.focus(&music.focus, cx);
         });
 
         ui.key("tab").await;
@@ -2135,7 +2180,10 @@ fn tab_carries_on_from_a_focused_row_that_scrolled_away() -> anyhow::Result<()> 
         keys(&["shift-tab", "alt-left"], ui.cx).await;
         ui.update(|view, window, _| {
             assert!(view.route == Route::Explore);
-            assert!(view.focus.is_focused(window));
+            assert!(
+                !view.focus.is_focused(window),
+                "Back from the keyboard focuses the page"
+            );
         });
         let after = list.logical_scroll_top();
         assert_eq!(before.item_ix, after.item_ix);
@@ -2359,6 +2407,91 @@ fn left_and_right_scroll_a_focused_shelf_instead_of_seeking() -> anyhow::Result<
                 "Right seeks away from shelves"
             );
             assert_eq!(view.shelf_scroll[&0].offset().x, px(-40.));
+        });
+    })
+}
+
+/// As on the web, Enter on a shelf's Next arrow scrolls the shelf and focuses the card it
+/// brought in, so Tab carries on from there.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn enter_on_a_shelf_arrow_focuses_the_card_it_brings_in() -> anyhow::Result<()> {
+    use super::performance::cards;
+    use crate::app::CatalogTarget;
+    use crate::app::sync::tests::page;
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, px, size};
+
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        ui.update(|view, window, cx| {
+            window.resize(size(px(1280.), px(800.)));
+            view.route = Route::Home;
+            view.page = page(0, false);
+            view.page.shelves = vec![cards(20)];
+            view.player_open = false;
+            view.error = None;
+            view.shelf_scroll.clear();
+            view.catalog_requests.cancel(CatalogTarget::Page);
+            view.rebuild_rows();
+            cx.notify();
+        });
+        let mut row = None;
+        for _ in 0..10 {
+            ui.frame().await;
+            row = ui.update(|view, _, _| {
+                view.shelf_scroll
+                    .get(&0)
+                    .and_then(|shelf| shelf.bounds_for_item(0))
+            });
+            if row.is_some() {
+                break;
+            }
+        }
+        let row = row.expect("the shelf is drawn");
+        // Pressed on the first card and released off it: focus stays on the card, unclicked.
+        let card = point(row.left() + px(40.), row.top() + px(40.));
+        ui.cx
+            .update_window(window.into(), |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: card,
+                        click_count: 1,
+                        first_mouse: false,
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: point(px(2.), px(2.)),
+                        click_count: 1,
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+        ui.frame().await;
+        let first_card = ui.update(|_, window, cx| window.focused(cx).unwrap());
+
+        ui.key("shift-tab").await;
+        let next = ui.update(|view, window, cx| {
+            assert_eq!(view.shelf_scroll[&0].offset().x, px(0.));
+            window.focused(cx).unwrap()
+        });
+        ui.key("enter").await;
+        ui.frame().await;
+        ui.update(|view, window, cx| {
+            assert!(
+                view.shelf_scroll[&0].offset().x < px(0.),
+                "Next scrolls the shelf"
+            );
+            let focused = window.focused(cx).unwrap();
+            assert_ne!(focused, next, "focus leaves the arrow");
+            assert_ne!(focused, first_card, "for a card further along");
+            assert_ne!(focused, view.focus);
         });
     })
 }
