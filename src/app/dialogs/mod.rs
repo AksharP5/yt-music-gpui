@@ -441,6 +441,7 @@ impl Music {
         {
             return;
         }
+        let from_category = self.focused_settings_category(window);
         let root = self.focus_scope(window);
         let current = window.focused(cx);
         // Only tab stops inside the dialog participate. Keep this derived from the
@@ -458,6 +459,13 @@ impl Music {
             controls.push(focus);
             window.focus_next(cx);
         }
+        if matches!(self.overlay, Some(Overlay::Settings)) {
+            let stop = from_category
+                .or(self.settings_category_stop.filter(|_| backward))
+                .unwrap_or(self.settings_section);
+            let stop = &self.settings_categories[stop as usize];
+            controls.retain(|focus| focus == stop || !self.settings_categories.contains(focus));
+        }
         if controls.is_empty() {
             window.focus(root, cx);
             return;
@@ -471,6 +479,10 @@ impl Music {
             index.map_or(0, |index| (index + 1) % controls.len())
         };
         window.focus(&controls[next], cx);
+        let to_category = self.focused_settings_category(window);
+        if to_category.is_some() || (backward && from_category.is_some()) {
+            self.settings_category_stop = to_category;
+        }
         // The scroll children start with the hidden title and optional episode subtitle.
         let menu_preamble = match &self.overlay {
             Some(Overlay::Track { track, .. }) => {
@@ -540,6 +552,7 @@ impl Music {
         self.close_overlay(window, cx);
         if matches!(overlay, Overlay::Settings) {
             self.settings_listed = true;
+            self.settings_category_stop = None;
         }
         let first_item = matches!(
             overlay,
