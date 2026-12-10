@@ -377,6 +377,7 @@ impl Music {
                 .and_then(|last| Some((last.track_id.clone(), last.duration?))),
             age_restricted: None,
             buffered: None,
+            buffered_redraw: None,
             player_page: PlayerPage::start(cx),
             overlay: (startup == Startup::Connect).then_some(Overlay::SignIn { error: None }),
             settings_section: SettingsSection::General,

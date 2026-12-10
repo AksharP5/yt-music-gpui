@@ -951,6 +951,8 @@ impl Music {
                 }
                 if changed || transport != self.transport() {
                     self.publish_desktop();
+                    // This redraw shows the latest buffering too.
+                    self.buffered_redraw = None;
                     self.player_bar.update(cx, |_, cx| cx.notify());
                     if self.mobile_page_shows_progress() {
                         cx.notify();
@@ -1012,11 +1014,18 @@ impl Music {
                 self.sample_listening();
             }
             PlayerEvent::Buffered { track_id, seconds } if Some(track_id) == self.active_id => {
-                // Whole seconds are a few pixels of the bar; finer updates only cost renders.
-                let previous = self.buffered.replace((track_id, seconds));
-                if previous.is_none_or(|(id, old)| id != track_id || old.floor() != seconds.floor())
-                {
-                    self.player_bar.update(cx, |_, cx| cx.notify());
+                // mpv buffers about two seconds of audio a second, playing or paused, so
+                // redraw for it at most once a second. While playing, the position's
+                // redraw each second shows it first and cancels this one.
+                self.buffered = Some((track_id, seconds));
+                if self.buffered_redraw.is_none() {
+                    self.buffered_redraw = Some(cx.spawn(async move |view, cx| {
+                        cx.background_executor().timer(Duration::from_secs(1)).await;
+                        let _ = view.update(cx, |view, cx| {
+                            view.buffered_redraw = None;
+                            view.player_bar.update(cx, |_, cx| cx.notify());
+                        });
+                    }));
                 }
                 return;
             }

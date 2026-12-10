@@ -237,6 +237,8 @@ pub struct Music {
     age_restricted: Option<String>,
     /// How far mpv has downloaded the playback it names, for the seek bar.
     buffered: Option<(u64, f64)>,
+    /// A pending redraw of the seek bar for a buffering change, at most one a second.
+    buffered_redraw: Option<Task<()>>,
     player_page: PlayerPage,
     overlay: Option<Overlay>,
     settings_section: SettingsSection,
