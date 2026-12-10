@@ -1118,7 +1118,11 @@ impl Music {
             .items_start()
             .gap(px(16.))
             .child(
+                // The web's title is a Tab stop as wide as the page.
                 div()
+                    .id("page-title")
+                    .keyboard_control(self.theme)
+                    .self_stretch()
                     .text_size(px(28.))
                     .line_height(px(38.))
                     .font_weight(FontWeight::BOLD)

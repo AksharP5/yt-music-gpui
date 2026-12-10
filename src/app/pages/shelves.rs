@@ -369,14 +369,26 @@ impl Music {
             .opacity(if disabled { 0.4 } else { 1. })
             .when(disabled, |button| button.cursor_default())
             .when(!disabled, |button| {
-                button.on_click(cx.listener(move |_, _, _, cx| {
+                button.on_click(cx.listener(move |view, click: &ClickEvent, _, cx| {
                     let offset = scroll.offset();
-                    let x = if step > px(0.) {
+                    let previous = step > px(0.);
+                    let x = if previous {
                         (offset.x + step).min(px(0.))
                     } else {
                         (offset.x + step).max(-end)
                     };
                     scroll.set_offset(point(x, offset.y));
+                    // From the keyboard the web focuses the card the arrow brought in: the
+                    // first one cut off at the right, or the last one cut off at the left.
+                    if click.is_keyboard() {
+                        let left = -f32::from(offset.x) - card_lead;
+                        let column = if previous {
+                            ((left - 0.5) / stride).ceil() - 1.
+                        } else {
+                            ((left + viewport - width + 0.5) / stride).floor() + 1.
+                        };
+                        view.card_focus = Some(start + column.max(0.) as usize * rows);
+                    }
                     cx.notify();
                 }))
             })
