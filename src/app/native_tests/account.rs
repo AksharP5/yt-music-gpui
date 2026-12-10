@@ -1890,12 +1890,10 @@ fn restoring_an_account_dismisses_the_open_settings_dropdown() -> Result<()> {
     startup_window(Startup::Restore, async |window, commands, cx| {
         let (operation, saved, _) = window
             .update(cx, |view, window, cx| {
-                view.settings_section = crate::app::SettingsSection::Playback;
                 restored_requests(view, &commands, window, cx)
             })
             .unwrap();
-        // Open Settings with its shortcut, then tab to Audio quality.
-        for name in ["g", ",", "tab", "tab", "tab", "enter"] {
+        for name in ["g", ",", "tab", "tab", "down", "enter", "tab", "enter"] {
             key(window, cx, name).await;
         }
         window
