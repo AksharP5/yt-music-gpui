@@ -3213,6 +3213,40 @@ fn clicking_a_queued_row_plays_it_and_dragging_reorders() -> Result<()> {
                 "A drag must not change the playing song"
             );
         });
+        // As on the web, a row also drags from its More button, which still opens its menu
+        // on a click.
+        let more = |index: usize| row(index, f32::from(queue.size.width) - 26.);
+        ui.hover(more(3)).await;
+        ui.press(more(3)).await;
+        ui.drag_to(row(2, 120.)).await;
+        ui.drag_to(more(1)).await;
+        ui.release(more(1));
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert_eq!(
+                order(view),
+                ids,
+                "Dragging row 3 by its More button onto row 1 must reorder the queue"
+            );
+            assert!(view.overlay.is_none(), "A drag must not open the menu");
+        });
+        ui.hover(more(2)).await;
+        ui.press(more(2)).await;
+        ui.release(more(2));
+        ui.frame().await;
+        ui.update(|view, window, cx| {
+            assert!(
+                matches!(&view.overlay, Some(crate::app::Overlay::Track { track, .. }) if track.id == ids[2]),
+                "Clicking More must open its row's menu"
+            );
+            assert_eq!(order(view), ids, "A click on More must not reorder the queue");
+            assert!(
+                view.player_page.reorder.is_none(),
+                "A click on More must not leave its row following the pointer"
+            );
+            view.close_overlay(window, cx);
+        });
+        ui.frame().await;
 
         let start_drag = async |cx: &mut gpui::AsyncApp| {
             let mut ui = NativeWindow { window, cx };
