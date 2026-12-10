@@ -34,12 +34,17 @@ if [[ ${1:-} == --shard ]]; then
   shift 2
 fi
 
+mapfile -t native < <(bin/test -- --ignored --list | sed -n \
+  -e '/^app::native_tests::/s/: test$//p' \
+  -e '/^app::player_page::comments::tests::native_/s/: test$//p')
 if (($#)); then
   tests=("$@")
+  for name in "${tests[@]}"; do
+    printf '%s\n' "${native[@]}" | grep -xF -- "$name" >/dev/null ||
+      { echo "$name is not a native test; a misspelled name would otherwise pass without running" >&2; exit 1; }
+  done
 else
-  mapfile -t tests < <(bin/test -- --ignored --list | sed -n \
-    -e '/^app::native_tests::/s/: test$//p' \
-    -e '/^app::player_page::comments::tests::native_/s/: test$//p')
+  tests=("${native[@]}")
   for name in "${measurements[@]}" "${online[@]}"; do
     # grep -q would exit at the first match and fail printf with SIGPIPE under pipefail.
     printf '%s\n' "${tests[@]}" | grep -xF -- "$name" >/dev/null ||
