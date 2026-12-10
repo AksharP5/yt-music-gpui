@@ -209,7 +209,7 @@ impl State {
             .max(px(1.));
             let run = TextRun {
                 len: text.len(),
-                font: font("Roboto"),
+                font: roboto(),
                 ..Default::default()
             };
             let long = match window.text_system().shape_text(

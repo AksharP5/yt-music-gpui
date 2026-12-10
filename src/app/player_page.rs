@@ -108,6 +108,8 @@ pub(in crate::app) struct PlayerPage {
     pub(in crate::app) video_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The dialogs and menus drawn over the page this frame, collected by `covers_video`.
     pub(in crate::app) video_covers: Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>,
+    /// Whether a dialog's backdrop dims the window this frame, set by `Music::backdrop`.
+    pub(in crate::app) video_dimmed: Rc<Cell<bool>>,
     /// Below 616px the tabs sit at the bottom of the page until one is chosen, then
     /// slide up as a sheet over the controls.
     pub(in crate::app) sheet_open: bool,
@@ -179,6 +181,7 @@ impl PlayerPage {
             autoscrolling: false,
             video_bounds: Rc::new(Cell::new(None)),
             video_covers: Rc::default(),
+            video_dimmed: Rc::default(),
             sheet_open: false,
             sheet_slide: None,
             video_clip: Rc::default(),
@@ -894,7 +897,7 @@ impl Music {
                     len: label.len(),
                     font: Font {
                         weight: FontWeight::MEDIUM,
-                        ..font("Roboto")
+                        ..roboto()
                     },
                     ..Default::default()
                 };
@@ -1539,7 +1542,7 @@ impl Music {
             let text = SharedString::from(label(runs));
             let run = TextRun {
                 len: text.len(),
-                font: font("Roboto"),
+                font: roboto(),
                 ..Default::default()
             };
             f32::from(

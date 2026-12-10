@@ -728,11 +728,13 @@ impl VideoAttachment {
         }
     }
 
-    /// Leave the window rectangles of dialogs and menus out of the video, for the
-    /// platforms that draw it above the window.
-    pub fn set_cutouts(&self, cutouts: &[Bounds<Pixels>], window: &Window) {
+    /// Leave the window rectangles of dialogs and menus out of the video, and dim it
+    /// under a dialog's backdrop, for the platforms that draw it above the window.
+    pub fn set_cutouts(&self, cutouts: &[Bounds<Pixels>], dimmed: bool, window: &Window) {
         if let VideoState::Attached(binding) = &*self.binding.borrow() {
-            binding.video.set_cutouts(cutouts, window.scale_factor());
+            binding
+                .video
+                .set_cutouts(cutouts, dimmed, window.scale_factor());
         }
     }
 

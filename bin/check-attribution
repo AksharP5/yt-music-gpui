@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Reject commits and pull request text that credit a bot or an AI tool.
+
+Usage: bin/check-attribution BASE HEAD. Set PR_BODY to check a pull request description too.
+"""
+import os
+import re
+import subprocess
+import sys
+
+TRAILER = re.compile(r"^co-authored-by:", re.IGNORECASE | re.MULTILINE)
+BADGE = re.compile(r"capy-badge|capy\.ai/badge")
+FOOTER = re.compile(r"generated (with|by) .*\b(ai|capy|chatgpt|claude|codex|copilot|cursor|gemini|gpt)\b", re.IGNORECASE)
+
+if len(sys.argv) != 3:
+    sys.exit("Usage: bin/check-attribution BASE HEAD")
+log = subprocess.run(
+    ["git", "log", "--format=%H%x00%an <%ae>%x00%cn <%ce>%x00%B%x01", f"{sys.argv[1]}..{sys.argv[2]}"],
+    check=True, capture_output=True, text=True,
+).stdout
+problems = []
+for entry in filter(str.strip, log.split("\x01")):
+    commit, author, committer, message = entry.strip().split("\x00", 3)
+    for role, person in (("author", author), ("committer", committer)):
+        if "[bot]" in person:
+            problems.append(f"{commit[:7]}: {role} is {person}")
+    if TRAILER.search(message) or FOOTER.search(message):
+        problems.append(f"{commit[:7]}: message has a Co-authored-by trailer or a 'Generated with' footer")
+body = os.environ.get("PR_BODY", "")
+if TRAILER.search(body) or FOOTER.search(body):
+    problems.append("pull request description has a Co-authored-by trailer or a 'Generated with' footer")
+if BADGE.search(body):
+    problems.append("pull request description has the 'Open in Capy' badge")
+if problems:
+    print("\n".join(problems))
+    sys.exit(
+        "Commits and pull requests carry no bot or AI attribution. Squash merges turn a bot-authored "
+        "commit into a Co-authored-by trailer on main, so update a branch with a local "
+        "`git merge origin/main` and push it, not GitHub's Update branch button."
+    )

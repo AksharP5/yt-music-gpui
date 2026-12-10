@@ -17,7 +17,7 @@ unsafe extern "C" {
     fn video_initialize() -> i32;
     fn video_create(display: *mut c_void, parent: *mut c_void) -> *mut c_void;
     fn video_create_x11(parent: c_ulong) -> *mut c_void;
-    fn video_set_cutouts(video: *mut c_void, rects: *const i32, count: i32) -> i32;
+    fn video_set_cutouts(video: *mut c_void, rects: *const i32, count: i32, dimmed: i32) -> i32;
 }
 
 #[cfg(target_os = "macos")]
@@ -268,13 +268,14 @@ impl NativeVideo {
     }
 
     /// X11 draws the video window above the app, so it leaves out the given window
-    /// rectangles, where dialogs and menus cover the video. Wayland and macOS place
-    /// the video below the window, where they already draw over it.
+    /// rectangles, where dialogs and menus cover the video, and darkens the rest while
+    /// a dialog's backdrop dims the window. Wayland and macOS place the video below the
+    /// window, where they already draw over it.
     #[cfg(target_os = "macos")]
-    pub(crate) fn set_cutouts(&self, _: &[Bounds<Pixels>], _: f32) {}
+    pub(crate) fn set_cutouts(&self, _: &[Bounds<Pixels>], _: bool, _: f32) {}
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn set_cutouts(&self, cutouts: &[Bounds<Pixels>], scale: f32) {
+    pub(crate) fn set_cutouts(&self, cutouts: &[Bounds<Pixels>], dimmed: bool, scale: f32) {
         if !matches!(self.placement, Placement::X11) {
             return;
         }
@@ -288,7 +289,14 @@ impl NativeVideo {
             return;
         };
         if let Some(handle) = *handle {
-            unsafe { video_set_cutouts(handle.as_ptr(), rects.as_ptr(), rects.len() as i32 / 4) };
+            unsafe {
+                video_set_cutouts(
+                    handle.as_ptr(),
+                    rects.as_ptr(),
+                    rects.len() as i32 / 4,
+                    i32::from(dimmed),
+                )
+            };
         }
     }
 

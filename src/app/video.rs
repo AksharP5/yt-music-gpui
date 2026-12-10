@@ -77,7 +77,11 @@ impl Music {
                                 return false;
                             }
                             if view.overlay.is_none() {
-                                video.set_cutouts(&view.player_page.video_clip.borrow(), window);
+                                video.set_cutouts(
+                                    &view.player_page.video_clip.borrow(),
+                                    false,
+                                    window,
+                                );
                             }
                             video.status() == VideoStatus::Ready
                         })

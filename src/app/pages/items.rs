@@ -374,34 +374,51 @@ impl Music {
         let accent = link
             .accent
             .map_or(self.theme.muted, |color| rgb(color).into());
+        // The web's focus is a 1px blue line along the button's outer edge, over
+        // the color. A border paints after children, so the focus line is this
+        // button's border, always 1px and transparent until focused, while the
+        // color is a child's border that fills the whole button.
         div()
             .id(("mood", id))
-            .keyboard_control(self.theme)
+            .tab_index(0)
             .w(px(width))
             .h(px(48.))
             .flex_shrink_0()
+            .relative()
             .rounded(px(8.))
-            // A border, as on the web, so the fill curves where it meets the color.
-            .border_l(px(6.))
-            .border_color(accent)
-            .overflow_hidden()
+            .border_1()
+            .border_color(gpui::transparent_black())
             .bg(gpui::white().opacity(0.15))
-            // The web darkens these on hover rather than lightening them.
+            // The web darkens these on hover and focus rather than lightening them.
             .hover(|style| style.bg(rgb(0x212121)))
-            .flex()
-            .items_center()
+            .focus_visible(|style| style.bg(rgb(0x212121)).border_color(rgb(0x3ea6ff)))
             .cursor_pointer()
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .px(px(12.))
-                    .text_size(px(14.))
-                    .line_height(relative(1.2))
-                    .font_weight(FontWeight::MEDIUM)
-                    .line_clamp(2)
-                    .text_ellipsis()
-                    .child(link.title.clone()),
+                    .absolute()
+                    .top(px(-1.))
+                    .left(px(-1.))
+                    .w(px(width))
+                    .h(px(48.))
+                    .rounded(px(8.))
+                    // A border, as on the web, so the fill curves where it meets the color.
+                    .border_l(px(6.))
+                    .border_color(accent)
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px(px(12.))
+                            .text_size(px(14.))
+                            .line_height(relative(1.2))
+                            .font_weight(FontWeight::MEDIUM)
+                            .line_clamp(2)
+                            .text_ellipsis()
+                            .child(link.title.clone()),
+                    ),
             )
             .page_link(Route::Browse(link.clone()), cx)
             .on_click(cx.listener(move |view, _, window, cx| {
@@ -521,7 +538,10 @@ impl Music {
             .child(self.byline(explicit, byline, text_size, cx))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shelves and grids pass each card's item, position, width and layouts separately"
+    )]
     pub(in crate::app) fn card(
         &mut self,
         item: Item,
