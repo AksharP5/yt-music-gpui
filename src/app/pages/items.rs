@@ -793,8 +793,10 @@ impl Music {
                     .text_size(px(text_size))
                     .line_height(relative(1.2))
                     .font_weight(FontWeight::MEDIUM)
-                    .line_clamp(2)
-                    .text_ellipsis()
+                    // The web wraps a long title and hides what falls past two lines,
+                    // without an ellipsis.
+                    .max_h(px(text_size * 1.2 * 2.))
+                    .overflow_hidden()
                     .when(artist, |title| title.text_center())
                     .child(left_to_right(title)),
             )
