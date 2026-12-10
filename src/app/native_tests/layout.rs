@@ -10,7 +10,7 @@ use crate::catalog::{BrowseChoice, BrowseLink, ShelfLayout};
 use crate::theme::Theme;
 use gpui::{
     App, AsyncApp, Bounds, FocusHandle, Global, MouseButton, Pixels, PlatformInput, Point,
-    ScrollDelta, ScrollHandle, ScrollWheelEvent, SharedString, TextRun, Window, WindowHandle, font,
+    ScrollDelta, ScrollEvent, ScrollHandle, SharedString, TextRun, Window, WindowHandle, font,
     point, px, size,
 };
 
@@ -331,7 +331,7 @@ fn mouse_reaches_the_last_home_mood() -> anyhow::Result<()> {
         });
         // Like the web's, the row has no arrows; a sideways swipe over it scrolls it.
         ui.hover(strip.center()).await;
-        ui.dispatch([PlatformInput::ScrollWheel(ScrollWheelEvent {
+        ui.dispatch([PlatformInput::Scroll(ScrollEvent {
             position: strip.center(),
             delta: ScrollDelta::Pixels(point(px(-2000.), px(0.))),
             touch_phase: gpui::TouchPhase::Moved,
@@ -604,7 +604,7 @@ fn collection_columns_share_extra_width_and_scroll_from_either_side() -> anyhow:
             }
             for x in [header.center().x, list.right() - px(20.)] {
                 let before = ui.update(|view, _, _| view.detail_list.state.logical_scroll_top());
-                ui.dispatch([PlatformInput::ScrollWheel(ScrollWheelEvent {
+                ui.dispatch([PlatformInput::Scroll(ScrollEvent {
                     position: point(x, list.center().y),
                     delta: ScrollDelta::Pixels(point(px(0.), px(-180.))),
                     touch_phase: gpui::TouchPhase::Moved,

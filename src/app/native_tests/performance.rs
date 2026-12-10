@@ -4,7 +4,7 @@ use super::navigation::check_cache_window;
 use super::render::capture;
 use crate::app::Route;
 use crate::catalog::{BrowseLink, Item, Shelf, ShelfLayout};
-use gpui::{AppContext, PlatformInput, ScrollDelta, ScrollWheelEvent, TouchPhase, point, px, size};
+use gpui::{AppContext, PlatformInput, ScrollDelta, ScrollEvent, TouchPhase, point, px, size};
 use std::time::Duration;
 
 pub(super) fn cards(count: usize) -> Shelf {
@@ -94,11 +94,12 @@ fn carousel_render_work_and_height_stay_bounded_while_scrolling() -> anyhow::Res
             ui.cx
                 .update_window(window.into(), |_, window, cx| {
                     window.dispatch_event(
-                        PlatformInput::ScrollWheel(ScrollWheelEvent {
+                        PlatformInput::Scroll(ScrollEvent {
                             position: point(px(700.), px(350.)),
                             delta: ScrollDelta::Pixels(point(px(-300.), px(0.))),
                             touch_phase: TouchPhase::Moved,
                             modifiers: Default::default(),
+                            source: gpui::ScrollSource::Pointer,
                         }),
                         cx,
                     );

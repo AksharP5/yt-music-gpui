@@ -1442,11 +1442,12 @@ async fn scroll_song_visit(
 ) -> Viewport {
     cx.update_window(window.into(), |_, window, cx| {
         window.dispatch_event(
-            gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+            gpui::PlatformInput::Scroll(gpui::ScrollEvent {
                 position: point(window.viewport_size().width * 0.7, px(400.)),
                 delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-distance))),
                 modifiers: Default::default(),
                 touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
             }),
             cx,
         );
@@ -1700,7 +1701,7 @@ fn default_order_revalidation_clears_the_sort_on_an_expired_revisit() -> Result<
             assert!(view.page.selected_sort().is_none());
         });
         ui.frame().await;
-        ui.key("secondary-r").await;
+        ui.key(crate::input::secondary!("r")).await;
         ui.update(|view, _, cx| {
             let default = song_visit_page(
                 view,
@@ -2134,9 +2135,7 @@ fn refreshing_save_destinations_does_not_retarget_a_mouse_click() -> Result<()> 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_picker_scrolls_its_full_width_without_moving_the_background() -> Result<()> {
-    use gpui::{
-        MouseButton, MouseDownEvent, PlatformInput, ScrollDelta, ScrollWheelEvent, TouchPhase,
-    };
+    use gpui::{MouseButton, MouseDownEvent, PlatformInput, ScrollDelta, ScrollEvent, TouchPhase};
 
     check_cache_window(async |mut ui| {
         let window = ui.window;
@@ -2173,11 +2172,12 @@ fn playlist_picker_scrolls_its_full_width_without_moving_the_background() -> Res
             ui.cx
                 .update_window(window.into(), |_, window, cx| {
                     window.dispatch_event(
-                        PlatformInput::ScrollWheel(ScrollWheelEvent {
+                        PlatformInput::Scroll(ScrollEvent {
                             position,
                             delta: ScrollDelta::Pixels(point(px(0.), px(-300.))),
                             modifiers: Default::default(),
                             touch_phase: TouchPhase::Moved,
+                            source: gpui::ScrollSource::Pointer,
                         }),
                         cx,
                     );

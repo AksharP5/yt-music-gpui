@@ -296,7 +296,7 @@ impl Music {
     ) {
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
-        let secondary = modifiers == Modifiers::secondary_key();
+        let secondary = modifiers == Modifiers::secondary_key(cx);
         if secondary && key == "q" {
             cx.quit();
             return;

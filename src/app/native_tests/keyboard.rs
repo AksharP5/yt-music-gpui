@@ -982,7 +982,7 @@ fn mute_preserves_the_chosen_volume_and_slider_changes_unmute() -> anyhow::Resul
         expect_volume(0.);
         hover_slider(ui.cx).await;
         for (delta, volume) in [(4., 30.), (-400., 20.)] {
-            ui.dispatch([PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+            ui.dispatch([PlatformInput::Scroll(gpui::ScrollEvent {
                 position: slider,
                 delta: gpui::ScrollDelta::Pixels(point(gpui::px(0.), gpui::px(delta))),
                 touch_phase: gpui::TouchPhase::Moved,
@@ -1896,7 +1896,7 @@ fn scroll_keys_move_the_page_and_up_next_like_a_browser() -> anyhow::Result<()> 
 
     check_cache_window(async |mut ui| {
         let window = ui.window;
-        let press = async |name: &str, cx: &mut gpui::AsyncApp| {
+        let press = async |name: &'static str, cx: &mut gpui::AsyncApp| {
             key(window, cx, name).await;
             // The first frame lays out the rows the key scrolled to.
             wait_for_presented_frame(window, cx).await;
@@ -2028,7 +2028,7 @@ fn tab_carries_on_from_a_focused_row_that_scrolled_away() -> anyhow::Result<()> 
                 key(window, cx, "pagedown").await;
             }
         };
-        let keys = async |names: &[&str], cx: &mut gpui::AsyncApp| {
+        let keys = async |names: &[&'static str], cx: &mut gpui::AsyncApp| {
             cx.update_window(window.into(), |_, window, cx| {
                 for name in names {
                     let keystroke = gpui::Keystroke::parse(name).unwrap();
@@ -2600,7 +2600,7 @@ fn tab_walks_rows_below_and_above_the_screen() -> anyhow::Result<()> {
         ui.frame().await;
         ui.update(|view, window, cx| view.open_playlist_find(window, cx));
         ui.frame().await;
-        let tabs = async |key_name: &str, row: usize, cx: &mut gpui::AsyncApp| {
+        let tabs = async |key_name: &'static str, row: usize, cx: &mut gpui::AsyncApp| {
             walk_rows(window, cx, key_name, row).await
         };
         key(window, ui.cx, "tab").await; // Cancel
@@ -2622,7 +2622,7 @@ fn tab_walks_rows_below_and_above_the_screen() -> anyhow::Result<()> {
 async fn walk_rows(
     window: gpui::WindowHandle<crate::app::Music>,
     cx: &mut gpui::AsyncApp,
-    key_name: &str,
+    key_name: &'static str,
     item: usize,
 ) {
     let mut last = None;

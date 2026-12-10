@@ -8,11 +8,25 @@ use gpui::{
     App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     GlobalElementId, Hsla, KeyBinding, LayoutId, LineLayout, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollWheelEvent, ShapedLine,
-    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions,
-    div, fill, point, prelude::*, px, relative, size,
+    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollEvent, ShapedLine, SharedString,
+    Style, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point,
+    prelude::*, px, relative, size,
 };
 use unicode_segmentation::*;
+
+/// GPUI's static key parsers reject the `secondary-` alias, so this spells out the
+/// platform's secondary modifier: Cmd on macOS, Ctrl elsewhere.
+macro_rules! secondary {
+    ($keys:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $keys)
+        } else {
+            concat!("ctrl-", $keys)
+        }
+    };
+}
+#[cfg(test)]
+pub(crate) use secondary;
 
 pub(crate) const SHORTCUT_MODIFIER: &str = if cfg!(target_os = "macos") {
     "CMD"
@@ -124,12 +138,12 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-shift-right", SelectWordRight, Some("SearchInput")),
         KeyBinding::new("ctrl-backspace", DeleteWordLeft, Some("SearchInput")),
         KeyBinding::new("ctrl-delete", DeleteWordRight, Some("SearchInput")),
-        KeyBinding::new("secondary-a", SelectAll, Some("SearchInput")),
-        KeyBinding::new("secondary-v", Paste, Some("SearchInput")),
-        KeyBinding::new("secondary-c", Copy, Some("SearchInput")),
-        KeyBinding::new("secondary-x", Cut, Some("SearchInput")),
-        KeyBinding::new("secondary-z", Undo, Some("SearchInput")),
-        KeyBinding::new("secondary-shift-z", Redo, Some("SearchInput")),
+        KeyBinding::new(secondary!("a"), SelectAll, Some("SearchInput")),
+        KeyBinding::new(secondary!("v"), Paste, Some("SearchInput")),
+        KeyBinding::new(secondary!("c"), Copy, Some("SearchInput")),
+        KeyBinding::new(secondary!("x"), Cut, Some("SearchInput")),
+        KeyBinding::new(secondary!("z"), Undo, Some("SearchInput")),
+        KeyBinding::new(secondary!("shift-z"), Redo, Some("SearchInput")),
         KeyBinding::new("home", Home, Some("SearchInput")),
         KeyBinding::new("end", End, Some("SearchInput")),
         KeyBinding::new("shift-home", SelectHome, Some("SearchInput")),
@@ -145,7 +159,7 @@ fn bindings() -> Vec<KeyBinding> {
     bindings.extend([
         KeyBinding::new("enter", Newline, multiline),
         KeyBinding::new("shift-enter", Newline, multiline),
-        KeyBinding::new("secondary-enter", Submit, multiline),
+        KeyBinding::new(secondary!("enter"), Submit, multiline),
         KeyBinding::new("up", Up, multiline),
         KeyBinding::new("down", Down, multiline),
         KeyBinding::new("shift-up", SelectUp, multiline),
@@ -625,7 +639,7 @@ impl SearchInput {
 
     fn on_scroll_wheel(
         &mut self,
-        event: &ScrollWheelEvent,
+        event: &ScrollEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1543,7 +1557,7 @@ impl Render for SearchInput {
             .on_action(cx.listener(Self::select_up))
             .on_action(cx.listener(Self::select_down))
             .when(self.multiline, |field| {
-                field.on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
+                field.on_scroll(cx.listener(Self::on_scroll_wheel))
             })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -1763,7 +1777,7 @@ mod tests {
         let page = KeyContext::parse("Music").unwrap();
         let single = [page.clone(), KeyContext::parse("SearchInput").unwrap()];
         let multi = [page, KeyContext::parse("SearchInput multiline").unwrap()];
-        let action = |keys: &str, context: &[KeyContext]| {
+        let action = |keys: &'static str, context: &[KeyContext]| {
             let (bindings, _) =
                 keymap.bindings_for_input(&[Keystroke::parse(keys).unwrap()], context);
             bindings.first().map(|binding| binding.action().name())
@@ -1777,7 +1791,7 @@ mod tests {
         for (keys, expected) in [
             ("enter", "Newline"),
             ("shift-enter", "Newline"),
-            ("secondary-enter", "Submit"),
+            (secondary!("enter"), "Submit"),
             ("up", "Up"),
             ("down", "Down"),
             ("shift-up", "SelectUp"),
@@ -1888,7 +1902,7 @@ mod tests {
         let keymap = Keymap::new(super::bindings());
         let page = [KeyContext::parse("Music").unwrap()];
         let field = [page[0].clone(), KeyContext::parse("SearchInput").unwrap()];
-        let action = |keys: &str, context: &[KeyContext]| {
+        let action = |keys: &'static str, context: &[KeyContext]| {
             let keystroke = Keystroke::parse(keys).unwrap();
             let (bindings, _) = keymap.bindings_for_input(&[keystroke], context);
             bindings.first().map(|binding| binding.action().name())
