@@ -109,7 +109,7 @@ impl Music {
             let text = self.compact_title(
                 &item,
                 id,
-                14.,
+                layout.text_size(),
                 track.is_some_and(|track| track.details.explicit),
                 cx,
             );
@@ -273,7 +273,7 @@ impl Music {
                 title,
                 self.theme,
             ))
-            .child(self.byline(item.explicit(), subtitle, 14., cx));
+            .child(self.byline(item.explicit(), subtitle, layout.text_size(), cx));
         // Cards with a page end in a chevron to it; songs, videos and radios
         // end in their menu.
         let end = if matches!(&item, Item::Collection(collection) if collection.details.card.chevron)
