@@ -861,6 +861,7 @@ pub(in crate::app) fn ltr_mark(text: &str) -> &'static str {
 }
 
 /// Like the web's title attribute: hovering a line that may be cut short shows all of it.
+/// Chrome lays that tooltip out in its line's direction, so it reads left to right too.
 /// Lines with the same text share an ID, which only shares the same tooltip.
 pub(in crate::app) fn full_text(
     line: Div,
@@ -869,7 +870,9 @@ pub(in crate::app) fn full_text(
 ) -> Stateful<Div> {
     let text = text.into();
     line.id(ElementId::Name(text.clone()))
-        .when(!text.trim().is_empty(), |line| line.hint(text, theme))
+        .when(!text.trim().is_empty(), |line| {
+            line.hint(left_to_right(text), theme)
+        })
 }
 /// A round icon button. Its tooltip names what it does, which the icon alone can't:
 /// one icon serves several controls, and one control swaps icons with its state.

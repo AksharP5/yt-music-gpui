@@ -764,6 +764,49 @@ fn hovering_a_cut_short_song_title_shows_all_of_it() -> anyhow::Result<()> {
     })
 }
 
+/// Chrome shows a title attribute in its element's direction, and the web's rows read left
+/// to right, so "Lyrics" stays at the right end of a Hebrew title's tooltip as in its row.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn a_hebrew_titles_tooltip_reads_left_to_right_like_its_row() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let title = "שני משוגעים - עומר אדם - מילים - Lyrics";
+        ui.update(|view, win, cx| {
+            cx.set_global(ShownHint::default());
+            win.resize(size(px(1470.), px(760.)));
+            view.sidebar_collapsed = true;
+            let mut playlist = page(8, false);
+            for item in &mut playlist.shelves[0].items {
+                if let crate::catalog::Item::Track(track) = item {
+                    track.title = title.to_owned();
+                }
+            }
+            view.navigate_with_page(
+                Route::Browse(BrowseLink::new("VLPLrtltooltip", "Playlist")),
+                Some(playlist),
+                cx,
+            );
+            cx.notify();
+        });
+        ui.frame().await;
+        let position = ui.update(|view, win, _| {
+            let row = view.detail_list.state.bounds_for_item(2).unwrap();
+            point(
+                super::row_left(view, win) + px(160.),
+                row.center().y - px(12.),
+            )
+        });
+        ui.hover(position).await;
+        ui.cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(800))
+            .await;
+        ui.frame().await;
+        let shown = ui.cx.update(|cx| cx.global::<ShownHint>().0.clone());
+        assert_eq!(shown.as_deref(), Some(format!("\u{200E}{title}").as_str()));
+    })
+}
+
 /// The page's thumb travels the whole window, over the player bar. Where thumbs always
 /// show, as on Linux, the seek bar's end must still seek instead of reaching the thumb.
 #[test]
