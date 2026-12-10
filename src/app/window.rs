@@ -437,10 +437,9 @@ impl Network {
     /// "Back Online" stays this long before it slides away.
     const BACK_ONLINE: Duration = Duration::from_millis(2500);
     pub(super) const HEIGHT: f32 = 28.;
-    /// While offline, the app checks the connection after this long, then twice as long
-    /// each time up to `RECHECK_MAX`.
-    const RECHECK_FIRST: Duration = Duration::from_secs(3);
-    const RECHECK_MAX: Duration = Duration::from_secs(30);
+    /// While offline, the app checks the connection this often, so "Back Online" shows
+    /// within a few seconds of the connection returning.
+    const RECHECK: Duration = Duration::from_secs(3);
 
     /// How much of the banner shows, from 0 to 1, and whether it is still moving.
     pub(super) fn shown(self, now: Instant) -> (f32, bool) {
@@ -470,9 +469,8 @@ impl Music {
     /// on a timer in between.
     pub(super) fn recheck_network(&self, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |view, cx| {
-            let mut wait = Network::RECHECK_FIRST;
             loop {
-                cx.background_executor().timer(wait).await;
+                cx.background_executor().timer(Network::RECHECK).await;
                 let reachable = cx
                     .background_executor()
                     .spawn(async { crate::catalog::reachable() })
@@ -481,7 +479,6 @@ impl Music {
                     let _ = view.update(cx, |view, cx| view.back_online(cx));
                     return;
                 }
-                wait = (wait * 2).min(Network::RECHECK_MAX);
             }
         })
     }
