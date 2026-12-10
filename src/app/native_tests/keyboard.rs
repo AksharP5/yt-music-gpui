@@ -195,8 +195,8 @@ fn settings_dropdown_arrows_start_at_the_selected_option() -> anyhow::Result<()>
         ];
         for (label, tabs, selected, last, current) in choices {
             ui.update(|view, window, cx| {
-                view.settings_section = SettingsSection::Playback;
                 view.open_overlay(Overlay::Settings, window, cx);
+                view.settings_section = SettingsSection::Playback;
             });
             ui.frame().await;
             for _ in 0..tabs {
@@ -270,6 +270,13 @@ fn settings_categories_are_one_tab_stop_moved_with_arrows() -> anyhow::Result<()
                 assert_eq!(view.settings_section, selected, "section after {keys:?}");
             });
         }
+        ui.key("escape").await;
+        ui.key("g").await;
+        ui.key(",").await;
+        ui.update(|view, _, _| {
+            assert!(matches!(view.overlay, Some(Overlay::Settings)));
+            assert_eq!(view.settings_section, General);
+        });
     })
 }
 
@@ -619,8 +626,8 @@ mod focus_return {
                 name: "Setting choices, Escape",
                 prepare: |view, window, cx| {
                     songs(view, window, cx);
-                    view.settings_section = SettingsSection::Playback;
                     view.open_overlay(Overlay::Settings, window, cx);
+                    view.settings_section = SettingsSection::Playback;
                 },
                 tabs: 3,
                 open: Input::Keys(&["enter"]),
