@@ -916,6 +916,32 @@ fn retry_reloads_explore_after_the_first_request_fails() -> Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn back_online_reloads_the_offline_page_without_retry() -> Result<()> {
+    check_cache(|view, _, cx| {
+        view.account = None;
+        view.navigate(Route::Explore, cx);
+        let request = take_page_request(view);
+        deliver_page(view, request, Err("Connection refused".into()), cx);
+        assert!(matches!(
+            view.network,
+            super::super::window::Network::Offline(_)
+        ));
+        view.back_online(cx);
+        assert!(matches!(
+            view.network,
+            super::super::window::Network::BackOnline(_)
+        ));
+        assert!(matches!(
+            reply(view, page("Explore recovered", "explore-tail"), cx),
+            Query::Revalidate(query) if matches!(*query, Query::Explore)
+        ));
+        assert_eq!(view.page.title, "Explore recovered");
+        assert!(view.sync.page_error.is_none());
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn continuation_errors_are_not_forward_cached() -> Result<()> {
     check_cache(|view, _, cx| {
         let route = Route::Browse(BrowseLink::new("VLretry", "Retry playlist"));
