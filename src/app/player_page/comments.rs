@@ -1,7 +1,7 @@
 //! Comments UI. Only the song-details worker can perform its read continuations.
 
 use super::*;
-use crate::comments::{CommentLink, Page, SignInPrompt, Sort, Thread};
+use crate::comments::{CommentImage, CommentLink, Page, SignInPrompt, Sort, Thread};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Load {
@@ -25,6 +25,12 @@ enum Control {
 
 /// Room after a comment's text: the web list's 12 px scrollbar and its 4 px margin.
 const COMMENT_END: f32 = 16.;
+
+#[derive(Default)]
+struct CommentImagePlayback {
+    frame: usize,
+    timer: Option<gpui::Task<()>>,
+}
 
 fn comment_indent(depth: usize) -> f32 {
     if depth == 0 {
@@ -1116,6 +1122,9 @@ impl Music {
             if depth == 0 { 36. } else { 24. },
             ArtworkShape::Circle,
         );
+        let image = comment
+            .image
+            .map(|image| self.comment_image(image, comment.id));
         div()
             .relative()
             .w_full()
@@ -1198,6 +1207,7 @@ impl Music {
                                 })),
                         )
                     })
+                    .children(image)
                     // Reaction icons are deliberately plain elements, with no focus or write
                     // actions. Reply only asks a guest to sign in, as the web's does.
                     .child(
@@ -1263,6 +1273,60 @@ impl Music {
                     }),
             )
             .into_any_element()
+    }
+
+    fn comment_image(&mut self, image: CommentImage, id: String) -> gpui::Div {
+        let width = (128. * image.aspect_ratio).min(228.).round().max(1.);
+        let height = (width / image.aspect_ratio).round().clamp(1., 128.);
+        let dimensions = gpui::size(px(width), px(height));
+        let image = self.artwork.get_comment_image(&image.url, dimensions);
+        div().mt(px(6.)).child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, cx| {
+                    let Some(image) = image else {
+                        return;
+                    };
+                    if bounds.intersect(&window.content_mask().bounds).is_empty() {
+                        return;
+                    }
+                    let count = image.frame_count();
+                    let frame = if count > 1 && window.is_window_active() && !cx.reduce_motion() {
+                        let playback =
+                            window.use_keyed_state(id, cx, |_, _| CommentImagePlayback::default());
+                        playback.update(cx, |playback, cx| {
+                            playback.frame %= count;
+                            if playback.timer.is_none() {
+                                let delay = Duration::from(image.delay(playback.frame))
+                                    .max(Duration::from_millis(16));
+                                playback.timer = Some(cx.spawn(async move |playback, cx| {
+                                    cx.background_executor().timer(delay).await;
+                                    let _ = playback.update(cx, |playback, cx| {
+                                        playback.frame += 1;
+                                        playback.timer = None;
+                                        cx.notify();
+                                    });
+                                }));
+                            }
+                            playback.frame
+                        })
+                    } else {
+                        0
+                    };
+                    let _ = window.paint_image(
+                        bounds,
+                        bounds,
+                        gpui::Corners::all(px(8.)),
+                        image,
+                        frame,
+                        false,
+                    );
+                },
+            )
+            .w(dimensions.width)
+            .max_w_full()
+            .aspect_ratio(width / height),
+        )
     }
 }
 

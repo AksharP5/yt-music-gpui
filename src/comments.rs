@@ -25,6 +25,7 @@ pub struct Comment {
     pub avatar: Option<String>,
     pub published: String,
     pub text: String,
+    pub image: Option<CommentImage>,
     /// Byte ranges of `text` that open a web page or seek the song.
     pub links: Vec<(Range<usize>, CommentLink)>,
     pub likes: String,
@@ -32,6 +33,12 @@ pub struct Comment {
     pub creator: bool,
     pub verified: bool,
     pub pinned: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CommentImage {
+    pub url: String,
+    pub aspect_ratio: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -245,6 +252,7 @@ fn parse_comment(value: &Value, entities: &HashMap<&str, &Value>) -> Result<Comm
             avatar: thumbnail(&old["authorThumbnail"]),
             published: text(&old["publishedTimeText"]),
             text: text(&old["contentText"]),
+            image: None,
             links: run_links(&old["contentText"]),
             likes: text(&old["voteCount"]),
             liked: old["isLiked"] == true,
@@ -303,6 +311,22 @@ fn parse_comment(value: &Value, entities: &HashMap<&str, &Value>) -> Result<Comm
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned(),
+        image: model["commentSurfaceKey"]
+            .as_str()
+            .and_then(|key| entities.get(key))
+            .and_then(|surface| {
+                let attachment = surface.pointer(
+                    "/commentSurfaceEntityPayload/imageAttachmentViewModel/commentImageAttachmentViewModel",
+                )?;
+                let ratio = attachment["aspectRatio"].as_f64()? as f32;
+                let url = entries(&attachment["image"]["sources"])
+                    .filter_map(|source| source["url"].as_str())
+                    .find(|url| url.starts_with("https://"))?;
+                (ratio.is_finite() && ratio > 0.).then(|| CommentImage {
+                    url: url.to_owned(),
+                    aspect_ratio: ratio,
+                })
+            }),
         links: command_links(&properties["content"]),
         likes: toolbar[if liked {
             "likeCountLiked"
@@ -397,6 +421,40 @@ mod tests {
             _ => panic!(),
         })
         .unwrap()
+    }
+
+    #[test]
+    fn an_attachment_belongs_to_the_comment_that_references_its_surface() {
+        let mut response = fixture("initial");
+        let thread = response["onResponseReceivedEndpoints"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .filter_map(|action| {
+                action["reloadContinuationItemsCommand"]["continuationItems"].as_array_mut()
+            })
+            .flatten()
+            .find_map(|item| item.get_mut("commentThreadRenderer"))
+            .unwrap();
+        thread["commentViewModel"]["commentViewModel"]["commentSurfaceKey"] = json!("top-surface");
+        let url = "https://i.ytimg.com/c_exp/example/image.webp?signature=public-test";
+        response["frameworkUpdates"]["entityBatchUpdate"]["mutations"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "entityKey": "top-surface",
+                "payload": {"commentSurfaceEntityPayload": {
+                    "imageAttachmentViewModel": {"commentImageAttachmentViewModel": {
+                        "aspectRatio": 1.25,
+                        "image": {"sources": [{"url": url, "width": 500, "height": 400}]}
+                    }}
+                }}
+            }));
+        let page = parse_page(&response, None).unwrap();
+        let image = page.comments[0].comment.image.as_ref().unwrap();
+        assert_eq!(image.url, url);
+        assert_eq!(image.aspect_ratio, 1.25);
+        assert!(page.comments[1].comment.image.is_none());
     }
 
     #[test]
