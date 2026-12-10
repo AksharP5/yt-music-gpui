@@ -913,10 +913,10 @@ pub(in crate::app) fn tinted_button_with_hover(
 pub(in crate::app) fn icon_button(
     id: impl Into<ElementId>,
     glyph: Svg,
-    hover: Hsla,
+    hover: impl Into<Option<Hsla>>,
     theme: Theme,
 ) -> Stateful<Div> {
-    round_button(id, glyph, hover, theme, PressFeedback::default())
+    round_button(id, glyph, hover.into(), theme, PressFeedback::default())
 }
 
 /// An [`icon_button`] drawn the way the web draws its newer button shapes, such as More
@@ -930,7 +930,7 @@ pub(in crate::app) fn shape_button(
     round_button(
         id,
         glyph,
-        hover,
+        Some(hover),
         theme,
         PressFeedback {
             while_pointed: true,
@@ -941,7 +941,7 @@ pub(in crate::app) fn shape_button(
 fn round_button(
     id: impl Into<ElementId>,
     glyph: Svg,
-    hover: Hsla,
+    hover: Option<Hsla>,
     theme: Theme,
     press: PressFeedback,
 ) -> Stateful<Div> {
@@ -957,7 +957,7 @@ fn round_button(
         .justify_center()
         .text_color(theme.text)
         .cursor_pointer()
-        .hover(move |d| d.bg(hover))
+        .when_some(hover, |button, hover| button.hover(move |d| d.bg(hover)))
         .child(glyph)
         .child(press)
 }
