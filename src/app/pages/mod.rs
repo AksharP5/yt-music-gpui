@@ -141,6 +141,8 @@ impl ListRow {
 /// plus the web's 40px top padding.
 const STACKED_TOP: f32 = 64.;
 const DETAIL_OVERDRAW: f32 = 128.;
+/// Where the web's offline page puts "Connect to the internet", from the window's top.
+const OFFLINE_TITLE_TOP: f32 = 348.;
 const EPISODE_CONTROLS: usize = 3;
 /// Like the web, a list asks for its next page while about 3,000 px (39 rows) of
 /// loaded rows remain below the view, so a quick scroll doesn't stall.
@@ -569,12 +571,17 @@ impl Music {
             ("library-sort-menu", "library-sort-option")
         };
         let highlight = gpui::white().opacity(0.1);
+        let surface = if playlist {
+            rgb(0x282828)
+        } else {
+            rgb(0x212121)
+        };
         let options = choices.iter().enumerate().map(|(index, choice)| {
             let reload = choice.reload.clone();
             let selected = choice.selected;
             div()
                 .id((option_id, index))
-                .keyboard_control(theme)
+                .keyboard_control_on(theme, surface)
                 .h(px(48.))
                 .px(px(16.))
                 .flex()
@@ -624,14 +631,14 @@ impl Music {
                 .left_0()
                 .py(px(8.))
                 .rounded(px(12.))
-                .bg(rgb(0x282828))
+                .bg(surface)
                 .children(options)
         } else {
             menu.top(px(46.))
                 .right_0()
                 .w(px(307.))
                 .rounded(px(2.))
-                .bg(rgb(0x212121))
+                .bg(surface)
                 .border_1()
                 .border_color(highlight)
                 .child(
@@ -994,8 +1001,11 @@ impl Music {
             // Retry reloads the page, so it only belongs under the page's own error.
             if self.rows.is_empty() && !collection && self.sync.page_error.as_ref() == Some(error) {
                 // An unreachable YouTube Music gets the web's offline page, without its
-                // artwork and Premium-only "Go to downloads".
-                let message = if is_offline(error) {
+                // artwork and Premium-only "Go to downloads". Like the web, it stays at a
+                // fixed distance from the top of the window, with Retry where "Go to
+                // downloads" would be.
+                let offline = is_offline(error);
+                let message = if offline {
                     div()
                         .child(
                             div()
@@ -1018,7 +1028,16 @@ impl Music {
                             .mx(px(inset))
                             .flex()
                             .flex_col()
-                            .justify_center()
+                            .map(|page| {
+                                if offline {
+                                    page.absolute()
+                                        .top(px(OFFLINE_TITLE_TOP - HEADER_HEIGHT))
+                                        .left_0()
+                                        .right_0()
+                                } else {
+                                    page.justify_center()
+                                }
+                            })
                             .items_center()
                             .text_center()
                             .text_size(px(14.))

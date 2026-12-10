@@ -3,6 +3,7 @@
 use crate::{
     account::{self, Connection, Effect, Mutation, Privacy, Section},
     artwork::Artwork,
+    assets::roboto,
     auth::{self, Operation, Session, SharedSession},
     catalog::{
         BrowseLink, Catalog, Collection, Continuation, HeaderArtist, Item, Page, PlaylistTarget,
@@ -61,7 +62,7 @@ mod window;
 
 use account_state::*;
 use components::*;
-pub(crate) use components::{Hinted, icon, left_to_right};
+pub(crate) use components::{Hinted, KeyboardControl, icon, left_to_right};
 use dialogs::settings::{SettingMenu, SettingsSection};
 use dialogs::*;
 use interaction::Drag;
@@ -253,6 +254,11 @@ pub struct Music {
     settings_section: SettingsSection,
     /// Below 616px Settings opens on its list of sections, as on the web, until one is picked.
     settings_listed: bool,
+    /// One handle per section in the category list, which is a single Tab stop.
+    settings_categories: [FocusHandle; 3],
+    /// The category Up or Down last moved focus to. Shift+Tab from the section returns
+    /// there, as on the web; Tab into the list lands on the selected section.
+    settings_category_stop: Option<SettingsSection>,
     overlay_anchor: Option<Point<Pixels>>,
     /// The "More options" button whose menu is open, so the menu can align to it.
     overlay_button: Option<Bounds<Pixels>>,
