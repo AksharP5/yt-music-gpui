@@ -49,6 +49,8 @@ struct video {
     /* X11 only: window rectangles of dialogs and menus drawn over the video. */
     XRectangle cutouts[VIDEO_CUTOUTS];
     int cutout_count;
+    /* X11 only: a dialog's backdrop dims the window, so the video darkens with it. */
+    int dimmed;
     mpv_handle *core;
 };
 
@@ -206,9 +208,10 @@ void video_set_hidden(struct video *v, int hidden) {
 }
 
 /* An X11 child window covers its parent, so the app's dialogs and menus over the video
-   are cut out of it. A Wayland subsurface sits below the window and needs none.
-   `rects` holds x, y, width and height in window pixels for each cutout. */
-int video_set_cutouts(struct video *v, const int *rects, int count) {
+   are cut out of it, and a dialog's backdrop is drawn into it. A Wayland subsurface sits
+   below the window and needs neither. `rects` holds x, y, width and height in window
+   pixels for each cutout. */
+int video_set_cutouts(struct video *v, const int *rects, int count, int dimmed) {
     if (!v->x11 || count < 0 || count > VIDEO_CUTOUTS) return 0;
     XRectangle cutouts[VIDEO_CUTOUTS];
     for (int i = 0; i < count; i++) {
@@ -219,9 +222,12 @@ int video_set_cutouts(struct video *v, const int *rects, int count) {
         cutouts[i] = (XRectangle){ r[0], r[1], r[2], r[3] };
     }
     pthread_mutex_lock(&v->mutex);
-    if (v->cutout_count != count || memcmp(v->cutouts, cutouts, count * sizeof(XRectangle)) != 0) {
+    dimmed = dimmed != 0;
+    if (v->cutout_count != count || v->dimmed != dimmed ||
+        memcmp(v->cutouts, cutouts, count * sizeof(XRectangle)) != 0) {
         memcpy(v->cutouts, cutouts, count * sizeof(XRectangle));
         v->cutout_count = count;
+        v->dimmed = dimmed;
         v->geometry_dirty = 1;
         pthread_cond_signal(&v->condition);
     }
@@ -240,6 +246,60 @@ static void *get_proc_address(void *context, const char *name) {
     (void)context;
     return (void *)eglGetProcAddress(name);
 }
+static GLuint compile_shader(GLenum type, const char *source) {
+    GLuint shader = glCreateShader(type);
+    if (!shader) return 0;
+    glShaderSource(shader, 1, &source, NULL);
+    glCompileShader(shader);
+    GLint compiled = 0;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
+    if (compiled) return shader;
+    glDeleteShader(shader);
+    return 0;
+}
+
+/* Draws music.youtube.com's 30% black dialog backdrop over the frame, as the app
+   draws it over the rest of the window. */
+static int draw_dim(GLuint *program, int width, int height) {
+    if (!*program) {
+        GLuint vertex = compile_shader(GL_VERTEX_SHADER,
+            "attribute vec2 position;\n"
+            "void main() { gl_Position = vec4(position, 0.0, 1.0); }\n");
+        GLuint fragment = compile_shader(GL_FRAGMENT_SHADER,
+            "precision mediump float;\n"
+            "void main() { gl_FragColor = vec4(0.0, 0.0, 0.0, 0.3); }\n");
+        GLuint linked = vertex && fragment ? glCreateProgram() : 0;
+        if (linked) {
+            glAttachShader(linked, vertex);
+            glAttachShader(linked, fragment);
+            glBindAttribLocation(linked, 0, "position");
+            glLinkProgram(linked);
+            GLint status = 0;
+            glGetProgramiv(linked, GL_LINK_STATUS, &status);
+            if (!status) { glDeleteProgram(linked); linked = 0; }
+        }
+        if (vertex) glDeleteShader(vertex);
+        if (fragment) glDeleteShader(fragment);
+        if (!linked) return 0;
+        *program = linked;
+    }
+    static const GLfloat corners[] = {-1, -1, 1, -1, -1, 1, 1, 1};
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(0, 0, width, height);
+    glDisable(GL_SCISSOR_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glUseProgram(*program);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, corners);
+    glEnableVertexAttribArray(0);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glDisableVertexAttribArray(0);
+    glUseProgram(0);
+    glDisable(GL_BLEND);
+    return 1;
+}
+
 static int initialize_egl(struct video *v) {
     XWindowAttributes parent_attributes;
     if (v->x11) {
@@ -304,6 +364,7 @@ static void set_status(struct video *v, int status) {
 static void *render_worker(void *data) {
     struct video *v = data;
     mpv_render_context *render = NULL;
+    GLuint dim_program = 0;
     int status = -1, mapped = 0;
     if (!initialize_egl(v)) goto done;
     eglBindAPI(EGL_OPENGL_ES_API);
@@ -329,7 +390,7 @@ static void *render_worker(void *data) {
         pthread_mutex_lock(&v->mutex);
         while (!v->wake && !v->geometry_dirty && !v->stop)
             pthread_cond_wait(&v->condition, &v->mutex);
-        int stop = v->stop, dirty = v->geometry_dirty, hidden = v->hidden;
+        int stop = v->stop, dirty = v->geometry_dirty, hidden = v->hidden, dimmed = v->dimmed;
         int width = v->pixel_width, height = v->pixel_height;
         int x = v->x, y = v->y;
         XRectangle cutouts[VIDEO_CUTOUTS];
@@ -377,6 +438,7 @@ static void *render_worker(void *data) {
             };
             error = mpv_render_context_render(render, params);
             if (error < 0) { status = -2; break; }
+            if (!hidden && dimmed && !draw_dim(&dim_program, width, height)) { status = -2; break; }
             if (!hidden && !eglSwapBuffers(v->egl_display, v->egl_surface)) { status = -3; break; }
             /* mpv expects the timing report even for skipped frames. */
             mpv_render_context_report_swap(render);
@@ -394,6 +456,7 @@ static void *render_worker(void *data) {
         }
     }
 done:
+    if (dim_program) glDeleteProgram(dim_program);
     if (render) {
         mpv_render_context_set_update_callback(render, NULL, NULL);
         mpv_render_context_free(render);
