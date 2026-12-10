@@ -195,7 +195,6 @@ impl Music {
                     .when(selected, |row| {
                         row.bg(rgb(0x4e4e4e)).font_weight(FontWeight::BOLD)
                     })
-                    .hover(|row| row.bg(gpui::white().opacity(0.1)))
                     .child(label)
                     .when(phone, |row| {
                         row.justify_between()
