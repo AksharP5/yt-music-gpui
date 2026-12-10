@@ -25,11 +25,110 @@ enum Control {
 
 /// Room after a comment's text: the web list's 12 px scrollbar and its 4 px margin.
 const COMMENT_END: f32 = 16.;
+const COMMENT_IMAGE_HALF_TICK: Duration = Duration::from_millis(16);
+const SOFTWARE_COMMENT_IMAGE_TICK: Duration = Duration::from_millis(40);
 
 #[derive(Default)]
+struct CommentAnimationPaint {
+    time: Cell<Option<Instant>>,
+    next_frame: Cell<Option<Instant>>,
+}
+
+impl CommentAnimationPaint {
+    fn sample_time(&self) -> Instant {
+        let time = self.time.get().unwrap_or_else(Instant::now);
+        self.time.set(Some(time));
+        time + COMMENT_IMAGE_HALF_TICK
+    }
+
+    fn request(&self, deadline: Instant) {
+        self.next_frame.set(Some(
+            self.next_frame
+                .get()
+                .map_or(deadline, |old| old.min(deadline)),
+        ));
+    }
+
+    fn wake_at(&self, interval: Duration) -> Option<Instant> {
+        let time = self.time.get()?;
+        let next = self.next_frame.get()?;
+        let next_tick = time + interval;
+        Some(
+            next.checked_sub(COMMENT_IMAGE_HALF_TICK)
+                .map_or(next_tick, |early| early.max(next_tick))
+                .min(next + COMMENT_IMAGE_HALF_TICK),
+        )
+    }
+
+    fn schedule(&self, window: &mut Window, cx: &mut App) {
+        if self.next_frame.get().is_none() {
+            return;
+        }
+        let interval = if window
+            .gpu_specs()
+            .is_some_and(|gpu| gpu.is_software_emulated)
+        {
+            SOFTWARE_COMMENT_IMAGE_TICK
+        } else {
+            COMMENT_IMAGE_HALF_TICK * 2
+        };
+        let Some(deadline) = self.wake_at(interval) else {
+            return;
+        };
+        let timer =
+            window.use_keyed_state(
+                "comment-image-timer",
+                cx,
+                |_, _| None::<(Instant, Task<()>)>,
+            );
+        timer.update(cx, |timer, cx| {
+            if timer.as_ref().is_some_and(|(due, _)| *due == deadline) {
+                return;
+            }
+            *timer = Some((
+                deadline,
+                cx.spawn(async move |timer, cx| {
+                    cx.background_executor()
+                        .timer(deadline.saturating_duration_since(Instant::now()))
+                        .await;
+                    let _ = timer.update(cx, |timer, cx| {
+                        *timer = None;
+                        cx.notify();
+                    });
+                }),
+            ));
+        });
+    }
+}
+
 struct CommentImagePlayback {
-    frame: usize,
-    timer: Option<gpui::Task<()>>,
+    start: Instant,
+    frame_ends: Vec<u128>,
+}
+
+impl CommentImagePlayback {
+    fn new(image: &RenderImage, start: Instant) -> Self {
+        let frame_ends = (0..image.frame_count())
+            .scan(0, |elapsed, frame| {
+                *elapsed += Duration::from(image.delay(frame))
+                    .max(COMMENT_IMAGE_HALF_TICK)
+                    .as_nanos();
+                Some(*elapsed)
+            })
+            .collect();
+        Self { start, frame_ends }
+    }
+
+    fn frame_at(&self, time: Instant) -> (usize, Instant) {
+        let cycle = self.frame_ends.last().copied().unwrap_or(1);
+        let phase = time.saturating_duration_since(self.start).as_nanos() % cycle;
+        let frame = self.frame_ends.partition_point(|end| *end <= phase);
+        let remaining = self.frame_ends.get(frame).copied().unwrap_or(cycle) - phase;
+        (
+            frame,
+            time + Duration::from_nanos(u64::try_from(remaining).unwrap_or(u64::MAX)),
+        )
+    }
 }
 
 fn comment_indent(depth: usize) -> f32 {
@@ -618,6 +717,8 @@ impl Music {
                     .handle(Control::SortOption(*index), cx)
             })
             .collect::<Vec<_>>();
+        let animation = Rc::new(CommentAnimationPaint::default());
+        let image_animation = animation.clone();
         div()
             .relative()
             .id("comments-tab")
@@ -721,12 +822,20 @@ impl Music {
             .child(
                 list(
                     rows,
-                    cx.processor(|view, index, window, cx| {
-                        view.comment_list_row(index, window, cx)
+                    cx.processor(move |view, index, window, cx| {
+                        view.comment_list_row(index, &image_animation, window, cx)
                     }),
                 )
                 .flex_1()
                 .min_h_0(),
+            )
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, (), window, cx| animation.schedule(window, cx),
+                )
+                .absolute()
+                .size_0(),
             )
             .into_any_element()
     }
@@ -834,6 +943,7 @@ impl Music {
     fn comment_list_row(
         &mut self,
         index: usize,
+        animation: &Rc<CommentAnimationPaint>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -844,7 +954,7 @@ impl Music {
         };
         match row {
             Row::Header => self.comments_header(cx),
-            Row::Comment(index) => self.comment_row(index, window, cx),
+            Row::Comment(index) => self.comment_row(index, animation, window, cx),
             Row::Toggle(index) => {
                 let indent = comment_indent(self.player_page.comments.entries[index].depth);
                 div()
@@ -1096,6 +1206,7 @@ impl Music {
     fn comment_row(
         &mut self,
         index: usize,
+        animation: &Rc<CommentAnimationPaint>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1124,7 +1235,7 @@ impl Music {
         );
         let image = comment
             .image
-            .map(|image| self.comment_image(image, comment.id));
+            .map(|image| self.comment_image(image, comment.id, animation.clone()));
         div()
             .relative()
             .w_full()
@@ -1275,7 +1386,12 @@ impl Music {
             .into_any_element()
     }
 
-    fn comment_image(&mut self, image: CommentImage, id: String) -> gpui::Div {
+    fn comment_image(
+        &mut self,
+        image: CommentImage,
+        id: String,
+        animation: Rc<CommentAnimationPaint>,
+    ) -> gpui::Div {
         let width = (128. * image.aspect_ratio).min(228.).round().max(1.);
         let height = (width / image.aspect_ratio).round().clamp(1., 128.);
         let dimensions = gpui::size(px(width), px(height));
@@ -1290,26 +1406,17 @@ impl Music {
                     if bounds.intersect(&window.content_mask().bounds).is_empty() {
                         return;
                     }
-                    let count = image.frame_count();
-                    let frame = if count > 1 && window.is_window_active() && !cx.reduce_motion() {
-                        let playback =
-                            window.use_keyed_state(id, cx, |_, _| CommentImagePlayback::default());
-                        playback.update(cx, |playback, cx| {
-                            playback.frame %= count;
-                            if playback.timer.is_none() {
-                                let delay = Duration::from(image.delay(playback.frame))
-                                    .max(Duration::from_millis(16));
-                                playback.timer = Some(cx.spawn(async move |playback, cx| {
-                                    cx.background_executor().timer(delay).await;
-                                    let _ = playback.update(cx, |playback, cx| {
-                                        playback.frame += 1;
-                                        playback.timer = None;
-                                        cx.notify();
-                                    });
-                                }));
-                            }
-                            playback.frame
-                        })
+                    let frame = if image.frame_count() > 1
+                        && window.is_window_active()
+                        && !cx.reduce_motion()
+                    {
+                        let time = animation.sample_time();
+                        let playback = window.use_keyed_state(id, cx, |_, _| {
+                            CommentImagePlayback::new(&image, time)
+                        });
+                        let (frame, next) = playback.read(cx).frame_at(time);
+                        animation.request(next);
+                        frame
                     } else {
                         0
                     };
@@ -1333,8 +1440,9 @@ impl Music {
 #[cfg(test)]
 mod tests {
     use super::super::tests::session;
-    use super::{Load, Pending, PlayerPage, State};
+    use super::{CommentAnimationPaint, CommentImagePlayback, Load, Pending, PlayerPage, State};
     use crate::song_text;
+    use std::time::{Duration, Instant};
     // The native window check needs an isolated Linux desktop; see CONTRIBUTING.md.
     #[cfg(unix)]
     use {
@@ -1354,8 +1462,47 @@ mod tests {
             AppContext, AsyncApp, Bounds, TitlebarOptions, WindowBounds, WindowHandle, WindowKind,
             WindowOptions, point, px, size,
         },
-        std::time::{Duration, Instant},
     };
+
+    #[test]
+    fn nearby_image_deadlines_share_a_redraw_without_losing_source_timing() {
+        let clip = |delays: [u32; 2]| {
+            gpui::RenderImage::new(Vec::from(delays.map(|ms| {
+                image::Frame::from_parts(
+                    image::RgbaImage::new(1, 1),
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(ms, 1),
+                )
+            })))
+        };
+        let time = Instant::now();
+        let at = |ms| time + Duration::from_millis(ms);
+        let short = CommentImagePlayback::new(&clip([40, 60]), time);
+        let long = CommentImagePlayback::new(&clip([48, 72]), time);
+        let paint = CommentAnimationPaint::default();
+        let tick = Duration::from_millis(32);
+        assert!(paint.wake_at(tick).is_none());
+        paint.time.set(Some(time));
+        let sample = paint.sample_time();
+        for image in [&short, &long] {
+            let (frame, next) = image.frame_at(sample);
+            assert_eq!(frame, 0);
+            paint.request(next);
+        }
+        assert_eq!(paint.wake_at(tick), Some(at(32)));
+
+        paint.time.set(Some(at(32)));
+        let sample = paint.sample_time();
+        assert_eq!(short.frame_at(sample), (1, at(100)));
+        assert_eq!(long.frame_at(sample), (1, at(120)));
+        assert_eq!(short.frame_at(at(248)), (1, at(300)));
+        assert_eq!(long.frame_at(at(248)), (0, at(288)));
+
+        paint.time.set(Some(at(20)));
+        paint.next_frame.set(Some(at(38)));
+        assert_eq!(paint.wake_at(Duration::from_millis(40)), Some(at(54)));
+    }
 
     #[cfg(unix)]
     #[test]
