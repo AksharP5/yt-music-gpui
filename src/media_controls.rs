@@ -3,7 +3,13 @@
 //! way: Linux uses MPRIS over D-Bus, and macOS uses Now Playing, which serves
 //! the transport and seeking but not volume, rate, repeat or shuffle. Windows
 //! has no backend yet.
-#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#![cfg_attr(
+    not(target_os = "linux"),
+    allow(
+        dead_code,
+        reason = "macOS publishes only part of this state and Windows has no backend"
+    )
+)]
 
 use crate::{catalog::Track, library::Repeat, player::PlaybackSpeed};
 use anyhow::{Context, Result};
