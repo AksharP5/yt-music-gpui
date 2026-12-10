@@ -372,6 +372,8 @@ impl Render for Music {
             .on_key_down(cx.listener(Self::key_down))
             .capture_key_up(cx.listener(Self::capture_key_up))
             .capture_any_mouse_down(cx.listener(|view, _, _, _| {
+                view.keyboard_in_use = false;
+                view.focus_page = false;
                 view.guide_takes_scroll_keys = false;
                 // A press whose release never reached the window ends here.
                 view.drop_press();

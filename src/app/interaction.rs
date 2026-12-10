@@ -218,6 +218,7 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.keyboard_in_use = true;
         match event.keystroke.key.as_str() {
             "tab" => self.quiet_menu_button = false,
             // GPUI clicks a focused control only on a bare Enter, but the web takes Shift+Enter

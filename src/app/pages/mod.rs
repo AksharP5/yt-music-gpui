@@ -964,6 +964,8 @@ impl Music {
                     }),
             );
         }
+        // The page's content starts past its back button, which the web keeps outside it.
+        content = content.child(div().track_focus(&self.page_start));
         // Like the web, Explore pages such as Charts and Moods & genres have no
         // back button, and their title scrolls away with the page.
         let guest_empty = self.guest_empty_prompt();
@@ -1083,6 +1085,16 @@ impl Music {
         // loading bar.
         if self.page_blank() {
             return content.into_any_element();
+        }
+        // The web focuses the first control of a page that loads while the keyboard is in
+        // use. The control is the first Tab stop after the page's start once it has drawn.
+        if self.focus_page && !self.page_loading() && !search {
+            self.focus_page = false;
+            let start = self.page_start.clone();
+            window.defer(cx, move |window, cx| {
+                window.focus(&start, cx);
+                window.focus_next(cx);
+            });
         }
         let (header_width, list_width, cover) = layout.collection_columns();
         // Stacked pages scroll from anywhere in the page, like the web's document: the
