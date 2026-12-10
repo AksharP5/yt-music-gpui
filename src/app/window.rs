@@ -327,19 +327,21 @@ impl Render for Music {
         if overlay.is_none()
             && let Some(video) = &self.video
         {
-            video.set_cutouts(&self.player_page.video_clip.borrow(), window);
+            video.set_cutouts(&self.player_page.video_clip.borrow(), false, window);
         }
         let covers = self.player_page.video_covers.clone();
+        let dimmed = self.player_page.video_dimmed.clone();
         let view = cx.weak_entity();
         let overlay = overlay.map(|overlay| {
             div()
                 // Runs once the dialog or menu inside has reported where it covers the video.
                 .on_children_prepainted(move |_, window, cx| {
                     let mut covers = covers.take();
+                    let dimmed = dimmed.take();
                     let _ = view.update(cx, |view, _| {
                         covers.extend(view.player_page.video_clip.borrow().iter().copied());
                         if let Some(video) = &view.video {
-                            video.set_cutouts(&covers, window);
+                            video.set_cutouts(&covers, dimmed, window);
                         }
                     });
                 })
