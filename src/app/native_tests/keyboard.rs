@@ -425,6 +425,8 @@ mod focus_return {
 
     fn arriving_page(view: &mut Music, window: &mut Window, cx: &mut Context<Music>) {
         songs(view, window, cx);
+        // Opened with the mouse, so the page leaves focus where the menu returns it.
+        view.keyboard_in_use = false;
         view.navigate(Route::Browse(BrowseLink::new("VLarriving", "Arriving")), cx);
     }
 
