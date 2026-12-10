@@ -302,6 +302,9 @@ def report(base, candidate, before, after, startup_note):
 def main():
     if not 2 <= len(sys.argv) <= 3:
         sys.exit("Usage: bin/check-performance BASE_COMMIT [REVIEWED_YT_DLP]")
+    if subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT, text=True):
+        sys.exit("Commit your changes first: the candidate is measured and labelled as HEAD, so uncommitted "
+                 "changes would be credited to the wrong commit or compared against themselves.")
     base = subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options", sys.argv[1] + "^{commit}"],
                                    cwd=ROOT, text=True).strip()
     candidate = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
