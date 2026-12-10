@@ -732,7 +732,7 @@ impl HintPlacement {
             anchor: anchor.get(),
             // GPUI lays tooltips out outside the window's element tree, so they
             // don't inherit its font and would draw in the system font.
-            child: div().font_family("Roboto").child(child).into_any_element(),
+            child: div().font(roboto()).child(child).into_any_element(),
         }
     }
 

@@ -363,7 +363,7 @@ impl Render for Music {
             .when(!native_video, |view| view.bg(self.theme.bg))
             .text_color(self.theme.text)
             .text_size(px(14.))
-            .font_family("Roboto")
+            .font(roboto())
             .flex()
             .flex_col()
             .key_context("Music")
