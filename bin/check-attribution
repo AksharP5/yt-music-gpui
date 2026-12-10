@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 TRAILER = re.compile(r"^co-authored-by:", re.IGNORECASE | re.MULTILINE)
+BADGE = re.compile(r"capy-badge|open in capy", re.IGNORECASE)
 FOOTER = re.compile(r"generated (with|by) .*\b(ai|capy|chatgpt|claude|codex|copilot|cursor|gemini|gpt)\b", re.IGNORECASE)
 
 if len(sys.argv) != 3:
@@ -28,6 +29,8 @@ for entry in filter(str.strip, log.split("\x01")):
 body = os.environ.get("PR_BODY", "")
 if TRAILER.search(body) or FOOTER.search(body):
     problems.append("pull request description has a Co-authored-by trailer or a 'Generated with' footer")
+if BADGE.search(body):
+    problems.append("pull request description has the 'Open in Capy' badge")
 if problems:
     print("\n".join(problems))
     sys.exit(
