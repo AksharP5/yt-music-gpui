@@ -1831,7 +1831,9 @@ fn restored_video_uses_its_song_counterpart_in_the_song_bar() -> Result<()> {
             let reference = bar(cx, "bar-direct-song");
             assert!(reference.pixels().any(|p| p.0 == [30, 150, 210, 255]));
             window.update(cx, |music, _, cx| {
-                music.library.queue.replace(vec![video.clone()], 0);
+                let mut queued = video.clone();
+                queued.thumbnail.clone_from(&song.thumbnail);
+                music.library.queue.replace(vec![queued], 0);
                 music.playback_result(PlaybackResult::Watch {
                     id: music.playback_generation.load(std::sync::atomic::Ordering::Relaxed),
                     account_revision: music.account_revision,

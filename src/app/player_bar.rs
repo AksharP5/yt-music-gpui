@@ -287,6 +287,21 @@ impl Music {
         self.media_pair.as_ref()?.target(&current.id, false)
     }
 
+    fn player_bar_thumbnail(&self, song: Option<&Track>) -> Option<String> {
+        if let Some(song) = song {
+            return song.thumbnail.clone();
+        }
+        match self
+            .current_watch()
+            .and_then(|watch| watch.current.as_ref())
+        {
+            Some(video) if video.details.wide_thumbnail => {
+                video.thumbnail.clone().or_else(|| self.current_thumbnail())
+            }
+            _ => self.current_thumbnail(),
+        }
+    }
+
     /// The playing song's artists: the mobile bar and page keep only that part of the
     /// byline, dropping the album and year, as the web does.
     pub(in crate::app) fn current_artists(&self) -> String {
@@ -443,8 +458,8 @@ impl Music {
                 size(px(40.), px(40.))
             };
             // The web rounds the bar's art by only 2px.
-            let art = match song
-                .map_or_else(|| self.current_thumbnail(), |song| song.thumbnail.clone())
+            let art = match self
+                .player_bar_thumbnail(song)
                 .and_then(|url| self.artwork.get(&url, art_size))
             {
                 Some(image) => img(image)
@@ -852,8 +867,8 @@ impl Music {
                     .and_then(|watch| watch.current.as_ref())
                     .is_some_and(|issued| issued.details.wide_thumbnail));
         let edge = size(px(48.), px(48.));
-        let art = match song
-            .map_or_else(|| self.current_thumbnail(), |song| song.thumbnail.clone())
+        let art = match self
+            .player_bar_thumbnail(song)
             .and_then(|url| self.artwork.get(&url, edge))
         {
             // A video's frame keeps its shape inside the square, as the web's video does.
