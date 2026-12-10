@@ -247,8 +247,9 @@ impl Music {
                             .line_height(px(18.))
                             .text_color(rgb(0x909090))
                             .child(
-                                "Sign in to create & share playlists, get personalized \
-                                 recommendations, and more.",
+                                "Sign in to create & share playlists,\n\
+                                 get personalized recommendations,\n\
+                                 and more.",
                             ),
                     ),
             )
