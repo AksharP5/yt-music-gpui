@@ -101,7 +101,6 @@ impl Music {
         &self,
         title: &'static str,
         kind: SettingMenu,
-        field_width: f32,
         cx: &Context<Self>,
     ) -> AnyElement {
         let field_bounds = Rc::new(Cell::new(Bounds::default()));
@@ -116,28 +115,23 @@ impl Music {
             .items_center()
             .justify_between()
             .gap(px(20.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().text_size(px(16.)).child(title)),
-            )
+            .child(div().min_w_0().text_size(px(16.)).child(title))
             .child(
                 div()
                     .id(("setting-value", kind as usize))
                     .keyboard_control_on(self.theme, rgb(DIALOG_SURFACE))
                     .relative()
-                    .w(px(field_width))
+                    .flex_1()
                     .h(px(42.))
                     .min_w(px(100.))
-                    .flex_shrink_0()
+                    .max_w(px(207.))
                     .py(px(8.))
                     .border_b_1()
                     .border_color(gpui::white().opacity(0.2))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .text_size(px(14.))
+                    .text_size(px(16.))
                     .cursor_pointer()
                     .child(
                         canvas(
@@ -174,11 +168,6 @@ impl Music {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let field_width = if window.viewport_size().width < px(936.) {
-            128.
-        } else {
-            186.
-        };
         // Below 616px the web shows either the list of sections or one section.
         let phone = window.viewport_size().width < px(616.);
         let listed = phone && self.settings_listed;
@@ -293,19 +282,9 @@ impl Music {
             }
             SettingsSection::Playback => {
                 content = content
-                    .child(self.setting_row(
-                        "Audio quality",
-                        SettingMenu::AudioQuality,
-                        field_width,
-                        cx,
-                    ))
-                    .child(self.setting_row(
-                        "Video quality",
-                        SettingMenu::VideoQuality,
-                        field_width,
-                        cx,
-                    ))
-                    .child(self.setting_row("Playback speed", SettingMenu::Speed, field_width, cx));
+                    .child(self.setting_row("Audio quality", SettingMenu::AudioQuality, cx))
+                    .child(self.setting_row("Video quality", SettingMenu::VideoQuality, cx))
+                    .child(self.setting_row("Playback speed", SettingMenu::Speed, cx));
             }
             SettingsSection::About => {
                 content = content
