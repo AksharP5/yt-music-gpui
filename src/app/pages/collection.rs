@@ -1228,7 +1228,7 @@ impl Music {
 fn roboto_share(title: &str, size: f32, window: &Window) -> f32 {
     let font = Font {
         weight: FontWeight::BOLD,
-        ..font("Roboto")
+        ..roboto()
     };
     let roboto = window.text_system().resolve_font(&font);
     let run = TextRun {
