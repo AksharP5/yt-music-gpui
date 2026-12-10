@@ -23,6 +23,25 @@ const SECTIONS: [(SettingsSection, &str); 3] = [
     (SettingsSection::About, "About"),
 ];
 
+fn settings_row() -> Div {
+    div().py(px(20.)).border_b_1().border_color(rgb(0x4e4e4e))
+}
+
+fn about_row(title: &'static str, summary: impl Into<SharedString>) -> Div {
+    settings_row()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .child(div().text_size(px(16.)).line_height(px(19.)).child(title))
+        .child(
+            div()
+                .text_size(px(14.))
+                .line_height(px(19.6))
+                .text_color(rgb(0xaaaaaa))
+                .child(summary.into()),
+        )
+}
+
 impl SettingMenu {
     fn selected_index(self, library: &Library) -> Option<usize> {
         match self {
@@ -91,8 +110,7 @@ impl Music {
             SettingMenu::AudioQuality => self.library.quality.label().to_owned(),
             SettingMenu::VideoQuality => self.library.video_quality.label().to_owned(),
         };
-        div()
-            .py(px(20.))
+        settings_row()
             .flex()
             .items_center()
             .justify_between()
@@ -104,6 +122,7 @@ impl Music {
                     .keyboard_control_on(self.theme, rgb(DIALOG_SURFACE))
                     .relative()
                     .flex_1()
+                    .h(px(42.))
                     .min_w(px(100.))
                     .max_w(px(207.))
                     .py(px(8.))
@@ -208,8 +227,7 @@ impl Music {
         match self.settings_section {
             SettingsSection::General => {
                 content = content.child(
-                    div()
-                        .py(px(20.))
+                    settings_row()
                         .flex()
                         .items_center()
                         .justify_between()
@@ -270,22 +288,15 @@ impl Music {
             }
             SettingsSection::About => {
                 content = content
-                    .child(div().py(px(20.)).text_size(px(16.)).child("YouTube Music"))
+                    .child(about_row(
+                        "YouTube Music",
+                        format!("Version {}", env!("CARGO_PKG_VERSION")),
+                    ))
                     .child(
-                        div()
-                            .text_size(px(14.))
-                            .text_color(self.theme.muted)
-                            .child(format!("Version {}", env!("CARGO_PKG_VERSION"))),
-                    )
-                    .child(
-                        div()
+                        about_row("Project website", "github.com/AksharP5/yt-music-gpui")
                             .id("music-project")
                             .keyboard_control_on(self.theme, rgb(DIALOG_SURFACE))
-                            .mt(px(24.))
-                            .text_size(px(14.))
-                            .text_color(rgb(0x3ea6ff))
                             .cursor_pointer()
-                            .child("Project website")
                             .on_click(|_, _, cx| {
                                 cx.open_url("https://github.com/AksharP5/yt-music-gpui")
                             }),
