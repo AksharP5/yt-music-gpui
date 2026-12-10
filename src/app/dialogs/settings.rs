@@ -238,6 +238,7 @@ impl Music {
                                 .keyboard_control_on(self.theme, rgb(DIALOG_SURFACE))
                                 .w(px(36.))
                                 .h(px(24.))
+                                .mr(px(9.))
                                 .flex_shrink_0()
                                 .flex()
                                 .items_center()
@@ -260,6 +261,14 @@ impl Music {
                                                 .left(px(if self.library.video { 0. } else { 16. }))
                                                 .size(px(20.))
                                                 .rounded_full()
+                                                .shadow(vec![
+                                                    BoxShadow::new(
+                                                        px(0.),
+                                                        px(1.),
+                                                        gpui::black().opacity(0.6),
+                                                    )
+                                                    .blur_radius(px(5.)),
+                                                ])
                                                 .bg(if self.library.video {
                                                     rgb(0x909090)
                                                 } else {
