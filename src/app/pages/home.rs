@@ -85,7 +85,14 @@ impl Music {
                     Some(
                         div()
                             .id(("discovery-link", shelf * 1000 + item))
-                            .keyboard_control(self.theme)
+                            .tab_index(0)
+                            .focus_visible(|style| {
+                                style.bg(rgb(0x212121)).shadow(vec![
+                                    BoxShadow::new(px(0.), px(0.), rgb(0x3ea6ff).into())
+                                        .spread_radius(px(1.))
+                                        .inset(),
+                                ])
+                            })
                             .w(px(width))
                             .flex_shrink_0()
                             .min_w_0()
