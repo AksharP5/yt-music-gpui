@@ -99,12 +99,13 @@ Together these keep the tests away from your library, saved account, keyring and
 ```sh
 bin/test-native                    # every native test except the two timing measurements below
 bin/test-native --offline          # also skip the tests that reach YouTube
+bin/test-native --offline --shard 2/4  # only every fourth of those, starting with the second
 bin/test-native app::native_tests::search::tab_reaches_the_clear_button
 ```
 
 Each run's files, including screenshots from the render checks, stay in the `/tmp/yt-music-native.*` directory it prints. Remove them when you are done.
 
-CI runs `bin/test-native --offline` on every pull request in a virtual display. YouTube blocks GitHub's runners, so the tests that play, read or download from YouTube are listed in `bin/test-native` and run only locally. Add a new test to that list if it needs YouTube.
+CI runs `bin/test-native --offline` on every pull request in a virtual display, split across four machines with `--shard K/4`. YouTube blocks GitHub's runners, so the tests that play, read or download from YouTube are listed in `bin/test-native` and run only locally. Add a new test to that list if it needs YouTube.
 
 ### Performance checks
 

@@ -3,6 +3,7 @@
 use crate::{
     account::{self, Connection, Effect, Mutation, Privacy, Section},
     artwork::Artwork,
+    assets::roboto,
     auth::{self, Operation, Session, SharedSession},
     catalog::{
         BrowseLink, Catalog, Collection, Continuation, HeaderArtist, Item, Page, PlaylistTarget,
