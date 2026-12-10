@@ -478,17 +478,30 @@ impl Music {
                     .spawn(async { crate::catalog::reachable() })
                     .await;
                 if reachable {
-                    let _ = view.update(cx, |view, cx| {
-                        if matches!(view.network, Network::Offline(_)) {
-                            view.network = Network::BackOnline(Instant::now());
-                            cx.notify();
-                        }
-                    });
+                    let _ = view.update(cx, |view, cx| view.back_online(cx));
                     return;
                 }
                 wait = (wait * 2).min(Network::RECHECK_MAX);
             }
         })
+    }
+
+    /// Like the web, the connection's return shows "Back Online" and reloads the page that
+    /// failed for lack of it, without waiting for Retry.
+    pub(super) fn back_online(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.network, Network::Offline(_)) {
+            return;
+        }
+        self.network = Network::BackOnline(Instant::now());
+        if self
+            .sync
+            .page_error
+            .as_deref()
+            .is_some_and(pages::is_offline)
+        {
+            self.reload_current_page(cx);
+        }
+        cx.notify();
     }
 }
 
