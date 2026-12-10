@@ -520,7 +520,7 @@ mod focus_return {
             Row {
                 name: "Country picker, Escape",
                 prepare: countries,
-                tabs: 9,
+                tabs: 10,
                 open: Input::Keys(&["enter"]),
                 opened: |view| matches!(view.overlay, Some(Overlay::CountryPicker(_))),
                 close: ESCAPE,
