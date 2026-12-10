@@ -279,6 +279,18 @@ fn track_byline(track: &Track, issued: Option<&Track>) -> Vec<crate::catalog::Cr
 }
 
 impl Music {
+    fn player_bar_thumbnail(&self) -> Option<String> {
+        match self
+            .current_watch()
+            .and_then(|watch| watch.current.as_ref())
+        {
+            Some(video) if video.details.wide_thumbnail => {
+                video.thumbnail.clone().or_else(|| self.current_thumbnail())
+            }
+            _ => self.current_thumbnail(),
+        }
+    }
+
     /// The playing song's artists: the mobile bar and page keep only that part of the
     /// byline, dropping the album and year, as the web does.
     pub(in crate::app) fn current_artists(&self) -> String {
@@ -434,7 +446,7 @@ impl Music {
             };
             // The web rounds the bar's art by only 2px.
             let art = match self
-                .current_thumbnail()
+                .player_bar_thumbnail()
                 .and_then(|url| self.artwork.get(&url, art_size))
             {
                 Some(image) => img(image)
@@ -838,7 +850,7 @@ impl Music {
                 .is_some_and(|issued| issued.details.wide_thumbnail);
         let edge = size(px(48.), px(48.));
         let art = match self
-            .current_thumbnail()
+            .player_bar_thumbnail()
             .and_then(|url| self.artwork.get(&url, edge))
         {
             // A video's frame keeps its shape inside the square, as the web's video does.
