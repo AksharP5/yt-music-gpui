@@ -2,7 +2,7 @@
 
 use super::{super::*, overlay_surface};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum SettingsSection {
     General,
     Playback,
@@ -40,6 +40,31 @@ impl SettingMenu {
 }
 
 impl Music {
+    pub(in crate::app) fn focused_settings_category(
+        &self,
+        window: &Window,
+    ) -> Option<SettingsSection> {
+        SECTIONS
+            .into_iter()
+            .map(|(section, _)| section)
+            .find(|section| self.settings_categories[*section as usize].is_focused(window))
+    }
+
+    /// Up and Down move focus round the category list without selecting, as on the web.
+    pub(in crate::app) fn step_settings_category(
+        &mut self,
+        up: bool,
+        from: SettingsSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let count = SECTIONS.len();
+        let next = (from as usize + if up { count - 1 } else { 1 }) % count;
+        self.settings_category_stop = Some(SECTIONS[next].0);
+        window.focus(&self.settings_categories[next], cx);
+        cx.notify();
+    }
+
     /// Close a setting's choices and return focus to the field that opened them.
     pub(in crate::app) fn close_settings_menu(
         &mut self,
@@ -142,17 +167,23 @@ impl Music {
             .when(phone, |list| list.flex_1())
             .when(!phone, |list| list.w(px(234.)));
         for (section, label) in SECTIONS {
+            let selected = !phone && self.settings_section == section;
             categories = categories.child(
                 div()
                     .id(("settings-category", section as usize))
-                    .keyboard_control_on(self.theme, rgb(DIALOG_SURFACE))
+                    .track_focus(&self.settings_categories[section as usize])
+                    // The web marks a focused category with a fill and no ring, and leaves
+                    // the selected one as it is.
+                    .when(!selected, |row| {
+                        row.focus_visible(|style| style.bg(rgb(0x555555)))
+                    })
                     .h(px(48.))
                     .px(px(16.))
                     .flex()
                     .items_center()
                     .text_size(px(14.))
                     .cursor_pointer()
-                    .when(!phone && self.settings_section == section, |row| {
+                    .when(selected, |row| {
                         row.bg(rgb(0x4e4e4e)).font_weight(FontWeight::BOLD)
                     })
                     .hover(|row| row.bg(gpui::white().opacity(0.1)))
@@ -163,6 +194,7 @@ impl Music {
                     })
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.settings_section = section;
+                        view.settings_category_stop = None;
                         view.settings_listed = false;
                         view.overlay = Some(Overlay::Settings);
                         cx.notify();
