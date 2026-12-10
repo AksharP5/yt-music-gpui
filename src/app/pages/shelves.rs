@@ -41,10 +41,7 @@ fn measure_shelf_height(shelf: &Shelf, size: ShelfSize, window: &Window) -> f32 
     let text_height = |text: &str, width: f32, weight, clamp| {
         let run = TextRun {
             len: text.len(),
-            font: Font {
-                weight,
-                ..font("Roboto")
-            },
+            font: Font { weight, ..roboto() },
             ..Default::default()
         };
         match window.text_system().shape_text(

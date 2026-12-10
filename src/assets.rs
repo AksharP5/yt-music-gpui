@@ -1,6 +1,6 @@
 use gpui::{
-    App, Asset, AssetSource, DevicePixels, ImageCacheError, RenderImage, SharedString, Size,
-    SvgSize,
+    App, Asset, AssetSource, DevicePixels, Font, FontFallbacks, ImageCacheError, RenderImage,
+    SharedString, Size, SvgSize, font,
 };
 use std::{borrow::Cow, sync::Arc};
 pub struct Assets;
@@ -256,4 +256,104 @@ pub const FONTS: [&[u8]; 4] = [
 pub fn load_fonts(cx: &App) -> anyhow::Result<()> {
     cx.text_system()
         .add_fonts(FONTS.iter().map(|font| Cow::Borrowed(*font)).collect())
+}
+
+/// Roboto, falling back to the Noto Sans CJK face Chrome on Linux picks for the
+/// UI language. Text measured to match drawn text must use this same font.
+pub fn roboto() -> Font {
+    Font {
+        fallbacks: cjk_fallbacks(),
+        ..font("Roboto")
+    }
+}
+
+/// Debian and Ubuntu ship Noto Sans CJK without Roboto Medium's weight, so
+/// cosmic-text's script fallback skips it and shapes CJK text with every
+/// installed font in turn, taking up to 20 ms per title. Naming the family
+/// makes it the first font tried.
+#[cfg(target_os = "linux")]
+fn cjk_fallbacks() -> Option<FontFallbacks> {
+    static FALLBACKS: std::sync::LazyLock<FontFallbacks> = std::sync::LazyLock::new(|| {
+        FontFallbacks::from_fonts(vec![noto_sans_cjk(|name| std::env::var(name).ok()).into()])
+    });
+    Some(FALLBACKS.clone())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn cjk_fallbacks() -> Option<FontFallbacks> {
+    None
+}
+
+/// The Han variant for the UI language, read from the variables gettext uses,
+/// in its order. Languages without their own variant get Japanese, as Chrome does.
+#[cfg(target_os = "linux")]
+fn noto_sans_cjk(var: impl Fn(&str) -> Option<String>) -> &'static str {
+    let locale = ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .filter_map(var)
+        .find_map(|value| {
+            let first = value.split(':').next().unwrap_or_default();
+            (!first.is_empty()).then(|| first.to_owned())
+        })
+        .unwrap_or_default();
+    let mut parts = locale.split(['_', '-', '.', '@']);
+    match (parts.next(), parts.next()) {
+        (Some("ko"), _) => "Noto Sans CJK KR",
+        (Some("zh"), Some("TW")) => "Noto Sans CJK TC",
+        (Some("zh"), Some("HK" | "MO")) => "Noto Sans CJK HK",
+        (Some("zh"), _) => "Noto Sans CJK SC",
+        _ => "Noto Sans CJK JP",
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::noto_sans_cjk;
+
+    fn pick(vars: &[(&str, &str)]) -> &'static str {
+        noto_sans_cjk(|name| {
+            vars.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_owned())
+        })
+    }
+
+    #[test]
+    fn cjk_family_follows_the_ui_language() {
+        for (lang, family) in [
+            ("ja_JP.UTF-8", "Noto Sans CJK JP"),
+            ("ko_KR.UTF-8", "Noto Sans CJK KR"),
+            ("zh_TW.UTF-8", "Noto Sans CJK TC"),
+            ("zh_HK.UTF-8", "Noto Sans CJK HK"),
+            ("zh_MO", "Noto Sans CJK HK"),
+            ("zh_CN.UTF-8", "Noto Sans CJK SC"),
+            ("zh_SG", "Noto Sans CJK SC"),
+            ("zh", "Noto Sans CJK SC"),
+            ("en_US.UTF-8", "Noto Sans CJK JP"),
+            ("C.UTF-8", "Noto Sans CJK JP"),
+        ] {
+            assert_eq!(pick(&[("LANG", lang)]), family, "LANG={lang}");
+        }
+        assert_eq!(pick(&[]), "Noto Sans CJK JP");
+    }
+
+    #[test]
+    fn first_set_locale_variable_wins() {
+        assert_eq!(
+            pick(&[("LANGUAGE", "zh_TW:ja"), ("LC_ALL", "ko_KR.UTF-8")]),
+            "Noto Sans CJK TC"
+        );
+        assert_eq!(
+            pick(&[
+                ("LANGUAGE", ""),
+                ("LC_MESSAGES", "ko_KR.UTF-8"),
+                ("LANG", "zh_CN.UTF-8"),
+            ]),
+            "Noto Sans CJK KR"
+        );
+        assert_eq!(
+            pick(&[("LC_ALL", "zh_HK.UTF-8"), ("LC_MESSAGES", "ja_JP.UTF-8")]),
+            "Noto Sans CJK HK"
+        );
+    }
 }
