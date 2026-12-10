@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 TRAILER = re.compile(r"^co-authored-by:", re.IGNORECASE | re.MULTILINE)
-BADGE = re.compile(r"capy-badge|open in capy", re.IGNORECASE)
+BADGE = re.compile(r"capy-badge|capy\.ai/badge")
 FOOTER = re.compile(r"generated (with|by) .*\b(ai|capy|chatgpt|claude|codex|copilot|cursor|gemini|gpt)\b", re.IGNORECASE)
 
 if len(sys.argv) != 3:
