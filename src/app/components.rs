@@ -74,9 +74,7 @@ pub(in crate::app) trait PageLink: InteractiveElement + Sized {
 
 impl<T: InteractiveElement> PageLink for T {}
 
-pub(in crate::app) trait KeyboardControl:
-    StatefulInteractiveElement + Styled + Sized
-{
+pub(crate) trait KeyboardControl: StatefulInteractiveElement + Styled + Sized {
     fn keyboard_control(self, theme: Theme) -> Self {
         self.keyboard_control_on(theme, theme.bg)
     }

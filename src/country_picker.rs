@@ -1,4 +1,5 @@
 use crate::{
+    app::KeyboardControl,
     catalog::{BrowseChoice, BrowseLink},
     theme::Theme,
 };
@@ -91,7 +92,6 @@ impl Render for CountryPicker {
         let line = gpui::white().opacity(0.1);
         let menu: Hsla = rgb(0x212121).into();
         let highlight = gpui::white().opacity(0.05);
-        let blue: Hsla = rgb(0x3ea6ff).into();
         let rows =
             self.choices
                 .iter()
@@ -107,20 +107,8 @@ impl Render for CountryPicker {
                         .items_center()
                         .gap(px(8.))
                         .hover(|row| row.bg(highlight))
-                        .focus_visible(move |row| {
-                            // Chrome's focus ring over the web's 5% fill: a 2px #3ea6ff band
-                            // centered on the edge with a 1px white line outside it. The list
-                            // clips its sides, as on the web. GPUI fills outer shadows edge to
-                            // edge, so the menu color covers the blue under the fill.
-                            row.bg(highlight).shadow(vec![
-                                BoxShadow::new(px(0.), px(0.), theme.text).spread_radius(px(2.)),
-                                BoxShadow::new(px(0.), px(0.), blue).spread_radius(px(1.)),
-                                BoxShadow::new(px(0.), px(0.), menu),
-                                BoxShadow::new(px(0.), px(0.), blue)
-                                    .spread_radius(px(1.))
-                                    .inset(),
-                            ])
-                        })
+                        // The web's 5% fill inside Chrome's ring, which the list clips at the sides.
+                        .focus_ring(theme, menu, |row| row.bg(highlight))
                         .cursor_pointer()
                         .child(
                             div()
