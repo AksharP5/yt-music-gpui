@@ -496,6 +496,8 @@ impl Music {
             menu_focus,
             cx,
             move |view, window, cx| {
+                // A click on More ends its press there, so the row never starts dragging.
+                view.cancel_queue_drag();
                 view.open_queue_menu(index, window, cx);
             },
         );
@@ -848,8 +850,6 @@ impl Music {
         let theme = self.theme;
         self.menu_button(id, cx, open)
             .track_focus(&focus)
-            // The menu stays a button: pressing it never starts dragging its row.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .size(px(36.))
             .opacity(0.)
             .group_hover("up-next-row", |menu| menu.opacity(1.))
