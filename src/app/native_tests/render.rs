@@ -1214,6 +1214,8 @@ async fn artist_revisit_shows_hero(ui: &mut NativeWindow<'_>) {
         "First visit must contain the seeded hero photo: {colorful}"
     );
     ui.update(|music, _, cx| {
+        // Opened with the mouse, so Tab starts from the top of the window.
+        music.keyboard_in_use = false;
         music.navigate(Route::Home, cx);
         let job = music.catalog_requests.pending.try_recv().unwrap();
         assert!(matches!(job.query, Query::Home));

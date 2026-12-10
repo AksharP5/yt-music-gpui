@@ -52,12 +52,15 @@ fn measure_shelf_height(shelf: &Shelf, size: ShelfSize, window: &Window) -> f32 
             px(size.text_size),
             &[run],
             Some(px(width)),
-            Some(clamp),
+            // GPUI caches a layout without its clamp, and a clamped last line doesn't
+            // wrap, so shaping clamped here would leave the card's own text unwrapped.
+            None,
         ) {
             Ok(lines) => lines
                 .iter()
                 .map(|line| f32::from(line.size(px(line_height)).height))
-                .sum::<f32>(),
+                .sum::<f32>()
+                .min(line_height * clamp as f32),
             Err(error) => {
                 eprintln!("Could not measure shelf text: {error:#}");
                 line_height * clamp as f32
@@ -369,14 +372,26 @@ impl Music {
             .opacity(if disabled { 0.4 } else { 1. })
             .when(disabled, |button| button.cursor_default())
             .when(!disabled, |button| {
-                button.on_click(cx.listener(move |_, _, _, cx| {
+                button.on_click(cx.listener(move |view, click: &ClickEvent, _, cx| {
                     let offset = scroll.offset();
-                    let x = if step > px(0.) {
+                    let previous = step > px(0.);
+                    let x = if previous {
                         (offset.x + step).min(px(0.))
                     } else {
                         (offset.x + step).max(-end)
                     };
                     scroll.set_offset(point(x, offset.y));
+                    // From the keyboard the web focuses the card the arrow brought in: the
+                    // first one cut off at the right, or the last one cut off at the left.
+                    if click.is_keyboard() {
+                        let left = -f32::from(offset.x) - card_lead;
+                        let column = if previous {
+                            ((left - 0.5) / stride).ceil() - 1.
+                        } else {
+                            ((left + viewport - width + 0.5) / stride).floor() + 1.
+                        };
+                        view.card_focus = Some(start + column.max(0.) as usize * rows);
+                    }
                     cx.notify();
                 }))
             })
