@@ -113,7 +113,10 @@ impl Music {
                                         view.close_guide_drawer(window, cx);
                                     })),
                             )
-                            .child(self.brand_home("drawer-brand-home", cx)),
+                            .child(
+                                self.brand_home("drawer-brand-home", cx)
+                                    .keyboard_control(self.theme),
+                            ),
                     )
                     .child(self.sidebar(false, true, cx)),
             )

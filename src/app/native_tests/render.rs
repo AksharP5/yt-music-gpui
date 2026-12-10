@@ -2948,6 +2948,54 @@ fn a_focused_player_tab_shows_its_whole_focus_ring() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires an isolated X11 desktop and ImageMagick to read the header over artist artwork"]
+fn header_focus_keeps_the_artist_artwork_visible() -> Result<()> {
+    use sha1::{Digest, Sha1};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let url = "https://i.ytimg.com/vi/native-header-focus/cover.png";
+        let cache = std::path::PathBuf::from(std::env::var_os("XDG_CACHE_HOME").unwrap())
+            .join("yt-music-gpui/artwork");
+        std::fs::create_dir_all(&cache).unwrap();
+        image::RgbaImage::from_pixel(96, 96, image::Rgba([180, 100, 50, 255]))
+            .save_with_format(
+                cache.join(format!("{:x}", Sha1::digest(url.as_bytes()))),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        let mut page = crate::catalog::parse_page(
+            &serde_json::json!({"header":{"musicImmersiveHeaderRenderer":{
+                "title":{"simpleText":"Artist"}
+            }},"contents":[]}),
+            "Artist",
+        )
+        .unwrap();
+        page.header.as_mut().unwrap().thumbnail = Some(url.into());
+        resize_for_render(&mut ui, (800., 800.), |music, window, cx| {
+            let artist = crate::catalog::BrowseLink::new("UCnative-header", "Artist");
+            set_responsive_page(music, Route::Browse(artist), page, true);
+            window.focus(&music.focus, cx);
+        });
+        wait_for_quiescence(ui.window, ui.cx).await;
+        let rest = capture_frame(ui.window, ui.cx, "artist-header-unfocused");
+        ui.key("tab").await;
+        ui.key("tab").await;
+        let logo = capture_frame(ui.window, ui.cx, "artist-header-logo-focused");
+        let backdrop = rest.get_pixel(97, 22);
+        let blue = image::Rgba([62, 166, 255, 255]);
+        assert!(backdrop.0[0] > 50, "The photo must show behind the logo");
+        assert_eq!(logo.get_pixel(97, 22), backdrop);
+        assert_eq!(*logo.get_pixel(97, 18), blue);
+        for _ in 0..3 {
+            ui.key("tab").await;
+        }
+        let sign_in = capture_frame(ui.window, ui.cx, "artist-header-sign-in-focused");
+        assert_eq!(sign_in.get_pixel(674, 24), rest.get_pixel(750, 24));
+        assert_eq!(*sign_in.get_pixel(700, 15), blue);
+    })
+}
+
+#[test]
 #[ignore = "requires an isolated X11 desktop and ImageMagick to read a song menu's focused action"]
 fn a_focused_menu_action_keeps_the_menu_color() -> Result<()> {
     super::navigation::check_cache_window(async |mut ui| {
