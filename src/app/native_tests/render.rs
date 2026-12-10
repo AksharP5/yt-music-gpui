@@ -1764,6 +1764,109 @@ fn watch_without_panels(track: crate::catalog::Track) -> Watch {
     }
 }
 
+#[test]
+#[ignore = "requires X11, ImageMagick and an isolated native window"]
+fn restored_video_uses_its_song_counterpart_in_the_song_bar() -> Result<()> {
+    use crate::app::{PlaybackResult, QueueUpdate};
+    use crate::catalog::{Credits, Track};
+    use crate::watch::MediaPair;
+    use sha1::{Digest, Sha1};
+
+    super::run_window_test("Paired song player bar", None, |cx| {
+        let cache = crate::dirs::cache().unwrap().join("artwork");
+        std::fs::create_dir_all(&cache).unwrap();
+        let track = |id, url: &str, width, color, byline| {
+            let image = image::RgbaImage::from_pixel(width, 100, image::Rgba(color));
+            image
+                .save_with_format(
+                    cache.join(format!("{:x}", Sha1::digest(url.as_bytes()))),
+                    image::ImageFormat::Png,
+                )
+                .unwrap();
+            let mut track: Track = serde_json::from_value(serde_json::json!({
+                "id":id,"title":"One More Time","artist":"Daft Punk","thumbnail":url,
+            }))
+            .unwrap();
+            track.details.wide_thumbnail = width > 100;
+            track.details.byline = Some(crate::catalog::text(&byline));
+            track.details.credits = Some(Credits::parse(&[&byline], true));
+            track
+        };
+        let song = track(
+            "abcdefghijk",
+            "https://yt3.googleusercontent.com/test-song",
+            100,
+            [30, 150, 210, 255],
+            serde_json::json!({"runs":[{"text":"Daft Punk"},{"text":" • "},{"text":"Discovery","navigationEndpoint":{"browseEndpoint":{"browseId":"MPREdiscovery"}}},{"text":" • "},{"text":"2001"}]}),
+        );
+        let video = track(
+            "FGBhQbmPwH8",
+            "https://i.ytimg.com/vi/FGBhQbmPwH8/test-video",
+            178,
+            [190, 30, 30, 255],
+            serde_json::json!({"runs":[{"text":"Daft Punk"},{"text":" • "},{"text":"628M views"},{"text":" • "},{"text":"3.6M likes"}]}),
+        );
+        let window = cx
+            .open_window(
+                super::popup(point(px(4.), px(4.)), size(px(1440.), px(760.)), true, None),
+                |window, cx| {
+                    cx.new(|cx| {
+                        let mut music = Music::new(Startup::Guest, None, window, cx);
+                        set_responsive_page(&mut music, Route::Explore, Default::default(), false);
+                        super::isolate_playback(&mut music);
+                        music.player = None;
+                        music.library.queue.replace(vec![song.clone()], 0);
+                        music.now_playing = Some(watch_without_panels(song.clone()));
+                        music
+                    })
+                },
+            )
+            .unwrap();
+        cx.spawn(async move |cx| {
+            let bar = |cx: &mut AsyncApp, name| {
+                let image = capture_frame(window, cx, name);
+                image::imageops::crop_imm(&image, 340, image.height() - 70, 700, 70).to_image()
+            };
+            wait_for_quiescence(window, cx).await;
+            let reference = bar(cx, "bar-direct-song");
+            assert!(reference.pixels().any(|p| p.0 == [30, 150, 210, 255]));
+            window.update(cx, |music, _, cx| {
+                music.library.queue.replace(vec![video.clone()], 0);
+                music.playback_result(PlaybackResult::Watch {
+                    id: music.playback_generation.load(std::sync::atomic::Ordering::Relaxed),
+                    account_revision: music.account_revision,
+                    update: QueueUpdate::Preserve,
+                    collection: None,
+                    result: Ok(Box::new(Watch {
+                        alternatives: Some(Box::new(MediaPair { song, video: video.clone() })),
+                        ..watch_without_panels(video.clone())
+                    })),
+                    session_rejected: false,
+                }, cx);
+                assert_eq!(music.library.queue.current().unwrap().id, video.id);
+            }).unwrap();
+            wait_for_quiescence(window, cx).await;
+            let restored_song = bar(cx, "bar-paired-song");
+            assert!(reference == restored_song, "A paired video in Song mode must draw the same cover and song credits as the song itself");
+            window.update(cx, |music, _, cx| {
+                music.library.video = true;
+                music.notify_playback(cx);
+            }).unwrap();
+            wait_for_quiescence(window, cx).await;
+            let paired_video = bar(cx, "bar-paired-video");
+            assert!(paired_video.pixels().any(|p| p.0 == [190, 30, 30, 255]));
+            window.update(cx, |music, _, cx| {
+                music.library.video = false;
+                music.media_pair = None;
+                music.notify_playback(cx);
+            }).unwrap();
+            wait_for_quiescence(window, cx).await;
+            let unpaired_video = bar(cx, "bar-unpaired-video");
+            assert!(paired_video == unpaired_video, "An unpaired video must keep its video artwork and credits in Song mode");
+        })
+    })
+}
+
 async fn player_chrome(ui: &mut NativeWindow<'_>) {
     use crate::app::{Route, Search};
     use crate::search::{SearchFilter, SearchScope};

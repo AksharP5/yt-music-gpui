@@ -279,6 +279,14 @@ fn track_byline(track: &Track, issued: Option<&Track>) -> Vec<crate::catalog::Cr
 }
 
 impl Music {
+    fn player_bar_song(&self) -> Option<&Track> {
+        if self.library.video {
+            return None;
+        }
+        let current = self.library.queue.current()?;
+        self.media_pair.as_ref()?.target(&current.id, false)
+    }
+
     /// The playing song's artists: the mobile bar and page keep only that part of the
     /// byline, dropping the album and year, as the web does.
     pub(in crate::app) fn current_artists(&self) -> String {
@@ -421,11 +429,13 @@ impl Music {
         // Sized to its content and centered, so the rating buttons follow the title as on the web.
         let mut details = div().min_w_0().max_w(px(660.)).flex().items_center();
         if let Some(track) = current {
-            let wide = track.details.wide_thumbnail
-                || self
-                    .current_watch()
-                    .and_then(|watch| watch.current.as_ref())
-                    .is_some_and(|issued| issued.details.wide_thumbnail);
+            let song = self.player_bar_song();
+            let wide = song.is_none()
+                && (track.details.wide_thumbnail
+                    || self
+                        .current_watch()
+                        .and_then(|watch| watch.current.as_ref())
+                        .is_some_and(|issued| issued.details.wide_thumbnail));
             // A video's frame keeps its 16:9 shape, 71 × 40 on the web.
             let art_size = if wide {
                 size(px(40. * 16. / 9.), px(40.))
@@ -433,8 +443,8 @@ impl Music {
                 size(px(40.), px(40.))
             };
             // The web rounds the bar's art by only 2px.
-            let art = match self
-                .current_thumbnail()
+            let art = match song
+                .map_or_else(|| self.current_thumbnail(), |song| song.thumbnail.clone())
                 .and_then(|url| self.artwork.get(&url, art_size))
             {
                 Some(image) => img(image)
@@ -468,7 +478,10 @@ impl Music {
                         .current_watch()
                         .and_then(|watch| watch.current.as_ref());
                     explicit = track.details.explicit || issued.is_some_and(|t| t.details.explicit);
-                    track_byline(&track, issued)
+                    self.player_bar_song().map_or_else(
+                        || track_byline(&track, issued),
+                        |song| track_byline(song, Some(song)),
+                    )
                 }
             };
             let byline: String = runs.iter().map(crate::catalog::CreditRun::label).collect();
@@ -829,16 +842,18 @@ impl Music {
                 .map_or(0., |(_, seconds)| seconds),
         );
         let track = self.library.queue.current().cloned();
-        let wide = track
-            .as_ref()
-            .is_some_and(|track| track.details.wide_thumbnail)
-            || self
-                .current_watch()
-                .and_then(|watch| watch.current.as_ref())
-                .is_some_and(|issued| issued.details.wide_thumbnail);
+        let song = self.player_bar_song();
+        let wide = song.is_none()
+            && (track
+                .as_ref()
+                .is_some_and(|track| track.details.wide_thumbnail)
+                || self
+                    .current_watch()
+                    .and_then(|watch| watch.current.as_ref())
+                    .is_some_and(|issued| issued.details.wide_thumbnail));
         let edge = size(px(48.), px(48.));
-        let art = match self
-            .current_thumbnail()
+        let art = match song
+            .map_or_else(|| self.current_thumbnail(), |song| song.thumbnail.clone())
             .and_then(|url| self.artwork.get(&url, edge))
         {
             // A video's frame keeps its shape inside the square, as the web's video does.
@@ -858,7 +873,9 @@ impl Music {
                 paused: false,
                 buffering: true,
             } => "Buffering…".to_owned(),
-            _ => self.current_artists(),
+            _ => self
+                .player_bar_song()
+                .map_or_else(|| self.current_artists(), |song| song.artist.clone()),
         };
         let title = track.map(|track| track.title).unwrap_or_default();
         let line = |fill: Hsla, width: f32| {
