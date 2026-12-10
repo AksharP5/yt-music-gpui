@@ -365,8 +365,17 @@ impl Music {
                             )),
                     )
                     .child(
-                        self.overlay_close_button("close-settings", cx)
-                            .size(px(24.)),
+                        tinted_button(
+                            "close-settings",
+                            "close",
+                            "Close or remove",
+                            gpui::white().opacity(0.5),
+                            self.theme,
+                        )
+                        .size(px(24.))
+                        .on_click(
+                            cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
+                        ),
                     ),
             )
             .child(
