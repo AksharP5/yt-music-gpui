@@ -165,6 +165,8 @@ impl Music {
         let theme = self.theme;
         let divider = gpui::white().opacity(0.2);
         let secondary = rgb(0xaaaaaa);
+        let field = rgb(0x0f0f0f);
+        let surface = rgb(0x212121);
         let link = div()
             .mt(px(37.))
             .h(px(58.))
@@ -173,7 +175,7 @@ impl Music {
             .flex()
             .items_center()
             .gap(px(8.))
-            .bg(rgb(0x0f0f0f))
+            .bg(field)
             .border_1()
             .border_color(divider)
             .rounded(px(12.))
@@ -181,7 +183,7 @@ impl Music {
             .child(
                 div()
                     .id("share-copy")
-                    .keyboard_control(theme)
+                    .keyboard_control_on(theme, field)
                     .h(px(40.))
                     .px(px(15.))
                     .flex()
@@ -256,7 +258,7 @@ impl Music {
                 .child(
                     div()
                         .id("share-start-at")
-                        .keyboard_control(theme)
+                        .keyboard_control_on(theme, surface)
                         .flex()
                         .items_center()
                         .gap(px(16.))
@@ -286,7 +288,7 @@ impl Music {
             .pt(px(19.))
             .pb(px(36.))
             .rounded(px(12.))
-            .bg(rgb(0x212121))
+            .bg(surface)
             .text_color(rgb(0xf1f1f1))
             .text_size(px(14.))
             .line_height(px(20.))

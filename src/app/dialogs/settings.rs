@@ -15,6 +15,8 @@ pub(in crate::app) enum SettingMenu {
     VideoQuality,
 }
 
+const DIALOG_SURFACE: u32 = 0x333333;
+
 const SECTIONS: [(SettingsSection, &str); 3] = [
     (SettingsSection::General, "General"),
     (SettingsSection::Playback, "Playback"),
@@ -80,7 +82,7 @@ impl Music {
             .child(
                 div()
                     .id(("setting-value", kind as usize))
-                    .keyboard_control(self.theme)
+                    .keyboard_control_on(self.theme, rgb(DIALOG_SURFACE))
                     .relative()
                     .w(px(field_width))
                     .min_w(px(100.))
@@ -143,7 +145,7 @@ impl Music {
             categories = categories.child(
                 div()
                     .id(("settings-category", section as usize))
-                    .keyboard_control(self.theme)
+                    .keyboard_control_on(self.theme, rgb(DIALOG_SURFACE))
                     .h(px(48.))
                     .px(px(16.))
                     .flex()
@@ -201,7 +203,7 @@ impl Music {
                         .child(
                             div()
                                 .id("audio-only-setting")
-                                .keyboard_control(self.theme)
+                                .keyboard_control_on(self.theme, rgb(DIALOG_SURFACE))
                                 .w(px(36.))
                                 .h(px(24.))
                                 .flex_shrink_0()
@@ -267,7 +269,7 @@ impl Music {
                     .child(
                         div()
                             .id("music-project")
-                            .keyboard_control(self.theme)
+                            .keyboard_control_on(self.theme, rgb(DIALOG_SURFACE))
                             .mt(px(24.))
                             .text_size(px(14.))
                             .text_color(rgb(0x3ea6ff))
@@ -292,7 +294,7 @@ impl Music {
             .flex()
             .flex_col()
             .rounded(px(3.))
-            .bg(rgb(0x333333))
+            .bg(rgb(DIALOG_SURFACE))
             .border_1()
             .border_color(gpui::white().opacity(0.1))
             .child(
@@ -360,6 +362,7 @@ impl Music {
                     .map(|quality| quality.label().to_owned())
                     .to_vec(),
             };
+            let surface = rgb(0x4e4e4e);
             let menu = div()
                 .id("settings-options")
                 .track_focus(&self.settings_focus)
@@ -369,12 +372,12 @@ impl Music {
                 .max_h(px(320.))
                 .overflow_y_scroll()
                 .py(px(8.))
-                .bg(rgb(0x4e4e4e))
+                .bg(surface)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .children(choices.into_iter().enumerate().map(|(index, label)| {
                     div()
                         .id(("setting-option", index))
-                        .keyboard_control(self.theme)
+                        .keyboard_control_on(self.theme, surface)
                         .px(px(16.))
                         .h(px(40.))
                         .flex()
