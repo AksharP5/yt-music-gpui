@@ -73,8 +73,8 @@ pub(in crate::app) enum PageSort {
 pub(in crate::app) enum Overlay {
     Help,
     Settings,
-    /// The choices for a settings field and the field to focus when they close.
-    SettingChoices(SettingMenu, Option<FocusHandle>),
+    /// The choices for a settings field, its focus handle and its bounds.
+    SettingChoices(SettingMenu, Option<FocusHandle>, Bounds<Pixels>),
     SignIn {
         error: Option<String>,
     },
@@ -492,6 +492,7 @@ impl Music {
                 Some(1 + usize::from(track_menu_subtitle(track).is_some()))
             }
             Some(Overlay::Collection(_) | Overlay::Selection) => Some(1),
+            Some(Overlay::SettingChoices(..)) => Some(0),
             _ => None,
         };
         if let Some(preamble) = menu_preamble {

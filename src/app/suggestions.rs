@@ -364,7 +364,7 @@ impl Music {
                             .truncate()
                             .text_size(px(14.))
                             .font_weight(FontWeight::MEDIUM)
-                            .child(track.title.clone()),
+                            .child(left_to_right(track.title.clone())),
                         track.title,
                         self.theme,
                     ))
