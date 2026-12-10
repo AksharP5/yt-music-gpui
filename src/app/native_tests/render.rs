@@ -2840,6 +2840,60 @@ fn a_focused_player_tab_shows_its_whole_focus_ring() -> Result<()> {
     })
 }
 
+#[test]
+#[ignore = "requires an isolated X11 desktop and ImageMagick to read a song menu's focused action"]
+fn a_focused_menu_action_keeps_the_menu_color() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|music, window, cx| {
+            music.account = None;
+            music.route = Route::Browse(crate::catalog::BrowseLink::new("VLmenu", "Playlist"));
+            music.page = crate::app::sync::tests::response(&[("Songs", vec![0, 1])], None, true);
+            music.rebuild_rows();
+            music.open_item_menu(1, window, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.key("down").await;
+        ui.key("down").await;
+        let (focused, panel) = ui.update(|music, window, _| {
+            let image = capture(window, "menu-action-focus");
+            let device = |n: gpui::Pixels| (f32::from(n) * window.scale_factor()) as u32;
+            let scroll = &music.menu_scroll;
+            let offset = scroll.offset().y;
+            // The ring's inner blue band runs inside the focused action's top and bottom edges;
+            // a neighbor only touches its outer band on one side.
+            let blue = |y: gpui::Pixels, x: gpui::Pixels| {
+                let pixel = image.get_pixel(device(x), device(y));
+                pixel[2] > 200 && pixel[0] < 100
+            };
+            let focused = (1..)
+                .map_while(|child| scroll.bounds_for_item(child))
+                .map(|row| row + point(px(0.), offset))
+                .filter(|row| {
+                    blue(row.top(), row.center().x) && blue(row.bottom() - px(1.), row.center().x)
+                })
+                .map(|row| {
+                    let inside = point(row.right() - px(24.), row.center().y);
+                    image.get_pixel(device(inside.x), device(inside.y)).0
+                })
+                .collect::<Vec<_>>();
+            let panel = music.theme.panel.to_rgb();
+            let panel = [panel.r, panel.g, panel.b].map(|channel| (channel * 255.).round() as u8);
+            (focused, panel)
+        });
+        assert_eq!(
+            focused.len(),
+            1,
+            "Exactly one menu action must show the focus ring"
+        );
+        assert_eq!(
+            focused[0][..3],
+            panel,
+            "A focused menu action must keep the menu's color inside its ring, not the page's"
+        );
+    })
+}
+
 /// The bounds of the pixels within `area` (left, top, right, bottom) that turned
 /// bright between two captures, such as a focus ring that appeared. A ring that
 /// went away elsewhere darkens its pixels, so it is left out.

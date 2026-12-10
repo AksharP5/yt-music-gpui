@@ -687,7 +687,7 @@ impl Music {
         };
         div()
             .id(id)
-            .keyboard_control(self.theme)
+            .keyboard_control_on(self.theme, self.theme.panel)
             .w_full()
             .h(px(48.))
             .px(px(8.))
@@ -1104,7 +1104,7 @@ impl Music {
             let seconds = chapter.start_seconds;
             div()
                 .id(("chapter", index))
-                .keyboard_control(self.theme)
+                .keyboard_control_on(self.theme, self.theme.panel)
                 .py(px(12.))
                 .px(px(8.))
                 .flex()
@@ -1478,7 +1478,7 @@ impl Music {
                                                 ElementId::from("save-liked-music")
                                             }
                                         })
-                                        .keyboard_control(view.theme)
+                                        .keyboard_control_on(view.theme, view.theme.panel)
                                         .track_focus(
                                             &view.picker_focus.handle(destination.clone(), cx),
                                         )
