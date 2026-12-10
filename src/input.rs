@@ -25,7 +25,7 @@ macro_rules! secondary {
         }
     };
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use secondary;
 
 pub(crate) const SHORTCUT_MODIFIER: &str = if cfg!(target_os = "macos") {
