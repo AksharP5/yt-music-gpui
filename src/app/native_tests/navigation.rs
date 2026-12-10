@@ -891,8 +891,9 @@ fn retry_reloads_explore_after_the_first_request_fails() -> Result<()> {
             view.error = Some("Could not load the playlist".into());
         });
         ui.frame().await;
-        // The offline page's two lines and 36 px Retry button, centered in the page.
-        let retry = point(px(480.), px(468.));
+        // Retry sits 428 to 464 px from the window's top, where the web's offline page
+        // puts "Go to downloads".
+        let retry = point(px(480.), px(446.));
         ui.hover(retry).await;
         ui.click(retry, gpui::MouseButton::Left);
         ui.update(|view, _, cx| {
