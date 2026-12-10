@@ -15,11 +15,11 @@ const DISK_BYTES: u64 = 256 * 1024 * 1024;
 const DOWNLOAD_BYTES: u64 = 4 * 1024 * 1024;
 const DISK_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const CACHE_BYTES: usize = 40 * 1024 * 1024;
-const WORKERS: usize = 8;
+const WORKERS: usize = 16;
 const REPLAY_TIMEOUT: Duration = Duration::from_secs(3);
 // The workers share one client, and so one HTTP/2 connection and TLS handshake
-// per image host. Streams are cheap on that connection, so 8 workers load a page
-// of artwork faster than 3 without opening more sockets.
+// per image host. Streams are cheap on that connection, so 16 workers load a page
+// of artwork faster than 8 without opening more sockets; 24 and 32 were no faster.
 static CLIENT: LazyLock<Option<reqwest::blocking::Client>> = LazyLock::new(|| {
     crate::catalog::client_builder()
         .redirect(reqwest::redirect::Policy::none())
