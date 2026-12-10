@@ -62,7 +62,7 @@ mod window;
 
 use account_state::*;
 use components::*;
-pub(crate) use components::{Hinted, icon, left_to_right};
+pub(crate) use components::{Hinted, KeyboardControl, icon, left_to_right};
 use dialogs::settings::{SettingMenu, SettingsSection};
 use dialogs::*;
 use interaction::Drag;

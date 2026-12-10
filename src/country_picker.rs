@@ -1,4 +1,5 @@
 use crate::{
+    app::KeyboardControl,
     catalog::{BrowseChoice, BrowseLink},
     theme::Theme,
 };
@@ -10,13 +11,15 @@ pub enum CountryPickerEvent {
 
 /// The web's chart country dropdown, measured from music.youtube.com: 307px
 /// wide, a "Select a country" heading, then 48px rows with a check on the
-/// current country and a divider after the pinned ones. Up, Down and Enter
-/// choose from the keyboard; Escape closes it through the app's overlays.
+/// current country and a divider after the pinned ones. Like the web, it opens
+/// with no country highlighted: Tab or an arrow moves focus onto a row, Up and
+/// Down move it along, and Enter chooses. Escape closes it through the app's
+/// overlays.
 pub struct CountryPicker {
     choices: Vec<BrowseChoice>,
     /// How many countries sit above the divider.
     divider: Option<usize>,
-    highlighted: usize,
+    rows: Vec<FocusHandle>,
     focus: FocusHandle,
     scroll: ScrollHandle,
     theme: Theme,
@@ -31,16 +34,17 @@ impl EventEmitter<CountryPickerEvent> for CountryPicker {}
 
 impl CountryPicker {
     pub fn new(choices: Vec<BrowseChoice>, divider: Option<usize>, cx: &mut Context<Self>) -> Self {
-        let highlighted = choices
-            .iter()
-            .position(|choice| choice.selected)
-            .unwrap_or(0);
         let scroll = ScrollHandle::new();
-        scroll.scroll_to_item(highlighted);
+        if let Some(selected) = choices.iter().position(|choice| choice.selected) {
+            scroll.scroll_to_item(selected);
+        }
         Self {
+            rows: choices
+                .iter()
+                .map(|_| cx.focus_handle().tab_stop(true))
+                .collect(),
             choices,
             divider,
-            highlighted,
             focus: cx.focus_handle(),
             scroll,
             theme: Theme::load(),
@@ -54,24 +58,23 @@ impl CountryPicker {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.modifiers.modified() || self.choices.is_empty() {
+        if event.keystroke.modifiers.modified() || self.rows.is_empty() {
             return;
         }
-        let last = self.choices.len() - 1;
-        self.highlighted = match event.keystroke.key.as_str() {
-            "down" => (self.highlighted + 1).min(last),
-            "up" => self.highlighted.saturating_sub(1),
-            "home" => 0,
-            "end" => last,
-            "enter" => {
-                self.choose(self.highlighted, cx);
-                cx.stop_propagation();
-                return;
-            }
+        let last = self.rows.len() - 1;
+        let focused = self.rows.iter().position(|row| row.is_focused(window));
+        let target = match (event.keystroke.key.as_str(), focused) {
+            ("down", Some(index)) => (index + 1).min(last),
+            ("up", Some(index)) => index.saturating_sub(1),
+            ("down" | "home", _) => 0,
+            ("up" | "end", _) => last,
             _ => return,
         };
-        self.scroll.scroll_to_item(self.highlighted);
-        window.focus(&self.focus, cx);
+        let Some(row) = self.rows.get(target) else {
+            return;
+        };
+        self.scroll.scroll_to_item(target);
+        window.focus(row, cx);
         cx.stop_propagation();
         cx.notify();
     }
@@ -87,51 +90,47 @@ impl Render for CountryPicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let line = gpui::white().opacity(0.1);
-        let rows = self.choices.iter().enumerate().map(|(index, choice)| {
-            let row = div()
-                .id(("country", index))
-                .tab_index(0)
-                .h(px(ROW))
-                .pl(px(6.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .border_1()
-                .border_color(gpui::transparent_black())
-                .focus_visible(|style| style.border_color(theme.text))
-                .when(self.highlighted == index, |row| row.bg(line))
-                .hover(|row| row.bg(line))
-                .cursor_pointer()
-                .child(
-                    div()
-                        .size(px(40.))
-                        .flex_shrink_0()
+        let menu: Hsla = rgb(0x212121).into();
+        let highlight = gpui::white().opacity(0.05);
+        let rows =
+            self.choices
+                .iter()
+                .zip(&self.rows)
+                .enumerate()
+                .map(|(index, (choice, focus))| {
+                    let row = div()
+                        .id(("country", index))
+                        .track_focus(focus)
+                        .h(px(ROW))
+                        .pl(px(7.))
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .when(choice.selected, |column| {
-                            column.child(svg().path("check").size(px(24.)).text_color(theme.text))
-                        }),
-                )
-                .child(choice.label.clone())
-                .on_key_down(
-                    cx.listener(move |picker, event: &KeyDownEvent, window, cx| {
-                        if matches!(
-                            event.keystroke.key.as_str(),
-                            "up" | "down" | "home" | "end" | "enter"
-                        ) {
-                            picker.highlighted = index;
-                            picker.key_down(event, window, cx);
-                        }
-                    }),
-                )
-                .on_click(cx.listener(move |picker, _, _, cx| picker.choose(index, cx)));
-            div()
-                .child(row)
-                .when(self.divider == Some(index + 1), |slot| {
-                    slot.child(div().mx(px(16.)).w(px(260.)).h(px(1.)).bg(line))
-                })
-        });
+                        .gap(px(8.))
+                        .hover(|row| row.bg(highlight))
+                        // The web's 5% fill inside Chrome's ring, which the list clips at the sides.
+                        .focus_ring(theme, menu, |row| row.bg(highlight))
+                        .cursor_pointer()
+                        .child(
+                            div()
+                                .size(px(40.))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when(choice.selected, |column| {
+                                    column.child(
+                                        svg().path("check").size(px(24.)).text_color(theme.text),
+                                    )
+                                }),
+                        )
+                        .child(choice.label.clone())
+                        .on_click(cx.listener(move |picker, _, _, cx| picker.choose(index, cx)));
+                    div()
+                        .child(row)
+                        .when(self.divider == Some(index + 1), |slot| {
+                            slot.child(div().mx(px(16.)).w(px(260.)).h(px(1.)).bg(line))
+                        })
+                });
         div()
             .id("country-picker")
             .track_focus(&self.focus)
@@ -142,7 +141,7 @@ impl Render for CountryPicker {
             .rounded(px(2.))
             .border_1()
             .border_color(line)
-            .bg(rgb(0x212121))
+            .bg(menu)
             .text_color(theme.text)
             .text_size(px(14.))
             .shadow_lg()

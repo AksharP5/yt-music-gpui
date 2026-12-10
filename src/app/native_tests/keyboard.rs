@@ -1284,9 +1284,27 @@ fn country_arrows_choose_the_highlighted_country_after_tabbing_into_rows() -> an
             music.country_picker(window, cx);
         });
         ui.frame().await;
+        let opened = super::render::capture_frame(window, ui.cx, "country-opened");
+
+        // Like the web, no row is highlighted until focus moves onto one, which
+        // then gets a 5% white fill and Chrome's #3ea6ff focus ring.
+        ui.key("tab").await;
+        let focused = super::render::capture_frame(window, ui.cx, "country-focused");
+        let count = |image: &image::RgbaImage, color: [u8; 3]| {
+            image.pixels().filter(|pixel| pixel.0[..3] == color).count()
+        };
+        let fill = [0x2c, 0x2c, 0x2c];
+        let ring = [0x3e, 0xa6, 0xff];
+        assert!(
+            count(&focused, fill) > count(&opened, fill) + 5000,
+            "Only a focused country row gets the web's 5% fill"
+        );
+        assert!(
+            count(&focused, ring) > count(&opened, ring) + 300,
+            "A focused country row must show the web's blue focus ring"
+        );
 
         // Tab onto the second country row.
-        ui.key("tab").await;
         ui.key("tab").await;
         super::render::capture_frame(window, ui.cx, "country-before-arrow");
         ui.key("down").await;
