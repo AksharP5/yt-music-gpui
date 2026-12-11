@@ -399,6 +399,8 @@ pub struct TrackDetails {
     /// "Song • Daft Punk • 28M plays" in search results.
     #[serde(skip)]
     pub byline: Option<String>,
+    #[serde(skip)]
+    pub(crate) byline_columns: Option<Box<[Vec<CreditRun>]>>,
     /// Browse metadata from all columns, including fields absent from the visible subtitle.
     /// Older queue files contain this list without the artist runs.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1897,6 +1899,16 @@ pub(crate) fn parse_item(value: &Value) -> Option<Item> {
                     .and_then(|episode| duration(&episode.duration_text))
             });
         let mut details = track_details(row, &runs, id, Some(credits));
+        if column_count > 1 {
+            let columns: Vec<_> = visible
+                .iter()
+                .map(|column| credits::column_runs(column))
+                .filter(|runs| !runs.is_empty())
+                .collect();
+            if columns.len() > 1 {
+                details.byline_columns = Some(columns.into_boxed_slice());
+            }
+        }
         details.episode = episode;
         details.explicit = explicit(row);
         details.wide_thumbnail = wide_thumbnail(row);
