@@ -584,6 +584,11 @@ impl Music {
                                     .bg(gpui::white().opacity(0.3))
                                     .text_color(gpui::white())
                             })
+                            .on_hover(cx.listener(|_, hovered: &bool, _, cx| {
+                                if !hovered {
+                                    cx.notify();
+                                }
+                            }))
                             .when(!selected, |control| {
                                 let next = Search {
                                     filter: chip.filter,
