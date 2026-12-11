@@ -1139,9 +1139,14 @@ impl Music {
                     menu_chip("chart-country", country, self.theme)
                         .relative()
                         .child(
+                            // Out over the chip's 1px border: the web opens the menu
+                            // from the chip's outer edge.
                             canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
                                 .absolute()
-                                .inset_0(),
+                                .top(px(-1.))
+                                .right(px(-1.))
+                                .bottom(px(-1.))
+                                .left(px(-1.)),
                         )
                         .on_click(cx.listener(move |view, _, window, cx| {
                             view.country_picker(window, cx);
