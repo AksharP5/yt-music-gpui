@@ -536,27 +536,24 @@ impl Music {
                         })
                         .children(filters.into_iter().enumerate().map(|(index, chip)| {
                             let selected = chip.filter == search.filter;
-                            let next = if selected {
-                                clear.clone()
-                            } else {
-                                Search {
-                                    filter: chip.filter,
-                                    params: chip.params,
-                                    ..search.clone()
-                                }
-                            };
                             search_chip(
                                 ("search-filter", index),
                                 Some(chip.filter.label().into()),
                                 selected,
                                 self.theme,
                             )
-                            .page_link(Route::Search(next.clone()), cx)
-                            .on_click(cx.listener(
-                                move |view, _, _, cx| {
-                                    view.navigate(Route::Search(next.clone()), cx)
-                                },
-                            ))
+                            .when(!selected, |control| {
+                                let next = Search {
+                                    filter: chip.filter,
+                                    params: chip.params,
+                                    ..search.clone()
+                                };
+                                control.page_link(Route::Search(next.clone()), cx).on_click(
+                                    cx.listener(move |view, _, _, cx| {
+                                        view.navigate(Route::Search(next.clone()), cx)
+                                    }),
+                                )
+                            })
                         })),
                 );
             }
