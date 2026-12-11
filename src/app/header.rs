@@ -107,10 +107,20 @@ impl Music {
             };
         let solid = self.header_solid();
         let transparent = !solid && self.immersive_header();
+        // Any focus, a press included, clears the web's pill inside a 2px #f1f1f1 border
+        // that grows it to 36px with its 16px corners. An inset shadow draws the border
+        // under the keyboard ring.
         let sign_in_focus_style = |style: StyleRefinement| {
             style
+                .h(px(36.))
+                .rounded(px(16.))
                 .bg(gpui::transparent_black())
                 .text_color(rgb(0xf1f1f1))
+                .shadow(vec![
+                    BoxShadow::new(px(0.), px(0.), rgb(0xf1f1f1).into())
+                        .spread_radius(px(2.))
+                        .inset(),
+                ])
         };
         let brand_width = match (compact, width < 1150.) {
             (true, true) => 148.,
@@ -369,23 +379,13 @@ impl Music {
                                             div()
                                                 .id("sign-in")
                                                 .track_focus(&self.header_account_focus)
-                                                // The web's pill turns clear inside its focus ring.
-                                                .when(transparent, |button| {
-                                                    button
-                                                        .focus_visible(sign_in_focus_style)
-                                                        .relative()
-                                                        .child(header_focus_ring(
-                                                            &self.header_account_focus,
-                                                            16.,
-                                                            1.,
-                                                        ))
-                                                })
-                                                .when(!transparent, |button| {
-                                                    button.keyboard_focus_style(
-                                                        self.theme,
-                                                        sign_in_focus_style,
-                                                    )
-                                                })
+                                                .focus(sign_in_focus_style)
+                                                .relative()
+                                                .child(header_focus_ring(
+                                                    &self.header_account_focus,
+                                                    16.,
+                                                    1.,
+                                                ))
                                                 .h(px(32.))
                                                 .px(px(16.))
                                                 .flex_shrink_0()
