@@ -571,10 +571,8 @@ impl Music {
         if !advanced {
             if self.focus_scope(window) == &self.guide_focus {
                 self.move_overlay_focus(reverse, window, cx);
-            } else if reverse {
-                window.focus_prev(cx);
             } else {
-                window.focus_next(cx);
+                self.step_focus_past_player_tabs(reverse, window, cx);
             }
         }
         if let Some(mut index) = self
