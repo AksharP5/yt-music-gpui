@@ -220,6 +220,7 @@ impl Music {
         let at_start = offset < 1.;
         let at_end = offset + viewport + 1. >= row_width;
         let page_step = px(carousel_page(viewport, width, gap));
+        let first_page_step = px(card_lead + carousel_page(viewport - card_lead, width, gap));
         let end = px((row_width - viewport).max(0.));
         // The web scales shelf titles with the window on Home, Explore,
         // Podcasts and album pages; artist, Charts, New releases and genre
@@ -374,6 +375,8 @@ impl Music {
                     let previous = step > px(0.);
                     let x = if previous {
                         (offset.x + step).min(px(0.))
+                    } else if offset.x > px(-1.) {
+                        (-first_page_step).max(-end)
                     } else {
                         (offset.x + step).max(-end)
                     };
