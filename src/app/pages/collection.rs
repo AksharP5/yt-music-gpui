@@ -920,9 +920,9 @@ impl Music {
                     )
                     .border_b_1()
                     .border_color(self.theme.border)
+                    .h(px(167.))
                     .px(px(8.))
                     .pt(px(16.))
-                    .pb(px(24.8))
                     .child(
                         div()
                             .h(px(48.))
