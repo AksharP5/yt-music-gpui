@@ -101,6 +101,8 @@ On macOS, the search box and playlist Find edit text as other Mac apps do: Optio
 
 In Up next, autoplay songs have no menu button, as on YouTube Music. Right-click one, or press the MENU key or SHIFT + F10 while it has focus, to open its menu.
 
+Click the current song’s track number on an album or its artwork in a playlist or Top songs to pause or resume without leaving the list.
+
 Shuffle switches between shuffled and regular playback for albums, playlists, artist queues and radio when YouTube supplies both options. It toggles shuffle for autoplay. In a manual queue, it shuffles the upcoming songs once.
 
 PAGE UP and PAGE DOWN scroll the page, the player page's open tab or an open dialog by most of a screen. HOME and END jump to the top or bottom, and the up and down arrows scroll a little, as in a browser. While a shelf has focus, the left and right arrows scroll it a little instead of seeking. They scroll the guide instead while one of its playlists has focus and, with no control focused, the guide or album header under the pointer.
