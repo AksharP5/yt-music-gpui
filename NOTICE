@@ -16,20 +16,16 @@ Mono Project Authors. Licensed under the SIL Open Font License 1.1, included in
 assets/fonts/OFL.txt. It is fonts/ttf/RobotoMono-Bold.ttf of
 https://github.com/googlefonts/RobotoMono/tree/v3.001.
 
-The YouTube Music wordmark and symbol in assets/icons/brand.svg and
-assets/icons/wordmark.svg are from
-https://music.youtube.com/img/on_platform_logo_dark.svg.
-YouTube and YouTube Music are trademarks of Google LLC.
 The combined header logo in assets/icons/logo.svg is from
 https://music.youtube.com/img/on_platform_logo_dark.svg.
 Only its intrinsic size is changed to 71 by 24 pixels.
+YouTube and YouTube Music are trademarks of Google LLC.
 
 Icons in assets/icons from Google Material Icons, Copyright Google LLC,
 licensed under Apache License 2.0 (LICENSE-APACHE).
 Source: https://github.com/google/material-design-icons
-  Unmodified: album, description, link, playlist-add, playlist-pin ("push_pin"), radio and play-next
-  (Material "playlist_play").
-  Adapted: menu, person, thumb-up and thumb-up-filled (Material "thumb_up"),
+  Unmodified: description, playlist-add and playlist-pin ("push_pin").
+  Adapted: menu, thumb-up and thumb-up-filled (Material "thumb_up"),
   and thumb-down (thumb-up rotated).
 
 Icons in assets/icons from Google Material Icons, Copyright Google LLC,
@@ -45,9 +41,9 @@ Source: https://github.com/google/material-design-icons
 Icons in assets/icons adapted from Feather, Copyright 2013-2023 Cole Bemis,
 licensed under the MIT License (LICENSE-FEATHER).
 Source: https://github.com/feathericons/feather
-  heart and heart-filled ("heart"), music, fullscreen ("maximize"),
+  music, fullscreen ("maximize"),
   exit-fullscreen ("minimize"), next ("skip-forward"), previous
-  ("skip-back"), home, more ("more-vertical"),
+  ("skip-back"), more ("more-vertical"),
   mute ("volume-x") and volume ("volume-2").
 
 assets/icons/repeat.svg and repeat-one.svg are adapted from Lucide's "repeat"
@@ -96,8 +92,8 @@ These replace the earlier Material Symbols source listed for those four files.
 The player glyphs in assets/icons/play.svg, pause.svg, previous.svg, next.svg,
 volume.svg, mute.svg, repeat.svg, repeat-one.svg, shuffle.svg, more.svg,
 explicit.svg and collapse.svg are from the icons rendered by
-https://music.youtube.com/. Copyright Google LLC. expand.svg rotates the
-collapse caret. These replace the earlier sources listed above for those files.
+https://music.youtube.com/. Copyright Google LLC. These replace the earlier
+sources listed above for those files.
 The account menu glyphs in assets/icons/premium.svg, settings.svg, policy.svg,
 help.svg and feedback.svg are from the icons rendered by
 https://music.youtube.com/. Copyright Google LLC. These replace the earlier
