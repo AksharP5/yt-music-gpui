@@ -177,6 +177,66 @@ fn an_album_songs_number_plays_it_like_its_title() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn the_current_songs_number_or_art_pauses_and_resumes_in_place() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        for id in ["MPREbnumber", "VLPLcover"] {
+            let requests = ui.update(|view, _, cx| {
+                super::isolate_playback(view);
+                view.account = None;
+                let (player, requests) = crate::player::record_play_requests();
+                view.player = Some(player);
+                let mut page = crate::app::sync::tests::page(3, false);
+                page.header = crate::catalog::parse_page(
+                    &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{"title":{"simpleText":"Songs"}}},"contents":[]}),
+                    "Songs",
+                )
+                .unwrap()
+                .header;
+                view.library.queue.replace(page.tracks(), 1);
+                view.active_id = Some(42);
+                view.playback = crate::app::Playback::Loaded {
+                    paused: false,
+                    buffering: false,
+                };
+                view.position = 23.;
+                view.navigate_with_page(
+                    Route::Browse(crate::catalog::BrowseLink::new(id, "Songs")),
+                    Some(page),
+                    cx,
+                );
+                requests
+            });
+            ui.frame().await;
+            let button = ui.update(|view, window, _| {
+                let row = view
+                    .list_rows
+                    .iter()
+                    .position(|row| matches!(row, crate::app::ListRow::Item(1)))
+                    .unwrap()
+                    + usize::from(view.detail_list.inline_header);
+                let bounds = view.detail_list.state.bounds_for_item(row).unwrap();
+                point(
+                    bounds.left() + super::row_left(view, window) + px(40.),
+                    bounds.center().y,
+                )
+            });
+            ui.hover(button).await;
+            for paused in [true, false] {
+                ui.click(button, MouseButton::Left);
+                ui.frame().await;
+                ui.update(|view, _, _| {
+                    assert_eq!(view.playback.is_paused(), paused, "{id}");
+                    assert_eq!(view.position, 23.);
+                    assert!(!view.player_open);
+                    assert!(requests().is_empty(), "The song must not restart");
+                });
+            }
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn episode_title_opens_notes_and_its_thumbnail_plays() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         let show_search =
@@ -1458,6 +1518,43 @@ fn an_explicit_suggestion_shows_its_explicit_badge() -> anyhow::Result<()> {
             clean != explicit,
             "An explicit suggestion row must draw its explicit badge"
         );
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
+fn a_song_suggestions_byline_link_opens_its_page() -> anyhow::Result<()> {
+    use crate::catalog::{BrowseLink, CreditRun, Item, Track};
+
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let mut track: Track = serde_json::from_value(
+            serde_json::json!({"id":"song","title":"Song","artist":"Synthetic"}),
+        )
+        .unwrap();
+        let artist = BrowseLink::new("UCsynthetic", "Synthetic Artist With A Long Name");
+        track.details.byline_columns = Some(Box::new([
+            vec![CreditRun::Link(artist)],
+            vec![CreditRun::Plain("1M plays".into())],
+        ]));
+        ui.update(|music, window, cx| {
+            music.account = None;
+            window.focus(&music.search.focus_handle(cx), cx);
+            music.search.update(cx, |search, cx| {
+                search.set_query("song".into(), cx);
+                search.show_items(vec![Item::Track(track)], cx);
+            });
+        });
+        ui.frame().await;
+        // The byline's first column starts at x=401, under the title.
+        mouse(window, ui.cx, 420., 97., true);
+        mouse(window, ui.cx, 420., 97., false);
+        wait_for_presented_frame(window, ui.cx).await;
+        assert_eq!(field(window, ui.cx), "");
+        ui.update(|music, _, _| {
+            assert!(matches!(destination(music), Route::Browse(link) if link.id == "UCsynthetic"));
+            assert!(music.library.queue.current().is_none());
+        });
     })
 }
 

@@ -268,13 +268,14 @@ impl Music {
                                                 .left(px(if self.library.video { 0. } else { 16. }))
                                                 .size(px(20.))
                                                 .rounded_full()
+                                                // The web's 5px CSS blur as GPUI's sigma.
                                                 .shadow(vec![
                                                     BoxShadow::new(
                                                         px(0.),
                                                         px(1.),
                                                         gpui::black().opacity(0.6),
                                                     )
-                                                    .blur_radius(px(5.)),
+                                                    .blur_radius(px(2.5)),
                                                 ])
                                                 .bg(if self.library.video {
                                                     rgb(0x909090)
@@ -328,6 +329,7 @@ impl Music {
             .bg(rgb(DIALOG_SURFACE))
             .border_1()
             .border_color(gpui::white().opacity(0.1))
+            .shadow(super::dialog_shadow())
             .child(
                 div()
                     .px(px(24.))
@@ -364,17 +366,8 @@ impl Music {
                             )),
                     )
                     .child(
-                        icon_button(
-                            "close-settings",
-                            icon("close", 24., gpui::white().opacity(0.5)),
-                            None,
-                            self.theme,
-                        )
-                        .hint("Close or remove", self.theme)
-                        .size(px(24.))
-                        .on_click(
-                            cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
-                        ),
+                        self.dialog_dismiss("close-settings", gpui::white().opacity(0.5), cx)
+                            .size(px(24.)),
                     ),
             )
             .child(
@@ -412,11 +405,13 @@ impl Music {
                 .overflow_y_scroll()
                 .track_scroll(&self.menu_scroll)
                 .bg(rgb(0x4e4e4e))
+                // The web's CSS blurs, halved to GPUI's Gaussian sigma.
                 .shadow(vec![
-                    BoxShadow::new(px(0.), px(2.), gpui::black().opacity(0.14)).blur_radius(px(2.)),
-                    BoxShadow::new(px(0.), px(1.), gpui::black().opacity(0.12)).blur_radius(px(5.)),
+                    BoxShadow::new(px(0.), px(2.), gpui::black().opacity(0.14)).blur_radius(px(1.)),
+                    BoxShadow::new(px(0.), px(1.), gpui::black().opacity(0.12))
+                        .blur_radius(px(2.5)),
                     BoxShadow::new(px(0.), px(3.), gpui::black().opacity(0.2))
-                        .blur_radius(px(1.))
+                        .blur_radius(px(0.5))
                         .spread_radius(px(-2.)),
                 ])
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -424,7 +419,9 @@ impl Music {
                     div()
                         .id(("setting-option", index))
                         .tab_index(0)
-                        .focus_visible(|row| row.bg(rgb(0x636363)))
+                        // The web fills the focused option, the current one when the list
+                        // opens by mouse or key, and leaves a hovered one clear.
+                        .focus(|row| row.bg(rgb(0x636363)))
                         .px(px(16.))
                         .h(px(48.))
                         .flex()
@@ -435,7 +432,6 @@ impl Music {
                             row.track_focus(&self.settings_selection_focus)
                                 .font_weight(FontWeight::BOLD)
                         })
-                        .hover(|row| row.bg(rgb(0x636363)))
                         .child(label)
                         .on_click(cx.listener(move |view, _, window, cx| {
                             view.close_settings_menu(window, cx);

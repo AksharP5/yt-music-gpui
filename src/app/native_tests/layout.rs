@@ -82,6 +82,39 @@ fn narrow_carousel_next_reveals_its_first_clipped_card() -> anyhow::Result<()> {
 }
 
 #[test]
+#[ignore = "requires X11 pixel capture and isolated guest data"]
+fn wide_carousel_cards_start_where_the_web_places_them() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            win.resize(size(px(1920.), px(900.)));
+            view.account = None;
+            view.theme.raised = gpui::rgb(0x00ff00).into();
+            view.route = Route::Explore;
+            view.page = page(0, false);
+            view.page.shelves = vec![super::performance::cards(12)];
+            view.shelf_scroll.clear();
+            view.rebuild_rows();
+            cx.notify();
+        });
+        ui.hover(point(px(2.), px(2.))).await;
+        let image = super::render::capture_frame(ui.window, ui.cx, "wide-carousel-cards");
+        let green = |x: u32, y: u32| {
+            let pixel = image.get_pixel(x, y);
+            pixel[0] < 40 && pixel[1] > 240 && pixel[2] < 40
+        };
+        let y = (0..image.height())
+            .find(|&y| green(400, y))
+            .expect("the first card's artwork should be drawn")
+            + 60;
+        let starts: Vec<_> = (1..image.width())
+            .filter(|&x| green(x, y) && !green(x - 1, y))
+            .collect();
+        // Six 224.67px cards 24px apart, from x=346: 346, 594.67, 843.33...
+        assert_eq!(starts, [346, 595, 843, 1092, 1341, 1589]);
+    })
+}
+
+#[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn tab_and_enter_follow_each_linked_card_subtitle_run() -> anyhow::Result<()> {
     use crate::catalog::{Collection, CreditRun, Item};
@@ -1447,6 +1480,36 @@ fn popular_episodes_more_lays_out_cards_in_row_order() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires X11 pixel capture and isolated guest data"]
+fn hovering_an_episode_title_reveals_play_and_a_centered_menu() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let episode = crate::catalog::tests::episode("episode0001", "The first episode");
+        let response = serde_json::json!({"contents":[{"gridRenderer":{"items":[episode]}}]});
+        ui.update(|view, win, cx| {
+            win.resize(size(px(1280.), px(800.)));
+            view.account = None;
+            view.sidebar_collapsed = false;
+            view.theme.raised = gpui::rgb(0x00ff00).into();
+            view.route = Route::Browse(BrowseLink::new(
+                "FEmusic_podcasts_popular_episodes",
+                "Popular episodes",
+            ));
+            view.page = crate::catalog::parse_page(&response, "Popular episodes").unwrap();
+            view.rebuild_rows();
+            cx.notify();
+        });
+        ui.hover(point(px(505.), px(188.))).await;
+        let frame = super::render::capture_frame(ui.window, ui.cx, "episode-hover");
+        assert!(frame.get_pixel(385, 194)[1] < 70, "the artwork should dim");
+        assert!(frame.get_pixel(414, 194)[0] > 240, "Play should appear");
+        ui.click(point(px(577.), px(194.)), MouseButton::Left);
+        ui.update(|view, _, _| {
+            assert!(matches!(view.overlay, Some(Overlay::Track { .. })));
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires X11 pixel capture and isolated guest data"]
 fn popular_episodes_open_the_matching_row_across_columns() -> anyhow::Result<()> {
     use serde_json::json;
     check_cache_window(async |mut ui| {
@@ -1507,5 +1570,56 @@ fn popular_episodes_open_the_matching_row_across_columns() -> anyhow::Result<()>
                 ui.frame().await;
             }
         }
+    })
+}
+
+#[test]
+#[ignore = "requires X11 pixel capture and isolated guest data"]
+fn country_menu_opens_eight_pixels_under_the_chip_edge() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            win.resize(size(px(1280.), px(800.)));
+            view.account = None;
+            view.sidebar_collapsed = true;
+            view.route = Route::Browse(BrowseLink::new("FEmusic_charts", "Charts"));
+            view.page = page(1, false);
+            view.page.title = "Charts".into();
+            view.page.countries = (0..4)
+                .map(|index| BrowseChoice {
+                    label: format!("Country {index}"),
+                    selected: index == 0,
+                    target: BrowseLink::new(format!("country-{index}"), format!("Country {index}")),
+                })
+                .collect();
+            view.rebuild_rows();
+            cx.notify();
+        });
+        ui.hover(point(px(2.), px(2.))).await;
+        let image = super::render::capture_frame(ui.window, ui.cx, "country-chip");
+        // The chip's 10% white fill and border.
+        let chip = |x: u32, y: u32| (20..60).contains(&image.get_pixel(x, y)[0]);
+        let row = |y: u32| (100..700).filter(|&x| chip(x, y)).count() > 40;
+        let top = (60..300)
+            .find(|&y| row(y))
+            .expect("the country chip should be drawn");
+        let bottom = (top..300).take_while(|&y| row(y)).last().unwrap_or(top);
+        let middle = (top + bottom) / 2;
+        let left = (100..700).find(|&x| chip(x, middle)).unwrap_or(0);
+        ui.click(
+            point(px(left as f32 + 30.), px(middle as f32)),
+            MouseButton::Left,
+        );
+        ui.hover(point(px(2.), px(2.))).await;
+        let image = super::render::capture_frame(ui.window, ui.cx, "country-menu");
+        let border = |x: u32, y: u32| (50..62).contains(&image.get_pixel(x, y)[0]);
+        let menu_top = (bottom + 1..800)
+            .find(|&y| border(left + 100, y))
+            .expect("the country menu should open under the chip");
+        assert_eq!(menu_top, bottom + 9, "8px between the chip and the menu");
+        assert_eq!(
+            (left - 5..left + 5).find(|&x| border(x, menu_top + 100)),
+            Some(left),
+            "the menu's edge lines up with the chip's"
+        );
     })
 }

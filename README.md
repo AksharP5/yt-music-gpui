@@ -101,6 +101,8 @@ On macOS, the search box and playlist Find edit text as other Mac apps do: Optio
 
 In Up next, autoplay songs have no menu button, as on YouTube Music. Right-click one, or press the MENU key or SHIFT + F10 while it has focus, to open its menu.
 
+Click the current song’s track number on an album or its artwork in a playlist or Top songs to pause or resume without leaving the list.
+
 Shuffle switches between shuffled and regular playback for albums, playlists, artist queues and radio when YouTube supplies both options. It toggles shuffle for autoplay. In a manual queue, it shuffles the upcoming songs once.
 
 PAGE UP and PAGE DOWN scroll the page, the player page's open tab or an open dialog by most of a screen. HOME and END jump to the top or bottom, and the up and down arrows scroll a little, as in a browser. While a shelf has focus, the left and right arrows scroll it a little instead of seeking. They scroll the guide instead while one of its playlists has focus and, with no control focused, the guide or album header under the pointer.
@@ -154,7 +156,7 @@ Right-click a song, card or collection for its menu. Use ↑ and ↓ to move bet
 
 In podcast episode notes, use Tab and Shift+Tab to move through links. Press Enter to open the focused link.
 
-On a narrow artist page, Tab and Shift+Tab move through the links in **About** and scroll them into view. Press Enter to open the focused link.
+On a narrow artist page, **About** shows the first four lines of a longer biography. Click it, or press Enter while it has focus, to show or hide the rest. Tab and Shift+Tab move through its links and scroll them into view. Press Enter to open the focused link.
 
 The player keeps the selected tab when you change tracks. Lyrics, Comments and Related show when their content is unavailable.
 
@@ -168,7 +170,7 @@ In short windows with enough width, the player moves the tabs and queue beside t
 
 Adding, scheduling, or removing a queued song shows a confirmation, including in **Up next**.
 
-While searching, scroll through suggestions or use ↑ and ↓ to reveal and select them. Press Enter to open the selected suggestion.
+While searching, scroll through suggestions or use ↑ and ↓ to reveal and select them. Press Enter to open the selected suggestion. Click a linked artist or album beneath a song to open its page instead of playing the song.
 
 On a podcast show page, Tab and Shift+Tab move through the Play, title, and menu controls for each episode. The list scrolls to reveal the focused episode.
 

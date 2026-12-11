@@ -1366,6 +1366,72 @@ fn genre_row_reserves_space_for_the_album_link() -> Result<()> {
     })
 }
 
+#[test]
+#[ignore = "requires an isolated native window; synthetic artist response only"]
+fn narrow_top_songs_truncate_each_byline_column() -> Result<()> {
+    use crate::app::PendingNavigation;
+    use crate::catalog::{BrowseLink, Shelf, ShelfLayout};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let album = BrowseLink::new("MPREtopSongAlbum", "Top song album");
+        let column = |runs| serde_json::json!({"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":runs}}});
+        let row = serde_json::json!({"musicResponsiveListItemRenderer":{
+            "playlistItemData":{"videoId":"abcdefghijk"},
+            "flexColumns":[
+                column(serde_json::json!([{"text":"Get Lucky"}])),
+                column(serde_json::json!([
+                    {"text":"Daft Punk","navigationEndpoint":{"browseEndpoint":{"browseId":"UCtopSongArtist"}}},
+                    {"text":", Pharrell Williams & Nile Rodgers".repeat(8)}
+                ])),
+                column(serde_json::json!([{"text":"1.9B plays"}])),
+                column(serde_json::json!([
+                    {"text":album.title,"navigationEndpoint":{"browseEndpoint":{"browseId":album.id}}}
+                ]))
+            ]
+        }});
+        let mut page = crate::app::sync::tests::page(1, false);
+        page.title = "Artist".into();
+        page.header = crate::catalog::parse_page(
+            &serde_json::json!({"header": {"musicImmersiveHeaderRenderer": {
+                "title": {"runs": [{"text": "Artist"}]}
+            }}, "contents": []}),
+            "Artist",
+        )
+        .unwrap()
+        .header;
+        page.shelves = vec![Shelf {
+            title: "Top songs".into(),
+            layout: ShelfLayout::Songs,
+            items: vec![crate::catalog::parse_item(&row).unwrap()],
+            ..Default::default()
+        }];
+        resize_for_render(&mut ui, (850., 800.), |music, _, _| {
+            set_responsive_page(
+                music,
+                Route::Browse(BrowseLink::new("UCtopSongs", "Artist")),
+                page,
+                true,
+            );
+        });
+        ui.frame().await;
+        ui.frame().await;
+        // The album keeps the last third of the byline instead of following the whole artist list.
+        let album_position = ui.update(|music, _, _| {
+            let list = &music.detail_list.state;
+            let row = list.bounds_for_item(list.item_count() - 1).unwrap();
+            point(row.right() - px(160.), row.top() + px(38.))
+        });
+        ui.hover(album_position).await;
+        ui.click(album_position, gpui::MouseButton::Left);
+        ui.update(|music, _, _| {
+            assert!(matches!(
+                &music.pending_navigation,
+                Some(PendingNavigation::Opening(Route::Browse(link))) if link.id == album.id
+            ));
+        });
+    })
+}
+
 async fn home_chips_and_narrow_error(ui: &mut NativeWindow<'_>) {
     let chip = |label, selected, params| {
         serde_json::json!({"chipCloudChipRenderer": {
@@ -3254,7 +3320,11 @@ fn header_focus_keeps_the_artist_artwork_visible() -> Result<()> {
         }
         let sign_in = capture_frame(ui.window, ui.cx, "artist-header-sign-in-focused");
         assert_eq!(sign_in.get_pixel(674, 24), rest.get_pixel(750, 24));
-        assert_eq!(*sign_in.get_pixel(700, 15), blue);
+        assert_eq!(*sign_in.get_pixel(700, 14), blue);
+        assert_eq!(
+            *sign_in.get_pixel(700, 15),
+            image::Rgba([241, 241, 241, 255])
+        );
     })
 }
 
@@ -3541,6 +3611,78 @@ fn player_tabs_stop_loading_after_a_failed_or_missing_panel() -> Result<()> {
                 content(&pending) != content(&unavailable),
                 "{tab:?} still shows Loading"
             );
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window; synthetic Top songs page only"]
+fn show_all_top_songs_keeps_sort_and_selectable_rows() -> Result<()> {
+    use crate::catalog::{BrowseLink, Continuation, SortChoice};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let mut page = crate::app::sync::tests::page(30, false);
+        page.shelves[0].title.clear();
+        page.title = "Top songs".into();
+        page.playlist_sort.push(SortChoice {
+            label: "Title".into(),
+            selected: false,
+            reload: Continuation::from_response("sort-title", &serde_json::Value::Null, None)
+                .unwrap(),
+        });
+        resize_for_render(&mut ui, (1280., 800.), |music, _, _| {
+            set_responsive_page(
+                music,
+                Route::Browse(BrowseLink::new("VLOLAK5uy_artist", "Top songs")),
+                page,
+                false,
+            );
+        });
+        ui.frame().await;
+        ui.update(|music, window, cx| {
+            assert!(music.focus.contains(&music.sort_focus, window));
+            window.focus(&music.sort_focus, cx);
+        });
+        ui.key("enter").await;
+        ui.update(|music, _, _| {
+            assert!(matches!(
+                music.overlay,
+                Some(Overlay::PageSort(PageSort::Playlist))
+            ));
+        });
+        ui.key("down").await;
+        ui.key("enter").await;
+        ui.update(|music, _, cx| {
+            let mut sorted = music.page.clone();
+            sorted.header = crate::catalog::parse_page(
+                &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
+                    "title":{"simpleText":"Playlist"}
+                }},"contents":[]}),
+                "Playlist",
+            )
+            .unwrap()
+            .header;
+            assert!(sorted.header.is_some());
+            assert!(matches!(
+                super::navigation::reply(music, sorted, cx),
+                crate::app::Query::Reload(_)
+            ));
+            assert!(music.page.header.is_none());
+        });
+        for (width, height, selected) in [(1280., 49., 1), (850., 57., 0)] {
+            resize_for_render(&mut ui, (width, 800.), |_, _, _| {});
+            ui.frame().await;
+            let checkbox = ui.update(|music, window, _| {
+                let first = music.detail_list.state.bounds_for_item(1).unwrap();
+                assert_eq!(first.size.height, px(height));
+                point(
+                    first.right() - px(music.page_layout(window).inset + 22.),
+                    first.center().y,
+                )
+            });
+            ui.hover(checkbox).await;
+            ui.click(checkbox, gpui::MouseButton::Left);
+            ui.update(|music, _, _| assert_eq!(music.selected_songs.len(), selected));
         }
     })
 }
@@ -3835,9 +3977,16 @@ struct BiographyControls {
     toggle: Option<gpui::FocusHandle>,
     links: Vec<gpui::FocusHandle>,
     text: Option<gpui::TextLayout>,
+    clamp: Option<gpui::Bounds<gpui::Pixels>>,
     opened: Vec<reqwest::Url>,
 }
 impl gpui::Global for BiographyControls {}
+
+pub(in crate::app) fn observe_about_clamp(clamp: Option<gpui::Bounds<gpui::Pixels>>, cx: &mut App) {
+    if cx.has_global::<BiographyControls>() {
+        cx.global_mut::<BiographyControls>().clamp = clamp;
+    }
+}
 
 pub(in crate::app) fn observe_biography(
     toggle: Option<&gpui::FocusHandle>,
@@ -3863,20 +4012,45 @@ pub(in crate::app) fn record_biography_open(url: &reqwest::Url, cx: &mut App) ->
     true
 }
 
+fn daft_punk_about() -> crate::catalog::Page {
+    crate::catalog::parse_page(
+        &serde_json::from_str(include_str!(
+            "../../fixtures/artists/daft-punk-attribution.json"
+        ))
+        .unwrap(),
+        "Daft Punk",
+    )
+    .unwrap()
+}
+
+fn about_link_position(text: &gpui::TextLayout, label: &str) -> gpui::Point<gpui::Pixels> {
+    let joined = label
+        .chars()
+        .map(String::from)
+        .collect::<Vec<_>>()
+        .join("\u{2060}");
+    let start = text.text().find(&joined).unwrap();
+    text.position_for_index(start + 1).unwrap()
+}
+
+fn about_link_visible(view: &Music, cx: &App, label: &str) -> bool {
+    let controls = cx.global::<BiographyControls>();
+    let text = controls.text.as_ref().unwrap();
+    let position = about_link_position(text, label);
+    let viewport = view.detail_list.state.viewport_bounds();
+    [px(1.), text.line_height() - px(1.)].into_iter().all(|y| {
+        let point = position + point(px(0.), y);
+        viewport.contains(&point) && controls.clamp.is_none_or(|clamp| clamp.contains(&point))
+    })
+}
+
 #[test]
 #[ignore = "requires a native window and isolated guest data; URLs are intercepted"]
 fn narrow_artist_about_tabs_reveal_and_open_both_citations() -> Result<()> {
     use crate::catalog::BrowseLink;
 
     super::navigation::check_cache_window(async |mut ui| {
-        let mut page = crate::catalog::parse_page(
-            &serde_json::from_str(include_str!(
-                "../../fixtures/artists/daft-punk-attribution.json"
-            ))
-            .unwrap(),
-            "Daft Punk",
-        )
-        .unwrap();
+        let mut page = daft_punk_about();
         let links = &mut page.header.as_mut().unwrap().description_links;
         let gap = "\nBiography text.".repeat(65);
         let [wiki, license] = links.as_mut_slice() else {
@@ -3890,6 +4064,10 @@ fn narrow_artist_about_tabs_reveal_and_open_both_citations() -> Result<()> {
             range.end += gap.len();
         }
         let links = links.clone();
+        let labels = links
+            .iter()
+            .map(|(range, _)| page.description.get(range.clone()).unwrap().to_owned())
+            .collect::<Vec<_>>();
 
         resize_for_render(&mut ui, (850., 900.), |music, window, cx| {
             cx.set_global(BiographyControls::default());
@@ -3898,13 +4076,8 @@ fn narrow_artist_about_tabs_reveal_and_open_both_citations() -> Result<()> {
             window.focus(&music.page_start, cx);
         });
         ui.frame().await;
-        let visible = |view: &Music, cx: &App, index: usize| {
-            let text = cx.global::<BiographyControls>().text.as_ref().unwrap();
-            let position = text.position_for_index(links[index].0.start + 1).unwrap();
-            let viewport = view.detail_list.state.viewport_bounds();
-            viewport.contains(&(position + point(px(0.), px(1.))))
-                && viewport.contains(&(position + point(px(0.), text.line_height())))
-        };
+        let visible =
+            |view: &Music, cx: &App, index: usize| about_link_visible(view, cx, &labels[index]);
         let focused = |window: &Window, cx: &App| {
             let links = &cx.global::<BiographyControls>().links;
             links.iter().position(|link| link.is_focused(window))
@@ -3938,6 +4111,145 @@ fn narrow_artist_about_tabs_reveal_and_open_both_citations() -> Result<()> {
                 cx.global::<BiographyControls>().opened,
                 [links[0].1.clone(), links[1].1.clone(), links[0].1.clone()]
             );
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data; URLs are intercepted"]
+fn narrow_artist_about_clamps_to_four_lines_until_opened() -> Result<()> {
+    use crate::catalog::BrowseLink;
+    use gpui::MouseButton;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let page = daft_punk_about();
+        let links = page.header.as_ref().unwrap().description_links.clone();
+        let wiki = page.description.get(links[0].0.clone()).unwrap().to_owned();
+        resize_for_render(&mut ui, (850., 900.), |music, window, cx| {
+            cx.set_global(BiographyControls::default());
+            let artist = BrowseLink::new("UC_kRDKYrUlrbtrSiyu5Tflg", "Daft Punk");
+            set_responsive_page(music, Route::Browse(artist), page, true);
+            window.focus(&music.page_start, cx);
+        });
+        ui.frame().await;
+        let toggle_focused = |window: &Window, cx: &App| {
+            let toggle = cx.global::<BiographyControls>().toggle.clone();
+            toggle.is_some_and(|toggle| toggle.is_focused(window))
+        };
+        for _ in 0..12 {
+            ui.key("tab").await;
+            if ui.update(|_, window, cx| toggle_focused(window, cx)) {
+                break;
+            }
+        }
+        let opened = |cx: &App| {
+            let controls = cx.global::<BiographyControls>();
+            let text = controls.text.as_ref().unwrap();
+            if let Some(clamp) = controls.clamp {
+                assert!((clamp.size.height - px(78.4)).abs() <= px(1.));
+            }
+            assert_eq!(controls.clamp.is_none(), text.text().contains('\n'));
+            controls.clamp.is_none()
+        };
+        ui.update(|view, window, cx| {
+            assert!(
+                toggle_focused(window, cx),
+                "The clamped biography is a Tab stop"
+            );
+            assert!(!opened(cx));
+            assert!(!about_link_visible(view, cx, &wiki));
+        });
+        for expected in [true, false] {
+            ui.key("enter").await;
+            ui.frame().await;
+            ui.update(|_, window, cx| {
+                assert_eq!(opened(cx), expected);
+                assert!(toggle_focused(window, cx));
+            });
+        }
+
+        // Focus scrolls the clamped lines to the link, which opens without opening them.
+        ui.key("tab").await;
+        ui.frame().await;
+        let link = ui.update(|view, window, cx| {
+            let controls = cx.global::<BiographyControls>();
+            assert!(controls.links[0].is_focused(window));
+            assert!(about_link_visible(view, cx, &wiki));
+            let text = controls.text.as_ref().unwrap();
+            about_link_position(text, &wiki) + point(px(0.), px(8.))
+        });
+        ui.key("enter").await;
+        ui.click(link, MouseButton::Left);
+        ui.frame().await;
+        ui.update(|_, _, cx| {
+            assert!(!opened(cx));
+            assert_eq!(
+                cx.global::<BiographyControls>().opened,
+                [links[0].1.clone(), links[0].1.clone()]
+            );
+        });
+
+        // A click elsewhere on the text opens and closes it.
+        for expected in [true, false] {
+            let corner = ui.update(|_, _, cx| {
+                let controls = cx.global::<BiographyControls>();
+                let text = controls.text.as_ref().unwrap().bounds();
+                controls.clamp.unwrap_or(text).origin + point(px(4.), px(4.))
+            });
+            ui.click(corner, MouseButton::Left);
+            ui.frame().await;
+            ui.frame().await;
+            ui.update(|_, _, cx| assert_eq!(opened(cx), expected));
+        }
+
+        // A biography that fits four lines shows whole, with no control around it.
+        ui.update(|music, _, cx| {
+            let mut page = daft_punk_about();
+            let header = page.header.as_mut().unwrap();
+            let (start, end) = (header.description_links[0].0.start, page.description.len());
+            let intro = "White Town is a British singer.\n\nFrom Wikipedia (";
+            let shift = start - intro.len();
+            page.description = format!("{intro}{}", page.description.get(start..end).unwrap());
+            for (range, _) in &mut header.description_links {
+                *range = range.start - shift..range.end - shift;
+            }
+            music.list_id = music.list_id.wrapping_add(1);
+            let artist = BrowseLink::new("UCjct1Am9Wi9tB076rIBrlMg", "White Town");
+            set_responsive_page(music, Route::Browse(artist), page, true);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.frame().await;
+        ui.update(|_, _, cx| {
+            let controls = cx.global::<BiographyControls>();
+            assert!(controls.toggle.is_none());
+            assert!(opened(cx));
+        });
+
+        ui.update(|_, window, _| window.resize(size(px(1280.), px(900.))));
+        ui.frame().await;
+        ui.update(|music, _, cx| {
+            music.list_id = music.list_id.wrapping_add(1);
+            let artist = BrowseLink::new("UC_kRDKYrUlrbtrSiyu5Tflg", "Daft Punk");
+            set_responsive_page(music, Route::Browse(artist), daft_punk_about(), true);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|_, window, _| window.resize(size(px(850.), px(900.))));
+        ui.frame().await;
+        ui.frame().await;
+        ui.update(|_, _, cx| {
+            let controls = cx.global::<BiographyControls>();
+            assert!(controls.toggle.is_none(), "Loaded wide, then resized");
+            assert!(
+                controls
+                    .text
+                    .as_ref()
+                    .unwrap()
+                    .text()
+                    .starts_with("Daft Punk")
+            );
+            assert!(opened(cx));
         });
     })
 }
@@ -3985,10 +4297,9 @@ fn artist_biography_reveals_links_and_ignores_secondary_clicks() -> anyhow::Resu
         });
         key(window, ui.cx, "enter").await;
         ui.frame().await;
-        let position = ui.update(|view, win, cx| {
-            let controls = cx.global::<BiographyControls>();
-            assert!(controls.links[0].is_focused(win));
-            let position = controls
+        let wiki_position = |view: &Music, cx: &App| {
+            let position = cx
+                .global::<BiographyControls>()
                 .text
                 .as_ref()
                 .unwrap()
@@ -3997,6 +4308,10 @@ fn artist_biography_reveals_links_and_ignores_secondary_clicks() -> anyhow::Resu
                 + point(px(1.), px(6.));
             assert!(view.detail_list.state.viewport_bounds().contains(&position));
             position
+        };
+        ui.update(|view, win, cx| {
+            assert!(cx.global::<BiographyControls>().links[0].is_focused(win));
+            wiki_position(view, cx);
         });
         key(window, ui.cx, "tab").await;
         ui.update(|_, win, cx| {
@@ -4009,6 +4324,8 @@ fn artist_biography_reveals_links_and_ignores_secondary_clicks() -> anyhow::Resu
                 std::slice::from_ref(&license)
             );
         });
+        // The clamped biography scrolled to show the license, moving the Wikipedia link up.
+        let position = ui.update(|view, _, cx| wiki_position(view, cx));
         ui.hover(position).await;
         for button in [MouseButton::Right, MouseButton::Left] {
             let [press, release] = super::mouse_click(position, button);
