@@ -522,6 +522,7 @@ impl Music {
                     div()
                         .flex()
                         .flex_col()
+                        .w_full()
                         .items_center()
                         .text_size(px(text_size))
                         .line_height(relative(1.2))
@@ -535,7 +536,7 @@ impl Music {
                             ))
                         })
                         .when(!header.stats.is_empty(), |d| {
-                            d.child(left_to_right(header.stats))
+                            d.child(div().w_full().truncate().child(left_to_right(header.stats)))
                         }),
                 );
             }
@@ -919,9 +920,9 @@ impl Music {
                     )
                     .border_b_1()
                     .border_color(self.theme.border)
+                    .h(px(167.))
                     .px(px(8.))
                     .pt(px(16.))
-                    .pb(px(24.8))
                     .child(
                         div()
                             .h(px(48.))

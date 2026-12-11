@@ -400,7 +400,7 @@ impl Music {
     ) -> AnyElement {
         let layout = self.page_layout(window);
         let phone = layout.window < 616.;
-        let title_size = if layout.tier >= Tier::Wide { 28. } else { 24. };
+        let title_size = layout.heading_size();
         let photo = if layout.tier >= Tier::Medium {
             140.
         } else if phone {
@@ -495,7 +495,7 @@ impl Music {
                 .items_start()
                 .justify_between()
                 .gap(px(16.))
-                .child(title)
+                .child(title.when(layout.tier >= Tier::Large, |title| title.self_center()))
                 .child(buttons.mr(px(8.)))
         };
         let image = header
