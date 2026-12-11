@@ -556,7 +556,7 @@ impl Music {
                 .when(podcast, |description| {
                     description
                         .text_color(self.theme.text)
-                        .line_height(px(19.6))
+                        .line_height(relative(1.4))
                 })
                 .cursor_pointer()
                 .child(self.page.description.clone())
