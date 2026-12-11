@@ -10,6 +10,10 @@ struct ArtistBiography {
     focus_first_link: bool,
     toggle: FocusHandle,
     links: Vec<FocusHandle>,
+    /// How far the open biography's clamped box has scrolled to show a focused
+    /// link past its last line, as the web's does; `None` while it stays clamped.
+    /// Like the web's, the box keeps its scroll when focus leaves the links.
+    scroll: Option<Pixels>,
 }
 
 #[derive(Default)]
@@ -242,6 +246,11 @@ fn citation_bounds(layout: &TextLayout, range: Range<usize>) -> Vec<Bounds<Pixel
     fragments
 }
 
+/// The web clamps the open biography to 15 lines and caps its height at 1.4em
+/// (19.6px) per line, a little short of its 20px lines.
+const BIOGRAPHY_LINES: usize = 15;
+const BIOGRAPHY_LINE_CAP: f32 = 19.6;
+
 impl Music {
     pub(in crate::app) fn artist_heading(
         &mut self,
@@ -284,6 +293,7 @@ impl Music {
                 focus_first_link: false,
                 toggle: cx.focus_handle().tab_index(0).tab_stop(true),
                 links: Vec::new(),
+                scroll: None,
             },
         );
         let mut actions = div().flex().items_center().flex_wrap().gap(px(8.));
@@ -350,6 +360,7 @@ impl Music {
         };
         let open = biography.read(cx).open;
         let toggle = biography.read(cx).toggle.clone();
+        let mut scroll = None;
         // The photo behind this heading is sized from the height the list
         // measured for it last frame. When a resize or a loaded description
         // changes that height, draw once more so the photo follows.
@@ -410,6 +421,7 @@ impl Music {
                 std::mem::take(&mut state.focus_first_link)
             });
             let handles = &biography.read(cx).links;
+            scroll = biography.read(cx).scroll;
             let text = StyledText::new(self.page.description.clone()).with_highlights(
                 header
                     .description_links
@@ -442,6 +454,48 @@ impl Music {
                 &header.description_links,
                 handles,
             );
+            // A focused link past the clamp lays the whole text out, scrolled just
+            // enough to show the link.
+            let focused = header
+                .description_links
+                .iter()
+                .zip(handles)
+                .find(|(_, focus)| focus.is_focused(window))
+                .map(|((range, _), _)| (range.start, range.end.saturating_sub(1)));
+            let fit = layout.clone();
+            let state = biography.clone();
+            let clamped = scroll.is_none();
+            let follow_focus = move |_: Vec<Bounds<Pixels>>, window: &mut Window, _: &mut App| {
+                let Some((start, end)) = focused else {
+                    return;
+                };
+                let cap = px(BIOGRAPHY_LINE_CAP * BIOGRAPHY_LINES as f32);
+                let next = match (fit.position_for_index(start), fit.position_for_index(end)) {
+                    (Some(top), Some(bottom)) => {
+                        let top = top.y - fit.bounds().top();
+                        let bottom = bottom.y - fit.bounds().top() + fit.line_height();
+                        let shown = scroll.unwrap_or_default();
+                        if bottom > shown + cap {
+                            Some(bottom - cap)
+                        } else if top < shown {
+                            Some(top)
+                        } else {
+                            scroll
+                        }
+                    }
+                    _ if clamped => Some(px(0.)),
+                    _ => scroll,
+                };
+                if next != scroll {
+                    let state = state.clone();
+                    window.on_next_frame(move |_, cx| {
+                        state.update(cx, |state, cx| {
+                            state.scroll = next;
+                            cx.notify();
+                        });
+                    });
+                }
+            };
             #[cfg(all(test, unix))]
             {
                 let handles = handles.clone();
@@ -454,6 +508,7 @@ impl Music {
             }
             div()
                 .relative()
+                .on_children_prepainted(follow_focus)
                 .child(primary_text_links(
                     "artist-biography",
                     text,
@@ -519,14 +574,21 @@ impl Music {
                 )
             })
             .when(!narrow && !self.page.description.is_empty(), |d| {
+                let lines = if open { BIOGRAPHY_LINES } else { 2 };
                 d.child(
                     div()
                         .mt(px(16.))
                         .max_w(px(640.))
+                        .max_h(px(BIOGRAPHY_LINE_CAP * lines as f32))
+                        .overflow_hidden()
                         .text_size(px(14.))
                         .line_height(px(20.))
-                        .when(!open, |text| text.line_clamp(2).text_ellipsis())
-                        .child(description),
+                        .map(|text| match scroll {
+                            Some(scroll) => {
+                                text.child(div().relative().top(-scroll).child(description))
+                            }
+                            None => text.line_clamp(lines).text_ellipsis().child(description),
+                        }),
                 )
                 .child(
                     div()
@@ -542,6 +604,7 @@ impl Music {
                         .on_click(move |click, _, cx| {
                             biography.update(cx, |state, cx| {
                                 state.open = !state.open;
+                                state.scroll = None;
                                 state.focus_first_link = state.open && click.is_keyboard();
                                 cx.notify();
                             });
