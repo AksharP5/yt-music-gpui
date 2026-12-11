@@ -1550,6 +1550,25 @@ async fn responsive_explore(ui: &mut NativeWindow<'_>) {
 
 const HOME_BACKGROUND_URL: &str = "https://i.ytimg.com/vi/native-home-background/cover.png";
 
+#[test]
+#[ignore = "requires an isolated X11 desktop and ImageMagick to read the song card"]
+fn square_song_cards_show_play_before_hover() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        let mut page = crate::app::sync::tests::page(1, false);
+        page.shelves[0].layout = crate::catalog::ShelfLayout::Cards;
+        resize_for_render(&mut ui, (1280., 800.), |music, window, cx| {
+            set_responsive_page(music, Route::Home, page, true);
+            window.focus(&music.focus, cx);
+        });
+        ui.hover(point(px(1.), px(1.))).await;
+        let image = capture_frame(ui.window, ui.cx, "square-song-idle");
+        assert!(
+            image.get_pixel(268, 268).0[0] > 240,
+            "The square card should show the white play triangle at the center"
+        );
+    })
+}
+
 async fn home_background(ui: &mut NativeWindow<'_>) {
     let url = HOME_BACKGROUND_URL;
     let mut page = crate::catalog::parse_home(
