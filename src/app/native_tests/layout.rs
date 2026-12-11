@@ -1243,6 +1243,7 @@ async fn glyph_after_move(
     ui: &mut NativeWindow<'_>,
     button: Point<Pixels>,
     pointer: Point<Pixels>,
+    background_limit: u8,
 ) -> bool {
     ui.hover(pointer).await;
     ui.update(|_, win, _| {
@@ -1259,7 +1260,7 @@ async fn glyph_after_move(
         for pixel in sample.pixels() {
             let [r, g, b, _] = pixel.0;
             light += usize::from(r.min(g).min(b) > 200);
-            dark += usize::from(r.max(g).max(b) < 100);
+            dark += usize::from(r.max(g).max(b) < background_limit);
         }
         let minimum = (16. * win.scale_factor().powi(2)) as usize;
         light >= minimum && dark >= minimum
@@ -1287,22 +1288,25 @@ fn card_and_transport_play_controls_remain_visible_on_hover() -> anyhow::Result<
                 cx.notify();
             });
             ui.frame().await;
-            let at = ui.update(|view, win, _| {
+            let (center, corner) = ui.update(|view, win, _| {
                 let shelf = view.shelf_scroll[&0].bounds_for_item(0).unwrap();
                 let layout = view.page_layout(win);
                 let edge = layout.card_width();
-                point(
-                    shelf.left() + px(i as f32 * (edge + layout.card_gap()) + edge - 32.),
-                    shelf.top() + px(edge - 32.),
+                let left = shelf.left() + px(i as f32 * (edge + layout.card_gap()));
+                (
+                    point(left + px(edge / 2.), shelf.top() + px(edge / 2.)),
+                    point(left + px(edge - 32.), shelf.top() + px(edge - 32.)),
                 )
             });
-            let away = point(px(2.), px(2.));
             assert!(
-                !glyph_after_move(&mut ui, at, away).await,
-                "card {i} before hover"
+                glyph_after_move(&mut ui, center, corner, 150).await,
+                "card {i} must keep its centered Play visible on hover"
             );
-            assert!(glyph_after_move(&mut ui, at, at).await, "card {i} on hover");
-            ui.click(at, MouseButton::Left);
+            assert!(
+                !glyph_after_move(&mut ui, corner, corner, 150).await,
+                "card {i} must not add a second Play control on hover"
+            );
+            ui.click(center, MouseButton::Left);
             ui.update(|view, _, _| {
                 let track = view.library.queue.current().unwrap();
                 assert_eq!(
@@ -1321,9 +1325,9 @@ fn card_and_transport_play_controls_remain_visible_on_hover() -> anyhow::Result<
                     };
                     view.notify_playback(cx);
                 });
-                for pointer in [away, transport] {
+                for pointer in [point(px(2.), px(2.)), transport] {
                     assert!(
-                        glyph_after_move(&mut ui, transport, pointer).await,
+                        glyph_after_move(&mut ui, transport, pointer, 100).await,
                         "transport paused={paused}, pointer={pointer:?}"
                     );
                 }
