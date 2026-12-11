@@ -1463,6 +1463,43 @@ fn an_explicit_suggestion_shows_its_explicit_badge() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn a_song_suggestions_byline_link_opens_its_page() -> anyhow::Result<()> {
+    use crate::catalog::{BrowseLink, CreditRun, Item, Track};
+
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let mut track: Track = serde_json::from_value(
+            serde_json::json!({"id":"song","title":"Song","artist":"Synthetic"}),
+        )
+        .unwrap();
+        let artist = BrowseLink::new("UCsynthetic", "Synthetic Artist With A Long Name");
+        track.details.byline_columns = Some(Box::new([
+            vec![CreditRun::Link(artist)],
+            vec![CreditRun::Plain("1M plays".into())],
+        ]));
+        ui.update(|music, window, cx| {
+            music.account = None;
+            window.focus(&music.search.focus_handle(cx), cx);
+            music.search.update(cx, |search, cx| {
+                search.set_query("song".into(), cx);
+                search.show_items(vec![Item::Track(track)], cx);
+            });
+        });
+        ui.frame().await;
+        // The byline's first column starts at x=401, under the title.
+        mouse(window, ui.cx, 420., 97., true);
+        mouse(window, ui.cx, 420., 97., false);
+        wait_for_presented_frame(window, ui.cx).await;
+        assert_eq!(field(window, ui.cx), "");
+        ui.update(|music, _, _| {
+            assert!(matches!(destination(music), Route::Browse(link) if link.id == "UCsynthetic"));
+            assert!(music.library.queue.current().is_none());
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn playing_a_song_suggestion_keeps_the_search_query() -> anyhow::Result<()> {
     use crate::catalog::{Item, Track};
 
