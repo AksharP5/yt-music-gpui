@@ -299,7 +299,10 @@ impl Music {
                     .items_center()
                     .justify_between()
                     .child(div().text_size(px(16.)).line_height(px(22.)).child("Share"))
-                    .child(self.overlay_close_button("close-share", cx).mr(px(-3.))),
+                    .child(
+                        self.dialog_dismiss("close-share", gpui::white().opacity(0.5), cx)
+                            .size(px(32.)),
+                    ),
             )
             .child(link)
             .children(start_at);

@@ -785,6 +785,12 @@ impl Music {
             .on_click(cx.listener(|view, _, window, cx| view.close_overlay(window, cx)))
     }
 
+    fn dialog_dismiss(&self, id: &'static str, color: Hsla, cx: &Context<Self>) -> Stateful<Div> {
+        icon_button(id, icon("close", 24., color), None, self.theme)
+            .aria_label("Dismiss")
+            .on_click(cx.listener(|view, _, window, cx| view.close_overlay(window, cx)))
+    }
+
     /// Dims the page, and the video with it, with music.youtube.com's 30% black dialog
     /// backdrop.
     pub(in crate::app) fn backdrop(&self, body: AnyElement, cx: &Context<Self>) -> AnyElement {

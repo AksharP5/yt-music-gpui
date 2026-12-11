@@ -47,7 +47,11 @@ impl Music {
                             .text_color(rgb(0xaaaaaa))
                             .child(title.to_owned()),
                     )
-                    .child(self.overlay_close_button("close-overlay", cx).mr(px(-12.))),
+                    .child(
+                        self.dialog_dismiss("close-overlay", rgb(0xaaaaaa).into(), cx)
+                            .size(px(36.))
+                            .mr(px(-10.)),
+                    ),
             );
         match content {
             None => body = body.child(div().text_color(muted).child("Loading…")),
