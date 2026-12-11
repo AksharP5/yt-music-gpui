@@ -20,7 +20,7 @@ impl Music {
             .guide_keyboard_control(self.theme)
             .h(px(if compact { 65. } else { 48. }))
             .flex_shrink_0()
-            .px(px(if compact { 4. } else { 15. }))
+            .px(px(if compact { 4. } else { 16. }))
             .flex()
             .items_center()
             .when(compact, |d| d.flex_col().justify_center())
