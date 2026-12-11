@@ -220,10 +220,17 @@ impl Render for Music {
             self.renders += 1;
         }
         if self.video_fullscreen && !(self.player_open && self.library.video) {
-            if window.is_fullscreen() {
-                window.toggle_fullscreen();
-            }
             self.video_fullscreen = false;
+            if window.is_fullscreen() {
+                self.request_fullscreen_toggle(window);
+            }
+        }
+        if let Some(by) = self.fullscreen_reply_by {
+            if window.is_fullscreen() == self.video_fullscreen || Instant::now() >= by {
+                self.fullscreen_reply_by = None;
+            } else {
+                window.request_animation_frame();
+            }
         }
         if self.video_error.is_none()
             && self

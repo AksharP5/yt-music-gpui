@@ -665,8 +665,13 @@ impl Music {
             return;
         }
         self.video_fullscreen = !window.is_fullscreen();
-        window.toggle_fullscreen();
+        self.request_fullscreen_toggle(window);
         self.notify_playback(cx);
+    }
+
+    pub(in crate::app) fn request_fullscreen_toggle(&mut self, window: &mut Window) {
+        self.fullscreen_reply_by = Some(Instant::now() + Duration::from_secs(1));
+        window.toggle_fullscreen();
     }
 
     fn reload_after_stream_change(&mut self) {
