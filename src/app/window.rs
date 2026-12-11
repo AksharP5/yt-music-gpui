@@ -337,7 +337,14 @@ impl Render for Music {
                 .when(!fullscreen_overlay, |view| {
                     view.relative().top(px(-Network::HEIGHT * banner))
                 })
-                .child(self.player_bar.clone())
+                .child(self.player_bar.clone().cached(StyleRefinement {
+                    size: SizeRefinement {
+                        width: Some(relative(1.).into()),
+                        height: Some(px(player_height).into()),
+                    },
+                    flex_shrink: Some(0.),
+                    ..Default::default()
+                }))
         });
         self.guide_drawer &= width < GUIDE_DRAWER_BELOW;
         let drawer = self.guide_drawer.then(|| self.guide_drawer(cx));

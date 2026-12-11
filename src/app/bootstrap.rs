@@ -255,7 +255,7 @@ impl Music {
         }
         let music = cx.entity();
         let content_view = cx.new(|cx| MusicContent::new(music.clone(), cx));
-        let player_bar = cx.new(|cx| PlayerBar::new(music.downgrade(), cx));
+        let player_bar = cx.new(|cx| PlayerBar::new(music.clone(), cx));
         let player_slide_view = cx.new(|_| PlayerSlide::new(music.downgrade()));
         let network_banner = cx.new(|cx| NetworkBanner::new(music.clone(), cx));
         let page_progress = cx.new(|cx| PageProgress::new(music.clone(), cx));
