@@ -192,10 +192,11 @@ impl Music {
             .items_center()
             .justify_center();
         let art = match image {
+            // The web rounds the square frame, which leaves a letterboxed video frame's corners square.
             Some(image) => img(image)
                 .w(px(edge))
                 .h(px(height))
-                .rounded(px(radius))
+                .when(!wide, |image| image.rounded(px(radius)))
                 .object_fit(ObjectFit::Cover)
                 .into_any_element(),
             None => div()
