@@ -766,7 +766,6 @@ impl Music {
             .aria_label(format!("Play {}", track.title))
             .cursor_pointer()
             .relative()
-            .group("episode-row-play")
             .w(frame.width)
             .h(frame.height)
             .flex_shrink_0()
@@ -781,7 +780,7 @@ impl Music {
                         .object_fit(ObjectFit::Cover),
                 )
             })
-            .child(self.play_scrim("episode-row-play", 4.))
+            .child(self.play_scrim("episode-row", 4.))
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);
                 view.play_item(id, cx);
@@ -848,12 +847,7 @@ impl Music {
                             .child(self.linked_text(vec![show], cx)),
                     ),
             )
-            .child(
-                self.item_row_menu("episode-row-menu", id, "episode-row", cx)
-                    .absolute()
-                    .right(px(8.))
-                    .top(px(8.)),
-            )
+            .child(self.episode_menu("episode-row-menu", id, "episode-row", cx))
             .into_any_element()
     }
 }
