@@ -32,6 +32,12 @@ impl Music {
             .pb(px(24.))
             .rounded(px(12.))
             .bg(rgb(0x212121))
+            // The web's `0 0 24px 12px` CSS shadow, its blur halved to GPUI's sigma.
+            .shadow(vec![
+                BoxShadow::new(px(0.), px(0.), gpui::black().opacity(0.15))
+                    .blur_radius(px(12.))
+                    .spread_radius(px(12.)),
+            ])
             .text_size(px(14.))
             .line_height(px(16.8))
             .child(
