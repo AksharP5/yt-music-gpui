@@ -316,11 +316,15 @@ impl Music {
                 }
             }
         });
+        // GPUI rounds explicit widths to whole pixels before layout, so a card a
+        // fraction of a pixel wide would push each later card further from where
+        // the web places it. A share of the row keeps the fraction.
+        let content = row_width - 2. * card_lead;
         let columns = range
             .clone()
             .map(|_| {
                 div()
-                    .w(px(width))
+                    .w(relative(width / content))
                     .flex_shrink_0()
                     .flex()
                     .flex_col()
@@ -369,7 +373,7 @@ impl Music {
                     .when(range.start > 0, |row| {
                         row.child(
                             div()
-                                .w(px(range.start as f32 * stride - gap))
+                                .w(relative((range.start as f32 * stride - gap) / content))
                                 .flex_shrink_0(),
                         )
                     })
@@ -701,11 +705,14 @@ impl Music {
                     .flex_col()
                     .gap(px(gap))
                     .children((0..rows).map(|_| {
-                        div()
-                            .flex()
-                            .items_start()
-                            .gap(px(gap))
-                            .children(cards.by_ref().take(columns))
+                        div().flex().items_start().gap(px(gap)).children(
+                            cards.by_ref().take(columns).map(|card| {
+                                div()
+                                    .w(relative(width / page.column))
+                                    .flex_shrink_0()
+                                    .child(card)
+                            }),
+                        )
                     })),
             )
             .into_any_element()

@@ -82,6 +82,39 @@ fn narrow_carousel_next_reveals_its_first_clipped_card() -> anyhow::Result<()> {
 }
 
 #[test]
+#[ignore = "requires X11 pixel capture and isolated guest data"]
+fn wide_carousel_cards_start_where_the_web_places_them() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            win.resize(size(px(1920.), px(900.)));
+            view.account = None;
+            view.theme.raised = gpui::rgb(0x00ff00).into();
+            view.route = Route::Explore;
+            view.page = page(0, false);
+            view.page.shelves = vec![super::performance::cards(12)];
+            view.shelf_scroll.clear();
+            view.rebuild_rows();
+            cx.notify();
+        });
+        ui.hover(point(px(2.), px(2.))).await;
+        let image = super::render::capture_frame(ui.window, ui.cx, "wide-carousel-cards");
+        let green = |x: u32, y: u32| {
+            let pixel = image.get_pixel(x, y);
+            pixel[0] < 40 && pixel[1] > 240 && pixel[2] < 40
+        };
+        let y = (0..image.height())
+            .find(|&y| green(400, y))
+            .expect("the first card's artwork should be drawn")
+            + 60;
+        let starts: Vec<_> = (1..image.width())
+            .filter(|&x| green(x, y) && !green(x - 1, y))
+            .collect();
+        // Six 224.67px cards 24px apart, from x=346: 346, 594.67, 843.33...
+        assert_eq!(starts, [346, 595, 843, 1092, 1341, 1589]);
+    })
+}
+
+#[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn tab_and_enter_follow_each_linked_card_subtitle_run() -> anyhow::Result<()> {
     use crate::catalog::{Collection, CreditRun, Item};
