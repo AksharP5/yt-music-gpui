@@ -360,6 +360,9 @@ impl Render for Music {
             .as_ref()
             .map(|toast| toast.render(player_height, width));
         let drag_view = cx.weak_entity();
+        let autoplay_notice = self
+            .autoplay_notice_open
+            .then(|| self.autoplay_notice(player_height, width, cx));
         div()
             .size_full()
             .relative()
@@ -434,6 +437,7 @@ impl Render for Music {
             .child(self.network_banner.clone())
             .children(drawer)
             .children(selection)
+            .children(autoplay_notice)
             .children(overlay)
             .children(toast)
             .child(self.scrollbars.clone())

@@ -57,6 +57,7 @@ pub(in crate::app) struct UpNextLayout {
     queued: usize,
     chips: usize,
     autoplay: usize,
+    autoplay_off: bool,
 }
 
 impl UpNextLayout {
@@ -65,7 +66,7 @@ impl UpNextLayout {
     }
 
     pub(in crate::app) fn rows(self) -> usize {
-        let autoplay = if self.autoplay > 0 || self.chips > 0 {
+        let autoplay = if self.autoplay > 0 || self.chips > 0 || self.autoplay_off {
             1 + self.chip_rows() + self.autoplay
         } else {
             0
@@ -135,6 +136,13 @@ impl Music {
             queued: self.library.queue.tracks.len(),
             chips: self.autoplay_chips.len(),
             autoplay: self.autoplay_tracks.len(),
+            autoplay_off: !self.library.autoplay
+                && self.library.queue.chips.is_empty()
+                && self
+                    .library
+                    .queue
+                    .current()
+                    .is_some_and(|track| track.details.episode.is_none()),
         }
     }
 
@@ -279,12 +287,16 @@ impl Music {
                 .w_full()
                 .h(px(height))
                 .px(px(12.))
-                .pt(px(22.))
+                .pt(px(24.))
                 .text_size(px(text))
                 .line_height(px(20.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(gpui::white().opacity(0.5))
-                .child("Autoplay is on")
+                .child(if layout.autoplay_off {
+                    "Autoplay is off"
+                } else {
+                    "Autoplay is on"
+                })
                 .into_any_element(),
             UpNextRow::AutoplayChips => {
                 let stops = (0..self.autoplay_chips.len())
@@ -462,10 +474,87 @@ impl Music {
                             .left(px(if on { 16. } else { 0. }))
                             .size(px(20.))
                             .rounded_full()
-                            .bg(if on { blue } else { rgb(0xf1f1f1) }),
+                            .bg(if on { blue } else { rgb(0x909090) }),
                     ),
             )
             .on_click(cx.listener(|view, _, _, cx| view.toggle_autoplay(cx)))
+    }
+
+    pub(in crate::app) fn autoplay_notice(
+        &self,
+        player_height: f32,
+        width: f32,
+        cx: &Context<Self>,
+    ) -> Div {
+        let view = cx.weak_entity();
+        div()
+            .absolute()
+            .inset_0()
+            .on_children_prepainted(move |mut bounds, window, cx| {
+                let _ = view.update(cx, |view, _| {
+                    if view.overlay.is_some() {
+                        view.player_page.video_covers.borrow_mut().extend(bounds);
+                    } else if let Some(video) = &view.video {
+                        bounds.extend(view.player_page.video_clip.borrow().iter().copied());
+                        video.set_cutouts(&bounds, false, window);
+                    }
+                });
+            })
+            .child(
+                div()
+                    .id("autoplay-notice")
+                    .absolute()
+                    .left(px(16.))
+                    .bottom(px(player_height + 16.))
+                    .w(px(370.))
+                    .max_w(px((width - 32.).max(0.)))
+                    .p(px(24.))
+                    .border_1()
+                    .border_color(gpui::white().opacity(0.1))
+                    .rounded(px(2.))
+                    .bg(self.theme.panel)
+                    .occlude()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(px(24.))
+                            .line_height(px(32.))
+                            .font_weight(FontWeight::BOLD)
+                            .child("Autoplay is now off"),
+                    )
+                    .child(
+                        div()
+                            .mt(px(8.))
+                            .text_size(px(14.))
+                            .line_height(px(20.))
+                            .text_color(rgb(SECONDARY))
+                            .child(
+                                "This setting controls autoplay for tracks, albums, and playlists",
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("dismiss-autoplay-notice")
+                            .keyboard_control(self.theme)
+                            .mt(px(24.))
+                            .self_end()
+                            .h(px(36.))
+                            .px(px(16.))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(0xf1f1f1))
+                            .cursor_pointer()
+                            .hover(|button| button.bg(gpui::white().opacity(0.1)))
+                            .child("Got it")
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.autoplay_notice_open = false;
+                                cx.notify();
+                            })),
+                    ),
+            )
     }
 
     fn queue_row(&mut self, row: usize, text: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -1038,6 +1127,7 @@ mod tests {
             queued: 2,
             chips: 3,
             autoplay: 2,
+            autoplay_off: false,
         };
         assert_eq!(layout.rows(), 2 + 1 + 1 + 2);
         assert!(matches!(layout.row(3), UpNextRow::AutoplayChips));

@@ -548,6 +548,7 @@ async fn library_sort_and_compact_layouts(ui: &mut NativeWindow<'_>) {
                 "The autoplay control must remain reachable at compact widths"
             );
             music.library.autoplay = true;
+            music.autoplay_notice_open = false;
             music.player_open = false;
             cx.notify();
         });
