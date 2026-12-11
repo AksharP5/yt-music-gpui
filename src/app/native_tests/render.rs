@@ -3616,6 +3616,78 @@ fn player_tabs_stop_loading_after_a_failed_or_missing_panel() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires an isolated native window; synthetic Top songs page only"]
+fn show_all_top_songs_keeps_sort_and_selectable_rows() -> Result<()> {
+    use crate::catalog::{BrowseLink, Continuation, SortChoice};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let mut page = crate::app::sync::tests::page(30, false);
+        page.shelves[0].title.clear();
+        page.title = "Top songs".into();
+        page.playlist_sort.push(SortChoice {
+            label: "Title".into(),
+            selected: false,
+            reload: Continuation::from_response("sort-title", &serde_json::Value::Null, None)
+                .unwrap(),
+        });
+        resize_for_render(&mut ui, (1280., 800.), |music, _, _| {
+            set_responsive_page(
+                music,
+                Route::Browse(BrowseLink::new("VLOLAK5uy_artist", "Top songs")),
+                page,
+                false,
+            );
+        });
+        ui.frame().await;
+        ui.update(|music, window, cx| {
+            assert!(music.focus.contains(&music.sort_focus, window));
+            window.focus(&music.sort_focus, cx);
+        });
+        ui.key("enter").await;
+        ui.update(|music, _, _| {
+            assert!(matches!(
+                music.overlay,
+                Some(Overlay::PageSort(PageSort::Playlist))
+            ));
+        });
+        ui.key("down").await;
+        ui.key("enter").await;
+        ui.update(|music, _, cx| {
+            let mut sorted = music.page.clone();
+            sorted.header = crate::catalog::parse_page(
+                &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
+                    "title":{"simpleText":"Playlist"}
+                }},"contents":[]}),
+                "Playlist",
+            )
+            .unwrap()
+            .header;
+            assert!(sorted.header.is_some());
+            assert!(matches!(
+                super::navigation::reply(music, sorted, cx),
+                crate::app::Query::Reload(_)
+            ));
+            assert!(music.page.header.is_none());
+        });
+        for (width, height, selected) in [(1280., 49., 1), (850., 57., 0)] {
+            resize_for_render(&mut ui, (width, 800.), |_, _, _| {});
+            ui.frame().await;
+            let checkbox = ui.update(|music, window, _| {
+                let first = music.detail_list.state.bounds_for_item(1).unwrap();
+                assert_eq!(first.size.height, px(height));
+                point(
+                    first.right() - px(music.page_layout(window).inset + 22.),
+                    first.center().y,
+                )
+            });
+            ui.hover(checkbox).await;
+            ui.click(checkbox, gpui::MouseButton::Left);
+            ui.update(|music, _, _| assert_eq!(music.selected_songs.len(), selected));
+        }
+    })
+}
+
+#[test]
 #[ignore = "requires X11, ImageMagick, private D-Bus and isolated runtime/data"]
 fn scrolling_past_the_playlist_sort_button_restores_keyboard_controls() -> Result<()> {
     use crate::catalog::{BrowseLink, Continuation, SortChoice};

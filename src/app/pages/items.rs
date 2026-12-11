@@ -1231,7 +1231,8 @@ impl Music {
         }
         let page = self.page_layout(window);
         let text_size = page.text_size();
-        let style = if self.route.is_artist() {
+        let song_table = self.song_table();
+        let style = if self.route.is_artist() || song_table {
             // Below 936px the web stacks Top songs' columns under the title.
             if page.tier == Tier::Narrow {
                 RowStyle::ArtistStacked
@@ -1382,7 +1383,8 @@ impl Music {
         let keyboard_controls =
             !unavailable && window.last_input_was_keyboard() && focus.contains_focused(window, cx);
         // Album and playlist songs can be selected, like the web's.
-        let selectable = !unavailable && matches!(style, RowStyle::Album | RowStyle::Playlist);
+        let selectable =
+            !unavailable && (song_table || matches!(style, RowStyle::Album | RowStyle::Playlist));
         let selected = selectable && track.is_some_and(|track| self.is_selected(track));
         let selecting = selectable && !self.selected_songs.is_empty();
         let mut row = self
@@ -1398,7 +1400,11 @@ impl Music {
             .h(px(style.height()))
             .pl(px(style.padding()))
             // Search rows end in their menu 8px from the edge, as on the web.
-            .pr(px(if style == RowStyle::Search { 8. } else { 16. }))
+            .pr(px(if style == RowStyle::Search || song_table {
+                8.
+            } else {
+                16.
+            }))
             .when(style == RowStyle::ArtistTable, |row| row.gap(px(24.)))
             .rounded(px(4.))
             .when(style.artist(), |row| row.rounded_none())
@@ -1421,9 +1427,9 @@ impl Music {
             })
             .child(art);
         row = if style == RowStyle::ArtistTable {
-            // The web gives the title two fifths of the columns and each other
-            // column a fifth less its 16px gap, leaving 150px for the controls.
-            let columns = (page.column - 214.).max(0.);
+            // Show all leaves room for a duration and a checkbox after the row actions.
+            let trailing = if song_table { 220.5 } else { 150. };
+            let columns = (page.column - 64. - trailing).max(0.);
             let column = |runs: Vec<CreditRun>| {
                 let full: String = runs.iter().map(CreditRun::label).collect();
                 let line = div()
@@ -1666,7 +1672,7 @@ impl Music {
                 cx.stop_propagation();
                 view.toggle_dislike(&dislike_track, window, cx);
             }));
-            if artist_table {
+            if artist_table && !song_table {
                 // The table leaves the controls their own space at the row's end.
                 let controls = div()
                     .id(("track-controls", index))
@@ -1685,6 +1691,7 @@ impl Music {
                     .child(menu.ml(px(16.)));
                 row = row.child(controls.absolute().right_0().top_0().h_full());
             } else {
+                let table_controls = song_table && style == RowStyle::ArtistTable;
                 let duration = (style != RowStyle::Search).then(|| {
                     let duration = track.duration.map(|s| clock(s as f64)).unwrap_or_else(|| {
                         track
@@ -1723,6 +1730,7 @@ impl Music {
                     div()
                         .relative()
                         .w(px(58.))
+                        .when(table_controls, |cell| cell.ml(px(16.)).w(px(54.)))
                         .h(px(24.))
                         .flex()
                         .items_center()
@@ -1740,7 +1748,7 @@ impl Music {
                 // Wide album and playlist rows reserve the controls' space even
                 // when the pointer leaves. Narrower rows give it back to the text.
                 const CONTROLS_WIDTH: f32 = 126.5;
-                let reserve = selectable && page.tier >= Tier::Large;
+                let reserve = table_controls || (selectable && page.tier >= Tier::Large);
                 let controls = div()
                     .id(("track-controls", index))
                     .h(px(36.))
@@ -1768,19 +1776,25 @@ impl Music {
                         .flex_shrink_0()
                         .flex()
                         .items_center()
+                        .when(table_controls, |controls| controls.ml(px(-8.)))
                         .child(controls)
                         .children(duration),
                 );
             }
         }
+        let divider = if song_table {
+            index + 1 < self.rows.len()
+        } else {
+            artist_table && self.list_rows.windows(2).any(|rows| {
+                matches!(rows, [super::ListRow::Item(current), super::ListRow::Item(_)] if *current == index)
+            })
+        };
         wrap_row(row)
             // The web's Find in playlist results sit edge to edge.
             .when(style.gap() > 0. && self.playlist_find.is_none(), |d| {
                 d.pb(px(style.gap()))
             })
-            .when(artist_table && self.list_rows.windows(2).any(|rows| {
-                matches!(rows, [super::ListRow::Item(current), super::ListRow::Item(_)] if *current == index)
-            }), |d| {
+            .when(divider, |d| {
                 d.child(div().h(px(1.)).bg(gpui::white().opacity(0.1)))
             })
             .into_any_element()
