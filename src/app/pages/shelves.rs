@@ -36,6 +36,16 @@ pub(in crate::app) struct ShelfHeight {
     height: f32,
 }
 
+#[derive(Clone, Copy)]
+struct ArrowScroll {
+    visit: usize,
+    started: Instant,
+    from: Pixels,
+    target: Pixels,
+    offset: Pixels,
+    viewport: f32,
+}
+
 fn measure_shelf_height(shelf: &Shelf, size: ShelfSize, window: &Window) -> f32 {
     let line_height = size.text_size * 1.2;
     let text_height = |text: &str, width: f32, weight, clamp| {
@@ -214,9 +224,40 @@ impl Music {
         let viewport = available + 2. * lead;
         let stride = width + gap;
         let row_width = (count as f32 * stride - gap).max(0.) + 2. * card_lead;
+        let overflows = row_width > viewport + 1.;
+        let arrow_scroll = overflows.then(|| {
+            window
+                .use_keyed_state(("shelf-arrow-scroll", index), cx, |_, _| {
+                    Rc::<Cell<Option<ArrowScroll>>>::default()
+                })
+                .read(cx)
+                .clone()
+        });
+        if let Some(motion) = &arrow_scroll
+            && let Some(mut active) = motion.take()
+        {
+            let offset = scroll.offset();
+            if active.visit == self.list_id
+                && active.viewport == viewport
+                && active.offset == offset.x
+            {
+                let distance = active.target - active.from;
+                let duration = f32::from(distance).abs().sqrt() / 60.;
+                let progress = active.started.elapsed().as_secs_f32() / duration;
+                active.offset = if progress >= 1. {
+                    active.target
+                } else {
+                    active.from + distance * cubic_bezier(0.4, 0., 0., 1., progress)
+                };
+                scroll.set_offset(point(active.offset, offset.y));
+                if progress < 1. {
+                    motion.set(Some(active));
+                    window.request_animation_frame();
+                }
+            }
+        }
         let offset = -f32::from(scroll.offset().x);
         let range = visible_cards(count, offset - card_lead, viewport, stride);
-        let overflows = row_width > viewport + 1.;
         let at_start = offset < 1.;
         let at_end = offset + viewport + 1. >= row_width;
         let page_step = px(carousel_page(viewport, width, gap));
@@ -350,6 +391,7 @@ impl Music {
         let header_height = (heading_size * 1.2).max(buttons);
         let arrow = |name, glyph, label, disabled: bool, step: Pixels| {
             let scroll = scroll.clone();
+            let motion = arrow_scroll.clone();
             tinted_button_with_hover(
                 (name, index),
                 glyph,
@@ -373,14 +415,33 @@ impl Music {
                 button.on_click(cx.listener(move |view, click: &ClickEvent, _, cx| {
                     let offset = scroll.offset();
                     let previous = step > px(0.);
+                    let animate = !cfg!(test) && !click.is_keyboard() && !cx.reduce_motion();
+                    let ongoing = motion.as_ref().and_then(|motion| motion.take());
+                    let base = ongoing
+                        .filter(|active| animate && active.offset == offset.x)
+                        .map_or(offset.x, |active| active.target);
                     let x = if previous {
-                        (offset.x + step).min(px(0.))
-                    } else if offset.x > px(-1.) {
+                        (base + step).min(px(0.))
+                    } else if base > px(-1.) {
                         (-first_page_step).max(-end)
                     } else {
-                        (offset.x + step).max(-end)
+                        (base + step).max(-end)
                     };
-                    scroll.set_offset(point(x, offset.y));
+                    if let Some(motion) = &motion
+                        && animate
+                        && x != offset.x
+                    {
+                        motion.set(Some(ArrowScroll {
+                            visit: view.list_id,
+                            started: Instant::now(),
+                            from: offset.x,
+                            target: x,
+                            offset: offset.x,
+                            viewport,
+                        }));
+                    } else {
+                        scroll.set_offset(point(x, offset.y));
+                    }
                     // From the keyboard the web focuses the card the arrow brought in: the
                     // first one cut off at the right, or the last one cut off at the left.
                     if click.is_keyboard() {
