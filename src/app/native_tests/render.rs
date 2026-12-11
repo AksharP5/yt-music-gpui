@@ -3254,7 +3254,11 @@ fn header_focus_keeps_the_artist_artwork_visible() -> Result<()> {
         }
         let sign_in = capture_frame(ui.window, ui.cx, "artist-header-sign-in-focused");
         assert_eq!(sign_in.get_pixel(674, 24), rest.get_pixel(750, 24));
-        assert_eq!(*sign_in.get_pixel(700, 15), blue);
+        assert_eq!(*sign_in.get_pixel(700, 14), blue);
+        assert_eq!(
+            *sign_in.get_pixel(700, 15),
+            image::Rgba([241, 241, 241, 255])
+        );
     })
 }
 
