@@ -142,10 +142,13 @@ impl Music {
         // Without related songs the web lays the card out as one 132px row:
         // art, text, then the actions and the end control.
         let compact = related.is_empty();
+        let share_action_width = compact
+            && !stacked
+            && matches!(&item, Item::Collection(collection) if collection.details.card.actions.len() == 2);
         // The web shows each card's own buttons and sizes them per layout.
         // In one wide row: a radio's lone Play is 180px, songs and videos 101 by
-        // 40px, and multi-action collections (Play / Shuffle) size to their
-        // labels so long titles keep room. Beside related songs: artists 125px,
+        // 40px, and two collection controls share up to 290px with their gap.
+        // Beside related songs: artists 125px,
         // songs and videos 119px. Stacked below 800px: 137px.
         let (button_width, button_height) = match (&item, compact, stacked) {
             (Item::Track(_), true, false) => (Some(px(101.)), px(40.)),
@@ -160,7 +163,18 @@ impl Music {
             _ if phone => (None, px(36.)),
             _ => (Some(px(137.)), px(36.)),
         };
-        let mut actions = div().flex().items_center().gap(px(16.));
+        let mut actions =
+            div()
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .when(share_action_width, |actions| {
+                    actions
+                        .flex_auto()
+                        .min_w(px(180.))
+                        .max_w(px(290.))
+                        .ml(px(-4.))
+                });
         match &item {
             Item::Collection(collection) => {
                 for (position, action) in collection.details.card.actions.iter().enumerate() {
@@ -192,7 +206,7 @@ impl Music {
                             button_height,
                             self.theme,
                         )
-                        .when(phone, |action| action.flex_1())
+                        .when(phone || share_action_width, |action| action.flex_1())
                         .on_click(cx.listener(
                             move |view, _, window, cx| {
                                 cx.stop_propagation();
@@ -257,6 +271,7 @@ impl Music {
         }
         let text = div()
             .flex_1()
+            .when(share_action_width, |text| text.flex_auto())
             .min_w_0()
             .flex()
             .flex_col()
