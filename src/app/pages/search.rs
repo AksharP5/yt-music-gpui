@@ -142,13 +142,18 @@ impl Music {
         // Without related songs the web lays the card out as one 132px row:
         // art, text, then the actions and the end control.
         let compact = related.is_empty();
+        let inline_track = compact && !stacked && matches!(&item, Item::Track(_));
+        let share_action_width = inline_track
+            || (compact
+                && !stacked
+                && matches!(&item, Item::Collection(collection) if collection.details.card.actions.len() == 2));
         // The web shows each card's own buttons and sizes them per layout.
-        // In one wide row: a radio's lone Play is 180px, songs and videos 101 by
-        // 40px, and multi-action collections (Play / Shuffle) size to their
-        // labels so long titles keep room. Beside related songs: artists 125px,
+        // In one wide row, a radio's lone Play is 180px and two actions share
+        // up to 290px with their gap.
+        // Beside related songs: artists 125px,
         // songs and videos 119px. Stacked below 800px: 137px.
         let (button_width, button_height) = match (&item, compact, stacked) {
-            (Item::Track(_), true, false) => (Some(px(101.)), px(40.)),
+            (Item::Track(_), true, false) => (None, px(36.)),
             (Item::Track(_), false, false) => (Some(px(119.)), px(36.)),
             (Item::Collection(collection), true, false)
                 if collection.details.card.actions.len() == 1 =>
@@ -160,7 +165,18 @@ impl Music {
             _ if phone => (None, px(36.)),
             _ => (Some(px(137.)), px(36.)),
         };
-        let mut actions = div().flex().items_center().gap(px(16.));
+        let mut actions =
+            div()
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .when(share_action_width, |actions| {
+                    actions
+                        .flex_auto()
+                        .min_w(px(if inline_track { 185. } else { 180. }))
+                        .max_w(px(290.))
+                        .ml(px(-4.))
+                });
         match &item {
             Item::Collection(collection) => {
                 for (position, action) in collection.details.card.actions.iter().enumerate() {
@@ -192,7 +208,7 @@ impl Music {
                             button_height,
                             self.theme,
                         )
-                        .when(phone, |action| action.flex_1())
+                        .when(phone || share_action_width, |action| action.flex_1())
                         .on_click(cx.listener(
                             move |view, _, window, cx| {
                                 cx.stop_propagation();
@@ -217,6 +233,9 @@ impl Music {
                             self.theme,
                         )
                         .when(phone, |action| action.flex_1())
+                        .when(inline_track, |action| {
+                            action.flex_1().min_w(px(83.)).px(px(12.))
+                        })
                         .page_link(self.row_route(index), cx)
                         .on_click(cx.listener(
                             move |view, _, window, cx| {
@@ -237,6 +256,9 @@ impl Music {
                             self.theme,
                         )
                         .when(phone, |action| action.flex_1())
+                        .when(inline_track, |action| {
+                            action.flex_1().min_w(px(86.)).px(px(12.))
+                        })
                         .on_click(cx.listener(
                             move |view, _, window, cx| {
                                 cx.stop_propagation();
@@ -257,6 +279,7 @@ impl Music {
         }
         let text = div()
             .flex_1()
+            .when(share_action_width, |text| text.flex_auto())
             .min_w_0()
             .flex()
             .flex_col()
@@ -519,7 +542,7 @@ impl Music {
                 .collect::<Vec<_>>();
                 let clear = Search::new(search.query.clone(), search.scope);
                 content = content.child(
-                    chip_row("search-filters")
+                    chip_row(("search-filters", self.list_id))
                         .mx(px(inset))
                         .mt(px(6.))
                         .mb(px(6.))
@@ -536,27 +559,24 @@ impl Music {
                         })
                         .children(filters.into_iter().enumerate().map(|(index, chip)| {
                             let selected = chip.filter == search.filter;
-                            let next = if selected {
-                                clear.clone()
-                            } else {
-                                Search {
-                                    filter: chip.filter,
-                                    params: chip.params,
-                                    ..search.clone()
-                                }
-                            };
                             search_chip(
                                 ("search-filter", index),
                                 Some(chip.filter.label().into()),
                                 selected,
                                 self.theme,
                             )
-                            .page_link(Route::Search(next.clone()), cx)
-                            .on_click(cx.listener(
-                                move |view, _, _, cx| {
-                                    view.navigate(Route::Search(next.clone()), cx)
-                                },
-                            ))
+                            .when(!selected, |control| {
+                                let next = Search {
+                                    filter: chip.filter,
+                                    params: chip.params,
+                                    ..search.clone()
+                                };
+                                control.page_link(Route::Search(next.clone()), cx).on_click(
+                                    cx.listener(move |view, _, _, cx| {
+                                        view.navigate(Route::Search(next.clone()), cx)
+                                    }),
+                                )
+                            })
                         })),
                 );
             }
@@ -567,8 +587,8 @@ impl Music {
         content
     }
 
-    /// The web's centered empty search message.
-    pub(in crate::app) fn search_empty(&self) -> Option<AnyElement> {
+    /// The empty search message starts at the top of the results column.
+    pub(in crate::app) fn search_empty(&self, inset: f32) -> Option<AnyElement> {
         let Route::Search(search) = &self.route else {
             return None;
         };
@@ -578,16 +598,38 @@ impl Music {
                 "Try different keywords".into(),
             )
         });
-        let muted: Hsla = rgb(0x717171).into();
-        Some(super::empty_state(
-            "search",
-            96.,
-            24.,
-            title,
-            Some(muted),
-            detail,
-            muted,
-        ))
+        Some(
+            div()
+                .px(px(inset))
+                .flex()
+                .flex_col()
+                .items_center()
+                .text_center()
+                .text_color(rgb(0x717171))
+                .child(icon("search-empty", 96., rgb(0x606060).into()))
+                .child(
+                    div()
+                        .mt(px(16.))
+                        .max_w_full()
+                        .text_size(px(20.))
+                        .line_height(px(24.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .whitespace_normal()
+                        .child(title),
+                )
+                .when(!detail.is_empty(), |empty| {
+                    empty.child(
+                        div()
+                            .mt(px(8.))
+                            .max_w_full()
+                            .text_size(px(14.))
+                            .line_height(px(19.6))
+                            .whitespace_normal()
+                            .child(detail),
+                    )
+                })
+                .into_any_element(),
+        )
     }
 
     /// The web's line under the chips: "Showing results for" the corrected
