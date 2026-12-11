@@ -528,6 +528,9 @@ impl Music {
                             let clear = clear.clone();
                             chips.child(
                                 search_chip("search-filter-clear", None, false, self.theme)
+                                    .keyboard_focus_style(self.theme, |style| {
+                                        style.bg(gpui::white().opacity(0.8))
+                                    })
                                     .page_link(Route::Search(clear.clone()), cx)
                                     .on_click(cx.listener(move |view, _, _, cx| {
                                         view.navigate(Route::Search(clear.clone()), cx)
@@ -551,6 +554,11 @@ impl Music {
                                 selected,
                                 self.theme,
                             )
+                            .keyboard_focus_style(self.theme, |style| {
+                                style
+                                    .bg(gpui::white().opacity(0.3))
+                                    .text_color(gpui::white())
+                            })
                             .page_link(Route::Search(next.clone()), cx)
                             .on_click(cx.listener(
                                 move |view, _, _, cx| {
