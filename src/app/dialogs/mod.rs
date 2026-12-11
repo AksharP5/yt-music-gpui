@@ -162,6 +162,30 @@ fn overlay_surface() -> Div {
     div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
+fn panel_shadow() -> Vec<BoxShadow> {
+    vec![
+        BoxShadow::new(px(0.), px(0.), gpui::black().opacity(0.15))
+            .blur_radius(px(12.))
+            .spread_radius(px(12.)),
+    ]
+}
+
+/// The shadow of music.youtube.com's Settings and Keyboard shortcuts dialogs. GPUI blurs
+/// with a sigma of `blur_radius`, CSS with half its blur, so each blur here is halved.
+fn dialog_shadow() -> Vec<BoxShadow> {
+    vec![
+        BoxShadow::new(px(0.), px(16.), gpui::black().opacity(0.14))
+            .blur_radius(px(12.))
+            .spread_radius(px(2.)),
+        BoxShadow::new(px(0.), px(6.), gpui::black().opacity(0.12))
+            .blur_radius(px(15.))
+            .spread_radius(px(5.)),
+        BoxShadow::new(px(0.), px(8.), gpui::black().opacity(0.4))
+            .blur_radius(px(5.))
+            .spread_radius(px(-5.)),
+    ]
+}
+
 impl Music {
     pub(in crate::app) fn playlist_form(
         &mut self,
@@ -1073,11 +1097,7 @@ impl Music {
             .flex_col()
             .rounded(px(12.))
             .bg(rgb(0x212121))
-            .shadow(vec![
-                BoxShadow::new(px(0.), px(0.), gpui::black().opacity(0.15))
-                    .blur_radius(px(24.))
-                    .spread_radius(px(12.)),
-            ])
+            .shadow(panel_shadow())
             .child(
                 div()
                     .h(px(63.))
