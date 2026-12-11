@@ -1143,7 +1143,7 @@ impl Music {
             && let Some(empty) = self
                 .guest_empty_state(layout, cx)
                 .or_else(|| self.library_empty())
-                .or_else(|| self.search_empty())
+                .or_else(|| self.search_empty(inset))
         {
             return content.child(empty).into_any_element();
         }

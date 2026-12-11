@@ -249,6 +249,35 @@ fn a_disliked_song_row_fills_its_dislike_button() -> anyhow::Result<()> {
 }
 
 #[test]
+#[ignore = "requires an isolated X11 window"]
+fn empty_search_message_starts_below_the_header() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            view.account = None;
+            view.navigate_with_page(
+                Route::Search(Search::new("nothing", SearchScope::Catalog)),
+                Some(crate::catalog::Page::default()),
+                cx,
+            );
+        });
+        for height in [600., 800.] {
+            ui.update(|_, window, _| window.resize(size(px(900.), px(height))));
+            ui.frame().await;
+            let image = ui.update(|_, window, _| capture(window, "empty-search"));
+            let center = (image.width() + 72) / 2;
+            let mut icon = image.enumerate_pixels().filter_map(|(x, y, p)| {
+                ((center - 48..center + 48).contains(&x)
+                    && (64..160).contains(&y)
+                    && p.0[..3].iter().all(|channel| (92..=100).contains(channel)))
+                .then_some(y)
+            });
+            assert!(matches!(icon.next(), Some(72..=74)), "height {height}");
+            assert!(icon.count() > 100, "height {height}");
+        }
+    })
+}
+
+#[test]
 #[ignore = "requires an isolated native window"]
 fn mouse_reaches_the_last_filter_in_a_clipped_search_row() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {

@@ -567,8 +567,8 @@ impl Music {
         content
     }
 
-    /// The web's centered empty search message.
-    pub(in crate::app) fn search_empty(&self) -> Option<AnyElement> {
+    /// The empty search message starts at the top of the results column.
+    pub(in crate::app) fn search_empty(&self, inset: f32) -> Option<AnyElement> {
         let Route::Search(search) = &self.route else {
             return None;
         };
@@ -578,16 +578,38 @@ impl Music {
                 "Try different keywords".into(),
             )
         });
-        let muted: Hsla = rgb(0x717171).into();
-        Some(super::empty_state(
-            "search",
-            96.,
-            24.,
-            title,
-            Some(muted),
-            detail,
-            muted,
-        ))
+        Some(
+            div()
+                .px(px(inset))
+                .flex()
+                .flex_col()
+                .items_center()
+                .text_center()
+                .text_color(rgb(0x717171))
+                .child(icon("search-empty", 96., rgb(0x606060).into()))
+                .child(
+                    div()
+                        .mt(px(16.))
+                        .max_w_full()
+                        .text_size(px(20.))
+                        .line_height(px(24.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .whitespace_normal()
+                        .child(title),
+                )
+                .when(!detail.is_empty(), |empty| {
+                    empty.child(
+                        div()
+                            .mt(px(8.))
+                            .max_w_full()
+                            .text_size(px(14.))
+                            .line_height(px(19.6))
+                            .whitespace_normal()
+                            .child(detail),
+                    )
+                })
+                .into_any_element(),
+        )
     }
 
     /// The web's line under the chips: "Showing results for" the corrected

@@ -36,6 +36,9 @@ impl AssetSource for Assets {
             "home" => Some(Cow::Borrowed(include_bytes!("../assets/icons/home.svg"))),
             "explore" => Some(Cow::Borrowed(include_bytes!("../assets/icons/explore.svg"))),
             "search" => Some(Cow::Borrowed(include_bytes!("../assets/icons/search.svg"))),
+            "search-empty" => Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/search-empty.svg"
+            ))),
             "heart" => Some(Cow::Borrowed(include_bytes!("../assets/icons/heart.svg"))),
             "heart-filled" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/heart-filled.svg"
