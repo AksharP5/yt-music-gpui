@@ -540,6 +540,51 @@ impl Music {
         )
     }
 
+    fn current_song_button(
+        &self,
+        art: AnyElement,
+        style: RowStyle,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let playing = self.transport().status == media_controls::PlaybackStatus::Playing;
+        let glyph = |name| icon(name, 24., self.theme.text).absolute();
+        let overlay = div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(style != RowStyle::Album, |d| {
+                d.rounded(px(4.)).bg(rgba(THUMBNAIL_SCRIM))
+            });
+        let overlay = if playing {
+            overlay
+                .child(glyph("volume").group_hover("current-song", |d| d.invisible()))
+                .child(
+                    glyph("pause")
+                        .invisible()
+                        .group_hover("current-song", |d| d.visible()),
+                )
+        } else {
+            overlay.child(glyph("play"))
+        };
+        div()
+            .id("current-song")
+            .group("current-song")
+            .role(Role::Button)
+            .aria_label(if playing { "Pause" } else { "Play" })
+            .relative()
+            .cursor_pointer()
+            .child(art)
+            .child(overlay)
+            .on_click(cx.listener(|view, _, window, cx| {
+                cx.stop_propagation();
+                window.focus(&view.focus, cx);
+                view.toggle_play(cx);
+            }))
+            .into_any_element()
+    }
+
     pub(super) fn item_row_menu(
         &self,
         name: &'static str,
@@ -1201,7 +1246,7 @@ impl Music {
             "music-row"
         };
         let art = if style == RowStyle::Album {
-            let number = div()
+            div()
                 // Below 616px the web narrows the track number column to 32px.
                 .size(px(if page.window < 616. { 32. } else { 48. }))
                 .flex_shrink_0()
@@ -1211,7 +1256,6 @@ impl Music {
                 .text_size(px(text_size))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(0xaaaaaa))
-                .when(active, |d| d.child(icon("volume", 20., self.theme.text)))
                 .when(!active, |d| {
                     d.child(
                         div()
@@ -1226,14 +1270,8 @@ impl Music {
                             .child(icon("play", 24., self.theme.text)),
                     )
                 })
-                .relative();
-            // The play button that replaces the number on hover plays the song, as on the web.
-            if song {
-                self.song_play_target("song-number", index, number, cx)
-                    .into_any_element()
-            } else {
-                number.into_any_element()
-            }
+                .relative()
+                .into_any_element()
         } else {
             let thumbnail = item.thumbnail().map(str::to_owned).or_else(|| {
                 self.page
@@ -1245,7 +1283,7 @@ impl Music {
             let channel =
                 matches!(&item, Item::Collection(collection) if collection.id.starts_with("UC"));
             // The web marks a song it won't play with an error sign, not its art.
-            let art = if unavailable {
+            if unavailable {
                 div()
                     .size(px(style.thumbnail()))
                     .flex_shrink_0()
@@ -1260,17 +1298,23 @@ impl Music {
                     style.thumbnail(),
                     item.artwork_shape(),
                     wide,
-                    Some(if channel { "channel-row" } else { group }),
+                    (!active).then_some(if channel { "channel-row" } else { group }),
                 )
-            };
-            let art = if song {
-                self.song_play_target("song-art", index, art, cx)
-                    .into_any_element()
-            } else {
-                art
-            };
-            self.ranked(art, item.rank(), text_size)
+            }
         };
+        let art = if !song {
+            art
+        } else if active {
+            self.current_song_button(art, style, cx)
+        } else {
+            let id = if style == RowStyle::Album {
+                "song-number"
+            } else {
+                "song-art"
+            };
+            self.song_play_target(id, index, art, cx).into_any_element()
+        };
+        let art = self.ranked(art, item.rank(), text_size);
         let title = item.title().to_owned();
         let shown = left_to_right(title.clone());
         let new_release = style == RowStyle::Search
@@ -1332,7 +1376,12 @@ impl Music {
             .when(style == RowStyle::ArtistTable, |row| row.gap(px(24.)))
             .rounded(px(4.))
             .when(style.artist(), |row| row.rounded_none())
-            .when(active, |d| d.bg(self.theme.selection))
+            .when(active, |d| {
+                d.bg(gpui::white().opacity(0.1))
+                    .when(matches!(style, RowStyle::Album | RowStyle::Playlist), |d| {
+                        d.rounded(px(8.))
+                    })
+            })
             .when(selected, |d| {
                 d.rounded(px(8.)).bg(gpui::white().opacity(0.2))
             });

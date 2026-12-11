@@ -177,6 +177,66 @@ fn an_album_songs_number_plays_it_like_its_title() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn the_current_songs_number_or_art_pauses_and_resumes_in_place() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        for id in ["MPREbnumber", "VLPLcover"] {
+            let requests = ui.update(|view, _, cx| {
+                super::isolate_playback(view);
+                view.account = None;
+                let (player, requests) = crate::player::record_play_requests();
+                view.player = Some(player);
+                let mut page = crate::app::sync::tests::page(3, false);
+                page.header = crate::catalog::parse_page(
+                    &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{"title":{"simpleText":"Songs"}}},"contents":[]}),
+                    "Songs",
+                )
+                .unwrap()
+                .header;
+                view.library.queue.replace(page.tracks(), 1);
+                view.active_id = Some(42);
+                view.playback = crate::app::Playback::Loaded {
+                    paused: false,
+                    buffering: false,
+                };
+                view.position = 23.;
+                view.navigate_with_page(
+                    Route::Browse(crate::catalog::BrowseLink::new(id, "Songs")),
+                    Some(page),
+                    cx,
+                );
+                requests
+            });
+            ui.frame().await;
+            let button = ui.update(|view, window, _| {
+                let row = view
+                    .list_rows
+                    .iter()
+                    .position(|row| matches!(row, crate::app::ListRow::Item(1)))
+                    .unwrap()
+                    + usize::from(view.detail_list.inline_header);
+                let bounds = view.detail_list.state.bounds_for_item(row).unwrap();
+                point(
+                    bounds.left() + super::row_left(view, window) + px(40.),
+                    bounds.center().y,
+                )
+            });
+            ui.hover(button).await;
+            for paused in [true, false] {
+                ui.click(button, MouseButton::Left);
+                ui.frame().await;
+                ui.update(|view, _, _| {
+                    assert_eq!(view.playback.is_paused(), paused, "{id}");
+                    assert_eq!(view.position, 23.);
+                    assert!(!view.player_open);
+                    assert!(requests().is_empty(), "The song must not restart");
+                });
+            }
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn episode_title_opens_notes_and_its_thumbnail_plays() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         let show_search =
