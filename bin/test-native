@@ -7,6 +7,13 @@
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
+# GPUI prefers an installed Roboto to the faces the app bundles, so text and the pixels compared
+# around it would differ from CI, whose runner has none.
+if [[ $(uname) == Linux ]]; then
+  roboto=$(fc-list -f '%{file}\n' Roboto)
+  [[ -z $roboto ]] || { printf 'Hide or remove the system Roboto before running native tests:\n%s\n' "$roboto" >&2; exit 1; }
+fi
+
 # Timing measurements, run with --release as CONTRIBUTING describes.
 measurements=(
   app::native_tests::performance::carousel_render_work_and_height_stay_bounded_while_scrolling

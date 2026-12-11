@@ -90,7 +90,7 @@ The tests in `src/app/native_tests/` and the `native_` tests in `src/app/player_
 
 Together these keep the tests away from your library, saved account, keyring and media keys. GPUI's application loop cannot restart within one process, so each test needs its own process and a fresh runtime. The tests set their own volume to 0.
 
-For the full suite on Linux, use a RAM-backed `/tmp` as CI does. The tests that exercise sign-in need it.
+For the full suite on Linux, use a RAM-backed `/tmp` as CI does. The tests that exercise sign-in need it. Like CI, the machine must not have a system Roboto font, such as Debian's `fonts-roboto-unhinted`: the app would draw it instead of its own Roboto, so pixel checks would compare different text. `bin/test-native` refuses to run while `fc-list Roboto` finds one.
 
 `bin/test-native` runs them that way, one after another, and keeps going after a failure. It unsets `WAYLAND_DISPLAY`, because some tests compare window pixels through X11 and ImageMagick's `import`, and stops a test that hangs for ten minutes.
 
