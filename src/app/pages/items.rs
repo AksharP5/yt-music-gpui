@@ -175,7 +175,7 @@ impl Music {
         edge: f32,
         shape: ArtworkShape,
         wide: bool,
-        group: &'static str,
+        group: Option<&'static str>,
     ) -> AnyElement {
         let height = if wide { edge * 9. / 16. } else { edge };
         let image = url.and_then(|url| self.artwork.get(url, size(px(edge), px(height))));
@@ -210,7 +210,7 @@ impl Music {
         };
         frame
             .child(art)
-            .child(self.play_scrim(group, radius))
+            .children(group.map(|group| self.play_scrim(group, radius)))
             .into_any_element()
     }
 
@@ -563,6 +563,7 @@ impl Music {
         index: usize,
         text_size: f32,
         explicit: bool,
+        title_route: Option<Route>,
         cx: &Context<Self>,
     ) -> Div {
         let byline = match item.track() {
@@ -574,6 +575,21 @@ impl Music {
             Some(track) if !track.details.unavailable => {
                 self.song_title(index, title, cx).into_any_element()
             }
+            _ if let Some(route) = title_route => div()
+                .id(("chart-title", index))
+                .role(Role::Link)
+                .tab_index(0)
+                .focus_visible(|style| style.underline())
+                .hover(|style| style.underline())
+                .cursor_pointer()
+                .page_link(route.clone(), cx)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&view.focus, cx);
+                    view.navigate(route.clone(), cx);
+                }))
+                .child(title)
+                .into_any_element(),
             _ => title.into_any_element(),
         };
         row_title(heading, item.title(), text_size, 4., self.theme)
@@ -604,28 +620,54 @@ impl Music {
             } else {
                 (48., 48.)
             };
+            let ranked_collection = match &item {
+                Item::Collection(collection) if collection.details.rank.is_some() => {
+                    Some(collection)
+                }
+                _ => None,
+            };
+            let play = ranked_collection.and_then(|collection| {
+                PlaybackQuery::collection(collection, PlaybackOrder::Original)
+            });
+            let title_route = play.as_ref().and_then(|_| self.row_route(id));
+            let has_play = ranked_collection.is_none() || play.is_some();
             let art = self.row_thumbnail(
                 item.thumbnail(),
                 art_edge,
                 item.artwork_shape(),
                 item.track().is_some_and(|t| t.details.wide_thumbnail),
-                "music-row",
+                has_play.then_some("music-row"),
             );
             let song = item.track().is_some_and(|track| !track.details.unavailable);
             let art = if song {
                 self.song_play_target("song-art", id, art, cx)
+                    .into_any_element()
+            } else if let Some(play) = play {
+                div()
+                    .id(("chart-cover-play", id))
+                    .role(Role::Button)
+                    .aria_label(format!("Play {}", item.title()))
+                    .keyboard_control(self.theme)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&view.focus, cx);
+                        view.start_queue(play.clone(), cx);
+                    }))
+                    .child(art)
                     .into_any_element()
             } else {
                 art
             };
             let row = self
                 .item_row(div().id(("quick-pick", id)), "music-row", id, cx)
+                .when(title_route.is_some(), |row| row.tab_stop(false))
                 .w(px(width))
                 .h(px(row_height))
                 .pl(px(8.))
                 .rounded(px(4.))
                 .child(self.ranked(art, item.rank(), text_size))
-                .child(self.compact_title(&item, id, text_size, item.explicit(), cx))
+                .child(self.compact_title(&item, id, text_size, item.explicit(), title_route, cx))
                 .child(
                     // The web gives titles the menu's room until the row is hovered.
                     self.item_row_menu("quick-menu", id, "music-row", cx)
@@ -1117,7 +1159,7 @@ impl Music {
                     style.thumbnail(),
                     item.artwork_shape(),
                     wide,
-                    if channel { "channel-row" } else { group },
+                    Some(if channel { "channel-row" } else { group }),
                 )
             };
             let art = if song {

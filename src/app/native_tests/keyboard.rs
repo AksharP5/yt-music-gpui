@@ -47,6 +47,78 @@ fn autoplay_off_explains_the_setting_once_without_closing_the_player() -> anyhow
     })
 }
 
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn chart_cover_plays_while_the_title_opens_the_show() -> anyhow::Result<()> {
+    use crate::app::{PlaybackJobs, PlaybackQuery, sync::tests::page};
+    use crate::catalog::{ChartRank, Collection, CollectionDetails, Item, PlaylistTarget, Shelf};
+    use gpui::{px, size};
+    use std::sync::Arc;
+
+    check_cache_window(async |mut ui| {
+        let charts = Route::Browse(BrowseLink::new("FEmusic_charts", "Charts"));
+        let show = BrowseLink::new("MPSPPLrankedShow", "Ranked show");
+        let (jobs, pending) = async_channel::unbounded();
+        ui.update(|view, window, cx| {
+            window.resize(size(px(1280.), px(800.)));
+            view.sidebar_collapsed = true;
+            view.account = None;
+            view.route = charts.clone();
+            view.page = page(0, false);
+            view.page.title = "Charts".into();
+            view.page.shelves[0].title = "Weekly top podcast shows".into();
+            view.page.shelves[0]
+                .items
+                .push(Item::Collection(Collection {
+                    id: show.id.clone(),
+                    title: show.title.clone(),
+                    subtitle: "The host".into(),
+                    thumbnail: None,
+                    details: CollectionDetails {
+                        play: PlaylistTarget::from_navigation(&serde_json::json!({
+                            "watchPlaylistEndpoint": {"playlistId": "PLrankedShow"}
+                        }))
+                        .map(Arc::new),
+                        rank: Some(ChartRank {
+                            position: "1".into(),
+                            movement: None,
+                        }),
+                        ..Default::default()
+                    },
+                }));
+            view.page.shelves.push(Shelf {
+                title: "Top artists".into(),
+                ..Default::default()
+            });
+            view.rebuild_rows();
+            view.playback_jobs = PlaybackJobs::capture(jobs, pending.clone());
+            window.focus(&view.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        for _ in 0..12 {
+            ui.key("tab").await;
+        }
+        ui.key("enter").await;
+        ui.update(|view, window, cx| {
+            assert!(destination(view) == &charts);
+            view.player_open = false;
+            window.focus(&view.focus, cx);
+            cx.notify();
+        });
+        assert!(matches!(
+            pending.try_recv().unwrap().query,
+            PlaybackQuery::Collection(_) | PlaybackQuery::Playlist(_)
+        ));
+        ui.frame().await;
+        for _ in 0..13 {
+            ui.key("tab").await;
+        }
+        ui.key("enter").await;
+        ui.update(|view, _, _| assert!(destination(view) == &Route::Browse(show)));
+    })
+}
+
 /// Autoplay songs have no menu button, as on the web, so the keys that stand in for a
 /// right-click open a focused one's menu, and closing it returns focus to the row.
 #[test]
