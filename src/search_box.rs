@@ -966,6 +966,10 @@ impl Render for SearchBox {
             let rows = (0..self.suggestions.len())
                 .map(|index| self.suggestion_row(index, large, cx))
                 .collect::<Vec<_>>();
+            let error = self
+                .error
+                .as_ref()
+                .filter(|error| !crate::app::is_offline(error));
             let dropdown = div()
                 .id("search-suggestions")
                 .absolute()
@@ -984,7 +988,7 @@ impl Render for SearchBox {
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .children(rows)
-                .when_some(self.error.clone(), |dropdown, error| {
+                .when_some(error.cloned(), |dropdown, error| {
                     dropdown.child(
                         div()
                             .p(px(12.))

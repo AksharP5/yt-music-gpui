@@ -75,6 +75,7 @@ pub use lifecycle::reopen;
 use lifecycle::{show_window, window_should_close};
 pub use navigation::HomePrefetch;
 use navigation::*;
+pub(crate) use pages::is_offline;
 #[cfg(test)]
 use pages::shelves::{carousel_page, visible_cards};
 use pages::{DetailList, ListRow};
