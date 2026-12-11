@@ -734,7 +734,7 @@ fn a_comment_button_from_the_previous_view_cannot_crash_the_app() -> Result<()> 
             view.player_open = true;
             let songs = crate::queue_source::tests::watch(&["aaaaaaaaaaa"], None, None).queue;
             view.library.queue.replace(songs, 0);
-            view.seed_comments_for_render(false);
+            view.seed_comments_for_render();
             view.select_player_tab(PlayerTab::Comments, cx);
             view.focus_first_comment_reply_for_test(window, cx)
                 .expect("The fixture must show a Replies button")

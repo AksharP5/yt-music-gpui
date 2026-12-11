@@ -2412,9 +2412,7 @@ fn position_samples_only_render_the_player_bar() -> Result<()> {
                 for tab in [PlayerTab::Lyrics, PlayerTab::Comments, PlayerTab::Related] {
                     ui.update(|music, window, cx| {
                         if tab == PlayerTab::Comments {
-                            // Without the guest's comment field, Tab reaches the first
-                            // comment's controls without scrolling this short window.
-                            music.seed_comments_for_render(false);
+                            music.seed_comments_for_render();
                         }
                         music.select_player_tab(tab, cx);
                         // Earlier Tab presses can leave a focus ring in the page body.
