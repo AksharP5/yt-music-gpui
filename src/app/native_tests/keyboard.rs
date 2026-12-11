@@ -771,6 +771,38 @@ mod focus_return {
         })
     }
 
+    #[test]
+    #[ignore = "requires an isolated native window"]
+    fn guest_search_save_anchors_the_prompt_for_mouse_and_keyboard() -> anyhow::Result<()> {
+        check_cache_window(async |mut ui| {
+            ui.update(|view, window, cx| {
+                featured(view, window, cx);
+                view.account = None;
+                cx.notify();
+            });
+            ui.frame().await;
+
+            let opener = send(&Input::Click(featured_save), ui.window, ui.cx)
+                .await
+                .unwrap();
+            let button = ui.update(|view, window, _| {
+                assert!(matches!(view.overlay, Some(Overlay::SignInPrompt(_))));
+                let button = view.overlay_button.unwrap();
+                assert!(button.contains(&featured_save(view, window)));
+                button
+            });
+            ui.key("escape").await;
+            ui.update(|_, window, _| assert!(opener.is_focused(window)));
+
+            ui.hover(point(px(1120.), px(52.))).await;
+            ui.key("enter").await;
+            ui.update(|view, _, _| {
+                assert!(matches!(view.overlay, Some(Overlay::SignInPrompt(_))));
+                assert_eq!(view.overlay_button, Some(button));
+            });
+        })
+    }
+
     /// As on the web, Tab moves on from a sign-in prompt into the page and leaves the prompt
     /// open, and Escape then closes it, back on the control that opened it.
     #[test]
