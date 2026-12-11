@@ -1711,7 +1711,9 @@ impl Toast {
             .rounded(px(8.))
             .bg(rgb(0xf1f1f1))
             .shadow(vec![
-                BoxShadow::new(px(0.), px(0.), gpui::black().opacity(0.1)).blur_radius(px(24.)),
+                // The web's `0 2px 5px` CSS shadow; GPUI's blur radius is the Gaussian's
+                // sigma, half the CSS blur.
+                BoxShadow::new(px(0.), px(2.), gpui::black().opacity(0.26)).blur_radius(px(2.5)),
             ])
             .text_color(rgb(0x0f0f0f))
             .text_size(px(14.))
