@@ -692,10 +692,15 @@ impl Music {
 
     pub(in crate::app) fn grouped_rows(&self) -> bool {
         self.page.header.is_some()
+            || self.song_table()
             || self.route.is_podcast_show()
             || self.browse_sections()
             || self.history_groups()
             || matches!(self.route, Route::Search(_))
+    }
+
+    pub(in crate::app) fn song_table(&self) -> bool {
+        self.page.header.is_none() && !self.page.playlist_sort.is_empty()
     }
 
     /// A page that is one grid of albums or playlists, such as a library
@@ -1324,7 +1329,11 @@ impl Music {
                             .w_full()
                             .flex()
                             .flex_col()
-                            .child(view.browse_heading(inset, cx));
+                            .child(view.browse_heading(inset, cx))
+                            .when(view.song_table(), |heading| {
+                                heading
+                                    .children(view.playlist_sort(cx).map(|sort| sort.ml(px(inset))))
+                            });
                         return view
                             .library_filters(header, inset, true, cx)
                             .into_any_element();
