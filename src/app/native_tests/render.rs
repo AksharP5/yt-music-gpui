@@ -1316,6 +1316,56 @@ fn set_responsive_page(music: &mut Music, route: Route, page: crate::catalog::Pa
     music.rebuild_rows();
 }
 
+#[test]
+#[ignore = "requires an isolated native window; synthetic genre response only"]
+fn genre_row_reserves_space_for_the_album_link() -> Result<()> {
+    use crate::app::PendingNavigation;
+    use crate::catalog::{BrowseLink, Shelf};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let genre = Route::Browse(BrowseLink::new(
+            "FEmusic_moods_and_genres_category",
+            "African",
+        ));
+        let album = BrowseLink::new("MPREgenreAlbum", "Rave & Roses Ultra");
+        let column = |runs| serde_json::json!({"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":runs}}});
+        let row = serde_json::json!({"musicResponsiveListItemRenderer":{
+            "playlistItemData":{"videoId":"abcdefghijk"},
+            "flexColumns":[
+                column(serde_json::json!([{"text":"Calm Down"}])),
+                column(serde_json::json!([
+                    {"text":"Rema","navigationEndpoint":{"browseEndpoint":{"browseId":"UCgenreArtist"}}},
+                    {"text":" & Selena Gomez • 160M views"}
+                ])),
+                column(serde_json::json!([
+                    {"text":album.title,"navigationEndpoint":{"browseEndpoint":{"browseId":album.id}}}
+                ]))
+            ]
+        }});
+        let mut page = crate::app::sync::tests::page(1, false);
+        page.title = "African".into();
+        page.shelves[0].items = vec![crate::catalog::parse_item(&row).unwrap()];
+        page.shelves.push(Shelf {
+            title: "Featured playlists".into(),
+            ..Default::default()
+        });
+        ui.update(|music, _, cx| {
+            set_responsive_page(music, genre, page, true);
+            cx.notify();
+        });
+        ui.frame().await;
+        let album_position = point(px(475.), px(252.));
+        ui.hover(album_position).await;
+        ui.click(album_position, gpui::MouseButton::Left);
+        ui.update(|music, _, _| {
+            assert!(matches!(
+                &music.pending_navigation,
+                Some(PendingNavigation::Opening(Route::Browse(link))) if link.id == album.id
+            ));
+        });
+    })
+}
+
 async fn home_chips_and_narrow_error(ui: &mut NativeWindow<'_>) {
     let chip = |label, selected, params| {
         serde_json::json!({"chipCloudChipRenderer": {

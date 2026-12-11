@@ -58,6 +58,25 @@ pub(super) fn run_link(run: &Value) -> Option<BrowseLink> {
         .then_some(link)
 }
 
+pub(super) fn column_runs(column: &Value) -> Vec<CreditRun> {
+    if let Some(label) = column["simpleText"].as_str() {
+        return (!label.is_empty())
+            .then(|| CreditRun::Plain(label.into()))
+            .into_iter()
+            .collect();
+    }
+    entries(&column["runs"])
+        .filter_map(|run| {
+            let label = run["text"].as_str().filter(|label| !label.is_empty())?;
+            Some(
+                run_link(run)
+                    .map(CreditRun::Link)
+                    .unwrap_or_else(|| CreditRun::Plain(label.into())),
+            )
+        })
+        .collect()
+}
+
 fn saved_artist_link<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BrowseLink, D::Error> {
     let link = BrowseLink::deserialize(d)?;
     link.validate().map_err(serde::de::Error::custom)?;
