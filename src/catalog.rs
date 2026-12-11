@@ -92,6 +92,22 @@ pub struct Track {
 }
 
 impl Track {
+    pub(crate) fn matches_playback(&self, current: &Track) -> bool {
+        if self.id != current.id {
+            return false;
+        }
+        let (Some(row), Some(playing)) =
+            (&self.details.set_video_id, &current.details.set_video_id)
+        else {
+            return true;
+        };
+        fn playlist(track: &Track) -> Option<&str> {
+            track.details.watch.as_ref()?.playlist_id.as_deref()
+        }
+        row == playing
+            || matches!((playlist(self), playlist(current)), (Some(a), Some(b)) if a != b)
+    }
+
     pub fn credits_id(&self) -> Option<String> {
         if self.details.episode.is_some() {
             return None;
@@ -2126,8 +2142,9 @@ pub(crate) fn track_details(
         rating: item_rating(row),
         resume_seconds: crate::listening::account_progress(row),
         set_video_id: row
-            .pointer("/playlistItemData/setVideoId")
+            .pointer("/playlistItemData/playlistSetVideoId")
             .and_then(Value::as_str)
+            .or_else(|| row["playlistItemData"]["setVideoId"].as_str())
             .map(str::to_owned),
         artist_id: byline_ids
             .clone()
@@ -6421,6 +6438,23 @@ pub(crate) mod tests {
                 ids.map(Some)
             );
         }
+    }
+
+    #[test]
+    fn playback_distinguishes_occurrences_only_within_the_same_playlist() {
+        let song = |playlist: &str, occurrence: Option<&str>| {
+            let mut row = responsive_song("abcdefghijk", "Song");
+            let item = &mut row["musicResponsiveListItemRenderer"];
+            item["playlistItemData"]["setVideoId"] = json!(occurrence);
+            item["flexColumns"][0]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"]
+                [0]["navigationEndpoint"]["watchEndpoint"]["playlistId"] = json!(playlist);
+            parse_item(&row).unwrap().playable_track().unwrap().clone()
+        };
+        let row = song("PLone", Some("first"));
+        assert!(row.matches_playback(&song("PLone", Some("first"))));
+        assert!(!row.matches_playback(&song("PLone", Some("second"))));
+        assert!(row.matches_playback(&song("PLtwo", Some("second"))));
+        assert!(row.matches_playback(&song("RDmix", None)));
     }
 
     #[test]

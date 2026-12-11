@@ -1295,16 +1295,14 @@ impl Music {
         } else {
             RowStyle::List
         };
-        let active = self.library.queue.current().is_some_and(|current| {
-            current.id == item.id()
-                && match &item {
-                    Item::Track(track) if track.details.set_video_id.is_some() => {
-                        current.details.set_video_id == track.details.set_video_id
-                    }
-                    _ => true,
-                }
-        }) && self.active_id.is_some();
         let track = item.track();
+        let active = self.active_id.is_some()
+            && self.library.queue.current().is_some_and(|current| {
+                track.map_or_else(
+                    || current.id == item.id(),
+                    |row| row.matches_playback(current),
+                )
+            });
         let explicit = item.explicit();
         let wide = track.is_some_and(|track| track.details.wide_thumbnail);
         // A greyed-out song joins no hover group, so it shows no play button

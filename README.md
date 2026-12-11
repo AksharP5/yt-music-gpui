@@ -101,7 +101,7 @@ On macOS, the search box and playlist Find edit text as other Mac apps do: Optio
 
 In Up next, autoplay songs have no menu button, as on YouTube Music. Right-click one, or press the MENU key or SHIFT + F10 while it has focus, to open its menu.
 
-Click the current song’s track number on an album or its artwork in a playlist or Top songs to pause or resume without leaving the list.
+Click the current song’s track number on an album or its artwork in a playlist or Top songs to pause or resume without leaving the list. If a playlist repeats a song, you can select each copy separately. While one copy plays from the playlist, click another copy’s artwork to start there.
 
 Shuffle switches between shuffled and regular playback for albums, playlists, artist queues and radio when YouTube supplies both options. It toggles shuffle for autoplay. In a manual queue, it shuffles the upcoming songs once.
 
