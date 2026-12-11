@@ -1366,6 +1366,72 @@ fn genre_row_reserves_space_for_the_album_link() -> Result<()> {
     })
 }
 
+#[test]
+#[ignore = "requires an isolated native window; synthetic artist response only"]
+fn narrow_top_songs_truncate_each_byline_column() -> Result<()> {
+    use crate::app::PendingNavigation;
+    use crate::catalog::{BrowseLink, Shelf, ShelfLayout};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let album = BrowseLink::new("MPREtopSongAlbum", "Top song album");
+        let column = |runs| serde_json::json!({"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":runs}}});
+        let row = serde_json::json!({"musicResponsiveListItemRenderer":{
+            "playlistItemData":{"videoId":"abcdefghijk"},
+            "flexColumns":[
+                column(serde_json::json!([{"text":"Get Lucky"}])),
+                column(serde_json::json!([
+                    {"text":"Daft Punk","navigationEndpoint":{"browseEndpoint":{"browseId":"UCtopSongArtist"}}},
+                    {"text":", Pharrell Williams & Nile Rodgers".repeat(8)}
+                ])),
+                column(serde_json::json!([{"text":"1.9B plays"}])),
+                column(serde_json::json!([
+                    {"text":album.title,"navigationEndpoint":{"browseEndpoint":{"browseId":album.id}}}
+                ]))
+            ]
+        }});
+        let mut page = crate::app::sync::tests::page(1, false);
+        page.title = "Artist".into();
+        page.header = crate::catalog::parse_page(
+            &serde_json::json!({"header": {"musicImmersiveHeaderRenderer": {
+                "title": {"runs": [{"text": "Artist"}]}
+            }}, "contents": []}),
+            "Artist",
+        )
+        .unwrap()
+        .header;
+        page.shelves = vec![Shelf {
+            title: "Top songs".into(),
+            layout: ShelfLayout::Songs,
+            items: vec![crate::catalog::parse_item(&row).unwrap()],
+            ..Default::default()
+        }];
+        resize_for_render(&mut ui, (850., 800.), |music, _, _| {
+            set_responsive_page(
+                music,
+                Route::Browse(BrowseLink::new("UCtopSongs", "Artist")),
+                page,
+                true,
+            );
+        });
+        ui.frame().await;
+        ui.frame().await;
+        // The album keeps the last third of the byline instead of following the whole artist list.
+        let album_position = ui.update(|music, _, _| {
+            let list = &music.detail_list.state;
+            let row = list.bounds_for_item(list.item_count() - 1).unwrap();
+            point(row.right() - px(160.), row.top() + px(38.))
+        });
+        ui.hover(album_position).await;
+        ui.click(album_position, gpui::MouseButton::Left);
+        ui.update(|music, _, _| {
+            assert!(matches!(
+                &music.pending_navigation,
+                Some(PendingNavigation::Opening(Route::Browse(link))) if link.id == album.id
+            ));
+        });
+    })
+}
+
 async fn home_chips_and_narrow_error(ui: &mut NativeWindow<'_>) {
     let chip = |label, selected, params| {
         serde_json::json!({"chipCloudChipRenderer": {
