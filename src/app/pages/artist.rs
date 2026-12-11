@@ -546,21 +546,9 @@ impl Music {
             return div().into_any_element();
         };
         let description = if !header.description_links.is_empty() {
-            let blue: Hsla = rgb(0x3ea6ff).into();
-            let text = StyledText::new(self.page.description.clone()).with_highlights(
-                header.description_links.iter().map(|(range, _)| {
-                    (
-                        range.clone(),
-                        HighlightStyle {
-                            color: Some(blue),
-                            ..Default::default()
-                        },
-                    )
-                }),
-            );
             primary_text_links(
                 "artist-about-biography",
-                text,
+                StyledText::new(self.page.description.clone()),
                 header.description_links.clone(),
                 |url: &reqwest::Url, cx: &mut App| cx.open_url(url.as_str()),
                 window,
@@ -587,20 +575,18 @@ impl Music {
             .when(!header.about_views.is_empty(), |section| {
                 section.child(
                     div()
-                        .mt(px(8.))
                         .text_size(px(14.))
-                        .line_height(px(20.))
+                        .line_height(relative(1.2))
                         .text_color(self.theme.muted)
                         .child(header.about_views.clone()),
                 )
             })
             .child(
                 div()
-                    .mt(px(12.))
-                    .max_w(px(640.))
+                    .mt(px(16.))
                     .text_size(px(14.))
-                    .line_height(px(20.))
-                    .text_color(self.theme.muted)
+                    .line_height(relative(1.4))
+                    .text_color(self.theme.text)
                     .child(description),
             )
             .into_any_element()
