@@ -2,6 +2,14 @@
 
 use super::*;
 
+pub(in crate::app) fn text_link_hover(
+    id: impl Into<ElementId>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<Option<usize>> {
+    window.use_keyed_state(id, cx, |_, _| None)
+}
+
 pub(in crate::app) fn primary_text_links<T: 'static>(
     id: impl Into<ElementId>,
     text: StyledText,
@@ -11,8 +19,8 @@ pub(in crate::app) fn primary_text_links<T: 'static>(
     cx: &mut App,
 ) -> Stateful<Div> {
     let id = id.into();
-    let hovered = window.use_keyed_state(id.clone(), cx, |_, _| false);
-    let pointing = *hovered.read(cx);
+    let hovered = text_link_hover(id.clone(), window, cx);
+    let pointing = hovered.read(cx).is_some();
     let set_hovered = move |over_link, cx: &mut App| {
         if *hovered.read(cx) != over_link {
             hovered.update(cx, |hovered, cx| {
@@ -33,12 +41,17 @@ pub(in crate::app) fn primary_text_links<T: 'static>(
         .on_mouse_move(move |event, _, cx| {
             let over_link = layout
                 .index_for_position(event.position)
-                .is_ok_and(|index| hover_links.iter().any(|(range, _)| range.contains(&index)));
+                .ok()
+                .and_then(|index| {
+                    hover_links
+                        .iter()
+                        .position(|(range, _)| range.contains(&index))
+                });
             set_hovered(over_link, cx);
         })
         .on_hover(move |inside, _, cx| {
             if !inside {
-                leave(false, cx);
+                leave(None, cx);
             }
         })
         .on_click(move |click, _, cx| {
