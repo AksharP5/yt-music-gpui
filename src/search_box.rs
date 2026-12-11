@@ -173,12 +173,13 @@ impl SearchBox {
         }
     }
 
-    /// Whether the suggestions dropdown shows. An empty field has nothing to
-    /// suggest, so it stays closed until a suggestion or an error arrives.
+    /// Whether the suggestions dropdown shows, including the empty guest tray.
     pub(crate) fn dropdown_open(&self, window: &Window, cx: &App) -> bool {
         self.open
             && self.focus_handle(cx).is_focused(window)
-            && (!self.suggestions.is_empty() || self.error.is_some())
+            && (!self.suggestions.is_empty()
+                || self.error.is_some()
+                || (self.session.is_none() && self.typed.trim().is_empty()))
     }
 
     /// Whether the field or its clear button has focus.
@@ -970,7 +971,7 @@ impl Render for SearchBox {
             let dropdown = div()
                 .id("search-suggestions")
                 .absolute()
-                .top(px(HEIGHT - 2.))
+                .top(px(HEIGHT - 3.))
                 .left(px(-1.))
                 .right(px(-1.))
                 // The dropdown starts within the header, leaving a bottom inset.
