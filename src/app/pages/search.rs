@@ -49,7 +49,7 @@ fn result_action(
                 .border_color(gpui::white().opacity(0.2))
                 .hover(|style| style.bg(gpui::white().opacity(0.1)))
         })
-        .child(icon(glyph, 24., ink))
+        .child(icon(glyph, 24., ink).ml(px(-6.)))
         .child(label)
 }
 
