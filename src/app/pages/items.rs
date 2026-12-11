@@ -1172,6 +1172,8 @@ impl Music {
         };
         let title = item.title().to_owned();
         let shown = left_to_right(title.clone());
+        let new_release = style == RowStyle::Search
+            && matches!(&item, Item::Collection(collection) if collection.details.new_release);
         let plays = track.and_then(|track| track.details.plays.clone());
         let (subtitle, album_column) = match (style, track) {
             (RowStyle::Search | RowStyle::Album, Some(t)) if t.details.byline.is_some() => {
@@ -1343,7 +1345,7 @@ impl Music {
                     self.theme,
                 )
                 .when(
-                    subtitle.iter().any(|r| !r.label().is_empty()) || explicit,
+                    subtitle.iter().any(|r| !r.label().is_empty()) || explicit || new_release,
                     |d| {
                         if let Some(album) = album_column {
                             return d.child(
@@ -1356,7 +1358,32 @@ impl Music {
                         } else {
                             text_size
                         };
-                        d.child(self.byline(explicit, subtitle, size, cx))
+                        let byline = self.byline(explicit, subtitle, size, cx);
+                        if new_release {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .child(
+                                        div()
+                                            .ml(px(4.))
+                                            .px(px(6.))
+                                            .rounded(px(2.))
+                                            .flex_shrink_0()
+                                            .bg(gpui::white().opacity(0.667))
+                                            .text_color(gpui::black())
+                                            .text_size(px(12.))
+                                            .line_height(px(14.4))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child("NEW"),
+                                    )
+                                    .child(byline.flex_1()),
+                            )
+                        } else {
+                            d.child(byline)
+                        }
                     },
                 ),
             )
