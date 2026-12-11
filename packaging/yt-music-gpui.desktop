@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=YouTube Music
-Comment=Native music player built with GPUI
+Comment=Native client for YouTube Music
 Exec=yt-music-gpui
 Icon=yt-music-gpui
 Terminal=false

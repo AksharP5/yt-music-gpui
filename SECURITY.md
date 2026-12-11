@@ -4,7 +4,7 @@ YouTube Music GPUI signs in with your browser's YouTube session, so a bug that l
 
 ## Reporting a vulnerability
 
-Report it privately through [GitHub's private vulnerability reporting](https://github.com/AksharP5/yt-music-gpui/security/advisories/new), not in a public issue. Include the version or commit, your distribution and desktop, and the steps to reproduce. Don't include real cookies, tokens or account details; a description of where they appear is enough.
+Report it privately through [GitHub's private vulnerability reporting](https://github.com/AksharP5/yt-music-gpui/security/advisories/new), not in a public issue. Include the version or commit, your OS (and desktop on Linux), and the steps to reproduce. Don't include real cookies, tokens or account details; a description of where they appear is enough.
 
 You'll get a reply within a week. Fixes land on `main`; there are no maintained release branches.
 
@@ -27,7 +27,7 @@ In scope: anything that exposes, persists or sends the session somewhere other t
 The installer trusts this repository's release build, its build dependencies, GitHub's HTTPS service and your distribution's package repositories. The app tarball and checksum come from the same GitHub Release. That checksum detects corrupted or partial downloads, not a compromised maintainer account or release. Each release file also has a GitHub build provenance attestation that records the workflow run, tag and commit that built it. To check that a download came from this repository's release workflow for the release you meant, run this with that release's tag:
 
 ```sh
-gh attestation verify FILE --repo AksharP5/yt-music-gpui \
+gh attestation verify FILE --hostname github.com --repo AksharP5/yt-music-gpui \
   --signer-workflow AksharP5/yt-music-gpui/.github/workflows/release.yml \
   --source-ref refs/tags/vX.Y.Z
 ```
@@ -50,12 +50,12 @@ The packages are not signed. Their `.sha256` files come from the same GitHub Rel
 
 The app uses the packaged helpers only when each file and every directory up to `/` belongs to root and is not writable by group or others. The packaged app prefers them over installer copies in your home folder; the script-installed app and source builds prefer their own.
 
-Each release build installs the `.deb` in clean Ubuntu 24.04 and Debian 13 containers and the `.rpm` in clean Fedora 43 and openSUSE Tumbleweed containers. It checks that dependencies resolve, the packaged app prefers the bundled helpers over a trusted copy in HOME while a copy outside `/usr/bin` prefers the HOME copy, the app refuses the bundled helpers once their directory is writable by others or owned by another user, yt-dlp accepts the bundled Deno, and removal leaves none of the package's files. It does not test graphics, audio, sign-in or playback.
+Each release build installs the `.deb` in clean Ubuntu 24.04 and Debian 13 containers and the `.rpm` in clean Fedora 43 and openSUSE Tumbleweed containers. It checks that dependencies resolve, the packaged app prefers the bundled helpers over a trusted copy in HOME while a copy outside `/usr/bin` prefers the HOME copy, the app refuses the bundled helpers once their directory is writable by others or owned by another user, yt-dlp accepts the bundled Deno, and removal leaves none of the package's files. The test plays a silent local file through libmpv with no audio output; it does not exercise graphics, audio devices, sign-in or online playback.
 
 ## macOS app
 
 The `.dmg` comes from the same release workflow, built on GitHub's macOS 15 runner. The app is signed ad hoc, not with an Apple Developer ID, and is not notarized, so macOS asks you to approve it once. Its `.sha256` detects corrupted downloads, not a compromised maintainer account or release. Like every release file, it has a build provenance attestation you can check with `gh attestation verify`, as described under [Release installer](#release-installer).
 
-Its libmpv is built in the release workflow from mpv, FFmpeg, libplacebo, libass, dav1d, FreeType, FriBidi and HarfBuzz sources pinned by SHA-256 in `packaging/macos-libmpv.sh`, and loads only macOS frameworks. `Contents/Resources/licenses/LIBRARIES.txt` lists their versions, licenses and sources. The yt-dlp zipapp and Deno must match the reviewed hashes in `src/ytdlp_account.py`, and the Python that runs yt-dlp must match the hash in `packaging/macos-dmg.py`. All of these update only with a new app release.
+Its libmpv and dependencies are built in the release workflow from sources pinned by SHA-256 in `packaging/macos-libmpv.sh`. The resulting library loads only macOS frameworks. `Contents/Resources/licenses/LIBRARIES.txt` lists the sources, versions and licenses. The yt-dlp zipapp and Deno must match the reviewed hashes in `src/ytdlp_account.py`, and the Python that runs yt-dlp must match the hash in `packaging/macos-dmg.py`. All of these update only with a new app release.
 
 The app uses the yt-dlp, Deno and Python in its own `Contents/Resources` only when each file and every directory up to the `.app` belongs to the owner of the app's executable and is not writable by group or others. Anyone who could change them could change the app itself. Otherwise it falls back to a trusted copy in your home folder, then `PATH`.
