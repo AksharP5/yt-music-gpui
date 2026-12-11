@@ -52,6 +52,37 @@ pub(in crate::app) fn observe_card_subtitle(handles: &[FocusHandle], cx: &mut Ap
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn narrow_carousel_next_reveals_its_first_clipped_card() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            win.resize(size(px(850.), px(800.)));
+            view.account = None;
+            view.route = Route::Explore;
+            view.page = page(0, false);
+            view.page.shelves = vec![super::performance::cards(12)];
+            view.shelf_scroll.clear();
+            view.rebuild_rows();
+            cx.notify();
+        });
+        let next = point(px(770.), px(130.));
+        ui.hover(next).await;
+        ui.click(next, MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert_eq!(
+                view.shelf_scroll[&0].offset().x,
+                px(-644.),
+                "Next must bring in the fourth card rather than jump past it"
+            );
+        });
+        ui.click(point(px(718.), px(130.)), MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| assert_eq!(view.shelf_scroll[&0].offset().x, px(0.)));
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn tab_and_enter_follow_each_linked_card_subtitle_run() -> anyhow::Result<()> {
     use crate::catalog::{Collection, CreditRun, Item};
 
