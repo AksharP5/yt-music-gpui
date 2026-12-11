@@ -121,6 +121,7 @@ impl Music {
         if let Some(collection) = &mut self.library.queue.collection {
             collection.clear_actions();
         }
+        self.library.queue.radio_shuffle = None;
         self.reset_radio();
         self.discard_pending_playback();
         self.now_playing = None;

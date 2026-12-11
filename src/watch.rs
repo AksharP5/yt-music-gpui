@@ -57,7 +57,7 @@ impl QueueChip {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct QueueShuffle {
     pub shuffled: bool,
     pub actions: Arc<PlaybackActions>,
