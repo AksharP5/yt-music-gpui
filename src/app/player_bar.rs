@@ -1,5 +1,6 @@
 //! Player entity and its progress, transport, track, and volume controls.
 
+use super::window::player_bar_height;
 use super::*;
 use crate::library::RadioShuffle;
 use gpui::SharedString;
@@ -437,6 +438,8 @@ impl Music {
             return self.mobile_player_bar(false, cx);
         }
         let fullscreen = self.player_open && self.library.video && window.is_fullscreen();
+        let fullscreen_overlay = self.fullscreen_video_overlay(window);
+        let height = player_bar_height(width, fullscreen_overlay);
         let compact = width < COMPACT_BELOW;
         let narrow = width < NARROW_BELOW;
         let theme = self.theme;
@@ -648,10 +651,11 @@ impl Music {
         div()
             .id("player-bar")
             .group("player-bar")
-            .h(px(if width < 936. { 64. } else { 72. }))
+            .h(px(height))
             .flex_shrink_0()
             .relative()
-            .bg(theme.panel)
+            .when(fullscreen_overlay, |bar| bar.occlude())
+            .when(!fullscreen_overlay, |bar| bar.bg(theme.panel))
             .cursor_pointer()
             .on_click(cx.listener(|view, _, window, cx| {
                 window.focus(&view.focus, cx);
