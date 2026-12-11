@@ -1,4 +1,5 @@
 use gpui::{Pixels, RenderImage, Size};
+use image::{AnimationDecoder, ImageDecoder};
 use sha1::{Digest, Sha1};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -15,6 +16,8 @@ const DISK_BYTES: u64 = 256 * 1024 * 1024;
 const DOWNLOAD_BYTES: u64 = 4 * 1024 * 1024;
 const DISK_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const CACHE_BYTES: usize = 40 * 1024 * 1024;
+const ANIMATION_BYTES: usize = 16 * 1024 * 1024;
+const ANIMATION_FRAMES: usize = 256;
 const WORKERS: usize = 16;
 const REPLAY_TIMEOUT: Duration = Duration::from_secs(3);
 // The workers share one client, and so one HTTP/2 connection and TLS handshake
@@ -45,7 +48,14 @@ const LISTED_STILL_WIDTH: u32 = 480;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Resolution {
     /// Enough device pixels to cover this box; a zero side is unconstrained.
-    Cover { width: u32, height: u32 },
+    Cover {
+        width: u32,
+        height: u32,
+    },
+    Comment {
+        width: u32,
+        height: u32,
+    },
     /// A small, heavily blurred copy that GPUI stretches into a page wash.
     Wash,
 }
@@ -70,7 +80,7 @@ impl Resolution {
 
     fn box_size(self) -> (u32, u32) {
         match self {
-            Self::Cover { width, height } => (width, height),
+            Self::Cover { width, height } | Self::Comment { width, height } => (width, height),
             Self::Wash => (WASH, WASH),
         }
     }
@@ -188,7 +198,7 @@ impl Artwork {
                         return None;
                     };
                     let pixels = image.size(0);
-                    (*resolution != Resolution::Wash
+                    (matches!(resolution, Resolution::Cover { .. })
                         && sharp(size.width, pixels.width.0)
                         && sharp(size.height, pixels.height.0))
                     .then_some((bytes, image))
@@ -202,6 +212,17 @@ impl Artwork {
     /// time so drawing it costs one stretched texture per frame.
     pub fn get_wash(&mut self, url: &str) -> Option<Arc<RenderImage>> {
         self.get_resolution(url, Resolution::Wash)
+    }
+
+    pub fn get_comment_image(&mut self, url: &str, size: Size<Pixels>) -> Option<Arc<RenderImage>> {
+        let device_pixels = |length: Pixels| (f32::from(length) * self.scale).ceil() as u32;
+        self.get_resolution(
+            url,
+            Resolution::Comment {
+                width: device_pixels(size.width),
+                height: device_pixels(size.height),
+            },
+        )
     }
 
     fn get_resolution(&mut self, url: &str, resolution: Resolution) -> Option<Arc<RenderImage>> {
@@ -238,11 +259,12 @@ impl Artwork {
         self.pending.remove(&loaded.request);
         self.recent.retain(|key| key != &loaded.request);
         self.recent.push_back(loaded.request.clone());
-        let bytes = loaded
-            .image
-            .as_ref()
-            .and_then(|image| image.as_bytes(0))
-            .map_or(0, <[u8]>::len);
+        let bytes = loaded.image.as_ref().map_or(0, |image| {
+            (0..image.frame_count())
+                .filter_map(|frame| image.as_bytes(frame))
+                .map(<[u8]>::len)
+                .sum()
+        });
         let previous = self.cache.entry(loaded.request.url).or_default().insert(
             loaded.request.resolution,
             match loaded.image {
@@ -316,6 +338,9 @@ fn load_sources<'a>(
 /// Video stills come in fixed sizes, and the HD ones may not exist, so a
 /// frame larger than the listed still tries them before the listed one.
 fn sources(url: &str, resolution: Resolution) -> Vec<String> {
+    if matches!(resolution, Resolution::Comment { .. }) {
+        return vec![url.to_owned()];
+    }
     let (width, height) = resolution.box_size();
     if let Some(sized) = google_sized(url, width, height) {
         return vec![sized];
@@ -421,7 +446,8 @@ fn load_source(
     disk: &Mutex<DiskCache>,
     timeout: Option<Duration>,
 ) -> anyhow::Result<RenderImage> {
-    let still = parsed.host_str() == Some("i.ytimg.com");
+    let still = parsed.host_str() == Some("i.ytimg.com")
+        && !matches!(resolution, Resolution::Comment { .. });
     let key = format!("{:x}", Sha1::digest(url.as_bytes()));
     let cached = disk
         .lock()
@@ -633,19 +659,76 @@ impl DiskCache {
 /// Decodes at the requested size, never enlarging. A 4:3 video still is a
 /// 16:9 frame letterboxed in black, so it loses the bars as on the web.
 fn decode(bytes: Vec<u8>, resolution: Resolution, still: bool) -> anyhow::Result<RenderImage> {
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    let source = std::io::Cursor::new(bytes.as_slice());
+    let mut reader = image::ImageReader::new(source.clone()).with_guessed_format()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(4096);
     limits.max_image_height = Some(4096);
     limits.max_alloc = Some(64 * 1024 * 1024);
+    if matches!(resolution, Resolution::Comment { .. }) {
+        match reader.format() {
+            Some(image::ImageFormat::WebP) => {
+                let mut decoder = image::codecs::webp::WebPDecoder::new(source)?;
+                decoder.set_limits(limits.clone())?;
+                if decoder.has_animation() {
+                    return decode_animation(decoder.into_frames(), resolution);
+                }
+            }
+            Some(image::ImageFormat::Gif) => {
+                let mut decoder = image::codecs::gif::GifDecoder::new(source)?;
+                decoder.set_limits(limits.clone())?;
+                return decode_animation(decoder.into_frames(), resolution);
+            }
+            _ => {}
+        }
+    }
     reader.limits(limits);
     let mut image = reader.decode()?;
     if still && image.width() * 3 == image.height() * 4 {
         let height = image.width() * 9 / 16;
         image = image.crop_imm(0, (image.height() - height) / 2, image.width(), height);
     }
+    Ok(RenderImage::new(vec![image::Frame::new(render_pixels(
+        image, resolution,
+    ))]))
+}
+
+fn decode_animation(
+    frames: image::Frames<'_>,
+    mut resolution: Resolution,
+) -> anyhow::Result<RenderImage> {
+    let mut decoded: Vec<image::Frame> = Vec::new();
+    let mut bytes = 0;
+    for frame in frames {
+        if decoded.len() >= ANIMATION_FRAMES {
+            decoded.truncate(1);
+            break;
+        }
+        let frame = frame?;
+        let delay = frame.delay();
+        let mut pixels = render_pixels(frame.into_buffer().into(), resolution);
+        while bytes + pixels.as_raw().len() > ANIMATION_BYTES {
+            let width = (pixels.width() / 2).max(1);
+            let height = (pixels.height() / 2).max(1);
+            resolution = Resolution::Comment { width, height };
+            pixels = image::imageops::thumbnail(&pixels, width, height);
+            bytes = 0;
+            for frame in &mut decoded {
+                let smaller = image::imageops::thumbnail(frame.buffer(), width, height);
+                bytes += smaller.as_raw().len();
+                *frame = image::Frame::from_parts(smaller, 0, 0, frame.delay());
+            }
+        }
+        bytes += pixels.as_raw().len();
+        decoded.push(image::Frame::from_parts(pixels, 0, 0, delay));
+    }
+    anyhow::ensure!(!decoded.is_empty(), "Comment animation has no frames");
+    Ok(RenderImage::new(decoded))
+}
+
+fn render_pixels(image: image::DynamicImage, resolution: Resolution) -> image::RgbaImage {
     let mut pixels = match resolution {
-        Resolution::Cover { width, height } => {
+        Resolution::Cover { width, height } | Resolution::Comment { width, height } => {
             let scale =
                 (width as f32 / image.width() as f32).max(height as f32 / image.height() as f32);
             if scale < 1. {
@@ -667,7 +750,7 @@ fn decode(bytes: Vec<u8>, resolution: Resolution, still: bool) -> anyhow::Result
     for pixel in pixels.pixels_mut() {
         pixel.0.swap(0, 2);
     }
-    Ok(RenderImage::new(vec![image::Frame::new(pixels)]))
+    pixels
 }
 
 #[cfg(test)]
@@ -715,6 +798,56 @@ mod tests {
         Arc::new(RenderImage::new(vec![image::Frame::new(
             image::RgbaImage::new(width, height),
         )]))
+    }
+
+    #[test]
+    fn comment_images_keep_frame_colors_and_delays() {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+            for (rgba, delay) in [([255, 0, 0, 255], 80), ([0, 0, 255, 255], 160)] {
+                encoder
+                    .encode_frame(image::Frame::from_parts(
+                        image::RgbaImage::from_pixel(2, 2, image::Rgba(rgba)),
+                        0,
+                        0,
+                        image::Delay::from_numer_denom_ms(delay, 1),
+                    ))
+                    .unwrap();
+            }
+        }
+        let image = decode(
+            bytes,
+            Resolution::Comment {
+                width: 2,
+                height: 2,
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(image.frame_count(), 2);
+        assert_eq!(&image.as_bytes(0).unwrap()[..4], [0, 0, 255, 255]);
+        assert_eq!(&image.as_bytes(1).unwrap()[..4], [255, 0, 0, 255]);
+        assert_eq!(Duration::from(image.delay(0)), Duration::from_millis(80));
+        assert_eq!(Duration::from(image.delay(1)), Duration::from_millis(160));
+    }
+
+    #[test]
+    fn long_comment_animations_keep_playing_at_a_smaller_decode_size() {
+        let frames = image::Frames::new(Box::new(
+            (0..207).map(|_| Ok(image::Frame::new(image::RgbaImage::new(226, 128)))),
+        ));
+        let image = decode_animation(
+            frames,
+            Resolution::Comment {
+                width: 226,
+                height: 128,
+            },
+        )
+        .unwrap();
+        assert_eq!(image.frame_count(), 207);
+        assert_eq!(image.size(0).width.0, 113);
+        assert_eq!(image.size(206), image.size(0));
     }
 
     #[test]

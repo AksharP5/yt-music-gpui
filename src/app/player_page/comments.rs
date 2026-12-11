@@ -1,7 +1,7 @@
 //! Comments UI. Only the song-details worker can perform its read continuations.
 
 use super::*;
-use crate::comments::{CommentLink, Page, SignInPrompt, Sort, Thread};
+use crate::comments::{CommentImage, CommentLink, Page, SignInPrompt, Sort, Thread};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Load {
@@ -25,6 +25,95 @@ enum Control {
 
 /// Room after a comment's text: the web list's 12 px scrollbar and its 4 px margin.
 const COMMENT_END: f32 = 16.;
+const COMMENT_IMAGE_BATCH_WINDOW: Duration = Duration::from_millis(20);
+
+#[derive(Default)]
+struct CommentAnimationPaint {
+    timer_fired: Rc<Cell<bool>>,
+    time: Cell<Option<Instant>>,
+    next_frame: Cell<Option<Instant>>,
+}
+
+impl CommentAnimationPaint {
+    fn sample_time(&self) -> (Instant, Instant) {
+        let time = self.time.get().unwrap_or_else(Instant::now);
+        self.time.set(Some(time));
+        let through = if self.timer_fired.get() {
+            time + COMMENT_IMAGE_BATCH_WINDOW
+        } else {
+            time
+        };
+        (time, through)
+    }
+
+    fn request(&self, deadline: Instant) {
+        self.next_frame.set(Some(
+            self.next_frame
+                .get()
+                .map_or(deadline, |old| old.min(deadline)),
+        ));
+    }
+
+    fn schedule(&self, window: &mut Window, cx: &mut App) {
+        self.timer_fired.set(false);
+        let (Some(time), Some(deadline)) = (self.time.get(), self.next_frame.get()) else {
+            return;
+        };
+        let delay_after_paint = deadline.saturating_duration_since(time);
+        let timer =
+            window.use_keyed_state(
+                "comment-image-timer",
+                cx,
+                |_, _| None::<(Instant, Task<()>)>,
+            );
+        timer.update(cx, |timer, cx| {
+            if timer.as_ref().is_some_and(|(due, _)| *due == deadline) {
+                return;
+            }
+            let timer_fired = self.timer_fired.clone();
+            *timer = Some((
+                deadline,
+                cx.spawn(async move |timer, cx| {
+                    cx.background_executor().timer(delay_after_paint).await;
+                    let _ = timer.update(cx, |timer, cx| {
+                        *timer = None;
+                        timer_fired.set(true);
+                        cx.notify();
+                    });
+                }),
+            ));
+        });
+    }
+}
+
+#[derive(Default)]
+struct CommentImagePlayback {
+    frame: usize,
+    next: Option<Instant>,
+}
+
+impl CommentImagePlayback {
+    fn frame_at(
+        &mut self,
+        image: &RenderImage,
+        time: Instant,
+        through: Instant,
+    ) -> (usize, Instant) {
+        self.frame %= image.frame_count();
+        let start = match self.next {
+            Some(deadline) if deadline > through => return (self.frame, deadline),
+            Some(deadline) => {
+                self.frame = (self.frame + 1) % image.frame_count();
+                deadline.max(time)
+            }
+            None => time,
+        };
+        let delay = Duration::from(image.delay(self.frame)).max(Duration::from_millis(16));
+        let next = start + delay;
+        self.next = Some(next);
+        (self.frame, next)
+    }
+}
 
 fn comment_indent(depth: usize) -> f32 {
     if depth == 0 {
@@ -72,6 +161,7 @@ pub(super) struct State {
     sign_in: Option<SignInPrompt>,
     sorts: Vec<Sort>,
     sort_bounds: Rc<Cell<Bounds<Pixels>>>,
+    image_timer_fired: Rc<Cell<bool>>,
     entries: Vec<Entry>,
     measured_width: Option<Pixels>,
     roots: Vec<usize>,
@@ -100,6 +190,7 @@ impl State {
             sign_in: None,
             sorts: Vec::new(),
             sort_bounds: Rc::new(Cell::new(Bounds::default())),
+            image_timer_fired: Rc::new(Cell::new(false)),
             entries: Vec::new(),
             measured_width: None,
             roots: Vec::new(),
@@ -603,6 +694,7 @@ impl Music {
         let menu = matches!(self.overlay, Some(Overlay::CommentSort));
         let sort_bounds = state.sort_bounds.clone();
         let rows = state.list.clone();
+        let timer_fired = state.image_timer_fired.clone();
         self.scroll_areas.page = Some(Scroller::List(rows.clone()));
         let option_focus = sorts
             .iter()
@@ -612,6 +704,11 @@ impl Music {
                     .handle(Control::SortOption(*index), cx)
             })
             .collect::<Vec<_>>();
+        let animation = Rc::new(CommentAnimationPaint {
+            timer_fired,
+            ..Default::default()
+        });
+        let image_animation = animation.clone();
         div()
             .relative()
             .id("comments-tab")
@@ -715,12 +812,20 @@ impl Music {
             .child(
                 list(
                     rows,
-                    cx.processor(|view, index, window, cx| {
-                        view.comment_list_row(index, window, cx)
+                    cx.processor(move |view, index, window, cx| {
+                        view.comment_list_row(index, &image_animation, window, cx)
                     }),
                 )
                 .flex_1()
                 .min_h_0(),
+            )
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, (), window, cx| animation.schedule(window, cx),
+                )
+                .absolute()
+                .size_0(),
             )
             .into_any_element()
     }
@@ -828,6 +933,7 @@ impl Music {
     fn comment_list_row(
         &mut self,
         index: usize,
+        animation: &Rc<CommentAnimationPaint>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -838,7 +944,7 @@ impl Music {
         };
         match row {
             Row::Header => self.comments_header(cx),
-            Row::Comment(index) => self.comment_row(index, window, cx),
+            Row::Comment(index) => self.comment_row(index, animation, window, cx),
             Row::Toggle(index) => {
                 let indent = comment_indent(self.player_page.comments.entries[index].depth);
                 div()
@@ -1090,6 +1196,7 @@ impl Music {
     fn comment_row(
         &mut self,
         index: usize,
+        animation: &Rc<CommentAnimationPaint>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1116,6 +1223,9 @@ impl Music {
             if depth == 0 { 36. } else { 24. },
             ArtworkShape::Circle,
         );
+        let image = comment
+            .image
+            .map(|image| self.comment_image(image, comment.id, animation.clone()));
         div()
             .relative()
             .w_full()
@@ -1198,6 +1308,7 @@ impl Music {
                                 })),
                         )
                     })
+                    .children(image)
                     // Reaction icons are deliberately plain elements, with no focus or write
                     // actions. Reply only asks a guest to sign in, as the web's does.
                     .child(
@@ -1264,13 +1375,64 @@ impl Music {
             )
             .into_any_element()
     }
+
+    fn comment_image(
+        &mut self,
+        image: CommentImage,
+        id: String,
+        animation: Rc<CommentAnimationPaint>,
+    ) -> gpui::Div {
+        let width = (128. * image.aspect_ratio).min(228.).round().max(1.);
+        let height = (width / image.aspect_ratio).round().clamp(1., 128.);
+        let dimensions = gpui::size(px(width), px(height));
+        let image = self.artwork.get_comment_image(&image.url, dimensions);
+        div().mt(px(6.)).child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, cx| {
+                    let Some(image) = image else {
+                        return;
+                    };
+                    if bounds.intersect(&window.content_mask().bounds).is_empty() {
+                        return;
+                    }
+                    let frame = if image.frame_count() > 1
+                        && window.is_window_active()
+                        && !cx.reduce_motion()
+                    {
+                        let (time, through) = animation.sample_time();
+                        let playback =
+                            window.use_keyed_state(id, cx, |_, _| CommentImagePlayback::default());
+                        let (frame, next) = playback
+                            .update(cx, |playback, _| playback.frame_at(&image, time, through));
+                        animation.request(next);
+                        frame
+                    } else {
+                        0
+                    };
+                    let _ = window.paint_image(
+                        bounds,
+                        bounds,
+                        gpui::Corners::all(px(8.)),
+                        image,
+                        frame,
+                        false,
+                    );
+                },
+            )
+            .w(dimensions.width)
+            .max_w_full()
+            .aspect_ratio(width / height),
+        )
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::tests::session;
-    use super::{Load, Pending, PlayerPage, State};
+    use super::{CommentAnimationPaint, CommentImagePlayback, Load, Pending, PlayerPage, State};
     use crate::song_text;
+    use std::time::{Duration, Instant};
     // The native window check needs an isolated Linux desktop; see CONTRIBUTING.md.
     #[cfg(unix)]
     use {
@@ -1290,8 +1452,52 @@ mod tests {
             AppContext, AsyncApp, Bounds, TitlebarOptions, WindowBounds, WindowHandle, WindowKind,
             WindowOptions, point, px, size,
         },
-        std::time::{Duration, Instant},
     };
+
+    #[test]
+    fn animation_wakes_at_the_earliest_deadline_and_batches_only_nearby_frames() {
+        let clip = |delays: [u32; 2]| {
+            gpui::RenderImage::new(Vec::from(delays.map(|ms| {
+                image::Frame::from_parts(
+                    image::RgbaImage::new(1, 1),
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(ms, 1),
+                )
+            })))
+        };
+        let time = Instant::now();
+        let at = |ms| time + Duration::from_millis(ms);
+        let images = [clip([40, 60]), clip([48, 72]), clip([68, 30])];
+        let mut playback = images.each_ref().map(|_| CommentImagePlayback::default());
+        let first = CommentAnimationPaint::default();
+        let time_and_limit = |paint: &CommentAnimationPaint, time| {
+            paint.time.set(Some(time));
+            paint.sample_time()
+        };
+        let (time, through) = time_and_limit(&first, time);
+        for (playback, image) in playback.iter_mut().zip(&images) {
+            let (frame, next) = playback.frame_at(image, time, through);
+            assert_eq!(frame, 0);
+            first.request(next);
+        }
+        assert_eq!(first.next_frame.get(), Some(at(40)));
+        assert_eq!(time_and_limit(&first, at(40)), (at(40), at(40)));
+
+        let batch = CommentAnimationPaint::default();
+        batch.timer_fired.set(true);
+        let (time, through) = time_and_limit(&batch, at(40));
+        for ((playback, image), (frame, next)) in
+            playback
+                .iter_mut()
+                .zip(&images)
+                .zip([(1, at(100)), (1, at(120)), (0, at(68))])
+        {
+            assert_eq!(playback.frame_at(image, time, through), (frame, next));
+            batch.request(next);
+        }
+        assert_eq!(batch.next_frame.get(), Some(at(68)));
+    }
 
     #[cfg(unix)]
     #[test]
