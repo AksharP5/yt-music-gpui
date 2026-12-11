@@ -611,9 +611,7 @@ impl Music {
             }
             _ => left_to_right(item.card_subtitle().to_owned()).into_any_element(),
         };
-        // Video cards keep a play glyph in the middle, as on the web, rather
-        // than revealing the hover play button.
-        let video = layout == ShelfLayout::Videos && matches!(item, Item::Track(_));
+        let track = matches!(item, Item::Track(_));
         let explicit = item.explicit();
         let height = card_size.art_height;
         let image = item
@@ -626,7 +624,7 @@ impl Music {
             }
             _ => None,
         };
-        let playable = play.is_some() || matches!(&item, Item::Track(_));
+        let playable = play.is_some();
         let link_route = Route::of_item(&item);
         let collection = match item {
             Item::Collection(collection) => Some(Arc::new(collection)),
@@ -733,7 +731,7 @@ impl Music {
                 })),
             );
         }
-        if video {
+        if track {
             art = art.child(
                 div()
                     .absolute()
