@@ -459,6 +459,8 @@ pub struct CollectionDetails {
     #[serde(skip)]
     pub explicit: bool,
     #[serde(skip)]
+    pub new_release: bool,
+    #[serde(skip)]
     pub(crate) thumbnail_corner: Option<Arc<(String, BrowseLink)>>,
     #[serde(skip)]
     pub card: CardControls,
@@ -2027,6 +2029,10 @@ fn collection_details(row: &Value, browse_id: &str) -> CollectionDetails {
         playlist_id: playlist_id.map(str::to_owned),
         saved: subscribed.or_else(|| item_rating(row).map(|rating| rating == Rating::Like)),
         explicit: explicit(row),
+        new_release: entries(&row["badges"]).any(|badge| {
+            badge.pointer("/textBadgeRenderer/label/runs/0/text").and_then(Value::as_str)
+                == Some("NEW")
+        }),
         rank: ChartRank::from_row(row),
         subtitle_runs: Vec::new(),
         thumbnail_corner: row.pointer("/thumbnailCornerOverlay/musicThumbnailRenderer").and_then(|overlay| {
@@ -6661,6 +6667,18 @@ pub(crate) mod tests {
         assert_eq!(tracks[0].credits_id().as_deref(), Some("MPTCcanonical"));
         tracks[0].details.credits_id = None;
         assert_eq!(tracks[0].credits_id().as_deref(), Some("MPTCabcdefghijk"));
+    }
+
+    #[test]
+    fn search_collection_rows_keep_the_services_new_release_badge() {
+        let row = json!({"musicResponsiveListItemRenderer":{
+            "title":{"runs":[{"text":"The Daily"}]},
+            "navigationEndpoint":{"browseEndpoint":{"browseId":"MPREsingle"}},
+            "badges":[{"textBadgeRenderer":{"label":{"runs":[{"text":"NEW"}]}}}]
+        }});
+        assert!(
+            matches!(parse_item(&row), Some(Item::Collection(item)) if item.details.new_release)
+        );
     }
 
     #[test]
