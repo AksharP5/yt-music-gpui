@@ -273,7 +273,28 @@ impl Music {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let full: String = runs.iter().map(CreditRun::label).collect();
-        let text = self.linked_text(runs, cx);
+        self.byline_line(explicit, full, self.linked_text(runs, cx), size)
+    }
+
+    /// A list row's byline, which clips like the web's row text columns.
+    fn column_byline(
+        &self,
+        explicit: bool,
+        runs: Vec<CreditRun>,
+        size: f32,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let full: String = runs.iter().map(CreditRun::label).collect();
+        self.byline_line(explicit, full, self.column_text(runs, cx), size)
+    }
+
+    fn byline_line(
+        &self,
+        explicit: bool,
+        full: String,
+        text: AnyElement,
+        size: f32,
+    ) -> Stateful<Div> {
         let line = div()
             .min_w_0()
             .text_size(px(size))
@@ -309,14 +330,14 @@ impl Music {
             .grid_cols_max_content(2)
             .min_w_0()
             .gap(px(4.))
-            .child(div().truncate().child(self.linked_text(artist, cx)))
+            .child(div().truncate().child(self.column_text(artist, cx)))
             .child(
                 div()
                     .flex()
                     .min_w_0()
                     .gap(px(4.))
                     .child(div().flex_shrink_0().child("•"))
-                    .child(div().truncate().child(self.linked_text(vec![album], cx))),
+                    .child(div().truncate().child(self.column_text(vec![album], cx))),
             );
         let line = div()
             .min_w_0()
@@ -354,33 +375,7 @@ impl Music {
             return left_to_right(runs.iter().map(CreditRun::label).collect::<String>())
                 .into_any_element();
         }
-        let mut spans: Vec<_> = runs
-            .into_iter()
-            .enumerate()
-            .map(|(index, run)| {
-                let span = div()
-                    .min_w_0()
-                    .truncate()
-                    .child(left_to_right(run.label().to_owned()));
-                let CreditRun::Link(link) = run else {
-                    return span.into_any_element();
-                };
-                // The line clips each span at its text, which would cut a ring
-                // down to a sliver, so focus underlines the link as cards do.
-                span.id(SharedString::from(format!("text-link-{}-{index}", link.id)))
-                    .tab_index(0)
-                    .focus_visible(|style| style.underline())
-                    .cursor_pointer()
-                    .hover(|style| style.underline())
-                    .page_link(Route::Browse(link.clone()), cx)
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        cx.stop_propagation();
-                        window.focus(&view.focus, cx);
-                        view.navigate(Route::Browse(link.clone()), cx);
-                    }))
-                    .into_any_element()
-            })
-            .collect();
+        let mut spans = self.run_spans(runs, cx);
         // Like the web's one-line bylines, the text gives way from its end
         // and ellipsizes there. Each span sits beside everything after it,
         // and that tail shrinks to nothing before the span shrinks at all.
@@ -405,6 +400,62 @@ impl Music {
             .whitespace_nowrap()
             .child(line)
             .into_any_element()
+    }
+
+    /// A list row's text column, which the web lays out as one flex item per run:
+    /// only the last run can shrink and end in an ellipsis, and the column clips
+    /// the runs before it.
+    pub(in crate::app) fn column_text(
+        &self,
+        runs: Vec<CreditRun>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if runs.iter().all(|r| r.link().is_none()) {
+            return self.linked_text(runs, cx);
+        }
+        let mut spans = self.run_spans(runs, cx);
+        let last = spans.pop();
+        div()
+            .flex()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .children(
+                spans
+                    .into_iter()
+                    .map(|span| div().flex_shrink_0().child(span)),
+            )
+            .children(last)
+            .into_any_element()
+    }
+
+    fn run_spans(&self, runs: Vec<CreditRun>, cx: &Context<Self>) -> Vec<AnyElement> {
+        runs.into_iter()
+            .enumerate()
+            .map(|(index, run)| {
+                let span = div()
+                    .min_w_0()
+                    .truncate()
+                    .child(left_to_right(run.label().to_owned()));
+                let CreditRun::Link(link) = run else {
+                    return span.into_any_element();
+                };
+                // The line clips each span at its text, which would cut a ring
+                // down to a sliver, so focus underlines the link as cards do.
+                span.id(SharedString::from(format!("text-link-{}-{index}", link.id)))
+                    .tab_index(0)
+                    .focus_visible(|style| style.underline())
+                    .cursor_pointer()
+                    .hover(|style| style.underline())
+                    .page_link(Route::Browse(link.clone()), cx)
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&view.focus, cx);
+                        view.navigate(Route::Browse(link.clone()), cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect()
     }
 
     fn mood_button(
@@ -693,7 +744,7 @@ impl Music {
                         div()
                             .min_w_0()
                             .truncate()
-                            .child(self.linked_text(runs.clone(), cx)),
+                            .child(self.column_text(runs.clone(), cx)),
                     ),
             );
         }
@@ -1380,7 +1431,7 @@ impl Music {
                     .flex_shrink_0()
                     .truncate()
                     .text_color(self.theme.muted)
-                    .child(self.linked_text(runs, cx));
+                    .child(self.column_text(runs, cx));
                 full_text(line, full, self.theme)
             };
             let artist = track.map(Track::artist_runs).unwrap_or_default();
@@ -1488,7 +1539,7 @@ impl Music {
                         } else {
                             text_size
                         };
-                        let byline = self.byline(explicit, subtitle, size, cx);
+                        let byline = self.column_byline(explicit, subtitle, size, cx);
                         if new_release {
                             d.child(
                                 div()
