@@ -919,8 +919,7 @@ impl Render for SearchBox {
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
-                        .hover(|button| button.bg(gpui::white().opacity(0.1)))
-                        .hint("Back", theme)
+                        .aria_label("Back")
                         .child(
                             svg()
                                 .path("arrow-back")
