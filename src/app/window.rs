@@ -359,6 +359,7 @@ impl Render for Music {
             .toast
             .as_ref()
             .map(|toast| toast.render(player_height, width));
+        let drag_view = cx.weak_entity();
         div()
             .size_full()
             .relative()
@@ -385,12 +386,27 @@ impl Render for Music {
             .capture_any_mouse_up(cx.listener(|_, _, window, cx| {
                 cx.defer_in(window, |view, _, _| view.drop_press());
             }))
-            .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(|view, _, _, _| {
                 view.guide_takes_scroll_keys = false;
-                if view.drag.is_some() {
-                    view.drag_to(event.position, cx);
-                }
             }))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, (), window, _| {
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Capture
+                                && event.pressed_button == Some(MouseButton::Left)
+                            {
+                                let _ = drag_view.update(cx, |view, cx| {
+                                    view.drag_to(event.position, cx);
+                                });
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
                 cx.listener(Self::mouse_history),
