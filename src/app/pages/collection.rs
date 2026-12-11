@@ -1053,7 +1053,7 @@ impl Music {
             ("play", "Play")
         };
         let (edge, glyph, background, foreground) = if compact {
-            (36., 24., self.theme.panel, self.theme.text)
+            (40., 24., self.theme.panel, self.theme.text)
         } else {
             (64., 32., self.theme.text, self.theme.bg)
         };
