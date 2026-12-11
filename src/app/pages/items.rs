@@ -1349,21 +1349,23 @@ impl Music {
                         )
                         .children(checkbox)
                 });
-                // Like the web, a hovered row shortens its text to make room for
-                // the controls and hides the duration, so the page's backdrop
-                // shows around them. The slot collapses rather than hiding, since
-                // a hidden element skips painting its children.
+                // Wide album and playlist rows reserve the controls' space even
+                // when the pointer leaves. Narrower rows give it back to the text.
                 const CONTROLS_WIDTH: f32 = 126.5;
+                let reserve = selectable && page.tier >= Tier::Large;
                 let controls = div()
                     .id(("track-controls", index))
                     .h(px(36.))
                     .overflow_hidden()
-                    .w(px(if keyboard_controls {
+                    .w(px(if keyboard_controls || reserve {
                         CONTROLS_WIDTH
                     } else {
                         0.
                     }))
-                    .group_hover("music-row", |style| style.w(px(CONTROLS_WIDTH)))
+                    .when(reserve && !keyboard_controls, |controls| {
+                        controls.opacity(0.)
+                    })
+                    .group_hover("music-row", |style| style.w(px(CONTROLS_WIDTH)).opacity(1.))
                     .child(
                         div()
                             .flex()
