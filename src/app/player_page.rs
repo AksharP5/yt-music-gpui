@@ -487,7 +487,7 @@ impl Music {
         let artwork = !media.video && !media.age_check;
         let margin = if artwork { 0. } else { STACKED_MEDIA_MARGIN };
         let slot = inner * 9. / 16. + 2. * (STACKED_MEDIA_MARGIN - margin);
-        let media_width = if artwork && scrolling::scrollbars_always_shown() {
+        let media_width = if (artwork || media.video) && scrolling::scrollbars_always_shown() {
             inner - 15.
         } else {
             inner
