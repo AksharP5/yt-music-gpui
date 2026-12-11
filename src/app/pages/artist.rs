@@ -261,25 +261,56 @@ impl Music {
                 });
                 std::mem::take(&mut state.focus_first_link)
             });
+            let link_id = ("artist-biography", self.list_id);
+            let hovered = *text_link_hover(link_id, window, cx).read(cx);
             let handles = &biography.read(cx).links;
             let text = StyledText::new(self.page.description.clone()).with_highlights(
                 header
                     .description_links
                     .iter()
-                    .zip(handles)
-                    .map(|((range, _), focus)| {
-                        let focused = focus.is_focused(window);
+                    .enumerate()
+                    .map(|(index, (range, _))| {
                         (
                             range.clone(),
                             HighlightStyle {
-                                color: Some(if focused { self.theme.bg } else { blue }),
-                                background_color: focused.then_some(blue),
+                                color: (hovered != Some(index)).then_some(blue),
                                 ..Default::default()
                             },
                         )
                     }),
             );
             let layout = text.layout().clone();
+            let ring = handles
+                .iter()
+                .position(|focus| focus.is_focused(window))
+                .map(|index| {
+                    let layout = layout.clone();
+                    let range = header.description_links[index].0.clone();
+                    canvas(
+                        move |_, _, _| citation_bounds(&layout, range),
+                        move |_, fragments, window, _| {
+                            if !window.last_input_was_keyboard() {
+                                return;
+                            }
+                            for bounds in fragments {
+                                for (spread, radius, width, color) in
+                                    [(2., 5., 1., gpui::white()), (1., 4., 2., blue)]
+                                {
+                                    window.paint_quad(quad(
+                                        bounds.dilate(px(spread)),
+                                        px(radius),
+                                        gpui::transparent_black(),
+                                        px(width),
+                                        color,
+                                        BorderStyle::Solid,
+                                    ));
+                                }
+                            }
+                        },
+                    )
+                    .absolute()
+                    .inset_0()
+                });
             let reveal = if focus_first_link {
                 handles
                     .first()
@@ -307,13 +338,14 @@ impl Music {
             div()
                 .relative()
                 .child(primary_text_links(
-                    "artist-biography",
+                    link_id,
                     text,
                     header.description_links,
                     open_biography_link,
                     window,
                     cx,
                 ))
+                .children(ring)
                 .children(controls)
                 .when_some(reveal, |body, (focus, offset)| {
                     let list = self.detail_list.state.clone();
