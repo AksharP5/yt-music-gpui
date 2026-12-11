@@ -557,6 +557,24 @@ impl Music {
         })
     }
 
+    pub(super) fn episode_menu(
+        &self,
+        name: &'static str,
+        index: usize,
+        group: &'static str,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        self.item_row_menu(name, index, group, cx)
+            .absolute()
+            .right(px(16.))
+            .size(px(36.))
+            .bg(linear_gradient(
+                90.,
+                linear_color_stop(gpui::black().opacity(0.6), 0.),
+                linear_color_stop(self.theme.bg, 1.),
+            ))
+    }
+
     pub(super) fn compact_title(
         &self,
         item: &Item,
