@@ -261,7 +261,7 @@ impl Music {
                     .child(
                         result_action(
                             "featured-save",
-                            "playlist-add",
+                            "search-save",
                             "Save",
                             false,
                             button_width,
