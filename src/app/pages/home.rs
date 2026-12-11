@@ -34,7 +34,9 @@ impl Music {
                             selected,
                             self.theme,
                         )
-                        .when(!selected, |chip| chip.bg(gpui::white().opacity(0.1)))
+                        .active(move |style| {
+                            style.bg(gpui::white().opacity(if selected { 0.7 } else { 0.2 }))
+                        })
                         .page_link(Route::Browse(target.clone()), cx)
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.navigate(Route::Browse(target.clone()), cx)

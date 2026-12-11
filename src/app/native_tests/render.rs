@@ -1381,6 +1381,46 @@ async fn home_chips_and_narrow_error(ui: &mut NativeWindow<'_>) {
     ui.frame().await;
 }
 
+#[test]
+#[ignore = "requires an isolated X11 desktop and ImageMagick to read Home chips"]
+fn home_filter_chips_match_web_while_held() -> Result<()> {
+    use crate::catalog::{BrowseChoice, BrowseLink};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let chip = point(px(187.), px(118.));
+        let outside = point(px(330.), px(118.));
+        for selected in [false, true] {
+            ui.update(|music, _, cx| {
+                let mut page = crate::app::sync::tests::page(1, false);
+                page.chips = vec![BrowseChoice {
+                    label: "Energize".into(),
+                    selected,
+                    target: BrowseLink::new("FEmusic_home", "Home"),
+                }];
+                set_responsive_page(music, Route::Home, page, true);
+                cx.notify();
+            });
+            ui.frame().await;
+            ui.hover(chip).await;
+            let hover = capture_frame(ui.window, ui.cx, "home-chip-hover");
+            ui.press(chip).await;
+            let held = capture_frame(ui.window, ui.cx, "home-chip-held");
+            let at = |image: &image::RgbaImage| image.get_pixel(187, 118)[0];
+            let background = hover.get_pixel(330, 118)[0] as f32;
+            let blend = |opacity: f32| (255. * opacity + background * (1. - opacity)) as u8;
+            if selected {
+                assert_eq!(at(&hover), 255);
+                assert!(at(&held).abs_diff(blend(0.7)) <= 1);
+            } else {
+                assert!(at(&hover).abs_diff(blend(0.2)) <= 1);
+                assert_eq!(at(&held), at(&hover));
+            }
+            ui.drag_to(outside).await;
+            ui.release(outside);
+        }
+    })
+}
+
 async fn search_song_rows(ui: &mut NativeWindow<'_>) {
     let route = Route::Search(crate::app::Search {
         query: "Synthetic search".into(),
