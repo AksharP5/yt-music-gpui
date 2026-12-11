@@ -1148,6 +1148,24 @@ impl Music {
             }))
     }
 }
+
+const CHIP_PADDING: Pixels = px(12.);
+const CHIP_TEXT_SIZE: Pixels = px(14.);
+
+/// GPUI rounds each text box up. Keep the fractional advance until the strip
+/// lays out its children, or the last chips drift several pixels to the right.
+pub(in crate::app) fn filter_chip_width(label: &str, window: &Window) -> Pixels {
+    let run = TextRun {
+        len: label.len(),
+        font: roboto(),
+        ..Default::default()
+    };
+    let text = window
+        .text_system()
+        .layout_line(label, CHIP_TEXT_SIZE, &[run], None);
+    text.width + CHIP_PADDING * 2.
+}
+
 pub(in crate::app) fn filter_chip(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -1158,7 +1176,7 @@ pub(in crate::app) fn filter_chip(
         .id(id)
         .keyboard_control(theme)
         .h(px(36.))
-        .px(px(12.))
+        .px(CHIP_PADDING)
         .flex_shrink_0()
         .rounded(px(8.))
         .flex()
@@ -1169,7 +1187,7 @@ pub(in crate::app) fn filter_chip(
             gpui::white().opacity(0.1)
         })
         .text_color(if selected { theme.bg } else { theme.text })
-        .text_size(px(14.))
+        .text_size(CHIP_TEXT_SIZE)
         .cursor_pointer()
         .hover(move |style| {
             style.bg(if selected {
