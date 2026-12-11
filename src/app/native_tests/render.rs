@@ -3883,10 +3883,9 @@ fn artist_biography_reveals_links_and_ignores_secondary_clicks() -> anyhow::Resu
         });
         key(window, ui.cx, "enter").await;
         ui.frame().await;
-        let position = ui.update(|view, win, cx| {
-            let controls = cx.global::<BiographyControls>();
-            assert!(controls.links[0].is_focused(win));
-            let position = controls
+        let wiki_position = |view: &Music, cx: &App| {
+            let position = cx
+                .global::<BiographyControls>()
                 .text
                 .as_ref()
                 .unwrap()
@@ -3895,6 +3894,10 @@ fn artist_biography_reveals_links_and_ignores_secondary_clicks() -> anyhow::Resu
                 + point(px(1.), px(6.));
             assert!(view.detail_list.state.viewport_bounds().contains(&position));
             position
+        };
+        ui.update(|view, win, cx| {
+            assert!(cx.global::<BiographyControls>().links[0].is_focused(win));
+            wiki_position(view, cx);
         });
         key(window, ui.cx, "tab").await;
         ui.update(|_, win, cx| {
@@ -3907,6 +3910,8 @@ fn artist_biography_reveals_links_and_ignores_secondary_clicks() -> anyhow::Resu
                 std::slice::from_ref(&license)
             );
         });
+        // The clamped biography scrolled to show the license, moving the Wikipedia link up.
+        let position = ui.update(|view, _, cx| wiki_position(view, cx));
         ui.hover(position).await;
         for button in [MouseButton::Right, MouseButton::Left] {
             let [press, release] = super::mouse_click(position, button);
