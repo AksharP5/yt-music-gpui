@@ -1499,20 +1499,29 @@ impl Music {
             .take(grid.columns)
             .cloned()
             .collect::<Vec<_>>();
-        div().flex().items_start().gap(px(grid.gap)).children(
-            items
-                .into_iter()
-                .enumerate()
-                .map(|(column, item)| {
-                    let index = first + column;
-                    if grid.shelf == ShelfLayout::Episodes {
-                        self.episode_row(item, index, grid.width, grid.layout, window, cx)
-                    } else {
-                        self.card(item, index, grid.width, grid.shelf, grid.layout, window, cx)
-                    }
-                })
-                .collect::<Vec<_>>(),
-        )
+        // A share of the row, not a pixel width, so a fractional card width
+        // doesn't round and push later columns off the web's positions.
+        let share = grid.width / grid.layout.column;
+        div()
+            .w_full()
+            .flex()
+            .items_start()
+            .gap(px(grid.gap))
+            .children(
+                items
+                    .into_iter()
+                    .enumerate()
+                    .map(|(column, item)| {
+                        let index = first + column;
+                        let card = if grid.shelf == ShelfLayout::Episodes {
+                            self.episode_row(item, index, grid.width, grid.layout, window, cx)
+                        } else {
+                            self.card(item, index, grid.width, grid.shelf, grid.layout, window, cx)
+                        };
+                        div().w(relative(share)).flex_shrink_0().child(card)
+                    })
+                    .collect::<Vec<_>>(),
+            )
     }
 
     pub(in crate::app) fn prefetch_page(
