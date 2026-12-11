@@ -1123,9 +1123,9 @@ impl Music {
                         "captions"
                     },
                     if self.library.captions {
-                        "Captions • On"
-                    } else {
                         "Captions"
+                    } else {
+                        "Captions • On"
                     },
                     rgb(INACTIVE),
                     theme,
