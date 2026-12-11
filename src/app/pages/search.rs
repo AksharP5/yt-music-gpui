@@ -205,6 +205,8 @@ impl Music {
             }
             Item::Track(track) => {
                 let track = track.clone();
+                let save_bounds = HintAnchor::default();
+                let measured = save_bounds.clone();
                 actions = actions
                     .child(
                         result_action(
@@ -237,6 +239,13 @@ impl Music {
                             self.theme,
                         )
                         .when(phone, |action| action.flex_1())
+                        .when(self.account.is_none(), |action| {
+                            action.relative().child(
+                                canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {})
+                                    .absolute()
+                                    .inset_0(),
+                            )
+                        })
                         .on_click(cx.listener(
                             move |view, _, window, cx| {
                                 cx.stop_propagation();
@@ -246,6 +255,7 @@ impl Music {
                                         window,
                                         cx,
                                     );
+                                    view.overlay_button = Some(save_bounds.get());
                                     return;
                                 }
                                 view.playlist_picker(vec![track.clone()], window, cx);
