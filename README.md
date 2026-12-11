@@ -157,6 +157,8 @@ On a narrow artist page, Tab and Shift+Tab move through the links in **About** a
 
 The player keeps the selected tab when you change tracks. Lyrics, Comments and Related show when their content is unavailable.
 
+The player's tabs take one Tab stop. With a tab focused, the left and right arrows move between tabs instead of seeking, and the up and down arrows or Enter open the focused tab.
+
 When YouTube Music has timings for a song, Lyrics highlights the line being sung and keeps it in view. Scroll to read elsewhere; the lyrics return to the current line about three seconds after you stop. Click a line to play from it. Songs without timings show plain lyrics.
 
 In short windows with enough width, the player moves the tabs and queue beside the artwork or video to keep both usable.
