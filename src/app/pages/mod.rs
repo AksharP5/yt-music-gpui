@@ -1036,7 +1036,7 @@ impl Music {
             content = content.child(self.browse_heading(inset, cx));
         }
         if !home {
-            content = self.home_filters(content, layout, cx);
+            content = self.home_filters(content, layout, window, cx);
         }
         // With results, the search chips scroll away as the list's first row.
         content = self.search_scopes(content, inset, cx);

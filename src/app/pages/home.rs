@@ -8,6 +8,7 @@ impl Music {
         &mut self,
         mut content: Div,
         layout: PageLayout,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let home = self.route.is_home() || matches!(self.route, Route::Explore);
@@ -28,12 +29,15 @@ impl Music {
                     .children(self.page.chips.iter().enumerate().map(|(index, choice)| {
                         let target = choice.target.clone();
                         let selected = choice.selected;
+                        let width = filter_chip_width(&choice.label, window);
                         filter_chip(
                             ("home-filter", index),
                             choice.label.clone(),
                             selected,
                             self.theme,
                         )
+                        .w(relative(f32::from(width) / layout.column.max(1.)))
+                        .whitespace_nowrap()
                         .active(move |style| {
                             style.bg(gpui::white().opacity(if selected { 0.7 } else { 0.2 }))
                         })
@@ -162,7 +166,9 @@ impl Music {
         content.child(
             self.page_list(window, cx, move |view, index: usize, window, cx| {
                 if index == 0 {
-                    return view.home_filters(div(), layout, cx).into_any_element();
+                    return view
+                        .home_filters(div(), layout, window, cx)
+                        .into_any_element();
                 }
                 view.prefetch_page(index, view.page.shelves.len(), ahead, cx);
                 let shelf = &view.page.shelves[index - 1];
