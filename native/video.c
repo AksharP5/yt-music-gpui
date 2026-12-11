@@ -11,6 +11,9 @@
 #include <mpv/render_gl.h>
 #include <pthread.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <glob.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
@@ -361,6 +364,22 @@ static void set_status(struct video *v, int status) {
     }
 }
 
+static int can_open_render_node(void) {
+    glob_t nodes = {0};
+    int available = 0;
+    if (glob("/dev/dri/renderD[0-9]*", 0, NULL, &nodes) == 0) {
+        for (size_t i = 0; i < nodes.gl_pathc && !available; i++) {
+            int fd = open(nodes.gl_pathv[i], O_RDWR | O_CLOEXEC | O_NONBLOCK);
+            if (fd < 0) continue;
+            struct stat st;
+            available = fstat(fd, &st) == 0 && S_ISCHR(st.st_mode);
+            close(fd);
+        }
+    }
+    globfree(&nodes);
+    return available;
+}
+
 static void *render_worker(void *data) {
     struct video *v = data;
     mpv_render_context *render = NULL;
@@ -370,6 +389,12 @@ static void *render_worker(void *data) {
     eglBindAPI(EGL_OPENGL_ES_API);
     if (!eglMakeCurrent(v->egl_display, v->egl_surface, v->egl_surface, v->context)) goto done;
     eglSwapInterval(v->egl_display, 0);
+    /* libmpv loads every hwdec interop while creating a renderer, even with
+       hwdec=no. Without a render node, libva's Wayland probe can crash. */
+    if (!v->x11 && !can_open_render_node() &&
+        (mpv_set_option_string(v->core, "gpu-hwdec-interop", "no") < 0 ||
+         mpv_set_option_string(v->core, "hwdec", "no") < 0))
+        goto done;
     mpv_opengl_init_params gl = {get_proc_address, NULL};
     int advanced = 1;
     mpv_render_param init[] = {
