@@ -484,12 +484,20 @@ impl Music {
         // music.youtube.com sets `--ytmusic-player-page-content-gap` to 64 px (32 px
         // below 616 px) as top margin on the stacked side panel.
         let gap = if width < 616. { 32. } else { 64. };
-        let slot = inner * 9. / 16.;
-        let shown = self.player_media(media, inner, slot, window, cx);
+        let artwork = !media.video && !media.age_check;
+        let margin = if artwork { 0. } else { STACKED_MEDIA_MARGIN };
+        let slot = inner * 9. / 16. + 2. * (STACKED_MEDIA_MARGIN - margin);
+        let media_width = if artwork && scrolling::scrollbars_always_shown() {
+            inner - 15.
+        } else {
+            inner
+        };
+        let shown = self.player_media(media, media_width, slot, window, cx);
         let main = div()
             .relative()
             .flex_shrink_0()
-            .py(px(STACKED_MEDIA_MARGIN))
+            .w(px(media_width))
+            .py(px(margin))
             .flex()
             .flex_col()
             .items_center()
@@ -513,8 +521,14 @@ impl Music {
                     .justify_center()
                     .child(self.media_toggle(cx))
             }));
-        let tabs = self.player_tabs(inner, None, window, cx);
-        let body = self.tab_body(width, inner, window, cx);
+        let side = inner
+            - if scrolling::scrollbars_always_shown() {
+                15.
+            } else {
+                0.
+            };
+        let tabs = self.player_tabs(side, None, window, cx);
+        let body = self.tab_body(width, side - 32., window, cx);
         let page = self.player_page.page_scroll.clone();
         let scroller = match self.scroll_areas.page.take() {
             Some(tab) => Scroller::Stacked(page.clone(), Box::new(tab)),
@@ -524,12 +538,21 @@ impl Music {
         let side_panel = div()
             .flex_shrink_0()
             .mt(px(gap))
+            .w(px(side))
             // A page-tall tab under the tabs fills the page once the rest has scrolled away.
             .h(px(TABS_HEIGHT + height))
             .flex()
             .flex_col()
             .child(tabs)
-            .child(div().flex_1().min_h_0().flex().flex_col().child(body));
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .px(px(16.))
+                    .flex()
+                    .flex_col()
+                    .child(body),
+            );
         self.player_page_frame(media.video)
             .child(
                 div()
@@ -1097,9 +1120,10 @@ impl Music {
         Self::lyrics_pane(id, scroll, theme)
             .text_size(px(14.))
             .line_height(px(19.6))
+            .pb(px(8.))
             .child(text.to_owned())
             .when_some(source.cloned(), |body, source| {
-                body.child(div().my(px(16.)).text_color(theme.muted).child(source))
+                body.child(div().my(px(16.)).text_color(rgb(0xaaaaaa)).child(source))
             })
             .into_any_element()
     }

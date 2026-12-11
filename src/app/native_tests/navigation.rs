@@ -3109,9 +3109,9 @@ fn removing_the_last_queued_song_leaves_back_available() -> Result<()> {
         ui.update(|view, _, _| {
             assert!(view.library.queue.tracks.is_empty());
             assert!(matches!(&view.route, Route::Browse(link) if link.id == "VLemptyQueue"));
-            assert_eq!(
-                view.toast.as_ref().map(|toast| toast.text.as_ref()),
-                Some("Removed from queue")
+            assert!(
+                view.toast.is_none(),
+                "Queue removal should not show a toast"
             );
         });
 

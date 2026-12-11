@@ -920,6 +920,25 @@ fn enter_on_an_up_next_play_button_plays_its_row() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn volume_shortcuts_change_the_level_by_ten_points() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|music, window, cx| {
+            music.library.volume = 50.;
+            music.library.muted = true;
+            window.focus(&music.focus, cx);
+        });
+        ui.frame().await;
+        for (shortcut, expected) in [("=", 60.), ("-", 50.)] {
+            ui.key(shortcut).await;
+            ui.update(|music, _, _| {
+                assert_eq!(music.library.effective_volume(), expected);
+            });
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn mute_preserves_the_chosen_volume_and_slider_changes_unmute() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         let window = ui.window;
@@ -2468,6 +2487,62 @@ fn left_and_right_scroll_a_focused_shelf_instead_of_seeking() -> anyhow::Result<
             );
             assert_eq!(view.shelf_scroll[&0].offset().x, px(-40.));
         });
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn shelf_card_play_and_title_are_separate_tab_stops() -> anyhow::Result<()> {
+    use crate::app::{PlaybackJobs, PlaybackQuery, sync::tests::page};
+    use crate::catalog::{Collection, Item, PlaylistTarget, ShelfLayout};
+    use gpui::{px, size};
+    use std::sync::Arc;
+
+    check_cache_window(async |mut ui| {
+        let link = BrowseLink::new("MPREb_shelf_card", "Album");
+        let (jobs, pending) = async_channel::unbounded();
+        ui.update(|view, window, cx| {
+            window.resize(size(px(1280.), px(800.)));
+            view.sidebar_collapsed = true;
+            view.account = None;
+            view.route = Route::Explore;
+            view.page = page(0, false);
+            let shelf = &mut view.page.shelves[0];
+            shelf.layout = ShelfLayout::Cards;
+            shelf.items.push(Item::Collection(Collection {
+                id: link.id.clone(),
+                title: link.title.clone(),
+                subtitle: "An Artist".into(),
+                thumbnail: None,
+                details: crate::catalog::CollectionDetails {
+                    play: PlaylistTarget::from_navigation(&serde_json::json!({
+                        "watchPlaylistEndpoint": {"playlistId": "OLAKShelfCard"}
+                    }))
+                    .map(Arc::new),
+                    ..Default::default()
+                },
+            }));
+            view.rebuild_rows();
+            view.playback_jobs = PlaybackJobs::capture(jobs, pending.clone());
+            window.focus(&view.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        for _ in 0..11 {
+            ui.key("tab").await;
+        }
+        ui.key("enter").await;
+        ui.update(|view, _, _| assert!(destination(view) == &Route::Explore));
+        let job = pending.try_recv().unwrap();
+        assert!(matches!(
+            job.query,
+            PlaybackQuery::Collection(_) | PlaybackQuery::Playlist(_)
+        ));
+        for _ in 0..13 {
+            ui.key("tab").await;
+        }
+        ui.key("enter").await;
+        ui.update(|view, _, _| assert!(destination(view) == &Route::Browse(link)));
     })
 }
 
