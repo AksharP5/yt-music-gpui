@@ -5,7 +5,7 @@ use super::navigation::check_cache_window;
 use super::render::{capture, wait_for_presented_frame};
 use crate::app::{Music, Route};
 use crate::library::Repeat;
-use crate::search::{Search, SearchFilter, SearchScope};
+use crate::search::{FilterChip, Search, SearchFilter, SearchScope};
 use gpui::{
     AppContext, AsyncApp, Focusable, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput,
     ScrollDelta, ScrollEvent, TouchPhase, WindowHandle, point, px, size,
@@ -249,6 +249,35 @@ fn a_disliked_song_row_fills_its_dislike_button() -> anyhow::Result<()> {
 }
 
 #[test]
+#[ignore = "requires an isolated X11 window"]
+fn empty_search_message_starts_below_the_header() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            view.account = None;
+            view.navigate_with_page(
+                Route::Search(Search::new("nothing", SearchScope::Catalog)),
+                Some(crate::catalog::Page::default()),
+                cx,
+            );
+        });
+        for height in [600., 800.] {
+            ui.update(|_, window, _| window.resize(size(px(900.), px(height))));
+            ui.frame().await;
+            let image = ui.update(|_, window, _| capture(window, "empty-search"));
+            let center = (image.width() + 72) / 2;
+            let mut icon = image.enumerate_pixels().filter_map(|(x, y, p)| {
+                ((center - 48..center + 48).contains(&x)
+                    && (64..160).contains(&y)
+                    && p.0[..3].iter().all(|channel| (92..=100).contains(channel)))
+                .then_some(y)
+            });
+            assert!(matches!(icon.next(), Some(72..=74)), "height {height}");
+            assert!(icon.count() > 100, "height {height}");
+        }
+    })
+}
+
+#[test]
 #[ignore = "requires an isolated native window"]
 fn mouse_reaches_the_last_filter_in_a_clipped_search_row() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
@@ -262,9 +291,10 @@ fn mouse_reaches_the_last_filter_in_a_clipped_search_row() -> anyhow::Result<()>
         });
         ui.frame().await;
         ui.frame().await;
-        let right = ui.update(|view, win, _| {
+        let (left, right) = ui.update(|view, win, _| {
             let layout = view.page_layout(win);
-            px(72. + layout.search_inset() + layout.search_width())
+            let left = px(view.sidebar_width(layout.window) + layout.search_inset());
+            (left, left + px(layout.search_width()))
         });
         let row = point(right - px(120.), px(86.));
         ui.hover(row).await;
@@ -279,10 +309,59 @@ fn mouse_reaches_the_last_filter_in_a_clipped_search_row() -> anyhow::Result<()>
         let podcasts = point(right - px(40.), px(86.));
         ui.hover(podcasts).await;
         ui.click(podcasts, MouseButton::Left);
+        ui.update(|view, _, cx| {
+            let route = destination(view).clone();
+            assert!(matches!(
+                &route,
+                Route::Search(search) if search.filter == SearchFilter::Podcasts
+            ));
+            view.navigate_with_page(route, Some(crate::app::sync::tests::page(1, false)), cx);
+        });
+        ui.frame().await;
+        let clear = point(left + px(16.), px(86.));
+        ui.click(clear, MouseButton::Left);
         ui.update(|view, _, _| {
             assert!(matches!(
                 destination(view),
-                Route::Search(search) if search.filter == SearchFilter::Podcasts
+                Route::Search(search) if search.filter == SearchFilter::All
+            ));
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
+fn clicking_the_selected_search_filter_keeps_it_until_clear() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let left = ui.update(|view, window, cx| {
+            view.account = None;
+            view.route = Route::Search(Search {
+                filter: SearchFilter::Songs,
+                ..Search::new("test", SearchScope::Catalog)
+            });
+            view.page = crate::app::sync::tests::page(1, false);
+            view.page.search_filters = vec![FilterChip {
+                filter: SearchFilter::Songs,
+                params: None,
+            }];
+            view.rebuild_rows();
+            cx.notify();
+            let layout = view.page_layout(window);
+            px(view.sidebar_width(layout.window) + layout.search_inset())
+        });
+        ui.frame().await;
+        ui.click(point(left + px(70.), px(86.)), MouseButton::Left);
+        ui.update(|view, _, _| {
+            assert!(matches!(
+                destination(view),
+                Route::Search(search) if search.filter == SearchFilter::Songs
+            ));
+        });
+        ui.click(point(left + px(16.), px(86.)), MouseButton::Left);
+        ui.update(|view, _, _| {
+            assert!(matches!(
+                destination(view),
+                Route::Search(search) if search.filter == SearchFilter::All
             ));
         });
     })
@@ -786,11 +865,21 @@ fn focusing_the_empty_field_shows_only_an_accounts_recent_searches() -> anyhow::
             "A guest has no recent searches to ask for"
         );
         assert!(
-            !dropdown(ui.cx),
-            "An empty field must not open an empty suggestions box"
+            dropdown(ui.cx),
+            "The empty guest field should still open the suggestions tray"
         );
+        ui.key("escape").await;
+        assert!(!dropdown(ui.cx), "Escape must close the empty tray");
         type_with_suggestions(window, ui.cx).await;
         assert!(dropdown(ui.cx), "Suggestions must still open the dropdown");
+        ui.key("tab").await;
+        ui.key("enter").await;
+        assert_eq!(field(window, ui.cx), "");
+        assert!(dropdown(ui.cx), "Clear must return to the empty tray");
+        assert!(
+            requests().is_none(),
+            "Clearing must not request guest history"
+        );
     })
 }
 

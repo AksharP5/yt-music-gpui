@@ -326,17 +326,16 @@ impl Music {
             _ => None,
         };
         let card = index.is_some_and(|mut remaining| {
-            self.page.shelves.iter().any(|shelf| {
+            for shelf in &self.page.shelves {
                 if remaining < shelf.items.len() {
-                    matches!(
+                    return matches!(
                         shelf.layout,
                         ShelfLayout::Videos | ShelfLayout::Cards | ShelfLayout::SmallCards
-                    )
-                } else {
-                    remaining -= shelf.items.len();
-                    false
+                    );
                 }
-            })
+                remaining -= shelf.items.len();
+            }
+            false
         });
         let actions = song_actions(
             &track,
