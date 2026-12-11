@@ -151,14 +151,13 @@ impl Music {
                     .items_center()
                     .gap(px(12.))
                     .child(
-                        tinted_button_with_hover(
+                        icon_button(
                             "guide-toggle",
-                            "menu",
-                            "Guide",
-                            self.theme.text,
+                            icon("menu", 24., self.theme.text),
                             gpui::white().opacity(0.1),
                             self.theme,
                         )
+                        .aria_label("Guide")
                         .track_focus(&self.guide_toggle)
                         .size(px(40.))
                         .on_click(cx.listener(
@@ -229,7 +228,7 @@ impl Music {
                                         .items_center()
                                         .justify_center()
                                         .cursor_pointer()
-                                        .hint("Initiate search", self.theme)
+                                        .aria_label("Initiate search")
                                         .child(
                                             div()
                                                 .size(px(32.))
@@ -237,7 +236,6 @@ impl Music {
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
-                                                .hover(|button| button.bg(self.theme.raised))
                                                 .child(icon("search", 18., self.theme.text))
                                                 .child(PressFeedback::default()),
                                         )
@@ -319,7 +317,7 @@ impl Music {
                                                         .items_center()
                                                         .justify_center()
                                                         .cursor_pointer()
-                                                        .hint("History", self.theme)
+                                                        .aria_label("History")
                                                         .child(
                                                             icon(
                                                                 "history",
@@ -343,14 +341,13 @@ impl Music {
                                         .child(
                                             // Like the web's, this button and Sign in don't
                                             // change on hover.
-                                            tinted_button_with_hover(
+                                            icon_button(
                                                 "guest-account-menu",
-                                                "more",
-                                                "Settings",
-                                                self.theme.text,
-                                                gpui::transparent_black(),
+                                                icon("more", 24., self.theme.text),
+                                                None,
                                                 self.theme,
                                             )
+                                            .aria_label("Settings")
                                             // The web's button is only as big as its 24px icon,
                                             // so its focus fill is too. The margin keeps its place.
                                             .size(px(24.))

@@ -611,9 +611,7 @@ impl Music {
             }
             _ => left_to_right(item.card_subtitle().to_owned()).into_any_element(),
         };
-        // Video cards keep a play glyph in the middle, as on the web, rather
-        // than revealing the hover play button.
-        let video = layout == ShelfLayout::Videos && matches!(item, Item::Track(_));
+        let track = matches!(item, Item::Track(_));
         let explicit = item.explicit();
         let height = card_size.art_height;
         let image = item
@@ -626,15 +624,31 @@ impl Music {
             }
             _ => None,
         };
-        let playable = play.is_some() || matches!(&item, Item::Track(_));
+        let playable = play.is_some();
         let link_route = Route::of_item(&item);
         let collection = match item {
             Item::Collection(collection) => Some(Arc::new(collection)),
             _ => None,
         };
+        let controls = play.as_ref().map(|_| {
+            window
+                .use_keyed_state(("card-controls", id), cx, |_, cx| {
+                    (
+                        cx.focus_handle().tab_index(0).tab_stop(true),
+                        cx.focus_handle().tab_index(0).tab_stop(true),
+                    )
+                })
+                .read(cx)
+                .clone()
+        });
+        let card_focus_key = if controls.is_some() {
+            "card-group-focus"
+        } else {
+            "card-focus"
+        };
         let focus = window
-            .use_keyed_state(("card-focus", id), cx, |_, cx| {
-                cx.focus_handle().tab_index(0).tab_stop(true)
+            .use_keyed_state((card_focus_key, id), cx, |_, cx| {
+                cx.focus_handle().tab_index(0).tab_stop(controls.is_none())
             })
             .read(cx)
             .clone();
@@ -649,11 +663,17 @@ impl Music {
             })
             .read(cx)
             .clone();
-        // As on the web, a card reached with a key shows its play button and More, without
-        // the hover scrim; its creator link alone shows neither.
+        let play_focused = window.last_input_was_keyboard()
+            && controls
+                .as_ref()
+                .is_some_and(|(play, _)| play.is_focused(window));
         let keyboard_focus = window.last_input_was_keyboard()
-            && focus.contains_focused(window, cx)
-            && !creator_focus.is_focused(window);
+            && match &controls {
+                Some((_, menu)) => {
+                    play_focused || menu.is_focused(window) || focus.is_focused(window)
+                }
+                None => focus.contains_focused(window, cx) && !creator_focus.is_focused(window),
+            };
         let menu_collection = collection.clone();
         let open_menu = move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             match &menu_collection {
@@ -686,9 +706,15 @@ impl Music {
         };
         // One hover layer holds the web's top scrim and play button.
         let mut hover = div()
-            .when(!keyboard_focus, Styled::invisible)
+            .when(!keyboard_focus, |layer| {
+                if controls.is_some() {
+                    layer.opacity(0.)
+                } else {
+                    layer.invisible()
+                }
+            })
             .group_hover("music-card", |style| {
-                let style = style.visible();
+                let style = style.visible().opacity(1.);
                 if artist {
                     return style;
                 }
@@ -704,6 +730,12 @@ impl Music {
         if playable {
             let play_button = div()
                 .id(("card-play", id))
+                .when_some(controls.as_ref(), |button, (play, _)| {
+                    button
+                        .track_focus(play)
+                        .role(Role::Button)
+                        .aria_label(format!("Play {title}"))
+                })
                 .absolute()
                 .right(px(12.))
                 .bottom(px(12.))
@@ -721,6 +753,23 @@ impl Music {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
+                .when(play_focused, |button| {
+                    button.child(
+                        div()
+                            .absolute()
+                            .top(px(-4.))
+                            .left(px(-4.))
+                            .size(px(48.))
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(gpui::white())
+                            .shadow(vec![
+                                BoxShadow::new(px(0.), px(0.), rgb(0x3ea6ff).into())
+                                    .spread_radius(px(2.))
+                                    .inset(),
+                            ]),
+                    )
+                })
                 .child(icon("play", 24., self.theme.text));
             hover = hover.child(
                 play_button.on_click(cx.listener(move |view, _, window, cx| {
@@ -733,7 +782,7 @@ impl Music {
                 })),
             );
         }
-        if video {
+        if track {
             art = art.child(
                 div()
                     .absolute()
@@ -780,6 +829,54 @@ impl Music {
                     })),
             );
         }
+        let open =
+            move |view: &mut Self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>| {
+                window.focus(&view.focus, cx);
+                if let Some(collection) = &collection {
+                    view.navigate(
+                        Route::Browse(BrowseLink::new(
+                            collection.id.clone(),
+                            collection.title.clone(),
+                        )),
+                        cx,
+                    );
+                } else {
+                    view.play_item(id, cx);
+                }
+            };
+        let heading = div()
+            .mt(px(16.))
+            .w_full()
+            .text_size(px(text_size))
+            .line_height(relative(1.2))
+            .font_weight(FontWeight::MEDIUM)
+            // The web wraps a long title and hides what falls past two lines,
+            // without an ellipsis.
+            .max_h(px(text_size * 1.2 * 2.))
+            .overflow_hidden()
+            .when(artist, |title| title.text_center())
+            .child(left_to_right(title));
+        let heading = if controls.is_some() {
+            let open = open.clone();
+            heading
+                .id(("card-title", id))
+                .role(Role::Link)
+                .tab_index(0)
+                .focus_visible(|style| {
+                    style.shadow(vec![
+                        BoxShadow::new(px(0.), px(0.), rgb(0x3ea6ff).into())
+                            .spread_radius(px(1.))
+                            .inset(),
+                    ])
+                })
+                .on_click(cx.listener(move |view, event, window, cx| {
+                    cx.stop_propagation();
+                    open(view, event, window, cx);
+                }))
+                .into_any_element()
+        } else {
+            heading.into_any_element()
+        };
         div()
             .id(("card", id))
             .track_focus(&focus)
@@ -794,32 +891,22 @@ impl Music {
             .child(art.when(!artist, |art| {
                 art.child(
                     self.menu_button(("card-menu", id), cx, open_menu.clone())
+                        .when_some(controls.as_ref(), |button, (_, menu)| {
+                            button.track_focus(menu)
+                        })
                         .absolute()
                         .right(px(4.))
                         .top(px(8.))
                         .size(px(36.))
                         .opacity(0.)
                         .group_hover("music-card", |style| style.opacity(1.))
-                        .when(keyboard_focus, |menu| menu.opacity(1.))
+                        .when(keyboard_focus && !play_focused, |menu| menu.opacity(1.))
                         .menu_focus_style(self.theme, self.quiet_menu_button, |style| {
                             style.opacity(1.)
                         }),
                 )
             }))
-            .child(
-                div()
-                    .mt(px(16.))
-                    .w_full()
-                    .text_size(px(text_size))
-                    .line_height(relative(1.2))
-                    .font_weight(FontWeight::MEDIUM)
-                    // The web wraps a long title and hides what falls past two lines,
-                    // without an ellipsis.
-                    .max_h(px(text_size * 1.2 * 2.))
-                    .overflow_hidden()
-                    .when(artist, |title| title.text_center())
-                    .child(left_to_right(title)),
-            )
+            .child(heading)
             .child({
                 let line = div()
                     .mt(px(3.))
@@ -862,20 +949,7 @@ impl Music {
                 }),
             )
             .page_link(link_route, cx)
-            .on_click(cx.listener(move |view, _, window, cx| {
-                window.focus(&view.focus, cx);
-                if let Some(collection) = &collection {
-                    view.navigate(
-                        Route::Browse(BrowseLink::new(
-                            collection.id.clone(),
-                            collection.title.clone(),
-                        )),
-                        cx,
-                    );
-                } else {
-                    view.play_item(id, cx);
-                }
-            }))
+            .on_click(cx.listener(open))
             .into_any_element()
     }
 
@@ -1349,21 +1423,23 @@ impl Music {
                         )
                         .children(checkbox)
                 });
-                // Like the web, a hovered row shortens its text to make room for
-                // the controls and hides the duration, so the page's backdrop
-                // shows around them. The slot collapses rather than hiding, since
-                // a hidden element skips painting its children.
+                // Wide album and playlist rows reserve the controls' space even
+                // when the pointer leaves. Narrower rows give it back to the text.
                 const CONTROLS_WIDTH: f32 = 126.5;
+                let reserve = selectable && page.tier >= Tier::Large;
                 let controls = div()
                     .id(("track-controls", index))
                     .h(px(36.))
                     .overflow_hidden()
-                    .w(px(if keyboard_controls {
+                    .w(px(if keyboard_controls || reserve {
                         CONTROLS_WIDTH
                     } else {
                         0.
                     }))
-                    .group_hover("music-row", |style| style.w(px(CONTROLS_WIDTH)))
+                    .when(reserve && !keyboard_controls, |controls| {
+                        controls.opacity(0.)
+                    })
+                    .group_hover("music-row", |style| style.w(px(CONTROLS_WIDTH)).opacity(1.))
                     .child(
                         div()
                             .flex()
