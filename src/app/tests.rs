@@ -239,6 +239,15 @@ fn narrow_grids_drop_columns_at_the_webs_breakpoints() {
 }
 
 #[test]
+fn music_videos_stay_four_across_on_the_widest_windows() {
+    use super::pages::PageLayout;
+
+    for window in [936., 1280., 1920., 2560.] {
+        assert_eq!(PageLayout::new(window, window - 240.).video_grid().0, 4);
+    }
+}
+
+#[test]
 fn page_layout_centers_columns_in_the_full_area_beside_the_guide() {
     use super::pages::PageLayout;
 
