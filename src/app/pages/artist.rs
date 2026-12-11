@@ -12,10 +12,140 @@ struct ArtistBiography {
     links: Vec<FocusHandle>,
 }
 
-#[derive(Default)]
-struct AboutLinkFocus {
+struct ArtistAbout {
+    toggle: FocusHandle,
     links: Vec<FocusHandle>,
     focused: Option<usize>,
+    hovered: Option<usize>,
+    expanded: bool,
+    /// How far the clamped biography has scrolled to show a focused link. Like the web's,
+    /// it stays when focus leaves or the biography opens and closes.
+    scroll: Pixels,
+}
+
+/// The web clamps a narrow About biography to four lines when it runs longer.
+const ABOUT_LINES: usize = 4;
+const ABOUT_LINE_HEIGHT: f32 = 14. * 1.4;
+
+/// The narrow About biography as the web lays it out: its links are inline blocks that
+/// move whole to the next line, where GPUI would wrap a URL at `/`, so a word joiner
+/// holds each link together. Clamped, every run of spaces and line breaks becomes one
+/// space, as CSS does by default. Returns the text and where each link moved to.
+fn about_text(
+    text: &str,
+    links: &[(Range<usize>, reqwest::Url)],
+    collapse: bool,
+) -> (SharedString, Vec<Range<usize>>) {
+    let mut out = String::with_capacity(text.len());
+    let mut moved = vec![0; text.len() + 1];
+    let mut gap = false;
+    for (index, ch) in text.char_indices() {
+        moved[index] = out.len();
+        if collapse && matches!(ch, ' ' | '\t' | '\n' | '\r') {
+            gap = !out.is_empty();
+            continue;
+        }
+        if std::mem::take(&mut gap) {
+            out.push(' ');
+            moved[index] = out.len();
+        }
+        if links
+            .iter()
+            .any(|(range, _)| range.start < index && index < range.end)
+        {
+            out.push('\u{2060}');
+        }
+        out.push(ch);
+    }
+    moved[text.len()] = out.len();
+    let links = links
+        .iter()
+        .map(|(range, _)| moved[range.start]..moved[range.end])
+        .collect();
+    (out.into(), links)
+}
+
+/// How many lines `text` wraps to in the About biography's style at `width`.
+fn about_rows(text: &SharedString, width: Pixels, window: &Window) -> usize {
+    let run = window.text_style().to_run(text.len());
+    window
+        .text_system()
+        .shape_text(text.clone(), px(14.), &[run], Some(width), None)
+        .map_or(0, |lines| {
+            lines
+                .iter()
+                .map(|line| line.wrap_boundaries.len() + 1)
+                .sum()
+        })
+}
+
+/// Chrome's keyboard focus ring: 2px of the link blue inside 1px of white.
+fn paint_focus_ring(bounds: Bounds<Pixels>, window: &mut Window) {
+    for (spread, radius, width, color) in [
+        (2., 5., 1., gpui::white()),
+        (1., 4., 2., rgb(0x3ea6ff).into()),
+    ] {
+        window.paint_quad(quad(
+            bounds.dilate(px(spread)),
+            px(radius),
+            gpui::transparent_black(),
+            px(width),
+            color,
+            BorderStyle::Solid,
+        ));
+    }
+}
+
+/// Chrome's four-line clamp ends the fourth line with an ellipsis, after its last word
+/// when that leaves room and over its last characters when not. The lines past it stay
+/// laid out, for a focused link to scroll into view.
+fn paint_clamp_ellipsis(layout: &TextLayout, background: Hsla, window: &mut Window, cx: &mut App) {
+    let Some(line) = layout.line_layouts().into_iter().next() else {
+        return;
+    };
+    let raw = &line.unwrapped_layout;
+    let row_start = |row: usize| {
+        row.checked_sub(1)
+            .and_then(|wrap| line.wrap_boundaries.get(wrap))
+            .map_or(0, |wrap| raw.runs[wrap.run_ix].glyphs[wrap.glyph_ix].index)
+    };
+    let (start, end) = (row_start(ABOUT_LINES - 1), row_start(ABOUT_LINES));
+    if line.wrap_boundaries.len() < ABOUT_LINES {
+        return;
+    }
+    let text = layout.text();
+    let x = |index: usize| raw.x_for_index(index) - raw.x_for_index(start);
+    let bounds = layout.bounds();
+    let ellipsis = window.text_system().shape_line(
+        "…".into(),
+        px(14.),
+        &[window.text_style().to_run("…".len())],
+        None,
+    );
+    let mut at = start + text.get(start..end).unwrap_or_default().trim_end().len();
+    while at > start && x(at) + ellipsis.width > bounds.size.width {
+        at = text
+            .get(..at)
+            .and_then(|text| text.char_indices().last())
+            .map_or(start, |(index, _)| index);
+    }
+    let top = bounds.top() + layout.line_height() * (ABOUT_LINES - 1) as f32;
+    let left = bounds.left() + x(at);
+    window.paint_quad(fill(
+        Bounds::from_corners(
+            point(left, top),
+            point(bounds.right(), top + layout.line_height()),
+        ),
+        background,
+    ));
+    let _ = ellipsis.paint(
+        point(left, top),
+        layout.line_height(),
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
 }
 
 fn open_biography_link(url: &reqwest::Url, cx: &mut App) {
@@ -608,118 +738,233 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.page_layout(window).tier != Tier::Narrow || self.page.description.is_empty() {
+        let layout = self.page_layout(window);
+        if layout.tier != Tier::Narrow || self.page.description.is_empty() {
             return div().into_any_element();
         }
         let Some(header) = self.page.header.as_ref() else {
             return div().into_any_element();
         };
-        let description = if !header.description_links.is_empty() {
-            let state = window.use_keyed_state(("artist-about-links", self.list_id), cx, |_, _| {
-                AboutLinkFocus::default()
+        let links = &header.description_links;
+        let (preview, preview_links) = about_text(&self.page.description, links, true);
+        let expandable = about_rows(&preview, px(layout.column), window) > ABOUT_LINES;
+        let state =
+            window.use_keyed_state(("artist-about", self.list_id), cx, |_, cx| ArtistAbout {
+                toggle: cx.focus_handle().tab_index(0).tab_stop(true),
+                links: Vec::new(),
+                focused: None,
+                hovered: None,
+                expanded: false,
+                scroll: px(0.),
             });
-            let (focused, reveal) = state.update(cx, |state, cx| {
-                state.links.resize_with(header.description_links.len(), || {
-                    cx.focus_handle().tab_index(0).tab_stop(true)
-                });
-                let focused = state.links.iter().position(|link| link.is_focused(window));
-                let previous = std::mem::replace(&mut state.focused, focused);
-                (focused, focused != previous)
+        let (focused, reveal) = state.update(cx, |state, cx| {
+            state.links.resize_with(links.len(), || {
+                cx.focus_handle().tab_index(0).tab_stop(true)
             });
-            let handles = &state.read(cx).links;
-            let outline = focused.map(|index| {
+            let focused = state.links.iter().position(|link| link.is_focused(window));
+            let previous = std::mem::replace(&mut state.focused, focused);
+            (focused, focused != previous)
+        });
+        let about = state.read(cx);
+        let (toggle, hovered, scroll) = (about.toggle.clone(), about.hovered, about.scroll);
+        let collapsed = expandable && !about.expanded;
+        let (text, ranges) = if collapsed {
+            (preview, preview_links)
+        } else {
+            about_text(&self.page.description, links, false)
+        };
+        // Links in a biography that opens are blue and turn white under the pointer; a
+        // biography short enough to show whole keeps them white.
+        let blue: Hsla = rgb(0x3ea6ff).into();
+        let text = StyledText::new(text).with_highlights(ranges.iter().enumerate().map(
+            |(index, range)| {
                 (
-                    header.description_links[index].0.clone(),
-                    reveal.then(|| handles[index].clone()),
+                    range.clone(),
+                    HighlightStyle {
+                        color: Some(if expandable && hovered != Some(index) {
+                            blue
+                        } else {
+                            self.theme.text
+                        }),
+                        ..Default::default()
+                    },
+                )
+            },
+        ));
+        let layout = text.layout().clone();
+        let handles = &about.links;
+        let controls =
+            biography_link_controls("artist-about-link", &self.page.description, links, handles);
+        let outline = focused.map(|index| {
+            (
+                ranges[index].clone(),
+                reveal.then(|| handles[index].clone()),
+            )
+        });
+        #[cfg(all(test, unix))]
+        {
+            let handles = handles.clone();
+            crate::app::native_tests::render::observe_biography(
+                expandable.then_some(&toggle),
+                &handles,
+                Some(&layout),
+                cx,
+            );
+        }
+        let body = div()
+            .relative()
+            .when(collapsed, |body| body.mt(-scroll))
+            .child(primary_text_links(
+                "artist-about-biography",
+                text,
+                ranges
+                    .iter()
+                    .cloned()
+                    .zip(links.iter().map(|(_, url)| url.clone()))
+                    .collect(),
+                open_biography_link,
+                window,
+                cx,
+            ))
+            .children(controls)
+            .when(collapsed, |body| {
+                let layout = layout.clone();
+                let background = self.theme.bg;
+                body.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |_, _, window, cx| {
+                            paint_clamp_ellipsis(&layout, background, window, cx)
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
                 )
             });
-            let controls = biography_link_controls(
-                "artist-about-link",
-                &self.page.description,
-                &header.description_links,
-                handles,
-            );
-            let text = StyledText::new(self.page.description.clone());
-            let layout = text.layout().clone();
-            #[cfg(all(test, unix))]
-            {
-                let handles = handles.clone();
-                crate::app::native_tests::render::observe_biography(
-                    None,
-                    &handles,
-                    Some(&layout),
-                    cx,
-                );
+        let link_at = {
+            let layout = layout.clone();
+            let ranges = ranges.clone();
+            move |position: Point<Pixels>| {
+                let index = layout.index_for_position(position).ok()?;
+                ranges.iter().position(|range| range.contains(&index))
             }
+        };
+        let description = if expandable {
+            let hover = state.clone();
+            let leave = state.clone();
+            let click = state.clone();
+            let link_under_click = link_at.clone();
             div()
-                .relative()
-                .child(primary_text_links(
-                    "artist-about-biography",
-                    text,
-                    header.description_links.clone(),
-                    open_biography_link,
-                    window,
-                    cx,
-                ))
-                .children(controls)
-                .when_some(outline, |body, (range, reveal)| {
-                    let list = self.detail_list.state.clone();
-                    body.child(
-                        canvas(
-                            move |_, window, _| {
-                                let bounds = citation_bounds(&layout, range);
-                                if let Some(focus) = reveal
-                                    && let Some(first) = bounds.first()
-                                    && let Some(last) = bounds.last()
-                                {
-                                    let top = first.top() - px(2.);
-                                    let bottom = last.bottom() + px(2.);
-                                    window.on_next_frame(move |window, _| {
-                                        if !focus.is_focused(window) {
-                                            return;
-                                        }
-                                        // Like Chrome, focus centers a link that is not wholly in view.
-                                        let viewport = list.viewport_bounds();
-                                        if top < viewport.top() || bottom > viewport.bottom() {
-                                            let distance =
-                                                (top + bottom) / 2. - viewport.center().y;
-                                            list.scroll_by(distance);
-                                            window.refresh();
-                                        }
-                                    });
-                                }
-                                bounds
-                            },
-                            |_, bounds, window, _| {
-                                if !window.last_input_was_keyboard() {
-                                    return;
-                                }
-                                // Chrome's focus ring: 2px of the link blue inside 1px of white.
-                                for bounds in bounds {
-                                    for (spread, radius, width, color) in [
-                                        (2., 5., 1., gpui::white()),
-                                        (1., 4., 2., rgb(0x3ea6ff).into()),
-                                    ] {
-                                        window.paint_quad(quad(
-                                            bounds.dilate(px(spread)),
-                                            px(radius),
-                                            gpui::transparent_black(),
-                                            px(width),
-                                            color,
-                                            BorderStyle::Solid,
-                                        ));
-                                    }
-                                }
-                            },
-                        )
-                        .absolute()
-                        .inset_0(),
-                    )
+                .id("artist-about-description")
+                .track_focus(&toggle)
+                .role(Role::Button)
+                .aria_expanded(!collapsed)
+                .cursor_pointer()
+                .when(collapsed, |text| {
+                    text.h(px(ABOUT_LINES as f32 * ABOUT_LINE_HEIGHT))
+                        .overflow_hidden()
+                })
+                .child(body)
+                .on_mouse_move(move |event, _, cx| {
+                    let over = link_at(event.position);
+                    hover.update(cx, |state, cx| {
+                        if state.hovered != over {
+                            state.hovered = over;
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_hover(move |inside, _, cx| {
+                    if !inside {
+                        leave.update(cx, |state, cx| {
+                            if state.hovered.take().is_some() {
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
+                .on_click(move |event, _, cx| {
+                    if let ClickEvent::Mouse(mouse) = event
+                        && (!event.standard_click()
+                            || link_under_click(mouse.up.position).is_some())
+                    {
+                        return;
+                    }
+                    click.update(cx, |state, cx| {
+                        state.expanded = !state.expanded;
+                        cx.notify();
+                    });
                 })
                 .into_any_element()
         } else {
-            self.page.description.clone().into_any_element()
+            body.into_any_element()
         };
+        let list = self.detail_list.state.clone();
+        let rings = canvas(
+            move |bounds, window, _cx| {
+                #[cfg(all(test, unix))]
+                crate::app::native_tests::render::observe_about_clamp(
+                    collapsed.then_some(bounds),
+                    _cx,
+                );
+                let fragments = outline
+                    .as_ref()
+                    .map(|(range, _)| citation_bounds(&layout, range.clone()))
+                    .unwrap_or_default();
+                if let Some((_, Some(focus))) = outline
+                    && let Some(first) = fragments.first()
+                    && let Some(last) = fragments.last()
+                {
+                    let mut top = first.top() - px(2.);
+                    let mut bottom = last.bottom() + px(2.);
+                    let mut clamp_scroll = None;
+                    // Like Chrome, focus centers a link that is not wholly in view, first in
+                    // the clamped biography and then in the page.
+                    if collapsed && (top < bounds.top() || bottom > bounds.bottom()) {
+                        let text = layout.bounds();
+                        let most = (text.size.height - bounds.size.height).max(px(0.));
+                        let target = ((top + bottom) / 2. - text.top() - bounds.size.height / 2.)
+                            .max(px(0.))
+                            .min(most);
+                        top -= target - scroll;
+                        bottom -= target - scroll;
+                        clamp_scroll = Some(target);
+                    }
+                    let state = state.clone();
+                    window.on_next_frame(move |window, cx| {
+                        if !focus.is_focused(window) {
+                            return;
+                        }
+                        if let Some(scroll) = clamp_scroll {
+                            state.update(cx, |state, cx| {
+                                state.scroll = scroll;
+                                cx.notify();
+                            });
+                        }
+                        let viewport = list.viewport_bounds();
+                        if top < viewport.top() || bottom > viewport.bottom() {
+                            list.scroll_by((top + bottom) / 2. - viewport.center().y);
+                        }
+                        window.refresh();
+                    });
+                }
+                fragments
+            },
+            move |bounds, fragments, window, _| {
+                if !window.last_input_was_keyboard() {
+                    return;
+                }
+                if toggle.is_focused(window) {
+                    paint_focus_ring(bounds, window);
+                }
+                for fragment in fragments {
+                    paint_focus_ring(fragment, window);
+                }
+            },
+        )
+        .absolute()
+        .inset_0();
+        let description = div().relative().child(description).child(rings);
         div()
             .w_full()
             .px(px(inset))
@@ -1030,7 +1275,22 @@ fn collapse_spaces<T>(
 
 #[cfg(test)]
 mod tests {
-    use super::collapse_spaces;
+    use super::{about_text, collapse_spaces};
+
+    #[test]
+    fn about_text_joins_each_link_and_collapses_only_when_clamped() {
+        let text = "Bio.\n\nFrom (https://a.b/c) end ";
+        let link = text.find("https").unwrap();
+        let url: reqwest::Url = "https://a.b/c".parse().unwrap();
+        let links = [(link..link + "https://a.b/c".len(), url)];
+        let joined = "h\u{2060}t\u{2060}t\u{2060}p\u{2060}s\u{2060}:\u{2060}/\u{2060}/\u{2060}a\u{2060}.\u{2060}b\u{2060}/\u{2060}c";
+        let (clamped, ranges) = about_text(text, &links, true);
+        assert_eq!(clamped.as_ref(), format!("Bio. From ({joined}) end"));
+        assert_eq!(clamped.get(ranges[0].clone()), Some(joined));
+        let (whole, ranges) = about_text(text, &links, false);
+        assert_eq!(whole.as_ref(), format!("Bio.\n\nFrom ({joined}) end "));
+        assert_eq!(whole.get(ranges[0].clone()), Some(joined));
+    }
 
     #[test]
     fn biography_preview_collapses_spaces_and_keeps_links_on_their_words() {
