@@ -17,6 +17,7 @@ struct AboutLinkFocus {
     toggle: Option<FocusHandle>,
     links: Vec<FocusHandle>,
     focused: Option<usize>,
+    hovered: Option<usize>,
 }
 
 pub(super) struct ArtistAbout {
@@ -789,7 +790,20 @@ impl Music {
         let collapsed = toggle.is_some() && !about.expanded;
         let scroll = about.scroll.clone();
         let (text, ranges) = about_text(&self.page.description, links, collapsed);
-        let text = StyledText::new(text);
+        let text = StyledText::new(text).with_highlights(ranges.iter().enumerate().map(
+            |(index, range)| {
+                let hovered = focus.hovered == Some(index);
+                let style = HighlightStyle {
+                    color: (toggle.is_some() && !hovered).then(|| rgb(0x3ea6ff).into()),
+                    underline: (toggle.is_none() && hovered).then_some(UnderlineStyle {
+                        thickness: px(1.),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                };
+                (range.clone(), style)
+            },
+        ));
         let layout = text.layout().clone();
         let handles = &focus.links;
         let controls =
@@ -839,8 +853,15 @@ impl Music {
                     .inset_0(),
                 )
             });
-        let description = if let Some(toggle) = toggle {
+        let link_at = {
             let layout = layout.clone();
+            move |point| {
+                let index = layout.index_for_position(point).ok()?;
+                ranges.iter().position(|range| range.contains(&index))
+            }
+        };
+        let description = if let Some(toggle) = toggle {
+            let link_at = link_at.clone();
             div()
                 .id("artist-about-description")
                 .track_focus(&toggle)
@@ -855,18 +876,12 @@ impl Music {
                 })
                 .child(body)
                 .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
-                    if let ClickEvent::Mouse(mouse) = event {
-                        let on_link = |point| {
-                            layout.index_for_position(point).is_ok_and(|index| {
-                                ranges.iter().any(|range| range.contains(&index))
-                            })
-                        };
-                        if !event.standard_click()
-                            || on_link(mouse.down.position)
-                            || on_link(mouse.up.position)
-                        {
-                            return;
-                        }
+                    if let ClickEvent::Mouse(mouse) = event
+                        && (!event.standard_click()
+                            || link_at(mouse.down.position).is_some()
+                            || link_at(mouse.up.position).is_some())
+                    {
+                        return;
                     }
                     if let Some(about) = &mut view.detail_list.artist_about {
                         about.expanded = !about.expanded;
@@ -929,7 +944,26 @@ impl Music {
         )
         .absolute()
         .inset_0();
-        let description = div().relative().child(description).child(rings);
+        let set_hover = move |index, cx: &mut App| {
+            if state.read(cx).hovered != index {
+                state.update(cx, |state, cx| {
+                    state.hovered = index;
+                    cx.notify();
+                });
+            }
+        };
+        let leave = set_hover.clone();
+        let description = div()
+            .id("artist-about-text")
+            .relative()
+            .child(description)
+            .child(rings)
+            .on_mouse_move(move |event, _, cx| set_hover(link_at(event.position), cx))
+            .on_hover(move |inside, _, cx| {
+                if !inside {
+                    leave(None, cx);
+                }
+            });
         div()
             .w_full()
             .px(px(inset))
