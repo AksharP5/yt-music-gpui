@@ -485,10 +485,16 @@ impl Music {
         // below 616 px) as top margin on the stacked side panel.
         let gap = if width < 616. { 32. } else { 64. };
         let slot = inner * 9. / 16.;
-        let shown = self.player_media(media, inner, slot, window, cx);
+        let media_width = if media.video && scrolling::scrollbars_always_shown() {
+            inner - 15.
+        } else {
+            inner
+        };
+        let shown = self.player_media(media, media_width, slot, window, cx);
         let main = div()
             .relative()
             .flex_shrink_0()
+            .w(px(media_width))
             .py(px(STACKED_MEDIA_MARGIN))
             .flex()
             .flex_col()
