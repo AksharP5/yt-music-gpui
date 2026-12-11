@@ -153,6 +153,8 @@ Right-click a song, card or collection for its menu. Use ↑ and ↓ to move bet
 
 In podcast episode notes, use Tab and Shift+Tab to move through links. Press Enter to open the focused link.
 
+On a narrow artist page, Tab and Shift+Tab move through the links in **About** and scroll them into view. Press Enter to open the focused link.
+
 The player keeps the selected tab when you change tracks. Lyrics, Comments and Related show when their content is unavailable.
 
 When YouTube Music has timings for a song, Lyrics highlights the line being sung and keeps it in view. Scroll to read elsewhere; the lyrics return to the current line about three seconds after you stop. Click a line to play from it. Songs without timings show plain lyrics.

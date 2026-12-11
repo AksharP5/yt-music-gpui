@@ -3,12 +3,95 @@
 use super::super::*;
 use super::{PageLayout, Tier};
 use crate::catalog::{CollectionDetails, PageHeader};
+use std::ops::Range;
 
 struct ArtistBiography {
     open: bool,
     focus_first_link: bool,
     toggle: FocusHandle,
     links: Vec<FocusHandle>,
+}
+
+#[derive(Default)]
+struct AboutLinkFocus {
+    links: Vec<FocusHandle>,
+    focused: Option<usize>,
+}
+
+fn open_biography_link(url: &reqwest::Url, cx: &mut App) {
+    #[cfg(all(test, unix))]
+    if crate::app::native_tests::render::record_biography_open(url, cx) {
+        return;
+    }
+    cx.open_url(url.as_str());
+}
+
+fn biography_link_controls(
+    id: &'static str,
+    description: &str,
+    links: &[(Range<usize>, reqwest::Url)],
+    handles: &[FocusHandle],
+) -> Vec<Stateful<Div>> {
+    links
+        .iter()
+        .zip(handles)
+        .enumerate()
+        .filter_map(|(index, ((range, url), focus))| {
+            let label = description.get(range.clone())?.to_owned();
+            let url = url.clone();
+            Some(
+                div()
+                    .id((id, index))
+                    .track_focus(focus)
+                    .role(Role::Link)
+                    .aria_label(label)
+                    .absolute()
+                    .size(px(0.))
+                    .on_click(move |_, _, cx| open_biography_link(&url, cx)),
+            )
+        })
+        .collect()
+}
+
+fn citation_bounds(layout: &TextLayout, range: Range<usize>) -> Vec<Bounds<Pixels>> {
+    let mut fragments = Vec::new();
+    let origin = layout.bounds().origin;
+    let height = layout.line_height();
+    let mut y = origin.y;
+    let mut line_start = 0;
+    for line in layout.line_layouts() {
+        let line_end = line_start + line.len();
+        if line_end > range.start && line_start < range.end {
+            let raw = &line.unwrapped_layout;
+            let mut fragment_start = 0;
+            let fragment_ends = line
+                .wrap_boundaries
+                .iter()
+                .map(|wrap| raw.runs[wrap.run_ix].glyphs[wrap.glyph_ix].index);
+            for (row, fragment_end) in fragment_ends.chain([line.len()]).enumerate() {
+                let start = range.start.saturating_sub(line_start).max(fragment_start);
+                let end = (range.end - line_start).min(fragment_end);
+                if start < end {
+                    let left = raw.x_for_index(start);
+                    let right = raw.x_for_index(end);
+                    fragments.push(Bounds::new(
+                        point(
+                            origin.x + left.min(right) - raw.x_for_index(fragment_start),
+                            y + height * row,
+                        ),
+                        size((right - left).abs(), height),
+                    ));
+                }
+                fragment_start = fragment_end;
+            }
+        }
+        if line_end >= range.end {
+            break;
+        }
+        y += line.size(height).height;
+        line_start = line_end + 1;
+    }
+    fragments
 }
 
 impl Music {
@@ -138,17 +221,10 @@ impl Music {
         .absolute()
         .inset_0();
         let blue = rgb(0x3ea6ff).into();
-        let follow = |url: &reqwest::Url, cx: &mut App| {
-            #[cfg(all(test, unix))]
-            if crate::app::native_tests::render::record_biography_open(url, cx) {
-                return;
-            }
-            cx.open_url(url.as_str());
-        };
         let description = if !open {
             // The web shows and opens links in the clamped two lines too.
             #[cfg(all(test, unix))]
-            crate::app::native_tests::render::observe_biography(&toggle, &[], None, cx);
+            crate::app::native_tests::render::observe_biography(Some(&toggle), &[], None, cx);
             let (preview, links) =
                 collapse_spaces(&self.page.description, header.description_links);
             if links.is_empty() {
@@ -164,12 +240,19 @@ impl Music {
                             },
                         )
                     }));
-                primary_text_links("artist-biography", text, links, follow, window, cx)
-                    .into_any_element()
+                primary_text_links(
+                    "artist-biography",
+                    text,
+                    links,
+                    open_biography_link,
+                    window,
+                    cx,
+                )
+                .into_any_element()
             }
         } else if header.description_links.is_empty() {
             #[cfg(all(test, unix))]
-            crate::app::native_tests::render::observe_biography(&toggle, &[], None, cx);
+            crate::app::native_tests::render::observe_biography(Some(&toggle), &[], None, cx);
             self.page.description.clone().into_any_element()
         } else {
             let focus_first_link = biography.update(cx, |state, cx| {
@@ -205,31 +288,17 @@ impl Music {
             } else {
                 None
             };
-            let controls = header
-                .description_links
-                .iter()
-                .zip(handles)
-                .enumerate()
-                .filter_map(|(index, ((range, url), focus))| {
-                    let label = self.page.description.get(range.clone())?.to_owned();
-                    let url = url.clone();
-                    Some(
-                        div()
-                            .id(("artist-biography-link", index))
-                            .track_focus(focus)
-                            .role(Role::Link)
-                            .aria_label(label)
-                            .absolute()
-                            .size(px(0.))
-                            .on_click(move |_, _, cx| follow(&url, cx)),
-                    )
-                })
-                .collect::<Vec<_>>();
+            let controls = biography_link_controls(
+                "artist-biography-link",
+                &self.page.description,
+                &header.description_links,
+                handles,
+            );
             #[cfg(all(test, unix))]
             {
                 let handles = handles.clone();
                 crate::app::native_tests::render::observe_biography(
-                    &toggle,
+                    Some(&toggle),
                     &handles,
                     Some(&layout),
                     cx,
@@ -241,7 +310,7 @@ impl Music {
                     "artist-biography",
                     text,
                     header.description_links,
-                    follow,
+                    open_biography_link,
                     window,
                     cx,
                 ))
@@ -546,15 +615,108 @@ impl Music {
             return div().into_any_element();
         };
         let description = if !header.description_links.is_empty() {
-            primary_text_links(
-                "artist-about-biography",
-                StyledText::new(self.page.description.clone()),
-                header.description_links.clone(),
-                |url: &reqwest::Url, cx: &mut App| cx.open_url(url.as_str()),
-                window,
-                cx,
-            )
-            .into_any_element()
+            let state = window.use_keyed_state(("artist-about-links", self.list_id), cx, |_, _| {
+                AboutLinkFocus::default()
+            });
+            let (focused, reveal) = state.update(cx, |state, cx| {
+                state.links.resize_with(header.description_links.len(), || {
+                    cx.focus_handle().tab_index(0).tab_stop(true)
+                });
+                let focused = state.links.iter().position(|link| link.is_focused(window));
+                let previous = std::mem::replace(&mut state.focused, focused);
+                (focused, focused != previous)
+            });
+            let handles = &state.read(cx).links;
+            let outline = focused.map(|index| {
+                (
+                    header.description_links[index].0.clone(),
+                    reveal.then(|| handles[index].clone()),
+                )
+            });
+            let controls = biography_link_controls(
+                "artist-about-link",
+                &self.page.description,
+                &header.description_links,
+                handles,
+            );
+            let text = StyledText::new(self.page.description.clone());
+            let layout = text.layout().clone();
+            #[cfg(all(test, unix))]
+            {
+                let handles = handles.clone();
+                crate::app::native_tests::render::observe_biography(
+                    None,
+                    &handles,
+                    Some(&layout),
+                    cx,
+                );
+            }
+            div()
+                .relative()
+                .child(primary_text_links(
+                    "artist-about-biography",
+                    text,
+                    header.description_links.clone(),
+                    open_biography_link,
+                    window,
+                    cx,
+                ))
+                .children(controls)
+                .when_some(outline, |body, (range, reveal)| {
+                    let list = self.detail_list.state.clone();
+                    body.child(
+                        canvas(
+                            move |_, window, _| {
+                                let bounds = citation_bounds(&layout, range);
+                                if let Some(focus) = reveal
+                                    && let Some(first) = bounds.first()
+                                    && let Some(last) = bounds.last()
+                                {
+                                    let top = first.top() - px(2.);
+                                    let bottom = last.bottom() + px(2.);
+                                    window.on_next_frame(move |window, _| {
+                                        if !focus.is_focused(window) {
+                                            return;
+                                        }
+                                        // Like Chrome, focus centers a link that is not wholly in view.
+                                        let viewport = list.viewport_bounds();
+                                        if top < viewport.top() || bottom > viewport.bottom() {
+                                            let distance =
+                                                (top + bottom) / 2. - viewport.center().y;
+                                            list.scroll_by(distance);
+                                            window.refresh();
+                                        }
+                                    });
+                                }
+                                bounds
+                            },
+                            |_, bounds, window, _| {
+                                if !window.last_input_was_keyboard() {
+                                    return;
+                                }
+                                // Chrome's focus ring: 2px of the link blue inside 1px of white.
+                                for bounds in bounds {
+                                    for (spread, radius, width, color) in [
+                                        (2., 5., 1., gpui::white()),
+                                        (1., 4., 2., rgb(0x3ea6ff).into()),
+                                    ] {
+                                        window.paint_quad(quad(
+                                            bounds.dilate(px(spread)),
+                                            px(radius),
+                                            gpui::transparent_black(),
+                                            px(width),
+                                            color,
+                                            BorderStyle::Solid,
+                                        ));
+                                    }
+                                }
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                })
+                .into_any_element()
         } else {
             self.page.description.clone().into_any_element()
         };

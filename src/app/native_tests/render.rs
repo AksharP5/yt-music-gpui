@@ -3738,14 +3738,14 @@ struct BiographyControls {
 impl gpui::Global for BiographyControls {}
 
 pub(in crate::app) fn observe_biography(
-    toggle: &gpui::FocusHandle,
+    toggle: Option<&gpui::FocusHandle>,
     links: &[gpui::FocusHandle],
     text: Option<&gpui::TextLayout>,
     cx: &mut App,
 ) {
     if cx.has_global::<BiographyControls>() {
         let controls = cx.global_mut::<BiographyControls>();
-        controls.toggle = Some(toggle.clone());
+        controls.toggle = toggle.cloned();
         controls.links = links.to_vec();
         controls.text = text.cloned();
     }
@@ -3759,6 +3759,85 @@ pub(in crate::app) fn record_biography_open(url: &reqwest::Url, cx: &mut App) ->
         .opened
         .push(url.clone());
     true
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data; URLs are intercepted"]
+fn narrow_artist_about_tabs_reveal_and_open_both_citations() -> Result<()> {
+    use crate::catalog::BrowseLink;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let mut page = crate::catalog::parse_page(
+            &serde_json::from_str(include_str!(
+                "../../fixtures/artists/daft-punk-attribution.json"
+            ))
+            .unwrap(),
+            "Daft Punk",
+        )
+        .unwrap();
+        let links = &mut page.header.as_mut().unwrap().description_links;
+        let gap = "\nBiography text.".repeat(65);
+        let [wiki, license] = links.as_mut_slice() else {
+            panic!("Expected two citations");
+        };
+        page.description.insert_str(license.0.start, &gap);
+        license.0 = license.0.start + gap.len()..license.0.end + gap.len();
+        page.description.insert_str(wiki.0.start, &gap);
+        for (range, _) in links.iter_mut() {
+            range.start += gap.len();
+            range.end += gap.len();
+        }
+        let links = links.clone();
+
+        resize_for_render(&mut ui, (850., 900.), |music, window, cx| {
+            cx.set_global(BiographyControls::default());
+            let artist = BrowseLink::new("UC_kRDKYrUlrbtrSiyu5Tflg", "Daft Punk");
+            set_responsive_page(music, Route::Browse(artist), page, true);
+            window.focus(&music.page_start, cx);
+        });
+        ui.frame().await;
+        let visible = |view: &Music, cx: &App, index: usize| {
+            let text = cx.global::<BiographyControls>().text.as_ref().unwrap();
+            let position = text.position_for_index(links[index].0.start + 1).unwrap();
+            let viewport = view.detail_list.state.viewport_bounds();
+            viewport.contains(&(position + point(px(0.), px(1.))))
+                && viewport.contains(&(position + point(px(0.), text.line_height())))
+        };
+        let focused = |window: &Window, cx: &App| {
+            let links = &cx.global::<BiographyControls>().links;
+            links.iter().position(|link| link.is_focused(window))
+        };
+        for _ in 0..12 {
+            ui.key("tab").await;
+            if ui.update(|_, window, cx| focused(window, cx).is_some()) {
+                break;
+            }
+        }
+        for (step, (key, index)) in [("", 0), ("tab", 1), ("shift-tab", 0)]
+            .into_iter()
+            .enumerate()
+        {
+            if step > 0 {
+                ui.update(|view, _, cx| assert!(!visible(view, cx, index)));
+                ui.key(key).await;
+            }
+            ui.frame().await;
+            ui.update(|view, window, cx| {
+                assert_eq!(focused(window, cx), Some(index));
+                assert!(
+                    visible(view, cx, index),
+                    "Focused citation {index} is clipped"
+                );
+            });
+            ui.key("enter").await;
+        }
+        ui.update(|_, _, cx| {
+            assert_eq!(
+                cx.global::<BiographyControls>().opened,
+                [links[0].1.clone(), links[1].1.clone(), links[0].1.clone()]
+            );
+        });
+    })
 }
 
 #[test]
