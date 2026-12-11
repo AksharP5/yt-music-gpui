@@ -1082,7 +1082,6 @@ impl Music {
         }
         self.cancel_queue_drag();
         let removed_current = self.library.queue.remove(index);
-        self.show_toast("Removed from queue", cx);
         // The visible rows still belong to the old queue. Only Next should
         // advance past the first song of the pending replacement.
         if self.replacing_queue() {
