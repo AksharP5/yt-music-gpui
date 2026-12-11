@@ -16,7 +16,9 @@ install_main() {
         --check-deps) action=check; shift ;;
         --archive) archive=${2:?Provide a local release tarball}; shift 2 ;;
         --help|-h)
-            printf '%s\n' 'Usage: sh install.sh [--archive FILE | --check-deps | --uninstall]' \
+            printf '%s\n' 'Usage: sh install.sh [--archive FILE | --check-deps | --uninstall | --help]' \
+                'Without options, installs or updates the latest release in your home folder.' \
+                '--check-deps checks an existing install and offers to install missing system packages.' \
                 'Local archives require FILE.sha256 alongside them. No library or account data is removed.'
             exit 0 ;;
     esac

@@ -8,7 +8,7 @@ release: 1
 maintainer: Akshar Patel <123344143+AksharP5@users.noreply.github.com>
 description: |-
   Native YouTube Music client for Linux, built with GPUI.
-  Includes the reviewed yt-dlp zipapp and Deno it uses for signed-in playback.
+  Includes the reviewed yt-dlp zipapp and Deno for stream lookups.
 homepage: https://github.com/AksharP5/yt-music-gpui
 license: MIT AND Apache-2.0 AND ISC AND OFL-1.1 AND BSD-3-Clause AND Unlicense
 section: sound

@@ -12,11 +12,11 @@ A fast, native YouTube Music client for Linux and macOS, built with Rust and GPU
 - Volume levelled between songs like the YouTube Music website (needs mpv 0.38 or newer).
 - Autoplay and Next skip songs the app knows you disliked.
 - Picks up the last song where you left off after a restart.
-- Keyboard shortcuts, media keys and MPRIS desktop controls, including reversible album, playlist and artist shuffle. On macOS, media keys and Now Playing in Control Center.
+- Keyboard shortcuts and media keys. On Linux, use MPRIS desktop controls; on macOS, use Now Playing in Control Center.
 
-A warm guest session measured 191 ms median from clicking a song to playback, across eight clicks on songs that were not prepared ahead. Cold starts and fallback lookups can take longer. See the [measurement method and results](https://github.com/AksharP5/yt-music-gpui/pull/34).
+On [commit `f6f71f2`](https://github.com/AksharP5/yt-music-gpui/commit/f6f71f2177c5338abb0dc7d5db68b08c0b5c838d), clicking a song in Up next took a median of 154 ms to start playback (124–261 ms across 24 clicks on songs that were not prepared ahead, in three warm guest sessions). Cold starts and fallback lookups can take longer. The [click-to-play method](https://github.com/AksharP5/yt-music-gpui/pull/34) uses MPRIS to confirm that the new track is playing and its position has advanced.
 
-In three runs per packaged build on Omarchy, median guest playback memory fell from 304.1 MiB PSS in v0.2.22 to 238.9 MiB in v0.2.23. The new build used a median of 1.1% of one CPU core during playback. CPU ranges overlapped. [Measurement method](CONTRIBUTING.md#profiling-a-packaged-build).
+In the same release build, guest audio playback used a median of 270 MiB PSS and 7.1% of one CPU core across three 30-second samples. Both measurements used an Ubuntu 24.04 VM with software rendering under Xvfb and a silent audio sink, not a desktop with a hardware GPU. See the [profiling recipe](CONTRIBUTING.md#profiling-a-packaged-build).
 
 This is an independent client using YouTube Music's unofficial API. YouTube changes can break playback or account features.
 
@@ -36,13 +36,15 @@ sudo zypper install --allow-unsigned-rpm ./yt-music-gpui-*.x86_64.rpm # openSUSE
 
 To upgrade, install the newer package the same way. Remove it with your package manager.
 
-**Any distribution:**
+**Install to your home folder on supported distributions:**
 
 ```sh
 curl -fsSL https://github.com/AksharP5/yt-music-gpui/releases/latest/download/install.sh | sh
 ```
 
 The script installs into your home folder, tells you which system packages are missing and asks before using sudo. Run it again to upgrade.
+
+Run `sh install.sh --check-deps` to check an existing install. It can offer to install missing system packages but does not reinstall the app. Run `sh install.sh --help` for usage.
 
 If you already have the release tarball and its matching `.sha256` file, use `sh install.sh --archive /path/to/release.tar.gz`. Offline upgrades require the pinned yt-dlp and a supported Deno. If you use the installer’s private Deno, its version must match the release pin.
 
@@ -61,7 +63,7 @@ Use either a package or the script, not both. Uninstalling keeps your library, s
 Requires a Mac with Apple Silicon and macOS 12 or newer. The app includes everything it needs, so there is nothing else to install.
 
 1. Download `yt-music-gpui-*-aarch64-macos.dmg` from the [latest release](https://github.com/AksharP5/yt-music-gpui/releases/latest), open it and drag **YouTube Music** into **Applications**.
-2. Open the app. The app isn't signed by Apple yet, so macOS blocks the first launch. Choose **Done**.
+2. Open the app. The app isn't notarized, so macOS blocks the first launch. Choose **Done**.
 3. Open **System Settings**, then **Privacy & Security**. Under Security, choose **Open Anyway** next to "YouTube Music" was blocked, and confirm with your password. On macOS 14 and earlier, Control-click the app in Applications instead, choose **Open**, then **Open** again.
 
 After that it opens normally. To upgrade, replace the app with the one from a newer `.dmg`. To remove it, move it to the Trash. Your library and settings stay in `~/Library/Application Support/yt-music-gpui`.
@@ -97,6 +99,8 @@ In the playlist description, ENTER starts a new line and CTRL/CMD + ENTER saves.
 On macOS, the search box and playlist Find edit text as other Mac apps do: Option with an arrow or Delete moves or deletes by word, and Command with an arrow or Delete reaches the start or end of the line. ALT + left or right arrow goes back or forward only outside them.
 
 In Up next, autoplay songs have no menu button, as on YouTube Music. Right-click one, or press the MENU key or SHIFT + F10 while it has focus, to open its menu.
+
+Shuffle switches between shuffled and regular playback for albums, playlists, artist queues and radio when YouTube supplies both options. It toggles shuffle for autoplay. In a manual queue, it shuffles the upcoming songs once.
 
 PAGE UP and PAGE DOWN scroll the page, the player page's open tab or an open dialog by most of a screen. HOME and END jump to the top or bottom, and the up and down arrows scroll a little, as in a browser. While a shelf has focus, the left and right arrows scroll it a little instead of seeking. They scroll the guide instead while one of its playlists has focus and, with no control focused, the guide or album header under the pointer.
 

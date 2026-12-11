@@ -7,10 +7,10 @@ Bug reports, fixes and focused features are welcome. For a larger change, open a
 You need stable Rust, a C compiler, pkg-config, and development files for libmpv, EGL, GLES, Wayland, X11, Xext, xcb, xkbcommon, fontconfig and freetype. On Arch:
 
 ```sh
-sudo pacman -S --needed git rust base-devel mpv yt-dlp deno libglvnd wayland libx11 libxext libxcb libxkbcommon-x11 fontconfig freetype2
+sudo pacman -S --needed git rust base-devel mpv yt-dlp deno libglvnd wayland libx11 libxext libxcb libxkbcommon-x11 fontconfig freetype2 vulkan-icd-loader
 ```
 
-On Debian and Ubuntu, [the CI setup](.github/actions/setup/action.yml) lists the packages to install. Sign-in also needs Python 3, xdg-utils and libsecret's `secret-tool`, plus KWallet's `kwallet-query` on KDE Plasma for Chromium-family browsers, and saves accounts in a running Secret Service keyring.
+On Debian and Ubuntu, [the CI setup](.github/actions/setup/install-linux) lists the build packages. Running the app also needs a working Vulkan driver. Sign-in needs system Python 3, xdg-utils and libsecret's `secret-tool`, plus KWallet's `kwallet-query` on KDE Plasma for Chromium-family browsers. Firefox and Zen also need PyGObject and GIO introspection (`python-gobject` and `glib2` on Arch, `python3-gi` and `gir1.2-glib-2.0` on Debian and Ubuntu). Without a Secret Service keyring, you can keep the session in memory or choose **Save without a keyring** (see [SECURITY.md](SECURITY.md)).
 
 On macOS, install Xcode's command line tools and `brew install mpv yt-dlp deno`, then build with `cargo build --release --locked`. See [Release](#release) to package it as an app. Source builds use Homebrew's libmpv; the macOS app ships an LGPL libmpv built from source (see [Release](#release)). On macOS, sign-in runs the browser reader with Apple's `/usr/bin/python3` from the command line tools; the app uses its bundled Python. Media keys and Control Center's Now Playing work on macOS, and CI checks the build on Apple Silicon with macOS 15.
 
@@ -25,7 +25,7 @@ bin/build
 bin/install
 ```
 
-`bin/install` copies the app to `~/.local/bin` and the launcher, icon and licenses under `${XDG_DATA_HOME:-~/.local/share}`. It does not install dependencies or the reviewed yt-dlp; with any other yt-dlp version, signed-in lookups fall back to guest extraction. Signed-in playback also needs Deno; Node, Bun and QuickJS are never used (see [SECURITY.md](SECURITY.md)).
+On Linux, `bin/install` copies the app to `~/.local/bin` and the launcher, icon and licenses under `${XDG_DATA_HOME:-~/.local/share}`. It does not install dependencies or the reviewed yt-dlp; with any other yt-dlp version, signed-in lookups fall back to guest extraction. Deno runs the player JavaScript for yt-dlp, including when guest playback falls back to yt-dlp. Node, Bun and QuickJS are never used (see [SECURITY.md](SECURITY.md)).
 
 `yt-music-gpui --version` prints the app version on the first line, followed by the detected yt-dlp and Deno paths.
 
@@ -79,7 +79,7 @@ No test signs in to a real Google account. Do not add one that does. Use synthet
 
 - **yt-dlp contracts** (`quality_selectors_respect_audio_classes_and_video_caps`, `embedded_extractor_binds_the_selected_account`) run offline but need a Python with the yt-dlp version pinned in `src/ytdlp_account.py`. Set `YT_DLP_TEST_PYTHON` to that interpreter if `python3` has a different version, or `YT_DLP_TEST_ZIPAPP` to an absolute path of the official zipapp to test that instead of a pip install. CI runs both on every pull request.
 - **libmpv** (`plays_with_the_installed_libmpv`) checks the player's options against the installed libmpv with a short silent file. On all three platforms, `verifies_https_with_the_installed_libmpv` checks that it rejects a self-signed loopback server and plays a public Google audio sample over HTTPS. The Linux CI job also renders a local timed caption at 720p, 1080p and 1440p with CC on and off. That check needs a libmpv build with a PNG encoder.
-- **`live_*` tests** call public YouTube Music endpoints as a guest. The one exception is `catalog::tests::live_owned_playlist_suggestions`, which reads with your saved account and needs `YT_MUSIC_LIVE_PLAYLIST` set to an editable playlist's `VLPL…` browse ID. It sends no edits and does not save refreshed credentials.
+- **Live tests** use public YouTube Music endpoints as a guest, run synthetic extractors offline, or use the local desktop services listed below. `catalog::tests::live_owned_playlist_suggestions` reads with your saved account and needs `YT_MUSIC_LIVE_PLAYLIST` set to an editable playlist's `VLPL…` browse ID. It sends no edits and does not save refreshed credentials.
 - **Keyring and browser tests** (`live_keyring_removal_is_idempotent`, `live_default_browser_profile_resolves_omarchy_launcher`) use your desktop session. They create only a synthetic keyring entry and read only browser profile metadata.
 - **macOS Keychain** (`live_keychain_saves_reads_and_forgets_the_account`) saves, reads and removes a synthetic account under the app's real item name, so it refuses to run unless `HOME` is a scratch home that holds every keychain on its search list. Create one with `HOME=$scratch security create-keychain -p PASSWORD $scratch/Library/Keychains/login.keychain`, which becomes that home's default, then run `CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup" HOME="$scratch" bin/test -- --ignored --exact auth::tests::live_keychain_saves_reads_and_forgets_the_account` and remove the folder afterwards.
 
@@ -88,7 +88,7 @@ No test signs in to a real Google account. Do not add one that does. Use synthet
 The tests in `src/app/native_tests/` and the `native_` tests in `src/app/player_page/comments.rs` open real windows. They refuse to run unless:
 
 - `YT_MUSIC_NATIVE_TESTS=1` is set,
-- `XDG_RUNTIME_DIR` is a directory you own, mode 0700, directly under `/tmp`, which must be mounted as tmpfs on Linux,
+- `XDG_RUNTIME_DIR` is a directory you own, mode 0700, directly under `/tmp`,
 - `XDG_DATA_HOME` and `XDG_CACHE_HOME` are separate directories inside it,
 - the session bus comes from `dbus-run-session`.
 
@@ -134,19 +134,25 @@ It fails when the binary grows past the budget in `bin/performance-budget.json` 
 
 On Windows, the app allows one instance per login session and locks `%LOCALAPPDATA%\yt-music-gpui\library.lock` to prevent two sessions from writing to the same library.
 
-On Linux, the app allows one instance per runtime directory and per library directory. Run this from your Linux desktop session. The development build gets its own runtime, library and cache under your session's RAM-backed `XDG_RUNTIME_DIR`. The private session bus keeps it away from your saved account and media keys.
+On Linux, the app allows one instance per runtime directory and per library directory. Run this from your Linux desktop session after `bin/build`. The development build gets its own home, runtime, library and cache under your session's RAM-backed `XDG_RUNTIME_DIR`. The private session bus keeps it away from your saved account and media keys.
 
 ```sh
+case "${WAYLAND_DISPLAY:-}" in
+  ""|/*) wayland="${WAYLAND_DISPLAY:-}" ;;
+  *) wayland="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ;;
+esac
 runtime=$(mktemp -d "${XDG_RUNTIME_DIR:?Run this from your Linux desktop session}/yt-music-dev.XXXXXX") &&
-mkdir -p "$runtime/data/yt-music-gpui" "$runtime/cache" &&
+mkdir -p "$runtime/home" "$runtime/data/yt-music-gpui" "$runtime/cache" &&
 printf '%s\n' '{"volume":0}' > "$runtime/data/yt-music-gpui/library.json" &&
-WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/${WAYLAND_DISPLAY:-wayland-0}" \
+HOME="$runtime/home" \
+WAYLAND_DISPLAY="$wayland" \
 PIPEWIRE_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
 PULSE_RUNTIME_PATH="$XDG_RUNTIME_DIR/pulse" \
 XDG_RUNTIME_DIR="$runtime" \
+XDG_CONFIG_HOME="$runtime/home/.config" \
 XDG_DATA_HOME="$runtime/data" \
 XDG_CACHE_HOME="$runtime/cache" \
-  dbus-run-session --config-file=bin/private-bus.conf -- cargo run -- --guest
+  dbus-run-session --config-file=bin/private-bus.conf -- target/release/yt-music-gpui --guest
 ```
 
 `mktemp -d` creates the directory with mode 0700. The initial library mutes playback. `WAYLAND_DISPLAY`, `PIPEWIRE_RUNTIME_DIR` and `PULSE_RUNTIME_PATH` still point to your desktop session. `dbus-run-session` gives the instance a private bus, so it cannot reach your keyring or claim the media keys, and `bin/private-bus.conf` stops that bus from starting desktop portals that would outlive the run. `--guest` skips the saved account. Remove `$runtime` after the development instance exits.
@@ -155,7 +161,7 @@ XDG_CACHE_HOME="$runtime/cache" \
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org/) with a scope when one fits, for example `fix(auth): read signed-in Zen sessions while the browser is open` or `feat(playback): embed video`. Common types are `feat`, `fix`, `perf`, `docs`, `ci` and `build`.
 
-Keep each pull request to one change. Say what was broken or missing from a user's point of view, how you fixed it, and how you checked it in the running app. Include a screenshot or recording for UI changes. Test names and code comments should explain what a test checks; this file does not list them.
+Keep each pull request to one change. Say what was broken or missing from a user's point of view, how you fixed it, and how you checked it in the running app. Include a screenshot or recording for UI changes. Name tests for the behavior they check.
 
 Never commit cookies, account data or keyring contents.
 
@@ -179,14 +185,14 @@ HOME="$home" XDG_DATA_HOME="$home/data" sh install.sh --uninstall
 rm -r -- "$home"
 ```
 
-To build the macOS app locally, first build the LGPL libmpv it ships. `packaging/macos-libmpv.sh` builds mpv with `-Dgpl=false` and FFmpeg without GPL or nonfree parts, from sources pinned by SHA-256, into one `libmpv.2.dylib` that loads only macOS frameworks, and fails if either is configured otherwise. It takes about 4 minutes on an M1. The build tools come from a throwaway virtual environment:
+To build the macOS app locally, first build the LGPL libmpv it ships. `packaging/macos-libmpv.sh` builds mpv with `-Dgpl=false` and FFmpeg without GPL or nonfree parts, from sources pinned by SHA-256, into one `libmpv.2.dylib` that loads only macOS frameworks, and fails if either is configured otherwise. Install Xcode's command line tools and pkg-config (`brew install pkgconf`). Use Python 3.13, 3.14 or 3.15 for the pinned build tools:
 
 ```sh
-python3 -m venv /tmp/libmpv-tools
+python3.13 -m venv /tmp/libmpv-tools
 /tmp/libmpv-tools/bin/pip install --require-hashes -r packaging/macos-build-requirements.txt
 PATH="/tmp/libmpv-tools/bin:$PATH" packaging/macos-libmpv.sh target/libmpv
 LIBMPV_PREFIX=$PWD/target/libmpv cargo build --release --locked
-python3 packaging/macos-dmg.py
+/tmp/libmpv-tools/bin/python packaging/macos-dmg.py dist
 ```
 
 `packaging/macos-dmg.py` puts that libmpv in the app, adds the pinned yt-dlp, Deno and Python, signs the app ad hoc and writes `dist/yt-music-gpui-X.Y.Z-aarch64-macos.dmg` with its `.sha256`. It fails unless every FFmpeg library in libmpv reports LGPL 2.1 and mpv reports `-Dgpl=false`, and if anything in the app loads a library from outside macOS. The app declares the newest minimum macOS among its binaries. CI builds and tests with the same libmpv, cached until the recipe changes. Test the app with Homebrew unreadable and a scratch home:
@@ -197,7 +203,7 @@ mkdir -p "$home/Library/Application Support/yt-music-gpui"
 echo '{"volume":0}' > "$home/Library/Application Support/yt-music-gpui/library.json"
 env -i HOME="$home" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$(getconf DARWIN_USER_TEMP_DIR)" \
   sandbox-exec -p '(version 1)(allow default)(deny file-read* (subpath "/opt/homebrew") (subpath "/usr/local"))' \
-  "/path/to/YouTube Music.app/Contents/MacOS/yt-music-gpui"
+  "/path/to/YouTube Music.app/Contents/MacOS/yt-music-gpui" --guest
 ```
 
 Container `--version` checks do not prove that graphics, audio or sign-in work, so test playback with the installed binary using the isolated instance recipe above.
