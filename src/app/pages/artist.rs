@@ -344,6 +344,8 @@ impl Music {
         let subscribed = header.subscribed?;
         let label = subscription_text(header, subscribed);
         let accent: Hsla = rgb(0xff5577).into();
+        let bounds = HintAnchor::default();
+        let measured = bounds.clone();
         let subscribe = div()
             .id("artist-subscribe")
             .keyboard_control(self.theme)
@@ -359,11 +361,19 @@ impl Music {
             .items_center()
             .justify_center()
             .cursor_pointer()
+            .when(self.account.is_none(), |button| {
+                button.relative().child(
+                    canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
+                        .absolute()
+                        .inset_0(),
+                )
+            })
             .child(label)
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);
                 if view.account.is_none() {
                     view.open_sign_in_prompt(SignInPrompt::Subscribe, window, cx);
+                    view.overlay_button = Some(bounds.get().dilate(px(1.)));
                     return;
                 }
                 let Route::Browse(link) = &view.route else {
