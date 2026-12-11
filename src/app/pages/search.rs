@@ -727,7 +727,7 @@ pub(in crate::app) fn search_chip(
         .id(id)
         .keyboard_control(theme)
         .h(px(32.))
-        .px(px(if label.is_some() { 12. } else { 6. }))
+        .px(px(if label.is_some() { 12. } else { 4. }))
         .flex_shrink_0()
         .rounded(px(8.))
         .flex()
@@ -746,6 +746,6 @@ pub(in crate::app) fn search_chip(
         })
         .map(|chip| match label {
             Some(label) => chip.child(label),
-            None => chip.child(icon("close", 20., theme.bg)),
+            None => chip.child(icon("search-clear", 24., theme.bg)),
         })
 }
