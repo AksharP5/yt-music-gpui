@@ -172,6 +172,7 @@ impl Music {
                         .cursor_pointer()
                         .child(icon(glyph, 24., rgb(0x0f0f0f).into()))
                         .child(label)
+                        .child(PressFeedback::OnLight)
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.start_queue(query.clone(), cx);
                         })),
@@ -180,9 +181,14 @@ impl Music {
         }
         let subscription = self.subscribe_button(&header, cx);
         let menu = self
-            .menu_button("artist-menu", cx, move |view, window, cx| {
-                view.open_collection_menu(artist.clone(), window, cx);
-            })
+            .menu_trigger(
+                "artist-menu",
+                gpui::white().opacity(0.2),
+                cx,
+                move |view, window, cx| {
+                    view.open_collection_menu(artist.clone(), window, cx);
+                },
+            )
             .size(px(36.));
         // Shuffle and Mix are 136px with 8px after each, and the narrow
         // Subscribe spans both.
@@ -385,11 +391,13 @@ impl Music {
                         .id("artist-description-more")
                         .keyboard_control(self.theme)
                         .track_focus(&toggle)
+                        .self_start()
                         .mt(px(8.))
                         .text_size(px(14.))
                         .line_height(px(20.))
                         .font_weight(FontWeight::MEDIUM)
                         .cursor_pointer()
+                        .active(|style| style.bg(rgba(0x71717140)))
                         .child(if open { "LESS" } else { "MORE" })
                         .on_click(move |click, _, cx| {
                             biography.update(cx, |state, cx| {
@@ -423,12 +431,15 @@ impl Music {
             .border_color(if subscribed { self.theme.muted } else { accent })
             .text_color(if subscribed { self.theme.muted } else { accent })
             .font_weight(FontWeight::MEDIUM)
-            .hover(|style| style.bg(gpui::white().opacity(0.1)))
+            .when(subscribed, |button| {
+                button.hover(|style| style.bg(gpui::white().opacity(0.1)))
+            })
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
             .child(label)
+            .child(PressFeedback::Shape)
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);
                 if view.account.is_none() {
@@ -511,13 +522,12 @@ impl Music {
             details: Default::default(),
         };
         let ink: Hsla = rgb(0x0f0f0f).into();
-        let share = tinted_button_with_hover(
+        let share = round_button(
             "profile-share",
-            "menu-share",
-            "Share",
-            ink,
-            rgb(0xd9d9d9).into(),
+            icon("menu-share", 24., ink),
+            Some(rgb(0xd9d9d9).into()),
             self.theme,
+            PressFeedback::OnLight,
         )
         .w_auto()
         .h(px(36.))
