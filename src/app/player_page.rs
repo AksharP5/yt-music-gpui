@@ -1105,9 +1105,10 @@ impl Music {
         Self::lyrics_pane(id, scroll, theme)
             .text_size(px(14.))
             .line_height(px(19.6))
+            .pb(px(8.))
             .child(text.to_owned())
             .when_some(source.cloned(), |body, source| {
-                body.child(div().my(px(16.)).text_color(theme.muted).child(source))
+                body.child(div().my(px(16.)).text_color(rgb(0xaaaaaa)).child(source))
             })
             .into_any_element()
     }
