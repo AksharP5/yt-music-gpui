@@ -7,6 +7,7 @@ use gpui::SharedString;
 
 pub(super) struct PlayerBar {
     music: WeakEntity<Music>,
+    _subscription: Subscription,
     pub(super) controls_expanded: bool,
     controls_focus: FocusHandle,
     /// Where the pointer rests on the seek bar, as a fraction of its width.
@@ -77,9 +78,11 @@ impl SliderStop {
 }
 
 impl PlayerBar {
-    pub(super) fn new(music: WeakEntity<Music>, cx: &Context<Self>) -> Self {
+    pub(super) fn new(music: Entity<Music>, cx: &mut Context<Self>) -> Self {
+        let subscription = cx.observe(&music, |_, _, cx| cx.notify());
         Self {
-            music,
+            music: music.downgrade(),
+            _subscription: subscription,
             controls_expanded: false,
             controls_focus: cx.focus_handle(),
             seek_hover: None,
