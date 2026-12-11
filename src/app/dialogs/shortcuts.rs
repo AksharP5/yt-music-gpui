@@ -66,7 +66,7 @@ impl Music {
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(px(27.))
+                .gap(px(GAP))
                 .children(sections.into_iter().map(section))
         };
         // Stacked, the sections keep the two columns' reading order: Playback,
