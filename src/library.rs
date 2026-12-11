@@ -42,6 +42,7 @@ pub struct Library {
     pub queue: Queue,
     pub repeat: Repeat,
     pub autoplay: bool,
+    pub autoplay_notice_seen: bool,
     pub volume: f64,
     pub muted: bool,
     pub speed: PlaybackSpeed,
@@ -63,6 +64,7 @@ impl Default for Library {
             queue: Queue::default(),
             repeat: Repeat::default(),
             autoplay: true,
+            autoplay_notice_seen: false,
             volume: 0.,
             muted: false,
             speed: PlaybackSpeed::default(),
@@ -429,6 +431,7 @@ struct SaveRequest {
 struct Preferences {
     repeat: Repeat,
     autoplay: bool,
+    autoplay_notice_seen: bool,
     volume: f64,
     muted: bool,
     speed: PlaybackSpeed,
@@ -443,6 +446,7 @@ impl From<&Library> for Preferences {
         Self {
             repeat: library.repeat,
             autoplay: library.autoplay,
+            autoplay_notice_seen: library.autoplay_notice_seen,
             volume: library.volume,
             muted: library.muted,
             speed: library.speed,
@@ -458,6 +462,7 @@ impl Preferences {
     fn apply(self, library: &mut Library) {
         library.repeat = self.repeat;
         library.autoplay = self.autoplay;
+        library.autoplay_notice_seen = self.autoplay_notice_seen;
         library.volume = self.volume;
         library.muted = self.muted;
         library.speed = self.speed;

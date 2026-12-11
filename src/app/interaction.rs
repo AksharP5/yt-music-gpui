@@ -476,6 +476,11 @@ impl Music {
                     self.close_overlay(window, cx);
                     return;
                 }
+                if self.autoplay_notice_open {
+                    self.autoplay_notice_open = false;
+                    cx.notify();
+                    return;
+                }
                 if self.guide_drawer {
                     self.guide_drawer = false;
                     cx.notify();

@@ -327,6 +327,7 @@ impl Music {
             error,
             notice: None,
             toast: None,
+            autoplay_notice_open: false,
             network: Network::Online,
             network_recheck: None,
             catalog_requests,
