@@ -62,6 +62,9 @@ impl AssetSource for Assets {
             "search-clear" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/search-clear.svg"
             ))),
+            "search-save" => Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/search-save.svg"
+            ))),
             "close" => Some(Cow::Borrowed(include_bytes!("../assets/icons/close.svg"))),
             "back" => Some(Cow::Borrowed(include_bytes!("../assets/icons/back.svg"))),
             "arrow-back" => Some(Cow::Borrowed(include_bytes!(
