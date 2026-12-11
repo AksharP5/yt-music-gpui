@@ -713,23 +713,39 @@ impl Music {
             .flex()
             .flex_col()
             .when(menu, |body| {
+                let trigger = sort_bounds.get();
+                let menu_width = px(295.);
+                let margin = px(8.);
+                let menu_padding = px(8.);
+                let row_height = px(72.);
+                let menu_height = row_height * sorts.len() as f32 + menu_padding * 2.;
+                let viewport = window.viewport_size();
+                let below = trigger.bottom() + px(10.);
+                let above = trigger.top() - px(24.);
+                let dropdown_clearance = px(10.);
+                let open_above = below + menu_height + dropdown_clearance > viewport.height
+                    && above >= menu_height + margin;
+                let open_right = trigger.left() + menu_width + margin <= viewport.width;
+                let (anchor, position) = match (open_above, open_right) {
+                    (false, true) => (Anchor::TopLeft, point(trigger.left(), below)),
+                    (false, false) => (Anchor::TopRight, point(trigger.right(), below)),
+                    (true, true) => (Anchor::BottomLeft, point(trigger.left(), above)),
+                    (true, false) => (Anchor::BottomRight, point(trigger.right(), above)),
+                };
                 body.child(
                     deferred(
                         anchored()
-                            .anchor(Anchor::TopRight)
-                            .position(point(
-                                sort_bounds.get().right(),
-                                sort_bounds.get().bottom() + px(10.),
-                            ))
-                            .snap_to_window_with_margin(px(8.))
+                            .anchor(anchor)
+                            .position(position)
+                            .snap_to_window_with_margin(margin)
                             .child(
                                 div()
                                     .id("comments-sort-menu")
                                     .track_focus(&self.overlay_focus)
                                     .tab_group()
                                     .tab_stop(false)
-                                    .w(px(295.))
-                                    .py(px(8.))
+                                    .w(menu_width)
+                                    .py(menu_padding)
                                     .rounded(px(12.))
                                     .bg(rgb(0x282828))
                                     .shadow_lg()
@@ -740,7 +756,7 @@ impl Music {
                                                 .id(("comment-sort-option", index))
                                                 .track_focus(&option_focus[index])
                                                 .cursor_pointer()
-                                                .min_h(px(72.))
+                                                .min_h(row_height)
                                                 .px(px(16.))
                                                 .flex()
                                                 .flex_col()
