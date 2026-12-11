@@ -1480,6 +1480,36 @@ fn popular_episodes_more_lays_out_cards_in_row_order() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires X11 pixel capture and isolated guest data"]
+fn hovering_an_episode_title_reveals_play_and_a_centered_menu() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let episode = crate::catalog::tests::episode("episode0001", "The first episode");
+        let response = serde_json::json!({"contents":[{"gridRenderer":{"items":[episode]}}]});
+        ui.update(|view, win, cx| {
+            win.resize(size(px(1280.), px(800.)));
+            view.account = None;
+            view.sidebar_collapsed = false;
+            view.theme.raised = gpui::rgb(0x00ff00).into();
+            view.route = Route::Browse(BrowseLink::new(
+                "FEmusic_podcasts_popular_episodes",
+                "Popular episodes",
+            ));
+            view.page = crate::catalog::parse_page(&response, "Popular episodes").unwrap();
+            view.rebuild_rows();
+            cx.notify();
+        });
+        ui.hover(point(px(505.), px(188.))).await;
+        let frame = super::render::capture_frame(ui.window, ui.cx, "episode-hover");
+        assert!(frame.get_pixel(385, 194)[1] < 70, "the artwork should dim");
+        assert!(frame.get_pixel(414, 194)[0] > 240, "Play should appear");
+        ui.click(point(px(577.), px(194.)), MouseButton::Left);
+        ui.update(|view, _, _| {
+            assert!(matches!(view.overlay, Some(Overlay::Track { .. })));
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires X11 pixel capture and isolated guest data"]
 fn popular_episodes_open_the_matching_row_across_columns() -> anyhow::Result<()> {
     use serde_json::json;
     check_cache_window(async |mut ui| {

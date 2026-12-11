@@ -966,17 +966,9 @@ impl Music {
                     // Like the web, the menu floats over the title's end rather
                     // than taking width from it.
                     .child(
-                        self.item_row_menu("show-episode-menu", index, group, cx)
+                        self.episode_menu("show-episode-menu", index, group, cx)
                             .track_focus(&menu_focus)
-                            .absolute()
-                            .top(px(16.))
-                            .right(px(16.))
-                            .size(px(36.))
-                            .bg(linear_gradient(
-                                90.,
-                                linear_color_stop(gpui::black().opacity(0.6), 0.),
-                                linear_color_stop(rgb(0x030303), 1.),
-                            )),
+                            .top(px(16.)),
                     ),
             )
             .into_any_element()
