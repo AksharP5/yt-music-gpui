@@ -168,8 +168,8 @@ impl Music {
         let field = rgb(0x0f0f0f);
         let surface = rgb(0x212121);
         let link = div()
-            .mt(px(37.))
-            .h(px(58.))
+            .mt(px(40.))
+            .h(px(54.))
             .pl(px(16.))
             .pr(px(8.))
             .flex()
@@ -184,7 +184,7 @@ impl Music {
                 div()
                     .id("share-copy")
                     .keyboard_control_on(theme, field)
-                    .h(px(40.))
+                    .h(px(36.))
                     .px(px(15.))
                     .flex()
                     .items_center()
@@ -249,11 +249,12 @@ impl Music {
             };
             div()
                 .mt(px(24.))
+                .h(px(48.))
                 .pt(px(24.))
                 .border_t_1()
                 .border_color(divider)
                 .flex()
-                .items_center()
+                .items_start()
                 .text_color(secondary)
                 .child(
                     div()
@@ -285,7 +286,7 @@ impl Music {
             .id("overlay-body")
             .w(px(width))
             .px(px(24.))
-            .pt(px(19.))
+            .pt(px(24.))
             .pb(px(36.))
             .rounded(px(12.))
             .bg(surface)
@@ -294,7 +295,7 @@ impl Music {
             .line_height(px(20.))
             .child(
                 div()
-                    .h(px(40.))
+                    .h(px(32.))
                     .flex()
                     .items_center()
                     .justify_between()
