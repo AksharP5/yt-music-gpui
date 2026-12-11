@@ -822,6 +822,79 @@ fn artist_source(mix: bool, paired: bool) -> CollectionPlayback {
 }
 
 #[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn shuffle_toggles_autoplay_and_uses_the_radio_queues_issued_order() -> Result<()> {
+    use crate::{
+        app::PlaybackQuery,
+        catalog::{PlaybackActions, PlaylistTarget},
+        library::RadioShuffle,
+        watch::QueueShuffle,
+    };
+    use std::sync::Arc;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let actions = Arc::new(PlaybackActions {
+            play: Arc::new(
+                PlaylistTarget::from_navigation(&serde_json::json!({
+                    "watchPlaylistEndpoint": {"playlistId": "RDAMVMabcdefghijk", "params": "play"}
+                }))
+                .unwrap(),
+            ),
+            shuffle: Arc::new(
+                PlaylistTarget::from_navigation(&serde_json::json!({
+                    "watchPlaylistEndpoint": {"playlistId": "RDAMVMabcdefghijk", "params": "shuffle"}
+                }))
+                .unwrap(),
+            ),
+        });
+        ui.update(|view, window, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.account_operation = None;
+            view.library
+                .queue
+                .replace(crate::app::sync::tests::page(1, false).tracks(), 0);
+            view.library.queue.radio_shuffle = Some(RadioShuffle::Autoplay(false));
+            window.focus(&view.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        for expected in [true, false] {
+            ui.key("s").await;
+            ui.update(|view, _, _| {
+                assert!(matches!(
+                    view.library.queue.radio_shuffle,
+                    Some(RadioShuffle::Autoplay(shuffled)) if shuffled == expected
+                ));
+                assert!(view.playback_jobs.captured().try_recv().is_err());
+                assert!(view.toast.is_none());
+            });
+        }
+        ui.update(|view, _, _| {
+            view.library.queue.radio_shuffle = None;
+        });
+        ui.key("s").await;
+        ui.update(|view, _, _| {
+            assert!(
+                view.toast.is_none(),
+                "a manual queue with no tail did not shuffle"
+            );
+            view.library.queue.radio_shuffle = Some(RadioShuffle::Issued(QueueShuffle {
+                shuffled: false,
+                actions: actions.clone(),
+            }));
+        });
+        for expected in [&actions.shuffle, &actions.play] {
+            ui.key("s").await;
+            ui.update(|view, _, _| {
+                let job = view.playback_jobs.captured().try_recv().unwrap();
+                assert!(matches!(job.query, PlaybackQuery::Playlist(target) if Arc::ptr_eq(&target, expected)));
+            });
+        }
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playlist commands only"]
 fn desktop_shuffle_sets_the_requested_order_without_repeating_pending_requests() -> Result<()> {
     use crate::{app::PlaybackQuery, media_controls::Event};
