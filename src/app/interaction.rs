@@ -447,12 +447,12 @@ impl Music {
             ("l", true) => self.seek_by(1., cx),
             ("h", true) => self.seek_by(-1., cx),
             ("=", false) => {
-                if self.set_volume(self.library.volume + 5., cx) {
+                if self.set_volume(self.library.volume + 10., cx) {
                     self.save_preferences();
                 }
             }
             ("-", false) => {
-                if self.set_volume(self.library.volume - 5., cx) {
+                if self.set_volume(self.library.volume - 10., cx) {
                     self.save_preferences();
                 }
             }

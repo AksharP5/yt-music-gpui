@@ -920,6 +920,25 @@ fn enter_on_an_up_next_play_button_plays_its_row() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn volume_shortcuts_change_the_level_by_ten_points() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|music, window, cx| {
+            music.library.volume = 50.;
+            music.library.muted = true;
+            window.focus(&music.focus, cx);
+        });
+        ui.frame().await;
+        for (shortcut, expected) in [("=", 60.), ("-", 50.)] {
+            ui.key(shortcut).await;
+            ui.update(|music, _, _| {
+                assert_eq!(music.library.effective_volume(), expected);
+            });
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn mute_preserves_the_chosen_volume_and_slider_changes_unmute() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         let window = ui.window;
