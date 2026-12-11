@@ -16,6 +16,37 @@ pub(super) fn destination(music: &crate::app::Music) -> &Route {
     }
 }
 
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn autoplay_off_explains_the_setting_once_without_closing_the_player() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|music, window, cx| {
+            music.library.queue.replace(music.page.tracks(), 0);
+            music.player_open = true;
+            window.focus(&music.focus, cx);
+            music.toggle_autoplay(cx);
+            assert!(!music.library.autoplay);
+            assert!(music.autoplay_notice_open);
+            assert!(music.library.autoplay_notice_seen);
+            assert_eq!(
+                music.up_next_layout().rows(),
+                music.library.queue.tracks.len() + 1,
+                "the off status stays after the last explicit song"
+            );
+        });
+        ui.frame().await;
+        ui.key("escape").await;
+        ui.update(|music, _, cx| {
+            assert!(music.player_open);
+            assert!(!music.autoplay_notice_open);
+            music.toggle_autoplay(cx);
+            music.toggle_autoplay(cx);
+            assert!(!music.library.autoplay);
+            assert!(!music.autoplay_notice_open);
+        });
+    })
+}
+
 /// Autoplay songs have no menu button, as on the web, so the keys that stand in for a
 /// right-click open a focused one's menu, and closing it returns focus to the row.
 #[test]

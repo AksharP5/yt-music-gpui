@@ -185,6 +185,7 @@ pub struct Music {
     error: Option<String>,
     notice: Option<String>,
     toast: Option<Toast>,
+    autoplay_notice_open: bool,
     network: Network,
     /// While offline, the check that clears the banner once YouTube Music answers again.
     network_recheck: Option<Task<()>>,

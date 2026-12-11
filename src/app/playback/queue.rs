@@ -713,6 +713,10 @@ impl Music {
         if self.library.autoplay {
             self.extend_autoplay(cx);
         } else {
+            if !self.library.autoplay_notice_seen {
+                self.library.autoplay_notice_seen = true;
+                self.autoplay_notice_open = true;
+            }
             if self.autoplay_waiting.is_some() {
                 self.playback = Playback::Stopped;
             }
