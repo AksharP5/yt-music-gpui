@@ -152,6 +152,7 @@ pub(in crate::app) struct DetailList {
     pub(in crate::app) state: ListState,
     pub(in crate::app) inline_header: bool,
     pub(in crate::app) episode_focus: VirtualListFocus,
+    artist_about: Option<artist::ArtistAbout>,
     /// One per item, in list order. GPUI keeps rendering an item that holds keyboard focus
     /// after it scrolls out of view only if the item came with a focus handle, so a focused
     /// row keeps its place in the Tab order, as on the web. Items added since the last
@@ -166,6 +167,7 @@ impl DetailList {
             state: ListState::new(0, ListAlignment::Top, px(DETAIL_OVERDRAW)),
             inline_header: false,
             episode_focus: VirtualListFocus::default(),
+            artist_about: None,
             focus: Vec::new(),
             needs_focus_handles: false,
             estimate: RowEstimate::default(),
@@ -967,6 +969,11 @@ impl Music {
         let home = self.route.is_home() || matches!(self.route, Route::Explore);
         let collection = !home && self.page.header.is_some();
         let artist = collection && self.route.is_artist();
+        if artist && !self.page.description.is_empty() {
+            self.detail_list
+                .artist_about
+                .get_or_insert_with(|| artist::ArtistAbout::new(layout));
+        }
         let stacked = collection && !artist && layout.tier >= Tier::Wide;
         let inset = if search {
             layout.search_inset()

@@ -3733,9 +3733,16 @@ struct BiographyControls {
     toggle: Option<gpui::FocusHandle>,
     links: Vec<gpui::FocusHandle>,
     text: Option<gpui::TextLayout>,
+    clamp: Option<gpui::Bounds<gpui::Pixels>>,
     opened: Vec<reqwest::Url>,
 }
 impl gpui::Global for BiographyControls {}
+
+pub(in crate::app) fn observe_about_clamp(clamp: Option<gpui::Bounds<gpui::Pixels>>, cx: &mut App) {
+    if cx.has_global::<BiographyControls>() {
+        cx.global_mut::<BiographyControls>().clamp = clamp;
+    }
+}
 
 pub(in crate::app) fn observe_biography(
     toggle: Option<&gpui::FocusHandle>,
@@ -3761,20 +3768,45 @@ pub(in crate::app) fn record_biography_open(url: &reqwest::Url, cx: &mut App) ->
     true
 }
 
+fn daft_punk_about() -> crate::catalog::Page {
+    crate::catalog::parse_page(
+        &serde_json::from_str(include_str!(
+            "../../fixtures/artists/daft-punk-attribution.json"
+        ))
+        .unwrap(),
+        "Daft Punk",
+    )
+    .unwrap()
+}
+
+fn about_link_position(text: &gpui::TextLayout, label: &str) -> gpui::Point<gpui::Pixels> {
+    let joined = label
+        .chars()
+        .map(String::from)
+        .collect::<Vec<_>>()
+        .join("\u{2060}");
+    let start = text.text().find(&joined).unwrap();
+    text.position_for_index(start + 1).unwrap()
+}
+
+fn about_link_visible(view: &Music, cx: &App, label: &str) -> bool {
+    let controls = cx.global::<BiographyControls>();
+    let text = controls.text.as_ref().unwrap();
+    let position = about_link_position(text, label);
+    let viewport = view.detail_list.state.viewport_bounds();
+    [px(1.), text.line_height() - px(1.)].into_iter().all(|y| {
+        let point = position + point(px(0.), y);
+        viewport.contains(&point) && controls.clamp.is_none_or(|clamp| clamp.contains(&point))
+    })
+}
+
 #[test]
 #[ignore = "requires a native window and isolated guest data; URLs are intercepted"]
 fn narrow_artist_about_tabs_reveal_and_open_both_citations() -> Result<()> {
     use crate::catalog::BrowseLink;
 
     super::navigation::check_cache_window(async |mut ui| {
-        let mut page = crate::catalog::parse_page(
-            &serde_json::from_str(include_str!(
-                "../../fixtures/artists/daft-punk-attribution.json"
-            ))
-            .unwrap(),
-            "Daft Punk",
-        )
-        .unwrap();
+        let mut page = daft_punk_about();
         let links = &mut page.header.as_mut().unwrap().description_links;
         let gap = "\nBiography text.".repeat(65);
         let [wiki, license] = links.as_mut_slice() else {
@@ -3788,6 +3820,10 @@ fn narrow_artist_about_tabs_reveal_and_open_both_citations() -> Result<()> {
             range.end += gap.len();
         }
         let links = links.clone();
+        let labels = links
+            .iter()
+            .map(|(range, _)| page.description.get(range.clone()).unwrap().to_owned())
+            .collect::<Vec<_>>();
 
         resize_for_render(&mut ui, (850., 900.), |music, window, cx| {
             cx.set_global(BiographyControls::default());
@@ -3796,13 +3832,8 @@ fn narrow_artist_about_tabs_reveal_and_open_both_citations() -> Result<()> {
             window.focus(&music.page_start, cx);
         });
         ui.frame().await;
-        let visible = |view: &Music, cx: &App, index: usize| {
-            let text = cx.global::<BiographyControls>().text.as_ref().unwrap();
-            let position = text.position_for_index(links[index].0.start + 1).unwrap();
-            let viewport = view.detail_list.state.viewport_bounds();
-            viewport.contains(&(position + point(px(0.), px(1.))))
-                && viewport.contains(&(position + point(px(0.), text.line_height())))
-        };
+        let visible =
+            |view: &Music, cx: &App, index: usize| about_link_visible(view, cx, &labels[index]);
         let focused = |window: &Window, cx: &App| {
             let links = &cx.global::<BiographyControls>().links;
             links.iter().position(|link| link.is_focused(window))
@@ -3836,6 +3867,145 @@ fn narrow_artist_about_tabs_reveal_and_open_both_citations() -> Result<()> {
                 cx.global::<BiographyControls>().opened,
                 [links[0].1.clone(), links[1].1.clone(), links[0].1.clone()]
             );
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data; URLs are intercepted"]
+fn narrow_artist_about_clamps_to_four_lines_until_opened() -> Result<()> {
+    use crate::catalog::BrowseLink;
+    use gpui::MouseButton;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let page = daft_punk_about();
+        let links = page.header.as_ref().unwrap().description_links.clone();
+        let wiki = page.description.get(links[0].0.clone()).unwrap().to_owned();
+        resize_for_render(&mut ui, (850., 900.), |music, window, cx| {
+            cx.set_global(BiographyControls::default());
+            let artist = BrowseLink::new("UC_kRDKYrUlrbtrSiyu5Tflg", "Daft Punk");
+            set_responsive_page(music, Route::Browse(artist), page, true);
+            window.focus(&music.page_start, cx);
+        });
+        ui.frame().await;
+        let toggle_focused = |window: &Window, cx: &App| {
+            let toggle = cx.global::<BiographyControls>().toggle.clone();
+            toggle.is_some_and(|toggle| toggle.is_focused(window))
+        };
+        for _ in 0..12 {
+            ui.key("tab").await;
+            if ui.update(|_, window, cx| toggle_focused(window, cx)) {
+                break;
+            }
+        }
+        let opened = |cx: &App| {
+            let controls = cx.global::<BiographyControls>();
+            let text = controls.text.as_ref().unwrap();
+            if let Some(clamp) = controls.clamp {
+                assert!((clamp.size.height - px(78.4)).abs() <= px(1.));
+            }
+            assert_eq!(controls.clamp.is_none(), text.text().contains('\n'));
+            controls.clamp.is_none()
+        };
+        ui.update(|view, window, cx| {
+            assert!(
+                toggle_focused(window, cx),
+                "The clamped biography is a Tab stop"
+            );
+            assert!(!opened(cx));
+            assert!(!about_link_visible(view, cx, &wiki));
+        });
+        for expected in [true, false] {
+            ui.key("enter").await;
+            ui.frame().await;
+            ui.update(|_, window, cx| {
+                assert_eq!(opened(cx), expected);
+                assert!(toggle_focused(window, cx));
+            });
+        }
+
+        // Focus scrolls the clamped lines to the link, which opens without opening them.
+        ui.key("tab").await;
+        ui.frame().await;
+        let link = ui.update(|view, window, cx| {
+            let controls = cx.global::<BiographyControls>();
+            assert!(controls.links[0].is_focused(window));
+            assert!(about_link_visible(view, cx, &wiki));
+            let text = controls.text.as_ref().unwrap();
+            about_link_position(text, &wiki) + point(px(0.), px(8.))
+        });
+        ui.key("enter").await;
+        ui.click(link, MouseButton::Left);
+        ui.frame().await;
+        ui.update(|_, _, cx| {
+            assert!(!opened(cx));
+            assert_eq!(
+                cx.global::<BiographyControls>().opened,
+                [links[0].1.clone(), links[0].1.clone()]
+            );
+        });
+
+        // A click elsewhere on the text opens and closes it.
+        for expected in [true, false] {
+            let corner = ui.update(|_, _, cx| {
+                let controls = cx.global::<BiographyControls>();
+                let text = controls.text.as_ref().unwrap().bounds();
+                controls.clamp.unwrap_or(text).origin + point(px(4.), px(4.))
+            });
+            ui.click(corner, MouseButton::Left);
+            ui.frame().await;
+            ui.frame().await;
+            ui.update(|_, _, cx| assert_eq!(opened(cx), expected));
+        }
+
+        // A biography that fits four lines shows whole, with no control around it.
+        ui.update(|music, _, cx| {
+            let mut page = daft_punk_about();
+            let header = page.header.as_mut().unwrap();
+            let (start, end) = (header.description_links[0].0.start, page.description.len());
+            let intro = "White Town is a British singer.\n\nFrom Wikipedia (";
+            let shift = start - intro.len();
+            page.description = format!("{intro}{}", page.description.get(start..end).unwrap());
+            for (range, _) in &mut header.description_links {
+                *range = range.start - shift..range.end - shift;
+            }
+            music.list_id = music.list_id.wrapping_add(1);
+            let artist = BrowseLink::new("UCjct1Am9Wi9tB076rIBrlMg", "White Town");
+            set_responsive_page(music, Route::Browse(artist), page, true);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.frame().await;
+        ui.update(|_, _, cx| {
+            let controls = cx.global::<BiographyControls>();
+            assert!(controls.toggle.is_none());
+            assert!(opened(cx));
+        });
+
+        ui.update(|_, window, _| window.resize(size(px(1280.), px(900.))));
+        ui.frame().await;
+        ui.update(|music, _, cx| {
+            music.list_id = music.list_id.wrapping_add(1);
+            let artist = BrowseLink::new("UC_kRDKYrUlrbtrSiyu5Tflg", "Daft Punk");
+            set_responsive_page(music, Route::Browse(artist), daft_punk_about(), true);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|_, window, _| window.resize(size(px(850.), px(900.))));
+        ui.frame().await;
+        ui.frame().await;
+        ui.update(|_, _, cx| {
+            let controls = cx.global::<BiographyControls>();
+            assert!(controls.toggle.is_none(), "Loaded wide, then resized");
+            assert!(
+                controls
+                    .text
+                    .as_ref()
+                    .unwrap()
+                    .text()
+                    .starts_with("Daft Punk")
+            );
+            assert!(opened(cx));
         });
     })
 }
