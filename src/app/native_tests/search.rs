@@ -5,7 +5,7 @@ use super::navigation::check_cache_window;
 use super::render::{capture, wait_for_presented_frame};
 use crate::app::{Music, Route};
 use crate::library::Repeat;
-use crate::search::{Search, SearchFilter, SearchScope};
+use crate::search::{FilterChip, Search, SearchFilter, SearchScope};
 use gpui::{
     AppContext, AsyncApp, Focusable, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput,
     ScrollDelta, ScrollEvent, TouchPhase, WindowHandle, point, px, size,
@@ -283,6 +283,44 @@ fn mouse_reaches_the_last_filter_in_a_clipped_search_row() -> anyhow::Result<()>
             assert!(matches!(
                 destination(view),
                 Route::Search(search) if search.filter == SearchFilter::Podcasts
+            ));
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
+fn clicking_the_selected_search_filter_keeps_it_until_clear() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let left = ui.update(|view, window, cx| {
+            view.account = None;
+            view.route = Route::Search(Search {
+                filter: SearchFilter::Songs,
+                ..Search::new("test", SearchScope::Catalog)
+            });
+            view.page = crate::app::sync::tests::page(1, false);
+            view.page.search_filters = vec![FilterChip {
+                filter: SearchFilter::Songs,
+                params: None,
+            }];
+            view.rebuild_rows();
+            cx.notify();
+            let layout = view.page_layout(window);
+            px(view.sidebar_width(layout.window) + layout.search_inset())
+        });
+        ui.frame().await;
+        ui.click(point(left + px(70.), px(86.)), MouseButton::Left);
+        ui.update(|view, _, _| {
+            assert!(matches!(
+                destination(view),
+                Route::Search(search) if search.filter == SearchFilter::Songs
+            ));
+        });
+        ui.click(point(left + px(16.), px(86.)), MouseButton::Left);
+        ui.update(|view, _, _| {
+            assert!(matches!(
+                destination(view),
+                Route::Search(search) if search.filter == SearchFilter::All
             ));
         });
     })
