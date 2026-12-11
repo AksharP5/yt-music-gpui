@@ -151,14 +151,13 @@ impl Music {
                     .items_center()
                     .gap(px(12.))
                     .child(
-                        tinted_button_with_hover(
+                        icon_button(
                             "guide-toggle",
-                            "menu",
-                            "Guide",
-                            self.theme.text,
+                            icon("menu", 24., self.theme.text),
                             gpui::white().opacity(0.1),
                             self.theme,
                         )
+                        .aria_label("Guide")
                         .track_focus(&self.guide_toggle)
                         .size(px(40.))
                         .on_click(cx.listener(

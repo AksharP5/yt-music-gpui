@@ -103,12 +103,7 @@ impl EventEmitter<SearchBoxEvent> for SearchBox {}
 
 impl SearchBox {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| {
-            let mut input = SearchInput::new(cx);
-            // The web draws its hint at half white over the field.
-            input.set_placeholder_color(gpui::white().opacity(0.5));
-            input
-        });
+        let input = cx.new(SearchInput::new);
         let focus = input.focus_handle(cx);
         let (jobs, completed, error) = suggestion_workers(|request| {
             Catalog::with_session(request.session.clone())
@@ -173,12 +168,13 @@ impl SearchBox {
         }
     }
 
-    /// Whether the suggestions dropdown shows. An empty field has nothing to
-    /// suggest, so it stays closed until a suggestion or an error arrives.
+    /// Whether the suggestions dropdown shows, including the empty guest tray.
     pub(crate) fn dropdown_open(&self, window: &Window, cx: &App) -> bool {
         self.open
             && self.focus_handle(cx).is_focused(window)
-            && (!self.suggestions.is_empty() || self.error.is_some())
+            && (!self.suggestions.is_empty()
+                || self.error.is_some()
+                || (self.session.is_none() && self.typed.trim().is_empty()))
     }
 
     /// Whether the field or its clear button has focus.
@@ -845,7 +841,12 @@ impl Render for SearchBox {
         let focused = self.has_focus(window, cx);
         let empty = self.input.read(cx).value().is_empty();
         let show_back = narrow && (self.back || focused);
-        let dark = focused || narrow;
+        let dark = narrow || (focused && self.open);
+        if empty {
+            let placeholder = gpui::white().opacity(if focused && !dark { 1. } else { 0.5 });
+            self.input
+                .update(cx, |input, _| input.set_placeholder_color(placeholder));
+        }
         let edge = gpui::white().opacity(0.15);
         // The web brightens the icons while the box or its search button has focus, or on
         // hover once it holds a query.
@@ -868,7 +869,6 @@ impl Render for SearchBox {
             .pr(px(9.))
             .rounded(px(8.))
             .when(open, |view| view.rounded_b_none())
-            // Focused (or overlaying the narrow header), the web darkens the box.
             .bg(if dark { rgb(0x030303).into() } else { edge })
             .border_1()
             .border_color(if dark { edge } else { rgb(0x484848).into() })
@@ -969,7 +969,7 @@ impl Render for SearchBox {
             let dropdown = div()
                 .id("search-suggestions")
                 .absolute()
-                .top(px(HEIGHT - 2.))
+                .top(px(HEIGHT - 3.))
                 .left(px(-1.))
                 .right(px(-1.))
                 // The dropdown starts within the header, leaving a bottom inset.
