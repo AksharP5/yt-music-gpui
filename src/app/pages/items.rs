@@ -290,6 +290,48 @@ impl Music {
         full_text(line, full, self.theme)
     }
 
+    fn playlist_credits(
+        &self,
+        artist: Vec<CreditRun>,
+        album: CreditRun,
+        explicit: bool,
+        size: f32,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let full = format!(
+            "{} • {}",
+            artist.iter().map(CreditRun::label).collect::<String>(),
+            album.label()
+        );
+        let credits = div()
+            .grid()
+            .grid_cols_max_content(2)
+            .min_w_0()
+            .gap(px(4.))
+            .child(div().truncate().child(self.linked_text(artist, cx)))
+            .child(
+                div()
+                    .flex()
+                    .min_w_0()
+                    .gap(px(4.))
+                    .child(div().flex_shrink_0().child("•"))
+                    .child(div().truncate().child(self.linked_text(vec![album], cx))),
+            );
+        let line = div()
+            .min_w_0()
+            .text_size(px(size))
+            .line_height(relative(1.2))
+            .text_color(self.theme.muted)
+            .when(explicit, |line| {
+                line.flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(icon("explicit", 16., gpui::white().opacity(0.7)).flex_shrink_0())
+            })
+            .child(credits);
+        full_text(line, full, self.theme)
+    }
+
     pub(super) fn collection_subtitle_runs(&self, item: &Item) -> Vec<CreditRun> {
         match item {
             Item::Collection(collection) if !collection.details.subtitle_runs.is_empty() => {
@@ -1089,22 +1131,34 @@ impl Music {
         let title = item.title().to_owned();
         let shown = left_to_right(title.clone());
         let plays = track.and_then(|track| track.details.plays.clone());
-        let subtitle = match (style, track) {
+        let (subtitle, album_column) = match (style, track) {
             (RowStyle::Search | RowStyle::Album, Some(t)) if t.details.byline.is_some() => {
-                t.visible_runs()
+                (t.visible_runs(), None)
             }
-            (RowStyle::Album, _) => plays.clone().map(CreditRun::Plain).into_iter().collect(),
-            (_, Some(t)) => CreditRun::join(
-                t.artist_runs(),
-                [
-                    plays.clone().map(CreditRun::Plain),
-                    t.album
-                        .as_deref()
-                        .filter(|_| matches!(style, RowStyle::Playlist | RowStyle::ArtistStacked))
-                        .map(|a| t.album_run(a)),
-                ],
+            (RowStyle::Album, _) => (
+                plays.clone().map(CreditRun::Plain).into_iter().collect(),
+                None,
             ),
-            (_, None) => self.collection_subtitle_runs(&item),
+            (_, Some(t)) => {
+                let artist = t.artist_runs();
+                let album = t
+                    .album
+                    .as_deref()
+                    .filter(|album| {
+                        !album.is_empty()
+                            && matches!(style, RowStyle::Playlist | RowStyle::ArtistStacked)
+                    })
+                    .map(|album| t.album_run(album));
+                if style == RowStyle::Playlist && plays.is_none() && !t.artist.is_empty() {
+                    (artist, album)
+                } else {
+                    (
+                        CreditRun::join(artist, [plays.clone().map(CreditRun::Plain), album]),
+                        None,
+                    )
+                }
+            }
+            (_, None) => (self.collection_subtitle_runs(&item), None),
         };
         let focus = window.use_keyed_state(("song-focus", index), cx, |_, cx| {
             cx.focus_handle().tab_index(0).tab_stop(true)
@@ -1249,6 +1303,11 @@ impl Music {
                 .when(
                     subtitle.iter().any(|r| !r.label().is_empty()) || explicit,
                     |d| {
+                        if let Some(album) = album_column {
+                            return d.child(
+                                self.playlist_credits(subtitle, album, explicit, text_size, cx),
+                            );
+                        }
                         // Album bylines stay 14px when the web enlarges titles.
                         let size = if style == RowStyle::Album {
                             14.
