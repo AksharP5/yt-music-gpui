@@ -138,8 +138,7 @@ PAGE UP and PAGE DOWN scroll the page, the player page's open tab or an open dia
 | = | Increase volume |
 | - | Decrease volume |
 | m | Toggle mute |
-| q | Toggle queue/expanded player |
-| ESC | Close the top dialog or panel |
+| q or ESC | Toggle queue/expanded player |
 | f | Toggle full screen |
 | + | Like current song |
 | _ | Dislike current song |
