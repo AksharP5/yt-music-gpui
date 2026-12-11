@@ -54,6 +54,10 @@ else
     awk -v shard="$shard" 'BEGIN { split(shard, s, "/") } (NR - s[1]) % s[2] == 0')
 fi
 
+if [[ $(uname) == Linux ]]; then
+  export FONTCONFIG_FILE="$PWD/bin/native-fonts.conf"
+fi
+
 failed=()
 for test in "${tests[@]}"; do
   runtime=$(mktemp -d /tmp/yt-music-native.XXXXXX)
