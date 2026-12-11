@@ -1,6 +1,7 @@
 //! Player entity and its progress, transport, track, and volume controls.
 
 use super::*;
+use crate::library::RadioShuffle;
 use gpui::SharedString;
 
 pub(super) struct PlayerBar {
@@ -330,6 +331,24 @@ impl Music {
         }
     }
 
+    fn radio_shuffle_active(&self) -> bool {
+        match &self.library.queue.radio_shuffle {
+            Some(RadioShuffle::Autoplay(shuffled)) => *shuffled,
+            Some(RadioShuffle::Issued(shuffle)) => {
+                if let Some(PlaybackQuery::Playlist(target)) = self.pending_playback_query() {
+                    if Arc::ptr_eq(target, &shuffle.actions.shuffle) {
+                        return true;
+                    }
+                    if Arc::ptr_eq(target, &shuffle.actions.play) {
+                        return false;
+                    }
+                }
+                shuffle.shuffled
+            }
+            None => false,
+        }
+    }
+
     pub(in crate::app) fn shuffle_queue(&mut self, cx: &mut Context<Self>) {
         self.cancel_queue_drag();
         if let Some(collection) = self.collection_playback() {
@@ -337,6 +356,28 @@ impl Music {
             self.start_queue_with_pause(PlaybackQuery::Collection(collection.toggled()), false, cx);
             return;
         }
+        if let Some(RadioShuffle::Issued(shuffle)) = &self.library.queue.radio_shuffle {
+            let target = if self.radio_shuffle_active() {
+                &shuffle.actions.play
+            } else {
+                &shuffle.actions.shuffle
+            };
+            self.start_queue_with_pause(PlaybackQuery::Playlist(target.clone()), false, cx);
+            return;
+        }
+        let queue = &mut self.library.queue;
+        let upcoming = queue.incomplete
+            || queue
+                .index
+                .is_some_and(|index| index + 1 < queue.tracks.len());
+        if !upcoming {
+            if let Some(RadioShuffle::Autoplay(shuffled)) = &mut queue.radio_shuffle {
+                *shuffled = !*shuffled;
+                self.notify_playback(cx);
+            }
+            return;
+        }
+        queue.radio_shuffle = None;
         let session = self.account.as_ref().map(|account| &account.session);
         match self.queue_source.shuffle(&mut self.library.queue, session) {
             Ok(()) => self.show_toast("Upcoming songs shuffled", cx),
@@ -1158,10 +1199,10 @@ impl Music {
                 "shuffle",
                 "shuffle",
                 "Shuffle",
-                if self
-                    .collection_playback()
-                    .is_some_and(|collection| collection.order == PlaybackOrder::Shuffled)
-                {
+                if self.collection_playback().map_or_else(
+                    || self.radio_shuffle_active(),
+                    |collection| collection.order == PlaybackOrder::Shuffled,
+                ) {
                     theme.text
                 } else {
                     rgb(INACTIVE).into()

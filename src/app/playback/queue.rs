@@ -2,6 +2,7 @@
 
 use super::super::*;
 use super::transport::{PREVIOUS_RESTART_SECONDS, skip_playback};
+use crate::library::RadioShuffle;
 
 fn prefetch_queue_source(
     queue: &mut Queue,
@@ -304,6 +305,27 @@ impl Music {
                             self.queue_waiting = None;
                             self.autoplay_seeded = true;
                             self.notice = None;
+                        }
+                        if fresh
+                            && self.account.is_none()
+                            && watch
+                                .source_target
+                                .as_ref()
+                                .is_some_and(WatchTarget::is_generated)
+                            && let Some(shuffle) = &watch.shuffle
+                        {
+                            if replaced {
+                                self.library.queue.radio_shuffle =
+                                    Some(RadioShuffle::Issued(shuffle.clone()));
+                            } else if self.library.queue.radio_shuffle.is_none()
+                                && matches!(
+                                    self.library.queue.tracks.as_slice(),
+                                    [only] if watch.current.as_ref().is_some_and(|track| track.id == only.id)
+                                )
+                            {
+                                self.library.queue.radio_shuffle =
+                                    Some(RadioShuffle::Autoplay(shuffle.shuffled));
+                            }
                         }
                         if let Some(track) = &watch.current {
                             apply_track_details(
