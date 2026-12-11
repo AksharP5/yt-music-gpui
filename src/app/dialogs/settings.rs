@@ -268,13 +268,14 @@ impl Music {
                                                 .left(px(if self.library.video { 0. } else { 16. }))
                                                 .size(px(20.))
                                                 .rounded_full()
+                                                // The web's 5px CSS blur as GPUI's sigma.
                                                 .shadow(vec![
                                                     BoxShadow::new(
                                                         px(0.),
                                                         px(1.),
                                                         gpui::black().opacity(0.6),
                                                     )
-                                                    .blur_radius(px(5.)),
+                                                    .blur_radius(px(2.5)),
                                                 ])
                                                 .bg(if self.library.video {
                                                     rgb(0x909090)
@@ -412,11 +413,13 @@ impl Music {
                 .overflow_y_scroll()
                 .track_scroll(&self.menu_scroll)
                 .bg(rgb(0x4e4e4e))
+                // The web's CSS blurs, halved to GPUI's Gaussian sigma.
                 .shadow(vec![
-                    BoxShadow::new(px(0.), px(2.), gpui::black().opacity(0.14)).blur_radius(px(2.)),
-                    BoxShadow::new(px(0.), px(1.), gpui::black().opacity(0.12)).blur_radius(px(5.)),
+                    BoxShadow::new(px(0.), px(2.), gpui::black().opacity(0.14)).blur_radius(px(1.)),
+                    BoxShadow::new(px(0.), px(1.), gpui::black().opacity(0.12))
+                        .blur_radius(px(2.5)),
                     BoxShadow::new(px(0.), px(3.), gpui::black().opacity(0.2))
-                        .blur_radius(px(1.))
+                        .blur_radius(px(0.5))
                         .spread_radius(px(-2.)),
                 ])
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

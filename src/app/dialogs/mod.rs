@@ -1067,9 +1067,10 @@ impl Music {
             .flex_col()
             .rounded(px(12.))
             .bg(rgb(0x212121))
+            // The web's 24px CSS blur: GPUI's blur radius is the Gaussian's sigma, half of it.
             .shadow(vec![
                 BoxShadow::new(px(0.), px(0.), gpui::black().opacity(0.15))
-                    .blur_radius(px(24.))
+                    .blur_radius(px(12.))
                     .spread_radius(px(12.)),
             ])
             .child(
