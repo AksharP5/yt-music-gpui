@@ -32,6 +32,7 @@ impl Music {
             .pb(px(24.))
             .rounded(px(12.))
             .bg(rgb(0x212121))
+            .shadow(panel_shadow())
             .text_size(px(14.))
             .line_height(px(16.8))
             .child(

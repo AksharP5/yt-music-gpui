@@ -289,6 +289,7 @@ impl Music {
             .pb(px(36.))
             .rounded(px(12.))
             .bg(surface)
+            .shadow(super::panel_shadow())
             .text_color(rgb(0xf1f1f1))
             .text_size(px(14.))
             .line_height(px(20.))

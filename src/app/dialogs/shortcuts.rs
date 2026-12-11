@@ -87,12 +87,13 @@ impl Music {
                 .child(column(left.iter().collect()))
                 .child(column(right.iter().collect()))
         };
+        // The web's sizes include its 1px border.
         let (sheet, title_size) = if width < 616. {
             (width, 20.)
         } else if stacked {
-            (STACKED_COLUMN + 48., 20.)
+            (STACKED_COLUMN + 50., 20.)
         } else {
-            (2. * COLUMN + GAP + 48., 24.)
+            (2. * COLUMN + GAP + 50., 24.)
         };
         let body = overlay_surface()
             .id("overlay-body")
@@ -104,6 +105,9 @@ impl Music {
             .p(px(24.))
             .rounded(px(3.))
             .bg(rgb(0x333333))
+            .border_1()
+            .border_color(gpui::white().opacity(0.1))
+            .shadow(dialog_shadow())
             .child(
                 div()
                     .mb(px(if stacked { 24. } else { 23. }))

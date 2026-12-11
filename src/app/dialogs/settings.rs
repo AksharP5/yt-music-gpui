@@ -329,6 +329,7 @@ impl Music {
             .bg(rgb(DIALOG_SURFACE))
             .border_1()
             .border_color(gpui::white().opacity(0.1))
+            .shadow(super::dialog_shadow())
             .child(
                 div()
                     .px(px(24.))
