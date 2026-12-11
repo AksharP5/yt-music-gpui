@@ -229,13 +229,13 @@ const COMPACT_BELOW: f32 = 1150.;
 /// Below this window width the web hides time, art and thumbs and shrinks both bar sides.
 const NARROW_BELOW: f32 = 936.;
 
-fn side_width(width: f32) -> f32 {
+fn side_width(width: f32, captions_width: f32) -> f32 {
     if width < NARROW_BELOW {
         148.
     } else if width < COMPACT_BELOW {
         241.
     } else {
-        328.
+        280. + captions_width
     }
 }
 
@@ -396,11 +396,11 @@ impl Music {
         }
         let compact = width < COMPACT_BELOW;
         let narrow = width < NARROW_BELOW;
-        let side = side_width(width);
         let theme = self.theme;
         self.rating_bounds.set(Bounds::default());
         let ratings = self.rating_bounds.clone();
         let captions_width = if self.has_captions() { 48. } else { 0. };
+        let side = side_width(width, captions_width);
         let current = self.library.queue.current().cloned();
         let seek_position = self.seek_drag_position();
         // A drag previews its time above the bar; the time beside the
@@ -442,7 +442,7 @@ impl Music {
             Music::skip_next,
         );
         // Sized to its content and centered, so the rating buttons follow the title as on the web.
-        let mut details = div().min_w_0().max_w(px(660.)).flex().items_center();
+        let mut details = div().min_w_0().max_w_full().flex().items_center();
         if let Some(track) = current {
             let song = self.player_bar_song();
             let wide = song.is_none()
@@ -1324,10 +1324,11 @@ mod tests {
 
     #[test]
     fn side_width_matches_youtube_music_breakpoints() {
-        assert_eq!(super::side_width(850.), 148.);
-        assert_eq!(super::side_width(935.), 148.);
-        assert_eq!(super::side_width(936.), 241.);
-        assert_eq!(super::side_width(1149.), 241.);
-        assert_eq!(super::side_width(1150.), 328.);
+        assert_eq!(super::side_width(850., 0.), 148.);
+        assert_eq!(super::side_width(935., 48.), 148.);
+        assert_eq!(super::side_width(936., 0.), 241.);
+        assert_eq!(super::side_width(1149., 48.), 241.);
+        assert_eq!(super::side_width(1150., 0.), 280.);
+        assert_eq!(super::side_width(1150., 48.), 328.);
     }
 }
