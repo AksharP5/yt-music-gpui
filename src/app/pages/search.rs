@@ -42,12 +42,22 @@ fn result_action(
             action
                 .bg(rgb(0xf1f1f1))
                 .hover(|style| style.bg(rgb(0xd9d9d9)))
+                .active(|style| style.bg(rgb(0xacacac)))
         })
         .when(!filled, |action| {
             action
                 .border_1()
                 .border_color(gpui::white().opacity(0.2))
-                .hover(|style| style.bg(gpui::white().opacity(0.1)))
+                .hover(|style| {
+                    style
+                        .bg(gpui::white().opacity(0.2))
+                        .border_color(gpui::transparent_black())
+                })
+                .active(|style| {
+                    style
+                        .bg(gpui::white().opacity(0.28))
+                        .border_color(gpui::transparent_black())
+                })
         })
         .child(icon(glyph, 24., ink))
         .child(label)
