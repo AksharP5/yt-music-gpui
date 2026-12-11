@@ -1392,9 +1392,6 @@ impl Music {
                 div()
                     .id(("related-carousel", index))
                     .w_full()
-                    .when(scrolling::scrollbars_always_shown(), |carousel| {
-                        carousel.mb(px(15.))
-                    })
                     .overflow_x_scroll()
                     .restrict_scroll_to_axis()
                     .track_scroll(&scroll)
