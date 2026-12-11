@@ -45,7 +45,8 @@ impl Music {
                                 .flex_shrink_0()
                                 .line_height(px(18.))
                                 .text_color(rgb(0xaaaaaa))
-                                .child(action.to_string()),
+                                // Like Chrome, wrap "queue/expanded" at a space, not after its slash.
+                                .child(action.replace('/', "/\u{2060}")),
                         )
                         .child(
                             div()
