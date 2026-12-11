@@ -193,7 +193,8 @@ impl Music {
                     .border_color(divider)
                     .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
-                    .hover(|button| button.bg(gpui::white().opacity(0.1)))
+                    .hover(|button| button.bg(gpui::white().opacity(0.2)))
+                    .active(|button| button.bg(gpui::white().opacity(0.28)))
                     .child("Copy")
                     .on_click(cx.listener(|view, _, window, cx| {
                         let Some(Overlay::Share(share)) = &mut view.overlay else {
