@@ -725,12 +725,12 @@ impl Music {
                         // width, so it widens the controls instead of covering the artwork.
                         let controls = div()
                             .min_w(px(side))
-                            .pl(px(8.))
+                            .pl(px(if narrow { 4. } else { 8. }))
                             .pr(px(if narrow { 8. } else { 16. }))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap(px(if narrow { 4. } else { 12. }));
+                            .gap(px(if narrow { 8. } else { 12. }));
                         #[cfg(all(test, unix))]
                         let controls = native_tests::layout::observe_bar_time(controls);
                         controls
