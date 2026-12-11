@@ -484,12 +484,11 @@ impl PageLayout {
 
     pub(in crate::app) fn video_grid(self) -> (usize, f32, f32, Self) {
         // Measured on music.youtube.com/new_releases/videos: 1 column below 616px,
-        // 2 when narrow, 4 on medium/wide/large, 5 on huge, all with a 24px gap.
+        // 2 when narrow and 4 from 936px at any width, all with a 24px gap.
         let (columns, gap) = match self.tier {
             Tier::Narrow if self.window < 616. => (1, 24.),
             Tier::Narrow => (2, 24.),
-            Tier::Medium | Tier::Wide | Tier::Large => (4, 24.),
-            Tier::Huge => (5, 24.),
+            _ => (4, 24.),
         };
         let width = (self.column - (columns - 1) as f32 * gap) / columns as f32;
         (columns, gap, width, self)
@@ -1375,10 +1374,14 @@ impl Music {
                     ShelfLayout::Episodes => layout.episode_grid(),
                     _ => layout.small_grid(),
                 };
-                let row_gap = if shelf == ShelfLayout::Episodes {
-                    24.
-                } else {
-                    40.
+                // The web spaces music video rows 20px apart below 616px, 44px
+                // when narrow and 74px from 936px.
+                let row_gap = match shelf {
+                    ShelfLayout::Episodes => 24.,
+                    ShelfLayout::Videos if layout.window < 616. => 20.,
+                    ShelfLayout::Videos if layout.tier == Tier::Narrow => 44.,
+                    ShelfLayout::Videos => 74.,
+                    _ => 40.,
                 };
                 let grid = CardGrid {
                     columns,
