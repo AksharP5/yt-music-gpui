@@ -1,5 +1,6 @@
 //! Player entity and its progress, transport, track, and volume controls.
 
+use super::window::player_bar_height;
 use super::*;
 use gpui::SharedString;
 
@@ -101,7 +102,7 @@ impl Render for PlayerBar {
         {
             self.renders += 1;
         }
-        let width = window.viewport_size().width.into();
+        let width = f32::from(window.viewport_size().width);
         if width >= COMPACT_BELOW {
             self.controls_expanded = false;
         }
@@ -129,7 +130,7 @@ impl Render for PlayerBar {
         };
         self.music
             .update(cx, |music, cx| {
-                music.player_bar(width, expanded, focus, hover, sliders, cx)
+                music.player_bar(window, expanded, focus, hover, sliders, cx)
             })
             .unwrap_or_else(|_| div().into_any_element())
     }
@@ -384,16 +385,19 @@ impl Music {
 
     pub(in crate::app) fn player_bar(
         &mut self,
-        width: f32,
+        window: &Window,
         expanded: bool,
         controls_focus: FocusHandle,
         seek_hover: Option<f32>,
         sliders: Sliders,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let width = f32::from(window.viewport_size().width);
         if width < MOBILE_BELOW {
             return self.mobile_player_bar(false, cx);
         }
+        let fullscreen_overlay = self.fullscreen_video_overlay(window);
+        let height = player_bar_height(width, fullscreen_overlay);
         let compact = width < COMPACT_BELOW;
         let narrow = width < NARROW_BELOW;
         let side = side_width(width);
@@ -605,10 +609,11 @@ impl Music {
         div()
             .id("player-bar")
             .group("player-bar")
-            .h(px(if width < 936. { 64. } else { 72. }))
+            .h(px(height))
             .flex_shrink_0()
             .relative()
-            .bg(theme.panel)
+            .when(fullscreen_overlay, |bar| bar.occlude())
+            .when(!fullscreen_overlay, |bar| bar.bg(theme.panel))
             .cursor_pointer()
             .on_click(cx.listener(|view, _, window, cx| {
                 window.focus(&view.focus, cx);

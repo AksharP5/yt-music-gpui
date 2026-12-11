@@ -123,8 +123,13 @@ impl Music {
             .flatten();
         let divider = (!fullscreen).then(|| self.header_divider()).flatten();
         let content = if player_page {
-            let body =
-                height - player_bar_height(width) - if fullscreen { 0. } else { HEADER_HEIGHT };
+            let body = if self.fullscreen_video_overlay(window) {
+                height
+            } else {
+                height
+                    - player_bar_height(width, false)
+                    - if fullscreen { 0. } else { HEADER_HEIGHT }
+            };
             self.player_page(width, sidebar_width, body, window, cx)
         } else {
             if self.route.is_podcast_show() {
@@ -179,7 +184,7 @@ impl Music {
         let body = if width < MOBILE_BELOW {
             height
         } else {
-            height - player_bar_height(width) - HEADER_HEIGHT
+            height - player_bar_height(width, false) - HEADER_HEIGHT
         };
         // The web starts the page a full window height down, behind the player bar.
         let page = div()
@@ -203,8 +208,9 @@ impl Music {
     }
 }
 
-fn player_bar_height(width: f32) -> f32 {
-    if width < 936. { 64. } else { 72. }
+pub(super) fn player_bar_height(width: f32, fullscreen_overlay: bool) -> f32 {
+    let height = if width < 936. { 64. } else { 72. };
+    height + if fullscreen_overlay { 16. } else { 0. }
 }
 
 impl Render for Music {
@@ -279,15 +285,21 @@ impl Render for Music {
         // Below 616px the open page covers the player bar, so the bar goes once it settles.
         let has_player = self.library.queue.current().is_some()
             && !(mobile && page_open && self.player_slide.is_none());
+        let fullscreen_overlay = self.fullscreen_video_overlay(window);
         let player_height = if has_player {
-            player_bar_height(width)
+            player_bar_height(width, fullscreen_overlay)
         } else {
             0.
+        };
+        let reserved_player_height = if fullscreen_overlay {
+            0.
+        } else {
+            player_height
         };
         let content = self.content_view.clone().cached(StyleRefinement {
             size: SizeRefinement {
                 width: Some(px(width).into()),
-                height: Some(px((height - player_height).max(0.)).into()),
+                height: Some(px((height - reserved_player_height).max(0.)).into()),
             },
             flex_shrink: Some(0.),
             ..Default::default()
@@ -316,8 +328,15 @@ impl Render for Music {
         let (banner, _) = self.network.shown(Instant::now());
         let player = has_player.then(|| {
             div()
-                .relative()
-                .top(px(-Network::HEIGHT * banner))
+                .when(fullscreen_overlay, |view| {
+                    view.absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom(px(Network::HEIGHT * banner))
+                })
+                .when(!fullscreen_overlay, |view| {
+                    view.relative().top(px(-Network::HEIGHT * banner))
+                })
                 .child(self.player_bar.clone())
         });
         self.guide_drawer &= width < GUIDE_DRAWER_BELOW;

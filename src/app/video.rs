@@ -3,6 +3,26 @@
 use super::*;
 
 impl Music {
+    pub(super) fn fullscreen_video_overlay(&self, window: &Window) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+            self.player_open
+                && self.player_slide.is_none()
+                && self.library.video
+                && f32::from(window.viewport_size().width) >= MOBILE_BELOW
+                && window.is_fullscreen()
+                && HasWindowHandle::window_handle(window)
+                    .is_ok_and(|handle| matches!(handle.as_raw(), RawWindowHandle::Wayland(_)))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = window;
+            false
+        }
+    }
+
     /// Collects the bounds of the children of the element it is attached to: a dialog or
     /// menu that can sit over the video. X11 draws the video above the app, so the window
     /// cuts these out of it.
