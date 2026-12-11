@@ -527,6 +527,17 @@ impl Music {
             Some(track) => track.visible_runs(),
             None => self.collection_subtitle_runs(item),
         };
+        self.compact_heading(item, index, text_size, cx)
+            .child(self.byline(explicit, byline, text_size, cx))
+    }
+
+    fn compact_heading(
+        &self,
+        item: &Item,
+        index: usize,
+        text_size: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let title = left_to_right(item.title().to_owned());
         let heading = match item.track() {
             Some(track) if !track.details.unavailable => {
@@ -535,7 +546,80 @@ impl Music {
             _ => title.into_any_element(),
         };
         row_title(heading, item.title(), text_size, 4., self.theme)
-            .child(self.byline(explicit, byline, text_size, cx))
+    }
+
+    fn shelf_song_byline(
+        &self,
+        columns: &[Vec<CreditRun>],
+        explicit: bool,
+        size: f32,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let font = window.text_style().font();
+        let measure = |text: &str| {
+            let text = left_to_right(text);
+            let run = TextRun {
+                len: text.len(),
+                font: font.clone(),
+                ..Default::default()
+            };
+            window
+                .text_system()
+                .shape_line(text, px(size), &[run], None)
+                .width
+        };
+        let separator = "•";
+        let separator_width = measure(separator).ceil() + px(4.);
+        let mut full = String::new();
+        let mut line = div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .pr(px(8.))
+            .text_size(px(size))
+            .line_height(relative(1.2))
+            .text_color(self.theme.muted)
+            .when(explicit, |line| {
+                line.child(
+                    icon("explicit", 16., gpui::white().opacity(0.7))
+                        .flex_shrink_0()
+                        .mr(px(4.)),
+                )
+            });
+        for (index, runs) in columns.iter().enumerate() {
+            let label: String = runs.iter().map(CreditRun::label).collect();
+            let separated = index > 0;
+            let width = if runs.iter().any(|run| run.link().is_some()) {
+                runs.iter().map(|run| measure(run.label())).sum()
+            } else {
+                measure(&label)
+            };
+            if separated {
+                full.push_str(" • ");
+            }
+            full.push_str(&label);
+            line = line.child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .max_w(width.ceil() + if separated { separator_width } else { px(0.) })
+                    .overflow_hidden()
+                    .when(separated, |column| {
+                        column
+                            .ml(px(4.))
+                            .child(div().flex_shrink_0().mr(px(4.)).child(separator))
+                    })
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(self.linked_text(runs.clone(), cx)),
+                    ),
+            );
+        }
+        full_text(line, full, self.theme)
     }
 
     #[expect(
@@ -571,6 +655,15 @@ impl Music {
             } else {
                 art
             };
+            let columns = item
+                .track()
+                .and_then(|track| track.details.byline_columns.as_deref());
+            let text = match columns {
+                Some(columns) => self
+                    .compact_heading(&item, id, text_size, cx)
+                    .child(self.shelf_song_byline(columns, item.explicit(), text_size, window, cx)),
+                None => self.compact_title(&item, id, text_size, item.explicit(), cx),
+            };
             let row = self
                 .item_row(div().id(("quick-pick", id)), "music-row", id, cx)
                 .w(px(width))
@@ -578,7 +671,7 @@ impl Music {
                 .pl(px(8.))
                 .rounded(px(4.))
                 .child(self.ranked(art, item.rank(), text_size))
-                .child(self.compact_title(&item, id, text_size, item.explicit(), cx))
+                .child(text)
                 .child(
                     // The web gives titles the menu's room until the row is hovered.
                     self.item_row_menu("quick-menu", id, "music-row", cx)
