@@ -513,8 +513,14 @@ impl Music {
                     .justify_center()
                     .child(self.media_toggle(cx))
             }));
-        let tabs = self.player_tabs(inner, None, window, cx);
-        let body = self.tab_body(width, inner, window, cx);
+        let side = inner
+            - if scrolling::scrollbars_always_shown() {
+                15.
+            } else {
+                0.
+            };
+        let tabs = self.player_tabs(side, None, window, cx);
+        let body = self.tab_body(width, side - 32., window, cx);
         let page = self.player_page.page_scroll.clone();
         let scroller = match self.scroll_areas.page.take() {
             Some(tab) => Scroller::Stacked(page.clone(), Box::new(tab)),
@@ -524,12 +530,21 @@ impl Music {
         let side_panel = div()
             .flex_shrink_0()
             .mt(px(gap))
+            .w(px(side))
             // A page-tall tab under the tabs fills the page once the rest has scrolled away.
             .h(px(TABS_HEIGHT + height))
             .flex()
             .flex_col()
             .child(tabs)
-            .child(div().flex_1().min_h_0().flex().flex_col().child(body));
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .px(px(16.))
+                    .flex()
+                    .flex_col()
+                    .child(body),
+            );
         self.player_page_frame(media.video)
             .child(
                 div()
