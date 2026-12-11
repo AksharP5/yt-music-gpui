@@ -3171,6 +3171,47 @@ fn a_focused_player_tab_shows_its_whole_focus_ring() -> Result<()> {
     })
 }
 
+/// As on the web, the playing song's row keeps its speaker while the pointer is on the row
+/// and shows Pause only over the artwork.
+#[test]
+#[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
+fn the_playing_row_shows_pause_only_over_its_artwork() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|music, window, cx| {
+            music.account = None;
+            music.player_open = true;
+            music.library.queue.replace(music.page.tracks(), 0);
+            music.select_player_tab(PlayerTab::UpNext, cx);
+            music.playback = Playback::Loaded {
+                paused: false,
+                buffering: false,
+            };
+            window.focus(&music.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        let row = ui.update(|music, _, _| music.player_page.queue_bounds.get().origin);
+        let art = |ui: &mut NativeWindow| {
+            ui.update(|_, window, _| {
+                let image = capture(window, "playing-row-art");
+                let device = |n: gpui::Pixels| (f32::from(n) * window.scale_factor()) as u32;
+                let (left, top) = (device(row.x + px(8.)), device(row.y + px(13.)));
+                image::imageops::crop_imm(&image, left, top, device(px(32.)), device(px(30.)))
+                    .to_image()
+            })
+        };
+        ui.hover(point(px(4.), px(4.))).await;
+        let away = art(&mut ui);
+        ui.hover(row + point(px(160.), px(28.))).await;
+        assert!(
+            art(&mut ui) == away,
+            "The row alone must leave the speaker in place"
+        );
+        ui.hover(row + point(px(24.), px(28.))).await;
+        assert!(art(&mut ui) != away, "The artwork must show Pause");
+    })
+}
+
 #[test]
 #[ignore = "requires an isolated X11 desktop and ImageMagick to read the header over artist artwork"]
 fn header_focus_keeps_the_artist_artwork_visible() -> Result<()> {
