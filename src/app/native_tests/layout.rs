@@ -1004,6 +1004,41 @@ fn the_narrow_player_bars_controls_button_names_itself() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn captions_toggle_directly_from_compact_and_full_player_bars() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        for (width, right, bottom) in [
+            (935., 126., 32.),
+            (936., 130., 36.),
+            (1149., 130., 36.),
+            (1150., 174., 36.),
+        ] {
+            ui.update(|view, win, cx| {
+                win.resize(size(px(width), px(700.)));
+                view.library.queue.replace(page(1, false).tracks(), 0);
+                view.library.video = true;
+                view.library.captions = false;
+                view.playback = Playback::Loaded {
+                    paused: true,
+                    buffering: false,
+                };
+                view.active_id = Some(1);
+                view.captions_track = Some(1);
+                cx.notify();
+            });
+            ui.frame().await;
+            let captions = point(px(width - right), px(700. - bottom));
+            ui.hover(captions).await;
+            ui.click(captions, MouseButton::Left);
+            ui.frame().await;
+            ui.update(|view, _, _| {
+                assert!(view.library.captions, "Captions not toggled at {width}px");
+            });
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn account_edits_confirm_with_a_toast_without_moving_a_stacked_header() -> anyhow::Result<()> {
     use crate::account::{Command, Effect, Event};
 

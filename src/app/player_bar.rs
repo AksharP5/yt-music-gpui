@@ -445,8 +445,8 @@ impl Music {
         let theme = self.theme;
         self.rating_bounds.set(Bounds::default());
         let ratings = self.rating_bounds.clone();
-        let captions_width = if self.has_captions() { 48. } else { 0. };
-        let side = side_width(width, captions_width);
+        let captions = self.has_captions();
+        let side = side_width(width, if captions { 48. } else { 0. });
         let current = self.library.queue.current().cloned();
         let seek_position = self.seek_drag_position();
         // A drag previews its time above the bar; the time beside the
@@ -803,6 +803,12 @@ impl Music {
                             .when(!compact, |group| {
                                 group.child(self.player_controls(false, &sliders, cx))
                             })
+                            .when(compact && captions && !expanded, |group| {
+                                group.child(
+                                    self.caption_control(cx)
+                                        .when(!narrow, |button| button.mr(px(4.))),
+                                )
+                            })
                             .when(compact, |group| {
                                 group.child(
                                     tinted_control(
@@ -829,7 +835,7 @@ impl Music {
                                         .id("expanded-player-controls")
                                         .absolute()
                                         .right(px(36.))
-                                        .w(px(260. + captions_width))
+                                        .w(px(260.))
                                         .h(px(36.))
                                         .px(px(12.))
                                         .bg(theme.panel)
@@ -1061,6 +1067,26 @@ impl Music {
             .into_any_element()
     }
 
+    fn caption_control(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        tinted_control(
+            "captions",
+            if self.library.captions {
+                "captions-on"
+            } else {
+                "captions"
+            },
+            if self.library.captions {
+                "Captions"
+            } else {
+                "Captions • On"
+            },
+            rgb(INACTIVE),
+            self.theme,
+            cx,
+            |view, _, cx| view.toggle_captions(cx),
+        )
+    }
+
     fn player_controls(
         &self,
         expanded: bool,
@@ -1072,7 +1098,7 @@ impl Music {
         let volume_bounds = self.volume_bounds.clone();
         let adjusting_volume = self.drag == Some(Drag::Volume);
         let repeat = self.library.repeat;
-        let captions = self.has_captions();
+        let captions = !expanded && self.has_captions();
         div()
             .w(px(if captions { 284. } else { 236. }))
             .h(px(36.))
@@ -1172,23 +1198,7 @@ impl Music {
                     )),
             )
             .when(captions, |controls| {
-                controls.child(tinted_control(
-                    "captions",
-                    if self.library.captions {
-                        "captions-on"
-                    } else {
-                        "captions"
-                    },
-                    if self.library.captions {
-                        "Captions"
-                    } else {
-                        "Captions • On"
-                    },
-                    rgb(INACTIVE),
-                    theme,
-                    cx,
-                    |view, _, cx| view.toggle_captions(cx),
-                ))
+                controls.child(self.caption_control(cx))
             })
             .child(tinted_control(
                 "repeat",
