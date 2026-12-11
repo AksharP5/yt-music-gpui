@@ -77,7 +77,7 @@ impl Music {
                 art_size,
                 ArtworkShape::Square,
                 true,
-                "featured-result",
+                Some("featured-result"),
             ),
             _ => self.art(item.thumbnail(), art_size, item.artwork_shape()),
         };
@@ -98,7 +98,7 @@ impl Music {
                 56.,
                 ArtworkShape::Square,
                 track.is_some_and(|track| track.details.wide_thumbnail),
-                "featured-row",
+                Some("featured-row"),
             );
             let art = if song {
                 self.song_play_target("song-art", id, art, cx)
@@ -111,6 +111,7 @@ impl Music {
                 id,
                 layout.text_size(),
                 track.is_some_and(|track| track.details.explicit),
+                None,
                 cx,
             );
             // Like the web, a hovered row gains its menu at the row's end and its title
