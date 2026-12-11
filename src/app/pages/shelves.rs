@@ -36,6 +36,16 @@ pub(in crate::app) struct ShelfHeight {
     height: f32,
 }
 
+#[derive(Clone, Copy)]
+struct ArrowScroll {
+    visit: usize,
+    started: Instant,
+    from: Pixels,
+    target: Pixels,
+    offset: Pixels,
+    viewport: f32,
+}
+
 fn measure_shelf_height(shelf: &Shelf, size: ShelfSize, window: &Window) -> f32 {
     let line_height = size.text_size * 1.2;
     let text_height = |text: &str, width: f32, weight, clamp| {
@@ -214,12 +224,44 @@ impl Music {
         let viewport = available + 2. * lead;
         let stride = width + gap;
         let row_width = (count as f32 * stride - gap).max(0.) + 2. * card_lead;
+        let overflows = row_width > viewport + 1.;
+        let arrow_scroll = overflows.then(|| {
+            window
+                .use_keyed_state(("shelf-arrow-scroll", index), cx, |_, _| {
+                    Rc::<Cell<Option<ArrowScroll>>>::default()
+                })
+                .read(cx)
+                .clone()
+        });
+        if let Some(motion) = &arrow_scroll
+            && let Some(mut active) = motion.take()
+        {
+            let offset = scroll.offset();
+            if active.visit == self.list_id
+                && active.viewport == viewport
+                && active.offset == offset.x
+            {
+                let distance = active.target - active.from;
+                let duration = f32::from(distance).abs().sqrt() / 60.;
+                let progress = active.started.elapsed().as_secs_f32() / duration;
+                active.offset = if progress >= 1. {
+                    active.target
+                } else {
+                    active.from + distance * cubic_bezier(0.4, 0., 0., 1., progress)
+                };
+                scroll.set_offset(point(active.offset, offset.y));
+                if progress < 1. {
+                    motion.set(Some(active));
+                    window.request_animation_frame();
+                }
+            }
+        }
         let offset = -f32::from(scroll.offset().x);
         let range = visible_cards(count, offset - card_lead, viewport, stride);
-        let overflows = row_width > viewport + 1.;
         let at_start = offset < 1.;
         let at_end = offset + viewport + 1. >= row_width;
         let page_step = px(carousel_page(viewport, width, gap));
+        let first_page_step = px(card_lead + carousel_page(viewport - card_lead, width, gap));
         let end = px((row_width - viewport).max(0.));
         // The web scales shelf titles with the window on Home, Explore,
         // Podcasts and album pages; artist, Charts, New releases and genre
@@ -349,6 +391,7 @@ impl Music {
         let header_height = (heading_size * 1.2).max(buttons);
         let arrow = |name, glyph, label, disabled: bool, step: Pixels| {
             let scroll = scroll.clone();
+            let motion = arrow_scroll.clone();
             tinted_button_with_hover(
                 (name, index),
                 glyph,
@@ -372,12 +415,33 @@ impl Music {
                 button.on_click(cx.listener(move |view, click: &ClickEvent, _, cx| {
                     let offset = scroll.offset();
                     let previous = step > px(0.);
+                    let animate = !cfg!(test) && !click.is_keyboard() && !cx.reduce_motion();
+                    let ongoing = motion.as_ref().and_then(|motion| motion.take());
+                    let base = ongoing
+                        .filter(|active| animate && active.offset == offset.x)
+                        .map_or(offset.x, |active| active.target);
                     let x = if previous {
-                        (offset.x + step).min(px(0.))
+                        (base + step).min(px(0.))
+                    } else if base > px(-1.) {
+                        (-first_page_step).max(-end)
                     } else {
-                        (offset.x + step).max(-end)
+                        (base + step).max(-end)
                     };
-                    scroll.set_offset(point(x, offset.y));
+                    if let Some(motion) = &motion
+                        && animate
+                        && x != offset.x
+                    {
+                        motion.set(Some(ArrowScroll {
+                            visit: view.list_id,
+                            started: Instant::now(),
+                            from: offset.x,
+                            target: x,
+                            offset: offset.x,
+                            viewport,
+                        }));
+                    } else {
+                        scroll.set_offset(point(x, offset.y));
+                    }
                     // From the keyboard the web focuses the card the arrow brought in: the
                     // first one cut off at the right, or the last one cut off at the left.
                     if click.is_keyboard() {
@@ -652,7 +716,7 @@ impl Music {
 const EPISODE_ROW: f32 = 120.;
 
 impl Music {
-    fn episode_row(
+    pub(super) fn episode_row(
         &mut self,
         item: Item,
         id: usize,
@@ -664,23 +728,37 @@ impl Music {
         let Item::Track(track) = item else {
             return self.card(item, id, width, ShelfLayout::Cards, page, window, cx);
         };
-        let stats = [
-            track.details.byline.clone().unwrap_or_default(),
-            track
-                .details
-                .episode
-                .as_ref()
-                .map(|episode| episode.duration_text.clone())
-                .unwrap_or_default(),
-        ]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" • ");
+        let episode = track.details.episode.as_deref();
+        let subtitle = track.details.byline.clone().unwrap_or_default();
+        let duration = episode
+            .map(|episode| episode.duration_text.as_str())
+            .filter(|duration| !duration.is_empty())
+            .map(|duration| {
+                if subtitle.is_empty() {
+                    duration.to_owned()
+                } else {
+                    format!(" • {duration}")
+                }
+            });
+        let stats = div()
+            .flex()
+            .min_w_0()
+            .text_size(px(14.))
+            .line_height(px(19.6))
+            .text_color(self.theme.muted)
+            .child(div().min_w_0().truncate().child(left_to_right(subtitle)))
+            .children(duration.map(|duration| {
+                div()
+                    .flex_shrink_0()
+                    .max_w_full()
+                    .truncate()
+                    .child(left_to_right(duration))
+            }));
+        let frame = size(px(120.), px(68.));
         let image = track
             .thumbnail
             .as_deref()
-            .and_then(|url| self.artwork.get(url, size(px(120.), px(68.))));
+            .and_then(|url| self.artwork.get(url, frame));
         let play = div()
             .id(("episode-row-play", id))
             .keyboard_control(self.theme)
@@ -689,8 +767,8 @@ impl Music {
             .cursor_pointer()
             .relative()
             .group("episode-row-play")
-            .w(px(120.))
-            .h(px(68.))
+            .w(frame.width)
+            .h(frame.height)
             .flex_shrink_0()
             .rounded(px(4.))
             .overflow_hidden()
@@ -708,7 +786,6 @@ impl Music {
                 window.focus(&view.focus, cx);
                 view.play_item(id, cx);
             }));
-        let episode = track.details.episode.as_deref();
         let title = div()
             .font_weight(FontWeight::MEDIUM)
             .line_clamp(2)
@@ -760,15 +837,10 @@ impl Music {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
-                    .text_size(px(14.))
-                    .line_height(px(16.8))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_color(self.theme.muted)
-                            .child(left_to_right(stats)),
-                    )
+                    .gap(px(2.))
+                    .text_size(px(page.text_size()))
+                    .line_height(relative(1.2))
+                    .child(stats)
                     .child(title)
                     .child(
                         div()

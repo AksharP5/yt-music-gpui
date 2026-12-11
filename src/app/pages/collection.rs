@@ -557,7 +557,7 @@ impl Music {
                 .when(podcast, |description| {
                     description
                         .text_color(self.theme.text)
-                        .line_height(px(19.6))
+                        .line_height(relative(1.4))
                 })
                 .cursor_pointer()
                 .child(self.page.description.clone())
@@ -1054,7 +1054,7 @@ impl Music {
             ("play", "Play")
         };
         let (edge, glyph, background, foreground) = if compact {
-            (36., 24., self.theme.panel, self.theme.text)
+            (40., 24., self.theme.panel, self.theme.text)
         } else {
             (64., 32., self.theme.text, self.theme.bg)
         };

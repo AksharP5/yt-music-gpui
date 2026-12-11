@@ -77,7 +77,7 @@ impl Music {
                 art_size,
                 ArtworkShape::Square,
                 true,
-                "featured-result",
+                Some("featured-result"),
             ),
             _ => self.art(item.thumbnail(), art_size, item.artwork_shape()),
         };
@@ -98,7 +98,7 @@ impl Music {
                 56.,
                 ArtworkShape::Square,
                 track.is_some_and(|track| track.details.wide_thumbnail),
-                "featured-row",
+                Some("featured-row"),
             );
             let art = if song {
                 self.song_play_target("song-art", id, art, cx)
@@ -111,6 +111,7 @@ impl Music {
                 id,
                 layout.text_size(),
                 track.is_some_and(|track| track.details.explicit),
+                None,
                 cx,
             );
             // Like the web, a hovered row gains its menu at the row's end and its title
@@ -221,6 +222,8 @@ impl Music {
             }
             Item::Track(track) => {
                 let track = track.clone();
+                let save_bounds = HintAnchor::default();
+                let measured = save_bounds.clone();
                 actions = actions
                     .child(
                         result_action(
@@ -259,6 +262,13 @@ impl Music {
                         .when(inline_track, |action| {
                             action.flex_1().min_w(px(86.)).px(px(12.))
                         })
+                        .when(self.account.is_none(), |action| {
+                            action.relative().child(
+                                canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {})
+                                    .absolute()
+                                    .inset_0(),
+                            )
+                        })
                         .on_click(cx.listener(
                             move |view, _, window, cx| {
                                 cx.stop_propagation();
@@ -268,6 +278,7 @@ impl Music {
                                         window,
                                         cx,
                                     );
+                                    view.overlay_button = Some(save_bounds.get());
                                     return;
                                 }
                                 view.playlist_picker(vec![track.clone()], window, cx);
@@ -551,6 +562,9 @@ impl Music {
                             let clear = clear.clone();
                             chips.child(
                                 search_chip("search-filter-clear", None, false, self.theme)
+                                    .keyboard_focus_style(self.theme, |style| {
+                                        style.bg(gpui::white().opacity(0.8))
+                                    })
                                     .page_link(Route::Search(clear.clone()), cx)
                                     .on_click(cx.listener(move |view, _, _, cx| {
                                         view.navigate(Route::Search(clear.clone()), cx)
@@ -565,6 +579,11 @@ impl Music {
                                 selected,
                                 self.theme,
                             )
+                            .keyboard_focus_style(self.theme, |style| {
+                                style
+                                    .bg(gpui::white().opacity(0.3))
+                                    .text_color(gpui::white())
+                            })
                             .when(!selected, |control| {
                                 let next = Search {
                                     filter: chip.filter,

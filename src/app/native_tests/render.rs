@@ -548,6 +548,7 @@ async fn library_sort_and_compact_layouts(ui: &mut NativeWindow<'_>) {
                 "The autoplay control must remain reachable at compact widths"
             );
             music.library.autoplay = true;
+            music.autoplay_notice_open = false;
             music.player_open = false;
             cx.notify();
         });
@@ -1315,6 +1316,56 @@ fn set_responsive_page(music: &mut Music, route: Route, page: crate::catalog::Pa
     music.rebuild_rows();
 }
 
+#[test]
+#[ignore = "requires an isolated native window; synthetic genre response only"]
+fn genre_row_reserves_space_for_the_album_link() -> Result<()> {
+    use crate::app::PendingNavigation;
+    use crate::catalog::{BrowseLink, Shelf};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let genre = Route::Browse(BrowseLink::new(
+            "FEmusic_moods_and_genres_category",
+            "African",
+        ));
+        let album = BrowseLink::new("MPREgenreAlbum", "Rave & Roses Ultra");
+        let column = |runs| serde_json::json!({"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":runs}}});
+        let row = serde_json::json!({"musicResponsiveListItemRenderer":{
+            "playlistItemData":{"videoId":"abcdefghijk"},
+            "flexColumns":[
+                column(serde_json::json!([{"text":"Calm Down"}])),
+                column(serde_json::json!([
+                    {"text":"Rema","navigationEndpoint":{"browseEndpoint":{"browseId":"UCgenreArtist"}}},
+                    {"text":" & Selena Gomez • 160M views"}
+                ])),
+                column(serde_json::json!([
+                    {"text":album.title,"navigationEndpoint":{"browseEndpoint":{"browseId":album.id}}}
+                ]))
+            ]
+        }});
+        let mut page = crate::app::sync::tests::page(1, false);
+        page.title = "African".into();
+        page.shelves[0].items = vec![crate::catalog::parse_item(&row).unwrap()];
+        page.shelves.push(Shelf {
+            title: "Featured playlists".into(),
+            ..Default::default()
+        });
+        ui.update(|music, _, cx| {
+            set_responsive_page(music, genre, page, true);
+            cx.notify();
+        });
+        ui.frame().await;
+        let album_position = point(px(475.), px(252.));
+        ui.hover(album_position).await;
+        ui.click(album_position, gpui::MouseButton::Left);
+        ui.update(|music, _, _| {
+            assert!(matches!(
+                &music.pending_navigation,
+                Some(PendingNavigation::Opening(Route::Browse(link))) if link.id == album.id
+            ));
+        });
+    })
+}
+
 async fn home_chips_and_narrow_error(ui: &mut NativeWindow<'_>) {
     let chip = |label, selected, params| {
         serde_json::json!({"chipCloudChipRenderer": {
@@ -1378,6 +1429,46 @@ async fn home_chips_and_narrow_error(ui: &mut NativeWindow<'_>) {
         println!("DEBUG_HOME_CHIPS rendered=true narrow_error_dismissed=true");
     });
     ui.frame().await;
+}
+
+#[test]
+#[ignore = "requires an isolated X11 desktop and ImageMagick to read Home chips"]
+fn home_filter_chips_match_web_while_held() -> Result<()> {
+    use crate::catalog::{BrowseChoice, BrowseLink};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let chip = point(px(187.), px(118.));
+        let outside = point(px(330.), px(118.));
+        for selected in [false, true] {
+            ui.update(|music, _, cx| {
+                let mut page = crate::app::sync::tests::page(1, false);
+                page.chips = vec![BrowseChoice {
+                    label: "Energize".into(),
+                    selected,
+                    target: BrowseLink::new("FEmusic_home", "Home"),
+                }];
+                set_responsive_page(music, Route::Home, page, true);
+                cx.notify();
+            });
+            ui.frame().await;
+            ui.hover(chip).await;
+            let hover = capture_frame(ui.window, ui.cx, "home-chip-hover");
+            ui.press(chip).await;
+            let held = capture_frame(ui.window, ui.cx, "home-chip-held");
+            let at = |image: &image::RgbaImage| image.get_pixel(187, 118)[0];
+            let background = hover.get_pixel(330, 118)[0] as f32;
+            let blend = |opacity: f32| (255. * opacity + background * (1. - opacity)) as u8;
+            if selected {
+                assert_eq!(at(&hover), 255);
+                assert!(at(&held).abs_diff(blend(0.7)) <= 1);
+            } else {
+                assert!(at(&hover).abs_diff(blend(0.2)) <= 1);
+                assert_eq!(at(&held), at(&hover));
+            }
+            ui.drag_to(outside).await;
+            ui.release(outside);
+        }
+    })
 }
 
 async fn search_song_rows(ui: &mut NativeWindow<'_>) {
@@ -1565,6 +1656,57 @@ fn square_song_cards_show_play_before_hover() -> Result<()> {
         assert!(
             image.get_pixel(268, 268).0[0] > 240,
             "The square card should show the white play triangle at the center"
+        );
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated X11 desktop and ImageMagick to measure chart rows"]
+fn weekly_podcast_chart_rows_keep_their_larger_artwork_and_spacing() -> Result<()> {
+    use crate::catalog::{BrowseLink, ChartRank, Collection, CollectionDetails, Item, Shelf};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let mut page = crate::app::sync::tests::page(0, false);
+        page.title = "Charts".into();
+        let shelf = &mut page.shelves[0];
+        shelf.title = "Weekly top podcast shows".into();
+        shelf.items = (1..=2)
+            .map(|position| {
+                Item::Collection(Collection {
+                    id: format!("MPSPshow{position}"),
+                    title: format!("Show {position}"),
+                    subtitle: "Host".into(),
+                    thumbnail: None,
+                    details: CollectionDetails {
+                        rank: Some(ChartRank {
+                            position: position.to_string(),
+                            movement: None,
+                        }),
+                        ..Default::default()
+                    },
+                })
+            })
+            .collect();
+        page.shelves.push(Shelf {
+            title: "Top artists".into(),
+            ..Default::default()
+        });
+        resize_for_render(&mut ui, (1280., 800.), |music, window, cx| {
+            let charts = Route::Browse(BrowseLink::new("FEmusic_charts", "Charts"));
+            set_responsive_page(music, charts, page, true);
+            window.focus(&music.focus, cx);
+        });
+        ui.hover(point(px(1.), px(1.))).await;
+        let image = capture_frame(ui.window, ui.cx, "weekly-podcast-chart");
+        let art = |y| image.get_pixel(192, y).0[0] > 3;
+        let tops: Vec<_> = (150..500)
+            .filter(|&y| art(y) && !art(y - 1) && art(y + 55) && !art(y + 56))
+            .collect();
+        assert_eq!(tops.len(), 2, "Both podcast covers should be 56 px tall");
+        assert_eq!(
+            tops[1] - tops[0],
+            96,
+            "Rows should be 80 px with a 16 px gap"
         );
     })
 }

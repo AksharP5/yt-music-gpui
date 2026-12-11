@@ -20,7 +20,7 @@ impl Music {
             .guide_keyboard_control(self.theme)
             .h(px(if compact { 65. } else { 48. }))
             .flex_shrink_0()
-            .px(px(if compact { 4. } else { 15. }))
+            .px(px(if compact { 4. } else { 16. }))
             .flex()
             .items_center()
             .when(compact, |d| d.flex_col().justify_center())
@@ -222,6 +222,7 @@ impl Music {
         // Guests get the web's Sign in prompt where the account's New playlist
         // button sits; their local likes, history and saved collections follow.
         sidebar = if guest {
+            let background = self.theme.bg;
             sidebar.child(
                 div()
                     .ml(px(16.))
@@ -233,7 +234,16 @@ impl Music {
                     .child(
                         div()
                             .id("guide-sign-in")
-                            .keyboard_control(self.theme)
+                            .tab_index(0)
+                            .focus_visible(move |button| {
+                                button.bg(background).shadow(vec![
+                                    BoxShadow::new(px(0.), px(0.), gpui::white())
+                                        .spread_radius(px(1.)),
+                                    BoxShadow::new(px(0.), px(0.), rgb(0x3ea6ff).into())
+                                        .spread_radius(px(2.))
+                                        .inset(),
+                                ])
+                            })
                             .h(px(36.))
                             .rounded_full()
                             .bg(gpui::white().opacity(0.1))

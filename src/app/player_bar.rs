@@ -1,6 +1,8 @@
 //! Player entity and its progress, transport, track, and volume controls.
 
+use super::window::player_bar_height;
 use super::*;
+use crate::library::RadioShuffle;
 use gpui::SharedString;
 
 pub(super) struct PlayerBar {
@@ -101,7 +103,7 @@ impl Render for PlayerBar {
         {
             self.renders += 1;
         }
-        let width = window.viewport_size().width.into();
+        let width = f32::from(window.viewport_size().width);
         if width >= COMPACT_BELOW {
             self.controls_expanded = false;
         }
@@ -129,7 +131,7 @@ impl Render for PlayerBar {
         };
         self.music
             .update(cx, |music, cx| {
-                music.player_bar(width, expanded, focus, hover, sliders, cx)
+                music.player_bar(window, expanded, focus, hover, sliders, cx)
             })
             .unwrap_or_else(|_| div().into_any_element())
     }
@@ -229,13 +231,13 @@ const COMPACT_BELOW: f32 = 1150.;
 /// Below this window width the web hides time, art and thumbs and shrinks both bar sides.
 const NARROW_BELOW: f32 = 936.;
 
-fn side_width(width: f32) -> f32 {
+fn side_width(width: f32, captions_width: f32) -> f32 {
     if width < NARROW_BELOW {
         148.
     } else if width < COMPACT_BELOW {
         241.
     } else {
-        328.
+        280. + captions_width
     }
 }
 
@@ -330,6 +332,24 @@ impl Music {
         }
     }
 
+    fn radio_shuffle_active(&self) -> bool {
+        match &self.library.queue.radio_shuffle {
+            Some(RadioShuffle::Autoplay(shuffled)) => *shuffled,
+            Some(RadioShuffle::Issued(shuffle)) => {
+                if let Some(PlaybackQuery::Playlist(target)) = self.pending_playback_query() {
+                    if Arc::ptr_eq(target, &shuffle.actions.shuffle) {
+                        return true;
+                    }
+                    if Arc::ptr_eq(target, &shuffle.actions.play) {
+                        return false;
+                    }
+                }
+                shuffle.shuffled
+            }
+            None => false,
+        }
+    }
+
     pub(in crate::app) fn shuffle_queue(&mut self, cx: &mut Context<Self>) {
         self.cancel_queue_drag();
         if let Some(collection) = self.collection_playback() {
@@ -337,6 +357,28 @@ impl Music {
             self.start_queue_with_pause(PlaybackQuery::Collection(collection.toggled()), false, cx);
             return;
         }
+        if let Some(RadioShuffle::Issued(shuffle)) = &self.library.queue.radio_shuffle {
+            let target = if self.radio_shuffle_active() {
+                &shuffle.actions.play
+            } else {
+                &shuffle.actions.shuffle
+            };
+            self.start_queue_with_pause(PlaybackQuery::Playlist(target.clone()), false, cx);
+            return;
+        }
+        let queue = &mut self.library.queue;
+        let upcoming = queue.incomplete
+            || queue
+                .index
+                .is_some_and(|index| index + 1 < queue.tracks.len());
+        if !upcoming {
+            if let Some(RadioShuffle::Autoplay(shuffled)) = &mut queue.radio_shuffle {
+                *shuffled = !*shuffled;
+                self.notify_playback(cx);
+            }
+            return;
+        }
+        queue.radio_shuffle = None;
         let session = self.account.as_ref().map(|account| &account.session);
         match self.queue_source.shuffle(&mut self.library.queue, session) {
             Ok(()) => self.show_toast("Upcoming songs shuffled", cx),
@@ -384,23 +426,27 @@ impl Music {
 
     pub(in crate::app) fn player_bar(
         &mut self,
-        width: f32,
+        window: &Window,
         expanded: bool,
         controls_focus: FocusHandle,
         seek_hover: Option<f32>,
         sliders: Sliders,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let width = f32::from(window.viewport_size().width);
         if width < MOBILE_BELOW {
             return self.mobile_player_bar(false, cx);
         }
+        let fullscreen = self.player_open && self.library.video && window.is_fullscreen();
+        let fullscreen_overlay = self.fullscreen_video_overlay(window);
+        let height = player_bar_height(width, fullscreen_overlay);
         let compact = width < COMPACT_BELOW;
         let narrow = width < NARROW_BELOW;
-        let side = side_width(width);
         let theme = self.theme;
         self.rating_bounds.set(Bounds::default());
         let ratings = self.rating_bounds.clone();
         let captions_width = if self.has_captions() { 48. } else { 0. };
+        let side = side_width(width, captions_width);
         let current = self.library.queue.current().cloned();
         let seek_position = self.seek_drag_position();
         // A drag previews its time above the bar; the time beside the
@@ -442,7 +488,7 @@ impl Music {
             Music::skip_next,
         );
         // Sized to its content and centered, so the rating buttons follow the title as on the web.
-        let mut details = div().min_w_0().max_w(px(660.)).flex().items_center();
+        let mut details = div().min_w_0().max_w_full().flex().items_center();
         if let Some(track) = current {
             let song = self.player_bar_song();
             let wide = song.is_none()
@@ -605,10 +651,11 @@ impl Music {
         div()
             .id("player-bar")
             .group("player-bar")
-            .h(px(if width < 936. { 64. } else { 72. }))
+            .h(px(height))
             .flex_shrink_0()
             .relative()
-            .bg(theme.panel)
+            .when(fullscreen_overlay, |bar| bar.occlude())
+            .when(!fullscreen_overlay, |bar| bar.bg(theme.panel))
             .cursor_pointer()
             .on_click(cx.listener(|view, _, window, cx| {
                 window.focus(&view.focus, cx);
@@ -684,12 +731,12 @@ impl Music {
                         // width, so it widens the controls instead of covering the artwork.
                         let controls = div()
                             .min_w(px(side))
-                            .pl(px(8.))
+                            .pl(px(if narrow { 4. } else { 8. }))
                             .pr(px(if narrow { 8. } else { 16. }))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap(px(if narrow { 4. } else { 12. }));
+                            .gap(px(if narrow { 8. } else { 12. }));
                         #[cfg(all(test, unix))]
                         let controls = native_tests::layout::observe_bar_time(controls);
                         controls
@@ -800,27 +847,37 @@ impl Music {
                             .child(
                                 icon_button(
                                     "player-page-toggle",
-                                    icon("collapse", 24., theme.text).with_transformation(
-                                        Transformation::rotate(radians(
-                                            std::f32::consts::PI * self.toggle_turn(),
-                                        )),
-                                    ),
+                                    if fullscreen {
+                                        icon("exit-fullscreen", 24., theme.text)
+                                    } else {
+                                        icon("collapse", 24., theme.text).with_transformation(
+                                            Transformation::rotate(radians(
+                                                std::f32::consts::PI * self.toggle_turn(),
+                                            )),
+                                        )
+                                    },
                                     hover_fill(),
                                     theme,
                                 )
                                 .size(px(36.))
                                 .hint(
-                                    if self.player_open {
+                                    if fullscreen {
+                                        "Exit full screen"
+                                    } else if self.player_open {
                                         "Close player page"
                                     } else {
                                         "Open player page"
                                     },
                                     theme,
                                 )
-                                .on_click(cx.listener(|view, _, window, cx| {
+                                .on_click(cx.listener(move |view, _, window, cx| {
                                     cx.stop_propagation();
                                     window.focus(&view.focus, cx);
-                                    view.toggle_player_page(cx);
+                                    if fullscreen {
+                                        view.toggle_video_fullscreen(window, cx);
+                                    } else {
+                                        view.toggle_player_page(cx);
+                                    }
                                 }))
                                 .ml(px(-4.)),
                             ),
@@ -1123,9 +1180,9 @@ impl Music {
                         "captions"
                     },
                     if self.library.captions {
-                        "Captions • On"
-                    } else {
                         "Captions"
+                    } else {
+                        "Captions • On"
                     },
                     rgb(INACTIVE),
                     theme,
@@ -1158,10 +1215,10 @@ impl Music {
                 "shuffle",
                 "shuffle",
                 "Shuffle",
-                if self
-                    .collection_playback()
-                    .is_some_and(|collection| collection.order == PlaybackOrder::Shuffled)
-                {
+                if self.collection_playback().map_or_else(
+                    || self.radio_shuffle_active(),
+                    |collection| collection.order == PlaybackOrder::Shuffled,
+                ) {
                     theme.text
                 } else {
                     rgb(INACTIVE).into()
@@ -1324,10 +1381,11 @@ mod tests {
 
     #[test]
     fn side_width_matches_youtube_music_breakpoints() {
-        assert_eq!(super::side_width(850.), 148.);
-        assert_eq!(super::side_width(935.), 148.);
-        assert_eq!(super::side_width(936.), 241.);
-        assert_eq!(super::side_width(1149.), 241.);
-        assert_eq!(super::side_width(1150.), 328.);
+        assert_eq!(super::side_width(850., 0.), 148.);
+        assert_eq!(super::side_width(935., 48.), 148.);
+        assert_eq!(super::side_width(936., 0.), 241.);
+        assert_eq!(super::side_width(1149., 48.), 241.);
+        assert_eq!(super::side_width(1150., 0.), 280.);
+        assert_eq!(super::side_width(1150., 48.), 328.);
     }
 }

@@ -33,17 +33,11 @@ impl AssetSource for Assets {
             "previous" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/previous.svg"
             ))),
-            "home" => Some(Cow::Borrowed(include_bytes!("../assets/icons/home.svg"))),
             "explore" => Some(Cow::Borrowed(include_bytes!("../assets/icons/explore.svg"))),
             "search" => Some(Cow::Borrowed(include_bytes!("../assets/icons/search.svg"))),
             "search-empty" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/search-empty.svg"
             ))),
-            "heart" => Some(Cow::Borrowed(include_bytes!("../assets/icons/heart.svg"))),
-            "heart-filled" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/heart-filled.svg"
-            ))),
-            "library" => Some(Cow::Borrowed(include_bytes!("../assets/icons/library.svg"))),
             "bookmark" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/bookmark.svg"
             ))),
@@ -59,7 +53,6 @@ impl AssetSource for Assets {
             "player-controls" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/player-controls.svg"
             ))),
-            "queue" => Some(Cow::Borrowed(include_bytes!("../assets/icons/queue.svg"))),
             "volume" => Some(Cow::Borrowed(include_bytes!("../assets/icons/volume.svg"))),
             "mute" => Some(Cow::Borrowed(include_bytes!("../assets/icons/mute.svg"))),
             "plus" => Some(Cow::Borrowed(include_bytes!("../assets/icons/plus.svg"))),
@@ -75,9 +68,6 @@ impl AssetSource for Assets {
                 "../assets/icons/arrow-back.svg"
             ))),
             "forward" => Some(Cow::Borrowed(include_bytes!("../assets/icons/forward.svg"))),
-            "external" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/external.svg"
-            ))),
             "shuffle" => Some(Cow::Borrowed(include_bytes!("../assets/icons/shuffle.svg"))),
             "captions" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/captions.svg"
@@ -119,7 +109,6 @@ impl AssetSource for Assets {
             "settings" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/settings.svg"
             ))),
-            "video" => Some(Cow::Borrowed(include_bytes!("../assets/icons/video.svg"))),
             "fullscreen" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/fullscreen.svg"
             ))),
@@ -133,9 +122,7 @@ impl AssetSource for Assets {
                 "../assets/icons/feedback.svg"
             ))),
             "menu" => Some(Cow::Borrowed(include_bytes!("../assets/icons/menu.svg"))),
-            "person" => Some(Cow::Borrowed(include_bytes!("../assets/icons/person.svg"))),
             "more" => Some(Cow::Borrowed(include_bytes!("../assets/icons/more.svg"))),
-            "brand" => Some(Cow::Borrowed(include_bytes!("../assets/icons/brand.svg"))),
             "thumb-up" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/thumb-up.svg"
             ))),
@@ -145,21 +132,12 @@ impl AssetSource for Assets {
             "thumb-down" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/thumb-down.svg"
             ))),
-            "wordmark" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/wordmark.svg"
-            ))),
-            "radio" => Some(Cow::Borrowed(include_bytes!("../assets/icons/radio.svg"))),
-            "album" => Some(Cow::Borrowed(include_bytes!("../assets/icons/album.svg"))),
             "playlist-add" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/playlist-add.svg"
             ))),
             "playlist-pin" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/playlist-pin.svg"
             ))),
-            "play-next" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/play-next.svg"
-            ))),
-            "link" => Some(Cow::Borrowed(include_bytes!("../assets/icons/link.svg"))),
             "description" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/description.svg"
             ))),
@@ -170,7 +148,6 @@ impl AssetSource for Assets {
             "drag-handle" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/drag-handle.svg"
             ))),
-            "expand" => Some(Cow::Borrowed(include_bytes!("../assets/icons/expand.svg"))),
             "collapse" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/collapse.svg"
             ))),

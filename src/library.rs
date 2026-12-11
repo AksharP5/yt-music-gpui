@@ -42,6 +42,7 @@ pub struct Library {
     pub queue: Queue,
     pub repeat: Repeat,
     pub autoplay: bool,
+    pub autoplay_notice_seen: bool,
     pub volume: f64,
     pub muted: bool,
     pub speed: PlaybackSpeed,
@@ -63,6 +64,7 @@ impl Default for Library {
             queue: Queue::default(),
             repeat: Repeat::default(),
             autoplay: true,
+            autoplay_notice_seen: false,
             volume: 0.,
             muted: false,
             speed: PlaybackSpeed::default(),
@@ -127,6 +129,8 @@ pub struct Queue {
     pub playing_from: Option<String>,
     /// Local shuffle mixes continuation pages. Service ordering lives in `collection`.
     pub(crate) shuffled: bool,
+    #[serde(skip)]
+    pub(crate) radio_shuffle: Option<RadioShuffle>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) collection: Option<crate::queue_source::CollectionPlayback>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -136,6 +140,12 @@ pub struct Queue {
     /// The mix's filters. Choosing one replaces the songs after the current one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) chips: Vec<crate::watch::QueueChip>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum RadioShuffle {
+    Autoplay(bool),
+    Issued(crate::watch::QueueShuffle),
 }
 
 impl Queue {
@@ -148,6 +158,7 @@ impl Queue {
         self.incomplete = false;
         self.playing_from = None;
         self.shuffled = false;
+        self.radio_shuffle = None;
         self.collection = None;
         self.source_id = None;
         self.source = None;
@@ -429,6 +440,7 @@ struct SaveRequest {
 struct Preferences {
     repeat: Repeat,
     autoplay: bool,
+    autoplay_notice_seen: bool,
     volume: f64,
     muted: bool,
     speed: PlaybackSpeed,
@@ -443,6 +455,7 @@ impl From<&Library> for Preferences {
         Self {
             repeat: library.repeat,
             autoplay: library.autoplay,
+            autoplay_notice_seen: library.autoplay_notice_seen,
             volume: library.volume,
             muted: library.muted,
             speed: library.speed,
@@ -458,6 +471,7 @@ impl Preferences {
     fn apply(self, library: &mut Library) {
         library.repeat = self.repeat;
         library.autoplay = self.autoplay;
+        library.autoplay_notice_seen = self.autoplay_notice_seen;
         library.volume = self.volume;
         library.muted = self.muted;
         library.speed = self.speed;
