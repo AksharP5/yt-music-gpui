@@ -162,6 +162,30 @@ fn overlay_surface() -> Div {
     div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
+fn panel_shadow() -> Vec<BoxShadow> {
+    vec![
+        BoxShadow::new(px(0.), px(0.), gpui::black().opacity(0.15))
+            .blur_radius(px(12.))
+            .spread_radius(px(12.)),
+    ]
+}
+
+/// The shadow of music.youtube.com's Settings and Keyboard shortcuts dialogs. GPUI blurs
+/// with a sigma of `blur_radius`, CSS with half its blur, so each blur here is halved.
+fn dialog_shadow() -> Vec<BoxShadow> {
+    vec![
+        BoxShadow::new(px(0.), px(16.), gpui::black().opacity(0.14))
+            .blur_radius(px(12.))
+            .spread_radius(px(2.)),
+        BoxShadow::new(px(0.), px(6.), gpui::black().opacity(0.12))
+            .blur_radius(px(15.))
+            .spread_radius(px(5.)),
+        BoxShadow::new(px(0.), px(8.), gpui::black().opacity(0.4))
+            .blur_radius(px(5.))
+            .spread_radius(px(-5.)),
+    ]
+}
+
 impl Music {
     pub(in crate::app) fn playlist_form(
         &mut self,
@@ -301,6 +325,19 @@ impl Music {
         text: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) {
+        self.show_toast_with_shadow(
+            text.into(),
+            BoxShadow::new(px(0.), px(2.), gpui::black().opacity(0.26)).blur_radius(px(2.5)),
+            cx,
+        );
+    }
+
+    fn show_toast_with_shadow(
+        &mut self,
+        text: SharedString,
+        shadow: BoxShadow,
+        cx: &mut Context<Self>,
+    ) {
         let id = self
             .toast
             .as_ref()
@@ -321,7 +358,8 @@ impl Music {
         });
         self.toast = Some(Toast {
             id,
-            text: text.into(),
+            text,
+            shadow,
             closing: false,
             _dismiss: dismiss,
         });
@@ -785,6 +823,12 @@ impl Music {
             .on_click(cx.listener(|view, _, window, cx| view.close_overlay(window, cx)))
     }
 
+    fn dialog_dismiss(&self, id: &'static str, color: Hsla, cx: &Context<Self>) -> Stateful<Div> {
+        icon_button(id, icon("close", 24., color), None, self.theme)
+            .aria_label("Dismiss")
+            .on_click(cx.listener(|view, _, window, cx| view.close_overlay(window, cx)))
+    }
+
     /// Dims the page, and the video with it, with music.youtube.com's 30% black dialog
     /// backdrop.
     pub(in crate::app) fn backdrop(&self, body: AnyElement, cx: &Context<Self>) -> AnyElement {
@@ -1067,11 +1111,7 @@ impl Music {
             .flex_col()
             .rounded(px(12.))
             .bg(rgb(0x212121))
-            .shadow(vec![
-                BoxShadow::new(px(0.), px(0.), gpui::black().opacity(0.15))
-                    .blur_radius(px(24.))
-                    .spread_radius(px(12.)),
-            ])
+            .shadow(panel_shadow())
             .child(
                 div()
                     .h(px(63.))
@@ -1682,6 +1722,7 @@ impl Music {
 pub(in crate::app) struct Toast {
     id: u64,
     pub(in crate::app) text: SharedString,
+    shadow: BoxShadow,
     closing: bool,
     _dismiss: Task<()>,
 }
@@ -1710,9 +1751,7 @@ impl Toast {
             .items_center()
             .rounded(px(8.))
             .bg(rgb(0xf1f1f1))
-            .shadow(vec![
-                BoxShadow::new(px(0.), px(0.), gpui::black().opacity(0.1)).blur_radius(px(24.)),
-            ])
+            .shadow(vec![self.shadow.clone()])
             .text_color(rgb(0x0f0f0f))
             .text_size(px(14.))
             .line_height(px(20.))

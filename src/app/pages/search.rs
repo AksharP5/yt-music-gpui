@@ -42,14 +42,24 @@ fn result_action(
             action
                 .bg(rgb(0xf1f1f1))
                 .hover(|style| style.bg(rgb(0xd9d9d9)))
+                .active(|style| style.bg(rgb(0xacacac)))
         })
         .when(!filled, |action| {
             action
                 .border_1()
                 .border_color(gpui::white().opacity(0.2))
-                .hover(|style| style.bg(gpui::white().opacity(0.1)))
+                .hover(|style| {
+                    style
+                        .bg(gpui::white().opacity(0.2))
+                        .border_color(gpui::transparent_black())
+                })
+                .active(|style| {
+                    style
+                        .bg(gpui::white().opacity(0.28))
+                        .border_color(gpui::transparent_black())
+                })
         })
-        .child(icon(glyph, 24., ink))
+        .child(icon(glyph, 24., ink).ml(px(-6.)))
         .child(label)
 }
 
@@ -251,7 +261,7 @@ impl Music {
                     .child(
                         result_action(
                             "featured-save",
-                            "playlist-add",
+                            "search-save",
                             "Save",
                             false,
                             button_width,
@@ -360,13 +370,19 @@ impl Music {
                 .child(actions)
                 .child(end.max_w(button_height).max_h(button_height).ml(px(-8.)))
         } else if compact {
-            card.pl(px(15.))
+            card.pl(px(16.))
                 .child(art)
                 .min_h(px(132.))
                 .py(px(16.))
-                .pr(px(7.))
+                .pr(px(8.))
                 .child(text.child(actions.mt(px(4.))))
-                .child(end.max_w(button_height).max_h(button_height).ml(px(-8.)))
+                .child(
+                    end.max_w(button_height)
+                        .max_h(button_height)
+                        .self_start()
+                        .mt(px(-16.))
+                        .ml(px(-8.)),
+                )
         } else {
             // Beside related songs the card grows with them, as it does when
             // the web heads them "More from YouTube".
@@ -584,6 +600,11 @@ impl Music {
                                     .bg(gpui::white().opacity(0.3))
                                     .text_color(gpui::white())
                             })
+                            .on_hover(cx.listener(|_, hovered: &bool, _, cx| {
+                                if !hovered {
+                                    cx.notify();
+                                }
+                            }))
                             .when(!selected, |control| {
                                 let next = Search {
                                     filter: chip.filter,
@@ -727,7 +748,7 @@ pub(in crate::app) fn search_chip(
         .id(id)
         .keyboard_control(theme)
         .h(px(32.))
-        .px(px(if label.is_some() { 12. } else { 6. }))
+        .px(px(if label.is_some() { 12. } else { 4. }))
         .flex_shrink_0()
         .rounded(px(8.))
         .flex()
@@ -746,6 +767,6 @@ pub(in crate::app) fn search_chip(
         })
         .map(|chip| match label {
             Some(label) => chip.child(label),
-            None => chip.child(icon("close", 20., theme.bg)),
+            None => chip.child(icon("search-clear", 24., theme.bg)),
         })
 }

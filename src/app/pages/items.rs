@@ -192,10 +192,11 @@ impl Music {
             .items_center()
             .justify_center();
         let art = match image {
+            // The web rounds the square frame, which leaves a letterboxed video frame's corners square.
             Some(image) => img(image)
                 .w(px(edge))
                 .h(px(height))
-                .rounded(px(radius))
+                .when(!wide, |image| image.rounded(px(radius)))
                 .object_fit(ObjectFit::Cover)
                 .into_any_element(),
             None => div()
@@ -272,7 +273,28 @@ impl Music {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let full: String = runs.iter().map(CreditRun::label).collect();
-        let text = self.linked_text(runs, cx);
+        self.byline_line(explicit, full, self.linked_text(runs, cx), size)
+    }
+
+    /// A list row's byline, which clips like the web's row text columns.
+    fn column_byline(
+        &self,
+        explicit: bool,
+        runs: Vec<CreditRun>,
+        size: f32,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let full: String = runs.iter().map(CreditRun::label).collect();
+        self.byline_line(explicit, full, self.column_text(runs, cx), size)
+    }
+
+    fn byline_line(
+        &self,
+        explicit: bool,
+        full: String,
+        text: AnyElement,
+        size: f32,
+    ) -> Stateful<Div> {
         let line = div()
             .min_w_0()
             .text_size(px(size))
@@ -308,14 +330,14 @@ impl Music {
             .grid_cols_max_content(2)
             .min_w_0()
             .gap(px(4.))
-            .child(div().truncate().child(self.linked_text(artist, cx)))
+            .child(div().truncate().child(self.column_text(artist, cx)))
             .child(
                 div()
                     .flex()
                     .min_w_0()
                     .gap(px(4.))
                     .child(div().flex_shrink_0().child("•"))
-                    .child(div().truncate().child(self.linked_text(vec![album], cx))),
+                    .child(div().truncate().child(self.column_text(vec![album], cx))),
             );
         let line = div()
             .min_w_0()
@@ -353,33 +375,7 @@ impl Music {
             return left_to_right(runs.iter().map(CreditRun::label).collect::<String>())
                 .into_any_element();
         }
-        let mut spans: Vec<_> = runs
-            .into_iter()
-            .enumerate()
-            .map(|(index, run)| {
-                let span = div()
-                    .min_w_0()
-                    .truncate()
-                    .child(left_to_right(run.label().to_owned()));
-                let CreditRun::Link(link) = run else {
-                    return span.into_any_element();
-                };
-                // The line clips each span at its text, which would cut a ring
-                // down to a sliver, so focus underlines the link as cards do.
-                span.id(SharedString::from(format!("text-link-{}-{index}", link.id)))
-                    .tab_index(0)
-                    .focus_visible(|style| style.underline())
-                    .cursor_pointer()
-                    .hover(|style| style.underline())
-                    .page_link(Route::Browse(link.clone()), cx)
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        cx.stop_propagation();
-                        window.focus(&view.focus, cx);
-                        view.navigate(Route::Browse(link.clone()), cx);
-                    }))
-                    .into_any_element()
-            })
-            .collect();
+        let mut spans = self.run_spans(runs, cx);
         // Like the web's one-line bylines, the text gives way from its end
         // and ellipsizes there. Each span sits beside everything after it,
         // and that tail shrinks to nothing before the span shrinks at all.
@@ -404,6 +400,62 @@ impl Music {
             .whitespace_nowrap()
             .child(line)
             .into_any_element()
+    }
+
+    /// A list row's text column, which the web lays out as one flex item per run:
+    /// only the last run can shrink and end in an ellipsis, and the column clips
+    /// the runs before it.
+    pub(in crate::app) fn column_text(
+        &self,
+        runs: Vec<CreditRun>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if runs.iter().all(|r| r.link().is_none()) {
+            return self.linked_text(runs, cx);
+        }
+        let mut spans = self.run_spans(runs, cx);
+        let last = spans.pop();
+        div()
+            .flex()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .children(
+                spans
+                    .into_iter()
+                    .map(|span| div().flex_shrink_0().child(span)),
+            )
+            .children(last)
+            .into_any_element()
+    }
+
+    fn run_spans(&self, runs: Vec<CreditRun>, cx: &Context<Self>) -> Vec<AnyElement> {
+        runs.into_iter()
+            .enumerate()
+            .map(|(index, run)| {
+                let span = div()
+                    .min_w_0()
+                    .truncate()
+                    .child(left_to_right(run.label().to_owned()));
+                let CreditRun::Link(link) = run else {
+                    return span.into_any_element();
+                };
+                // The line clips each span at its text, which would cut a ring
+                // down to a sliver, so focus underlines the link as cards do.
+                span.id(SharedString::from(format!("text-link-{}-{index}", link.id)))
+                    .tab_index(0)
+                    .focus_visible(|style| style.underline())
+                    .cursor_pointer()
+                    .hover(|style| style.underline())
+                    .page_link(Route::Browse(link.clone()), cx)
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&view.focus, cx);
+                        view.navigate(Route::Browse(link.clone()), cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect()
     }
 
     fn mood_button(
@@ -540,6 +592,51 @@ impl Music {
         )
     }
 
+    fn current_song_button(
+        &self,
+        art: AnyElement,
+        style: RowStyle,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let playing = self.transport().status == media_controls::PlaybackStatus::Playing;
+        let glyph = |name| icon(name, 24., self.theme.text).absolute();
+        let overlay = div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(style != RowStyle::Album, |d| {
+                d.rounded(px(4.)).bg(rgba(THUMBNAIL_SCRIM))
+            });
+        let overlay = if playing {
+            overlay
+                .child(glyph("volume").group_hover("current-song", |d| d.invisible()))
+                .child(
+                    glyph("pause")
+                        .invisible()
+                        .group_hover("current-song", |d| d.visible()),
+                )
+        } else {
+            overlay.child(glyph("play"))
+        };
+        div()
+            .id("current-song")
+            .group("current-song")
+            .role(Role::Button)
+            .aria_label(if playing { "Pause" } else { "Play" })
+            .relative()
+            .cursor_pointer()
+            .child(art)
+            .child(overlay)
+            .on_click(cx.listener(|view, _, window, cx| {
+                cx.stop_propagation();
+                window.focus(&view.focus, cx);
+                view.toggle_play(cx);
+            }))
+            .into_any_element()
+    }
+
     pub(super) fn item_row_menu(
         &self,
         name: &'static str,
@@ -555,6 +652,24 @@ impl Music {
         .menu_focus_style(self.theme, self.quiet_menu_button, |style| {
             style.opacity(1.)
         })
+    }
+
+    pub(super) fn episode_menu(
+        &self,
+        name: &'static str,
+        index: usize,
+        group: &'static str,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        self.item_row_menu(name, index, group, cx)
+            .absolute()
+            .right(px(16.))
+            .size(px(36.))
+            .bg(linear_gradient(
+                90.,
+                linear_color_stop(gpui::black().opacity(0.6), 0.),
+                linear_color_stop(self.theme.bg, 1.),
+            ))
     }
 
     pub(super) fn compact_title(
@@ -674,7 +789,7 @@ impl Music {
                         div()
                             .min_w_0()
                             .truncate()
-                            .child(self.linked_text(runs.clone(), cx)),
+                            .child(self.column_text(runs.clone(), cx)),
                     ),
             );
         }
@@ -1161,7 +1276,8 @@ impl Music {
         }
         let page = self.page_layout(window);
         let text_size = page.text_size();
-        let style = if self.route.is_artist() {
+        let song_table = self.song_table();
+        let style = if self.route.is_artist() || song_table {
             // Below 936px the web stacks Top songs' columns under the title.
             if page.tier == Tier::Narrow {
                 RowStyle::ArtistStacked
@@ -1201,7 +1317,7 @@ impl Music {
             "music-row"
         };
         let art = if style == RowStyle::Album {
-            let number = div()
+            div()
                 // Below 616px the web narrows the track number column to 32px.
                 .size(px(if page.window < 616. { 32. } else { 48. }))
                 .flex_shrink_0()
@@ -1211,7 +1327,6 @@ impl Music {
                 .text_size(px(text_size))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(0xaaaaaa))
-                .when(active, |d| d.child(icon("volume", 20., self.theme.text)))
                 .when(!active, |d| {
                     d.child(
                         div()
@@ -1226,14 +1341,8 @@ impl Music {
                             .child(icon("play", 24., self.theme.text)),
                     )
                 })
-                .relative();
-            // The play button that replaces the number on hover plays the song, as on the web.
-            if song {
-                self.song_play_target("song-number", index, number, cx)
-                    .into_any_element()
-            } else {
-                number.into_any_element()
-            }
+                .relative()
+                .into_any_element()
         } else {
             let thumbnail = item.thumbnail().map(str::to_owned).or_else(|| {
                 self.page
@@ -1245,7 +1354,7 @@ impl Music {
             let channel =
                 matches!(&item, Item::Collection(collection) if collection.id.starts_with("UC"));
             // The web marks a song it won't play with an error sign, not its art.
-            let art = if unavailable {
+            if unavailable {
                 div()
                     .size(px(style.thumbnail()))
                     .flex_shrink_0()
@@ -1260,17 +1369,23 @@ impl Music {
                     style.thumbnail(),
                     item.artwork_shape(),
                     wide,
-                    Some(if channel { "channel-row" } else { group }),
+                    (!active).then_some(if channel { "channel-row" } else { group }),
                 )
-            };
-            let art = if song {
-                self.song_play_target("song-art", index, art, cx)
-                    .into_any_element()
-            } else {
-                art
-            };
-            self.ranked(art, item.rank(), text_size)
+            }
         };
+        let art = if !song {
+            art
+        } else if active {
+            self.current_song_button(art, style, cx)
+        } else {
+            let id = if style == RowStyle::Album {
+                "song-number"
+            } else {
+                "song-art"
+            };
+            self.song_play_target(id, index, art, cx).into_any_element()
+        };
+        let art = self.ranked(art, item.rank(), text_size);
         let title = item.title().to_owned();
         let shown = left_to_right(title.clone());
         let new_release = style == RowStyle::Search
@@ -1312,7 +1427,8 @@ impl Music {
         let keyboard_controls =
             !unavailable && window.last_input_was_keyboard() && focus.contains_focused(window, cx);
         // Album and playlist songs can be selected, like the web's.
-        let selectable = !unavailable && matches!(style, RowStyle::Album | RowStyle::Playlist);
+        let selectable =
+            !unavailable && (song_table || matches!(style, RowStyle::Album | RowStyle::Playlist));
         let selected = selectable && track.is_some_and(|track| self.is_selected(track));
         let selecting = selectable && !self.selected_songs.is_empty();
         let mut row = self
@@ -1328,11 +1444,20 @@ impl Music {
             .h(px(style.height()))
             .pl(px(style.padding()))
             // Search rows end in their menu 8px from the edge, as on the web.
-            .pr(px(if style == RowStyle::Search { 8. } else { 16. }))
+            .pr(px(if style == RowStyle::Search || song_table {
+                8.
+            } else {
+                16.
+            }))
             .when(style == RowStyle::ArtistTable, |row| row.gap(px(24.)))
             .rounded(px(4.))
             .when(style.artist(), |row| row.rounded_none())
-            .when(active, |d| d.bg(self.theme.selection))
+            .when(active, |d| {
+                d.bg(gpui::white().opacity(0.1))
+                    .when(matches!(style, RowStyle::Album | RowStyle::Playlist), |d| {
+                        d.rounded(px(8.))
+                    })
+            })
             .when(selected, |d| {
                 d.rounded(px(8.)).bg(gpui::white().opacity(0.2))
             });
@@ -1351,9 +1476,9 @@ impl Music {
             })
             .child(art);
         row = if style == RowStyle::ArtistTable {
-            // The web gives the title two fifths of the columns and each other
-            // column a fifth less its 16px gap, leaving 150px for the controls.
-            let columns = (page.column - 214.).max(0.);
+            // Show all leaves room for a duration and a checkbox after the row actions.
+            let trailing = if song_table { 220.5 } else { 150. };
+            let columns = (page.column - 64. - trailing).max(0.);
             let column = |runs: Vec<CreditRun>| {
                 let full: String = runs.iter().map(CreditRun::label).collect();
                 let line = div()
@@ -1361,7 +1486,7 @@ impl Music {
                     .flex_shrink_0()
                     .truncate()
                     .text_color(self.theme.muted)
-                    .child(self.linked_text(runs, cx));
+                    .child(self.column_text(runs, cx));
                 full_text(line, full, self.theme)
             };
             let artist = track.map(Track::artist_runs).unwrap_or_default();
@@ -1433,6 +1558,10 @@ impl Music {
             } else {
                 shown.clone().into_any_element()
             };
+            // Below 936px the web gives each Top songs column its own ellipsis.
+            let columns = track
+                .filter(|_| style == RowStyle::ArtistStacked)
+                .and_then(|track| track.details.byline_columns.as_deref());
             row.child(
                 row_title(
                     heading,
@@ -1453,13 +1582,19 @@ impl Music {
                                 self.playlist_credits(subtitle, album, explicit, text_size, cx),
                             );
                         }
+                        if let Some(columns) = columns {
+                            return d.child(
+                                self.shelf_song_byline(columns, explicit, text_size, window, cx)
+                                    .pr(px(0.)),
+                            );
+                        }
                         // Album bylines stay 14px when the web enlarges titles.
                         let size = if style == RowStyle::Album {
                             14.
                         } else {
                             text_size
                         };
-                        let byline = self.byline(explicit, subtitle, size, cx);
+                        let byline = self.column_byline(explicit, subtitle, size, cx);
                         if new_release {
                             d.child(
                                 div()
@@ -1586,7 +1721,7 @@ impl Music {
                 cx.stop_propagation();
                 view.toggle_dislike(&dislike_track, window, cx);
             }));
-            if artist_table {
+            if artist_table && !song_table {
                 // The table leaves the controls their own space at the row's end.
                 let controls = div()
                     .id(("track-controls", index))
@@ -1605,6 +1740,7 @@ impl Music {
                     .child(menu.ml(px(16.)));
                 row = row.child(controls.absolute().right_0().top_0().h_full());
             } else {
+                let table_controls = song_table && style == RowStyle::ArtistTable;
                 let duration = (style != RowStyle::Search).then(|| {
                     let duration = track.duration.map(|s| clock(s as f64)).unwrap_or_else(|| {
                         track
@@ -1643,6 +1779,7 @@ impl Music {
                     div()
                         .relative()
                         .w(px(58.))
+                        .when(table_controls, |cell| cell.ml(px(16.)).w(px(54.)))
                         .h(px(24.))
                         .flex()
                         .items_center()
@@ -1660,7 +1797,7 @@ impl Music {
                 // Wide album and playlist rows reserve the controls' space even
                 // when the pointer leaves. Narrower rows give it back to the text.
                 const CONTROLS_WIDTH: f32 = 126.5;
-                let reserve = selectable && page.tier >= Tier::Large;
+                let reserve = table_controls || (selectable && page.tier >= Tier::Large);
                 let controls = div()
                     .id(("track-controls", index))
                     .h(px(36.))
@@ -1688,19 +1825,25 @@ impl Music {
                         .flex_shrink_0()
                         .flex()
                         .items_center()
+                        .when(table_controls, |controls| controls.ml(px(-8.)))
                         .child(controls)
                         .children(duration),
                 );
             }
         }
+        let divider = if song_table {
+            index + 1 < self.rows.len()
+        } else {
+            artist_table && self.list_rows.windows(2).any(|rows| {
+                matches!(rows, [super::ListRow::Item(current), super::ListRow::Item(_)] if *current == index)
+            })
+        };
         wrap_row(row)
             // The web's Find in playlist results sit edge to edge.
             .when(style.gap() > 0. && self.playlist_find.is_none(), |d| {
                 d.pb(px(style.gap()))
             })
-            .when(artist_table && self.list_rows.windows(2).any(|rows| {
-                matches!(rows, [super::ListRow::Item(current), super::ListRow::Item(_)] if *current == index)
-            }), |d| {
+            .when(divider, |d| {
                 d.child(div().h(px(1.)).bg(gpui::white().opacity(0.1)))
             })
             .into_any_element()

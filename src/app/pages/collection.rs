@@ -112,7 +112,7 @@ impl Music {
     }
 
     /// The web's Find in playlist bar: a 28px field with a clear button,
-    /// and Cancel beside it, 20px above the songs.
+    /// and Cancel beside it, right above the songs.
     pub(in crate::app) fn playlist_find_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
         let find = self.playlist_find.as_ref()?;
         let text = rgb(0xf1f1f1);
@@ -139,7 +139,6 @@ impl Music {
         Some(
             div()
                 .h(px(30.))
-                .mb(px(20.))
                 .flex()
                 .items_center()
                 .gap(px(2.))
@@ -606,32 +605,26 @@ impl Music {
             .justify_center();
         if let Some(shuffled) = playlist_shuffle {
             let theme = self.theme;
-            let (icon, background, hover) = if shuffled {
-                (theme.bg, theme.text, rgb(0xe0e0e0).into())
+            let (ink, background) = if shuffled {
+                (theme.bg, theme.text)
             } else {
-                (theme.text, theme.panel, theme.raised)
+                (theme.text, gpui::white().opacity(0.1))
             };
             actions = actions.child(self.play_all_button(true, cx)).child(
-                tinted_button_with_hover(
-                    "playlist-shuffle",
-                    "shuffle",
-                    "Shuffle",
-                    icon,
-                    hover,
-                    theme,
-                )
-                .bg(background)
-                .on_click(cx.listener(|view, _, _, cx| {
-                    if let Some(shuffled) = view
-                        .page
-                        .header
-                        .as_mut()
-                        .and_then(|header| header.collection.playlist_shuffle.as_mut())
-                    {
-                        *shuffled = !*shuffled;
-                        cx.notify();
-                    }
-                })),
+                icon_button("playlist-shuffle", icon("shuffle", 24., ink), None, theme)
+                    .aria_label("Shuffle")
+                    .bg(background)
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        if let Some(shuffled) = view
+                            .page
+                            .header
+                            .as_mut()
+                            .and_then(|header| header.collection.playlist_shuffle.as_mut())
+                        {
+                            *shuffled = !*shuffled;
+                            cx.notify();
+                        }
+                    })),
             );
         }
         if let Some(collection) = collection.as_ref() {
@@ -655,22 +648,27 @@ impl Music {
                     rgb(0xf1f1f1).into(),
                     rgb(0xd9d9d9).into(),
                 )
-            } else {
+            } else if podcast {
                 (self.theme.text, self.theme.panel, self.theme.raised)
+            } else {
+                let fill = gpui::white().opacity(0.1);
+                (self.theme.text, fill, fill)
+            };
+            let label = if saved {
+                "Remove from library"
+            } else {
+                "Save to library"
             };
             actions = actions.child(
                 tinted_button_with_hover(
                     "save-collection",
                     if saved { "bookmark-filled" } else { "bookmark" },
-                    if saved {
-                        "Remove from library"
-                    } else {
-                        "Save to library"
-                    },
+                    if podcast { label } else { "" },
                     foreground,
                     hover,
                     self.theme,
                 )
+                .aria_label(label)
                 .bg(background)
                 .text_color(foreground)
                 .when(podcast, |button| {
@@ -724,13 +722,24 @@ impl Music {
             actions = actions.child(self.play_all_button(false, cx));
         }
         if let Some(collection) = collection {
-            actions = actions.child(
-                self.menu_button("collection-header-menu", cx, move |view, window, cx| {
-                    view.open_collection_menu(collection.clone(), window, cx);
-                })
-                .when(podcast, |menu| menu.size(px(36.)))
-                .bg(self.theme.panel),
-            );
+            let open = move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                view.open_collection_menu(collection.clone(), window, cx);
+            };
+            let menu = if podcast {
+                self.menu_button("collection-header-menu", cx, open)
+                    .size(px(36.))
+                    .bg(self.theme.panel)
+            } else {
+                self.menu_trigger(
+                    "collection-header-menu",
+                    gpui::white().opacity(0.28),
+                    cx,
+                    open,
+                )
+                .aria_label("Action menu")
+                .bg(gpui::white().opacity(0.1))
+            };
+            actions = actions.child(menu);
         }
         if let Some(track) = episode {
             actions = actions.child(
@@ -966,17 +975,9 @@ impl Music {
                     // Like the web, the menu floats over the title's end rather
                     // than taking width from it.
                     .child(
-                        self.item_row_menu("show-episode-menu", index, group, cx)
+                        self.episode_menu("show-episode-menu", index, group, cx)
                             .track_focus(&menu_focus)
-                            .absolute()
-                            .top(px(16.))
-                            .right(px(16.))
-                            .size(px(36.))
-                            .bg(linear_gradient(
-                                90.,
-                                linear_color_stop(gpui::black().opacity(0.6), 0.),
-                                linear_color_stop(rgb(0x030303), 1.),
-                            )),
+                            .top(px(16.)),
                     ),
             )
             .into_any_element()
@@ -1054,7 +1055,7 @@ impl Music {
             ("play", "Play")
         };
         let (edge, glyph, background, foreground) = if compact {
-            (40., 24., self.theme.panel, self.theme.text)
+            (40., 24., gpui::white().opacity(0.1), self.theme.text)
         } else {
             (64., 32., self.theme.text, self.theme.bg)
         };
@@ -1071,14 +1072,12 @@ impl Music {
             .gap(px(8.))
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
-            .hover(|style| {
-                style.bg(if compact {
-                    self.theme.raised
-                } else {
-                    rgb(0xe0e0e0).into()
-                })
+            .aria_label(label)
+            .when(!matches!(self.route, Route::Browse(_)), |button| {
+                button
+                    .hover(|style| style.bg(rgb(0xe0e0e0)))
+                    .hint(label, self.theme)
             })
-            .hint(label, self.theme)
             .child(icon(glyph_name, glyph, foreground))
             .on_click(cx.listener(|view, _, _, cx| view.play_page(cx)))
     }
@@ -1139,9 +1138,14 @@ impl Music {
                     menu_chip("chart-country", country, self.theme)
                         .relative()
                         .child(
+                            // Out over the chip's 1px border: the web opens the menu
+                            // from the chip's outer edge.
                             canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
                                 .absolute()
-                                .inset_0(),
+                                .top(px(-1.))
+                                .right(px(-1.))
+                                .bottom(px(-1.))
+                                .left(px(-1.)),
                         )
                         .on_click(cx.listener(move |view, _, window, cx| {
                             view.country_picker(window, cx);
@@ -1191,6 +1195,7 @@ impl Music {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(text)
                 .cursor_pointer()
+                .active(|style| style.bg(rgba(0xaaaaaa40)))
                 .child(icon("sort", 24., text.into()))
                 .child("Sort")
         };

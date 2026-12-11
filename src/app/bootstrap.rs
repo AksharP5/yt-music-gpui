@@ -366,6 +366,7 @@ impl Music {
             playlist_find: None,
             selected_songs: Vec::new(),
             video_fullscreen: false,
+            fullscreen_reply_by: None,
             video_transparent: false,
             window_title: "YouTube Music".into(),
             video_error: None,

@@ -168,8 +168,8 @@ impl Music {
         let field = rgb(0x0f0f0f);
         let surface = rgb(0x212121);
         let link = div()
-            .mt(px(37.))
-            .h(px(58.))
+            .mt(px(40.))
+            .h(px(54.))
             .pl(px(16.))
             .pr(px(8.))
             .flex()
@@ -184,7 +184,7 @@ impl Music {
                 div()
                     .id("share-copy")
                     .keyboard_control_on(theme, field)
-                    .h(px(40.))
+                    .h(px(36.))
                     .px(px(15.))
                     .flex()
                     .items_center()
@@ -193,7 +193,8 @@ impl Music {
                     .border_color(divider)
                     .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
-                    .hover(|button| button.bg(gpui::white().opacity(0.1)))
+                    .hover(|button| button.bg(gpui::white().opacity(0.2)))
+                    .active(|button| button.bg(gpui::white().opacity(0.28)))
                     .child("Copy")
                     .on_click(cx.listener(|view, _, window, cx| {
                         let Some(Overlay::Share(share)) = &mut view.overlay else {
@@ -206,7 +207,12 @@ impl Music {
                         let link = share.link.clone();
                         link.update(cx, |input, cx| input.select_all_text(cx));
                         window.focus(&link.focus_handle(cx), cx);
-                        view.show_toast("Link copied to clipboard", cx);
+                        view.show_toast_with_shadow(
+                            "Link copied to clipboard".into(),
+                            BoxShadow::new(px(0.), px(0.), gpui::black().opacity(0.1))
+                                .blur_radius(px(12.)),
+                            cx,
+                        );
                     })),
             );
         let start_at = share.start.as_ref().map(|start| {
@@ -249,11 +255,12 @@ impl Music {
             };
             div()
                 .mt(px(24.))
+                .h(px(48.))
                 .pt(px(24.))
                 .border_t_1()
                 .border_color(divider)
                 .flex()
-                .items_center()
+                .items_start()
                 .text_color(secondary)
                 .child(
                     div()
@@ -285,21 +292,25 @@ impl Music {
             .id("overlay-body")
             .w(px(width))
             .px(px(24.))
-            .pt(px(19.))
+            .pt(px(24.))
             .pb(px(36.))
             .rounded(px(12.))
             .bg(surface)
+            .shadow(super::panel_shadow())
             .text_color(rgb(0xf1f1f1))
             .text_size(px(14.))
             .line_height(px(20.))
             .child(
                 div()
-                    .h(px(40.))
+                    .h(px(32.))
                     .flex()
                     .items_center()
                     .justify_between()
                     .child(div().text_size(px(16.)).line_height(px(22.)).child("Share"))
-                    .child(self.overlay_close_button("close-share", cx).mr(px(-3.))),
+                    .child(
+                        self.dialog_dismiss("close-share", gpui::white().opacity(0.5), cx)
+                            .size(px(32.)),
+                    ),
             )
             .child(link)
             .children(start_at);

@@ -822,13 +822,19 @@ impl Music {
                 .child(icon(name, 24., gpui::white()))
         };
         let theme = self.theme;
+        // As on the web, the playing song keeps its speaker until the pointer is on its art.
+        let reveal = if playing {
+            "up-next-art"
+        } else {
+            "up-next-row"
+        };
         // Transparent rather than invisible, so it stays a Tab stop until hovered.
         let play_button = |name: &'static str| {
             overlay(name)
                 .id("play-button")
                 .track_focus(&focus)
                 .opacity(0.)
-                .group_hover("up-next-row", |overlay| overlay.opacity(1.))
+                .group_hover(reveal, |overlay| overlay.opacity(1.))
                 .keyboard_focus_style(theme, |overlay| overlay.opacity(1.))
                 .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
                     // The row takes pointer clicks, so a drag can still start from here.
@@ -868,6 +874,7 @@ impl Music {
             })
             .child(
                 div()
+                    .group("up-next-art")
                     .relative()
                     .size(px(edge))
                     .flex_shrink_0()
@@ -875,7 +882,7 @@ impl Music {
                     .when(active, |thumb| {
                         thumb.child(
                             overlay(if playing { "volume" } else { "play" })
-                                .group_hover("up-next-row", |overlay| overlay.invisible()),
+                                .group_hover(reveal, |overlay| overlay.invisible()),
                         )
                     })
                     .child(play_button(if playing { "pause" } else { "play" })),

@@ -75,6 +75,7 @@ pub use lifecycle::reopen;
 use lifecycle::{show_window, window_should_close};
 pub use navigation::HomePrefetch;
 use navigation::*;
+pub(crate) use pages::is_offline;
 #[cfg(test)]
 use pages::shelves::{carousel_page, visible_cards};
 use pages::{DetailList, ListRow};
@@ -230,6 +231,9 @@ pub struct Music {
     /// Album and playlist songs ticked for the selection toolbar, in the order chosen.
     selected_songs: Vec<Track>,
     video_fullscreen: bool,
+    /// Until when to keep redrawing after a fullscreen request. X11 records the window
+    /// manager's reply without a redraw, which a window already the screen's size never gets.
+    fullscreen_reply_by: Option<Instant>,
     video_transparent: bool,
     /// What the window is titled, "Song | YouTube Music" while a song plays, as the web's tab.
     window_title: String,

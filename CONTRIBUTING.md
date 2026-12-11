@@ -92,6 +92,8 @@ Together these keep the tests away from your library, saved account, keyring and
 
 For the full suite on Linux, use a RAM-backed `/tmp` as CI does. The tests that exercise sign-in need it.
 
+On Linux, `bin/test-native` loads the bundled Roboto before system fonts so a different installed version won't change the pixel checks. It sets `FONTCONFIG_FILE` only for the test run and keeps system fonts available for fallback.
+
 `bin/test-native` runs them that way, one after another, and keeps going after a failure. It unsets `WAYLAND_DISPLAY`, because some tests compare window pixels through X11 and ImageMagick's `import`, and stops a test that hangs for ten minutes.
 
 ```sh

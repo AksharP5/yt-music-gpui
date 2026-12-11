@@ -46,7 +46,7 @@ pub(super) fn empty_state(
 }
 
 /// Whether an error means YouTube Music could not be reached at all.
-pub(super) fn is_offline(error: &str) -> bool {
+pub(crate) fn is_offline(error: &str) -> bool {
     [
         "error sending request",
         "dns error",
@@ -152,6 +152,7 @@ pub(in crate::app) struct DetailList {
     pub(in crate::app) state: ListState,
     pub(in crate::app) inline_header: bool,
     pub(in crate::app) episode_focus: VirtualListFocus,
+    artist_about: Option<artist::ArtistAbout>,
     /// One per item, in list order. GPUI keeps rendering an item that holds keyboard focus
     /// after it scrolls out of view only if the item came with a focus handle, so a focused
     /// row keeps its place in the Tab order, as on the web. Items added since the last
@@ -166,6 +167,7 @@ impl DetailList {
             state: ListState::new(0, ListAlignment::Top, px(DETAIL_OVERDRAW)),
             inline_header: false,
             episode_focus: VirtualListFocus::default(),
+            artist_about: None,
             focus: Vec::new(),
             needs_focus_handles: false,
             estimate: RowEstimate::default(),
@@ -482,12 +484,11 @@ impl PageLayout {
 
     pub(in crate::app) fn video_grid(self) -> (usize, f32, f32, Self) {
         // Measured on music.youtube.com/new_releases/videos: 1 column below 616px,
-        // 2 when narrow, 4 on medium/wide/large, 5 on huge, all with a 24px gap.
+        // 2 when narrow and 4 from 936px at any width, all with a 24px gap.
         let (columns, gap) = match self.tier {
             Tier::Narrow if self.window < 616. => (1, 24.),
             Tier::Narrow => (2, 24.),
-            Tier::Medium | Tier::Wide | Tier::Large => (4, 24.),
-            Tier::Huge => (5, 24.),
+            _ => (4, 24.),
         };
         let width = (self.column - (columns - 1) as f32 * gap) / columns as f32;
         (columns, gap, width, self)
@@ -692,10 +693,15 @@ impl Music {
 
     pub(in crate::app) fn grouped_rows(&self) -> bool {
         self.page.header.is_some()
+            || self.song_table()
             || self.route.is_podcast_show()
             || self.browse_sections()
             || self.history_groups()
             || matches!(self.route, Route::Search(_))
+    }
+
+    pub(in crate::app) fn song_table(&self) -> bool {
+        self.page.header.is_none() && !self.page.playlist_sort.is_empty()
     }
 
     /// A page that is one grid of albums or playlists, such as a library
@@ -827,14 +833,21 @@ impl Music {
                     .unwrap_or_default();
                 div()
                     .px(px(inset))
+                    .py(px(16.))
                     .flex()
                     .flex_col()
                     .items_center()
-                    .text_size(px(16.))
-                    .child(format!("No results for \"{query}\""))
+                    .child(
+                        div()
+                            .mb(px(4.))
+                            .text_size(px(16.))
+                            .line_height(px(22.))
+                            .child(format!("No results for \"{query}\"")),
+                    )
                     .child(
                         div()
                             .text_size(px(14.))
+                            .line_height(px(20.))
                             .child("Check the spelling, or try different words"),
                     )
                     .into_any_element()
@@ -967,6 +980,11 @@ impl Music {
         let home = self.route.is_home() || matches!(self.route, Route::Explore);
         let collection = !home && self.page.header.is_some();
         let artist = collection && self.route.is_artist();
+        if artist && !self.page.description.is_empty() {
+            self.detail_list
+                .artist_about
+                .get_or_insert_with(|| artist::ArtistAbout::new(layout));
+        }
         let stacked = collection && !artist && layout.tier >= Tier::Wide;
         let inset = if search {
             layout.search_inset()
@@ -1036,7 +1054,7 @@ impl Music {
             content = content.child(self.browse_heading(inset, cx));
         }
         if !home {
-            content = self.home_filters(content, layout, cx);
+            content = self.home_filters(content, layout, window, cx);
         }
         // With results, the search chips scroll away as the list's first row.
         content = self.search_scopes(content, inset, cx);
@@ -1324,12 +1342,21 @@ impl Music {
                             .w_full()
                             .flex()
                             .flex_col()
-                            .child(view.browse_heading(inset, cx));
+                            .child(view.browse_heading(inset, cx))
+                            .when(view.song_table(), |heading| {
+                                heading
+                                    .children(view.playlist_sort(cx).map(|sort| sort.ml(px(inset))))
+                            });
                         return view
                             .library_filters(header, inset, true, cx)
                             .into_any_element();
                     }
-                    view.list_row(index - usize::from(inline), inset, window, cx)
+                    let row = view.list_row(index - usize::from(inline), inset, window, cx);
+                    // The web leaves 112px under the last result, above the player bar.
+                    if search && index == view.list_rows.len() {
+                        return div().pb(px(112.)).child(row).into_any_element();
+                    }
+                    row
                 })
                 .into_any_element()
             } else if library && self.collection_grid() {
@@ -1363,10 +1390,14 @@ impl Music {
                     ShelfLayout::Episodes => layout.episode_grid(),
                     _ => layout.small_grid(),
                 };
-                let row_gap = if shelf == ShelfLayout::Episodes {
-                    24.
-                } else {
-                    40.
+                // The web spaces music video rows 20px apart below 616px, 44px
+                // when narrow and 74px from 936px.
+                let row_gap = match shelf {
+                    ShelfLayout::Episodes => 24.,
+                    ShelfLayout::Videos if layout.window < 616. => 20.,
+                    ShelfLayout::Videos if layout.tier == Tier::Narrow => 44.,
+                    ShelfLayout::Videos => 74.,
+                    _ => 40.,
                 };
                 let grid = CardGrid {
                     columns,
@@ -1487,20 +1518,29 @@ impl Music {
             .take(grid.columns)
             .cloned()
             .collect::<Vec<_>>();
-        div().flex().items_start().gap(px(grid.gap)).children(
-            items
-                .into_iter()
-                .enumerate()
-                .map(|(column, item)| {
-                    let index = first + column;
-                    if grid.shelf == ShelfLayout::Episodes {
-                        self.episode_row(item, index, grid.width, grid.layout, window, cx)
-                    } else {
-                        self.card(item, index, grid.width, grid.shelf, grid.layout, window, cx)
-                    }
-                })
-                .collect::<Vec<_>>(),
-        )
+        // A share of the row, not a pixel width, so a fractional card width
+        // doesn't round and push later columns off the web's positions.
+        let share = grid.width / grid.layout.column;
+        div()
+            .w_full()
+            .flex()
+            .items_start()
+            .gap(px(grid.gap))
+            .children(
+                items
+                    .into_iter()
+                    .enumerate()
+                    .map(|(column, item)| {
+                        let index = first + column;
+                        let card = if grid.shelf == ShelfLayout::Episodes {
+                            self.episode_row(item, index, grid.width, grid.layout, window, cx)
+                        } else {
+                            self.card(item, index, grid.width, grid.shelf, grid.layout, window, cx)
+                        };
+                        div().w(relative(share)).flex_shrink_0().child(card)
+                    })
+                    .collect::<Vec<_>>(),
+            )
     }
 
     pub(in crate::app) fn prefetch_page(

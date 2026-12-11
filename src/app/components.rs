@@ -2,6 +2,14 @@
 
 use super::*;
 
+pub(in crate::app) fn text_link_hover(
+    id: impl Into<ElementId>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<Option<usize>> {
+    window.use_keyed_state(id, cx, |_, _| None)
+}
+
 pub(in crate::app) fn primary_text_links<T: 'static>(
     id: impl Into<ElementId>,
     text: StyledText,
@@ -11,8 +19,8 @@ pub(in crate::app) fn primary_text_links<T: 'static>(
     cx: &mut App,
 ) -> Stateful<Div> {
     let id = id.into();
-    let hovered = window.use_keyed_state(id.clone(), cx, |_, _| false);
-    let pointing = *hovered.read(cx);
+    let hovered = text_link_hover(id.clone(), window, cx);
+    let pointing = hovered.read(cx).is_some();
     let set_hovered = move |over_link, cx: &mut App| {
         if *hovered.read(cx) != over_link {
             hovered.update(cx, |hovered, cx| {
@@ -33,12 +41,17 @@ pub(in crate::app) fn primary_text_links<T: 'static>(
         .on_mouse_move(move |event, _, cx| {
             let over_link = layout
                 .index_for_position(event.position)
-                .is_ok_and(|index| hover_links.iter().any(|(range, _)| range.contains(&index)));
+                .ok()
+                .and_then(|index| {
+                    hover_links
+                        .iter()
+                        .position(|(range, _)| range.contains(&index))
+                });
             set_hovered(over_link, cx);
         })
         .on_hover(move |inside, _, cx| {
             if !inside {
-                leave(false, cx);
+                leave(None, cx);
             }
         })
         .on_click(move |click, _, cx| {
@@ -571,10 +584,8 @@ impl Music {
         if !advanced {
             if self.focus_scope(window) == &self.guide_focus {
                 self.move_overlay_focus(reverse, window, cx);
-            } else if reverse {
-                window.focus_prev(cx);
             } else {
-                window.focus_next(cx);
+                self.step_focus_past_player_tabs(reverse, window, cx);
             }
         }
         if let Some(mut index) = self
@@ -927,18 +938,10 @@ pub(in crate::app) fn shape_button(
     hover: Hsla,
     theme: Theme,
 ) -> Stateful<Div> {
-    round_button(
-        id,
-        glyph,
-        Some(hover),
-        theme,
-        PressFeedback {
-            while_pointed: true,
-        },
-    )
+    round_button(id, glyph, Some(hover), theme, PressFeedback::Shape)
 }
 
-fn round_button(
+pub(in crate::app) fn round_button(
     id: impl Into<ElementId>,
     glyph: Svg,
     hover: Option<Hsla>,
@@ -973,14 +976,13 @@ enum Press {
     Released(Instant),
 }
 
-/// music.youtube.com's press feedback for icon buttons (its `yt-interaction`): a white
-/// fill at 10% covers the circle while the pointer is down. On release the fill fades out
-/// and a 1px white ring flashes at 20% and fades with it. Frames are requested only
-/// while the fade runs.
+/// The web's button press fill and release ring. Only the release requests animation frames.
 #[derive(Default)]
-pub(in crate::app) struct PressFeedback {
-    /// Shows the held fill only while the pointer is on the button.
-    while_pointed: bool,
+pub(in crate::app) enum PressFeedback {
+    #[default]
+    Icon,
+    Shape,
+    OnLight,
 }
 
 impl IntoElement for PressFeedback {
@@ -1059,7 +1061,7 @@ impl Element for PressFeedback {
         });
         let up = press.clone();
         let released = hitbox.clone();
-        let while_pointed = self.while_pointed;
+        let while_pointed = !matches!(self, Self::Icon);
         window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if phase.bubble()
                 && event.button == MouseButton::Left
@@ -1074,10 +1076,15 @@ impl Element for PressFeedback {
                 cx.notify(view);
             }
         });
+        let (ink, opacity) = if matches!(self, Self::OnLight) {
+            (gpui::black(), 0.2)
+        } else {
+            (gpui::white(), 0.1)
+        };
         let (fill, ring) = match press.get() {
             Press::Idle => return,
-            Press::Down if self.while_pointed && !hitbox.is_hovered(window) => return,
-            Press::Down => (0.1, 0.),
+            Press::Down if while_pointed && !hitbox.is_hovered(window) => return,
+            Press::Down => (opacity, 0.),
             Press::Released(at) => {
                 let progress = at.elapsed().as_secs_f32() / PRESS_FADE.as_secs_f32();
                 if progress >= 1. {
@@ -1086,7 +1093,7 @@ impl Element for PressFeedback {
                 }
                 window.request_animation_frame();
                 (
-                    0.1 * (1. - cubic_bezier(0.05, 0., 0., 1., progress)),
+                    opacity * (1. - cubic_bezier(0.05, 0., 0., 1., progress)),
                     0.2 * (1. - cubic_bezier(0.2, 0., 0.6, 1., progress)),
                 )
             }
@@ -1095,9 +1102,9 @@ impl Element for PressFeedback {
         window.paint_quad(quad(
             bounds,
             radius,
-            gpui::white().opacity(fill),
+            ink.opacity(fill),
             px(1.),
-            gpui::white().opacity(ring),
+            ink.opacity(ring),
             BorderStyle::Solid,
         ));
     }
@@ -1150,6 +1157,24 @@ impl Music {
             }))
     }
 }
+
+const CHIP_PADDING: Pixels = px(12.);
+const CHIP_TEXT_SIZE: Pixels = px(14.);
+
+/// GPUI rounds each text box up. Keep the fractional advance until the strip
+/// lays out its children, or the last chips drift several pixels to the right.
+pub(in crate::app) fn filter_chip_width(label: &str, window: &Window) -> Pixels {
+    let run = TextRun {
+        len: label.len(),
+        font: roboto(),
+        ..Default::default()
+    };
+    let text = window
+        .text_system()
+        .layout_line(label, CHIP_TEXT_SIZE, &[run], None);
+    text.width + CHIP_PADDING * 2.
+}
+
 pub(in crate::app) fn filter_chip(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -1160,7 +1185,7 @@ pub(in crate::app) fn filter_chip(
         .id(id)
         .keyboard_control(theme)
         .h(px(36.))
-        .px(px(12.))
+        .px(CHIP_PADDING)
         .flex_shrink_0()
         .rounded(px(8.))
         .flex()
@@ -1171,7 +1196,7 @@ pub(in crate::app) fn filter_chip(
             gpui::white().opacity(0.1)
         })
         .text_color(if selected { theme.bg } else { theme.text })
-        .text_size(px(14.))
+        .text_size(CHIP_TEXT_SIZE)
         .cursor_pointer()
         .hover(move |style| {
             style.bg(if selected {

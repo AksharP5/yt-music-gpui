@@ -316,11 +316,15 @@ impl Music {
                 }
             }
         });
+        // GPUI rounds explicit widths to whole pixels before layout, so a card a
+        // fraction of a pixel wide would push each later card further from where
+        // the web places it. A share of the row keeps the fraction.
+        let content = row_width - 2. * card_lead;
         let columns = range
             .clone()
             .map(|_| {
                 div()
-                    .w(px(width))
+                    .w(relative(width / content))
                     .flex_shrink_0()
                     .flex()
                     .flex_col()
@@ -369,7 +373,7 @@ impl Music {
                     .when(range.start > 0, |row| {
                         row.child(
                             div()
-                                .w(px(range.start as f32 * stride - gap))
+                                .w(relative((range.start as f32 * stride - gap) / content))
                                 .flex_shrink_0(),
                         )
                     })
@@ -701,11 +705,14 @@ impl Music {
                     .flex_col()
                     .gap(px(gap))
                     .children((0..rows).map(|_| {
-                        div()
-                            .flex()
-                            .items_start()
-                            .gap(px(gap))
-                            .children(cards.by_ref().take(columns))
+                        div().flex().items_start().gap(px(gap)).children(
+                            cards.by_ref().take(columns).map(|card| {
+                                div()
+                                    .w(relative(width / page.column))
+                                    .flex_shrink_0()
+                                    .child(card)
+                            }),
+                        )
                     })),
             )
             .into_any_element()
@@ -729,7 +736,7 @@ impl Music {
             return self.card(item, id, width, ShelfLayout::Cards, page, window, cx);
         };
         let episode = track.details.episode.as_deref();
-        let subtitle = track.details.byline.clone().unwrap_or_default();
+        let subtitle = track.details.byline.as_deref().unwrap_or_default();
         let duration = episode
             .map(|episode| episode.duration_text.as_str())
             .filter(|duration| !duration.is_empty())
@@ -740,13 +747,30 @@ impl Music {
                     format!(" • {duration}")
                 }
             });
+        let (views, age) = subtitle.rsplit_once(" • ").unwrap_or(("", subtitle));
         let stats = div()
             .flex()
             .min_w_0()
             .text_size(px(14.))
             .line_height(px(19.6))
             .text_color(self.theme.muted)
-            .child(div().min_w_0().truncate().child(left_to_right(subtitle)))
+            .child(
+                div()
+                    .flex()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_color(rgb(0xaaaaaa))
+                    .when(!views.is_empty(), |line| {
+                        line.child(div().flex_shrink_0().child(format!("{views} • ")))
+                    })
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(left_to_right(age.to_owned())),
+                    ),
+            )
             .children(duration.map(|duration| {
                 div()
                     .flex_shrink_0()
@@ -766,7 +790,6 @@ impl Music {
             .aria_label(format!("Play {}", track.title))
             .cursor_pointer()
             .relative()
-            .group("episode-row-play")
             .w(frame.width)
             .h(frame.height)
             .flex_shrink_0()
@@ -781,7 +804,7 @@ impl Music {
                         .object_fit(ObjectFit::Cover),
                 )
             })
-            .child(self.play_scrim("episode-row-play", 4.))
+            .child(self.play_scrim("episode-row", 4.))
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);
                 view.play_item(id, cx);
@@ -848,12 +871,7 @@ impl Music {
                             .child(self.linked_text(vec![show], cx)),
                     ),
             )
-            .child(
-                self.item_row_menu("episode-row-menu", id, "episode-row", cx)
-                    .absolute()
-                    .right(px(8.))
-                    .top(px(8.)),
-            )
+            .child(self.episode_menu("episode-row-menu", id, "episode-row", cx))
             .into_any_element()
     }
 }
