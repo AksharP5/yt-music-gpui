@@ -557,9 +557,14 @@ impl Music {
         }
         let text_size = page.text_size();
         if layout == ShelfLayout::Songs {
+            let (art_edge, row_height) = if item.rank().is_some() && item.id().starts_with("MPSP") {
+                (56., 80.)
+            } else {
+                (48., 48.)
+            };
             let art = self.row_thumbnail(
                 item.thumbnail(),
-                48.,
+                art_edge,
                 item.artwork_shape(),
                 item.track().is_some_and(|t| t.details.wide_thumbnail),
                 "music-row",
@@ -574,7 +579,7 @@ impl Music {
             let row = self
                 .item_row(div().id(("quick-pick", id)), "music-row", id, cx)
                 .w(px(width))
-                .h(px(48.))
+                .h(px(row_height))
                 .pl(px(8.))
                 .rounded(px(4.))
                 .child(self.ranked(art, item.rank(), text_size))

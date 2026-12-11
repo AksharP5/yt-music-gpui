@@ -1550,6 +1550,57 @@ async fn responsive_explore(ui: &mut NativeWindow<'_>) {
 
 const HOME_BACKGROUND_URL: &str = "https://i.ytimg.com/vi/native-home-background/cover.png";
 
+#[test]
+#[ignore = "requires an isolated X11 desktop and ImageMagick to measure chart rows"]
+fn weekly_podcast_chart_rows_keep_their_larger_artwork_and_spacing() -> Result<()> {
+    use crate::catalog::{BrowseLink, ChartRank, Collection, CollectionDetails, Item, Shelf};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let mut page = crate::app::sync::tests::page(0, false);
+        page.title = "Charts".into();
+        let shelf = &mut page.shelves[0];
+        shelf.title = "Weekly top podcast shows".into();
+        shelf.items = (1..=2)
+            .map(|position| {
+                Item::Collection(Collection {
+                    id: format!("MPSPshow{position}"),
+                    title: format!("Show {position}"),
+                    subtitle: "Host".into(),
+                    thumbnail: None,
+                    details: CollectionDetails {
+                        rank: Some(ChartRank {
+                            position: position.to_string(),
+                            movement: None,
+                        }),
+                        ..Default::default()
+                    },
+                })
+            })
+            .collect();
+        page.shelves.push(Shelf {
+            title: "Top artists".into(),
+            ..Default::default()
+        });
+        resize_for_render(&mut ui, (1280., 800.), |music, window, cx| {
+            let charts = Route::Browse(BrowseLink::new("FEmusic_charts", "Charts"));
+            set_responsive_page(music, charts, page, true);
+            window.focus(&music.focus, cx);
+        });
+        ui.hover(point(px(1.), px(1.))).await;
+        let image = capture_frame(ui.window, ui.cx, "weekly-podcast-chart");
+        let art = |y| image.get_pixel(192, y).0[0] > 3;
+        let tops: Vec<_> = (150..500)
+            .filter(|&y| art(y) && !art(y - 1) && art(y + 55) && !art(y + 56))
+            .collect();
+        assert_eq!(tops.len(), 2, "Both podcast covers should be 56 px tall");
+        assert_eq!(
+            tops[1] - tops[0],
+            96,
+            "Rows should be 80 px with a 16 px gap"
+        );
+    })
+}
+
 async fn home_background(ui: &mut NativeWindow<'_>) {
     let url = HOME_BACKGROUND_URL;
     let mut page = crate::catalog::parse_home(
