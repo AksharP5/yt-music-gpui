@@ -108,10 +108,18 @@ impl Music {
                             .items_center()
                             .gap(px(12.))
                             .child(
-                                button("guide-close", "close", "Close or remove", self.theme)
-                                    .on_click(cx.listener(|view, _, window, cx| {
+                                icon_button(
+                                    "guide-close",
+                                    icon("close", 24., self.theme.text),
+                                    None,
+                                    self.theme,
+                                )
+                                .aria_label("Close")
+                                .on_click(cx.listener(
+                                    |view, _, window, cx| {
                                         view.close_guide_drawer(window, cx);
-                                    })),
+                                    },
+                                )),
                             )
                             .child(
                                 self.brand_home("drawer-brand-home", cx)

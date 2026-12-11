@@ -681,11 +681,7 @@ impl Music {
             .map(|(index, sort)| {
                 (
                     index,
-                    match sort.label.as_str() {
-                        "Top" => "Top comments".to_owned(),
-                        "Newest" => "Newest first".to_owned(),
-                        _ => sort.label.clone(),
-                    },
+                    sort.label.clone(),
                     sort.selected,
                     sort.subtitle.clone(),
                 )
@@ -720,8 +716,9 @@ impl Music {
                 body.child(
                     deferred(
                         anchored()
+                            .anchor(Anchor::TopRight)
                             .position(point(
-                                sort_bounds.get().left(),
+                                sort_bounds.get().right(),
                                 sort_bounds.get().bottom() + px(10.),
                             ))
                             .snap_to_window_with_margin(px(8.))
@@ -731,7 +728,7 @@ impl Music {
                                     .track_focus(&self.overlay_focus)
                                     .tab_group()
                                     .tab_stop(false)
-                                    .w(px(294.))
+                                    .w(px(295.))
                                     .py(px(8.))
                                     .rounded(px(12.))
                                     .bg(rgb(0x282828))
@@ -742,7 +739,6 @@ impl Music {
                                             div()
                                                 .id(("comment-sort-option", index))
                                                 .track_focus(&option_focus[index])
-                                                .keyboard_control(self.theme)
                                                 .cursor_pointer()
                                                 .min_h(px(72.))
                                                 .px(px(16.))
@@ -751,10 +747,18 @@ impl Music {
                                                 .justify_center()
                                                 .text_size(px(14.))
                                                 .line_height(px(20.))
+                                                .text_color(rgb(0xf1f1f1))
                                                 .bg(if selected {
-                                                    rgb(0x3e3e3e)
+                                                    rgb(0x3d3d3d)
                                                 } else {
                                                     rgb(0x282828)
+                                                })
+                                                .focus(|style| {
+                                                    style.bg(rgb(if selected {
+                                                        0x525252
+                                                    } else {
+                                                        0x404040
+                                                    }))
                                                 })
                                                 .hover(|style| style.bg(rgb(0x3e3e3e)))
                                                 .child(label)
@@ -912,6 +916,16 @@ impl Music {
                                         view.close_overlay(window, cx);
                                     } else {
                                         view.open_overlay(Overlay::CommentSort, window, cx);
+                                        let state = &mut view.player_page.comments;
+                                        let selected = state
+                                            .sorts
+                                            .iter()
+                                            .position(|sort| sort.selected)
+                                            .unwrap_or_default();
+                                        window.focus(
+                                            &state.handle(Control::SortOption(selected), cx),
+                                            cx,
+                                        );
                                     }
                                 })),
                         )
@@ -1795,6 +1809,10 @@ mod tests {
                             cx.notify();
                         })?;
                     }
+                    window.update(cx, |music, _, cx| {
+                        music.player_page.comments.list.scroll_to(gpui::ListOffset::default());
+                        cx.notify();
+                    })?;
                     wait_for_presented_frame(window, cx).await;
                     let position = window.update(cx, |music, _, _| {
                         music.player_page.comments.sort_bounds.get().center()
@@ -1807,6 +1825,8 @@ mod tests {
                     wait_for_presented_frame(window, cx).await;
                     window.update(cx, |music, window, _| {
                         assert!(matches!(music.overlay, Some(Overlay::CommentSort)));
+                        assert!(music.player_page.comments.sorts[0].selected);
+                        assert!(music.player_page.comments.focus[&Control::SortOption(0)].is_focused(window));
                         capture_panel(music, window, "sort");
                     })?;
                     key(window, cx, "escape").await;
@@ -1815,7 +1835,6 @@ mod tests {
                         assert!(music.player_page.comments.focus[&Control::Sort].is_focused(window));
                     })?;
                     key(window, cx, "enter").await;
-                    key(window, cx, "down").await;
                     key(window, cx, "down").await;
                     window.update(cx, |music, window, _| {
                         assert!(music.player_page.comments.focus[&Control::SortOption(1)].is_focused(window));
