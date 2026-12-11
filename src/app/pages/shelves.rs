@@ -484,6 +484,7 @@ impl Music {
                                 div()
                                     .id(("carousel-more", index))
                                     .keyboard_control(self.theme)
+                                    .relative()
                                     .mr(px(if small_arrows { 0. } else { 8. }))
                                     .h(px(if small_more { 24. } else { 36. }))
                                     .px(px(if small_more { 7. } else { 15. }))
@@ -502,6 +503,7 @@ impl Music {
                                             .border_color(gpui::transparent_black())
                                     })
                                     .child(more.title().to_owned())
+                                    .child(PressFeedback::default())
                                     .page_link(
                                         match &more {
                                             ShelfMore::Browse(link) => {

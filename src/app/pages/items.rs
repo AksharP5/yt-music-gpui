@@ -611,9 +611,7 @@ impl Music {
             }
             _ => left_to_right(item.card_subtitle().to_owned()).into_any_element(),
         };
-        // Video cards keep a play glyph in the middle, as on the web, rather
-        // than revealing the hover play button.
-        let video = layout == ShelfLayout::Videos && matches!(item, Item::Track(_));
+        let track = matches!(item, Item::Track(_));
         let explicit = item.explicit();
         let height = card_size.art_height;
         let image = item
@@ -626,7 +624,7 @@ impl Music {
             }
             _ => None,
         };
-        let playable = play.is_some() || matches!(&item, Item::Track(_));
+        let playable = play.is_some();
         let link_route = Route::of_item(&item);
         let collection = match item {
             Item::Collection(collection) => Some(Arc::new(collection)),
@@ -733,7 +731,7 @@ impl Music {
                 })),
             );
         }
-        if video {
+        if track {
             art = art.child(
                 div()
                     .absolute()
@@ -1349,21 +1347,23 @@ impl Music {
                         )
                         .children(checkbox)
                 });
-                // Like the web, a hovered row shortens its text to make room for
-                // the controls and hides the duration, so the page's backdrop
-                // shows around them. The slot collapses rather than hiding, since
-                // a hidden element skips painting its children.
+                // Wide album and playlist rows reserve the controls' space even
+                // when the pointer leaves. Narrower rows give it back to the text.
                 const CONTROLS_WIDTH: f32 = 126.5;
+                let reserve = selectable && page.tier >= Tier::Large;
                 let controls = div()
                     .id(("track-controls", index))
                     .h(px(36.))
                     .overflow_hidden()
-                    .w(px(if keyboard_controls {
+                    .w(px(if keyboard_controls || reserve {
                         CONTROLS_WIDTH
                     } else {
                         0.
                     }))
-                    .group_hover("music-row", |style| style.w(px(CONTROLS_WIDTH)))
+                    .when(reserve && !keyboard_controls, |controls| {
+                        controls.opacity(0.)
+                    })
+                    .group_hover("music-row", |style| style.w(px(CONTROLS_WIDTH)).opacity(1.))
                     .child(
                         div()
                             .flex()
