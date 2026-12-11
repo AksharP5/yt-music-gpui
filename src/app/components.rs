@@ -925,18 +925,10 @@ pub(in crate::app) fn shape_button(
     hover: Hsla,
     theme: Theme,
 ) -> Stateful<Div> {
-    round_button(
-        id,
-        glyph,
-        Some(hover),
-        theme,
-        PressFeedback {
-            while_pointed: true,
-        },
-    )
+    round_button(id, glyph, Some(hover), theme, PressFeedback::Shape)
 }
 
-fn round_button(
+pub(in crate::app) fn round_button(
     id: impl Into<ElementId>,
     glyph: Svg,
     hover: Option<Hsla>,
@@ -971,14 +963,13 @@ enum Press {
     Released(Instant),
 }
 
-/// music.youtube.com's press feedback for icon buttons (its `yt-interaction`): a white
-/// fill at 10% covers the circle while the pointer is down. On release the fill fades out
-/// and a 1px white ring flashes at 20% and fades with it. Frames are requested only
-/// while the fade runs.
+/// The web's button press fill and release ring. Only the release requests animation frames.
 #[derive(Default)]
-pub(in crate::app) struct PressFeedback {
-    /// Shows the held fill only while the pointer is on the button.
-    while_pointed: bool,
+pub(in crate::app) enum PressFeedback {
+    #[default]
+    Icon,
+    Shape,
+    OnLight,
 }
 
 impl IntoElement for PressFeedback {
@@ -1057,7 +1048,7 @@ impl Element for PressFeedback {
         });
         let up = press.clone();
         let released = hitbox.clone();
-        let while_pointed = self.while_pointed;
+        let while_pointed = !matches!(self, Self::Icon);
         window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if phase.bubble()
                 && event.button == MouseButton::Left
@@ -1072,10 +1063,15 @@ impl Element for PressFeedback {
                 cx.notify(view);
             }
         });
+        let (ink, opacity) = if matches!(self, Self::OnLight) {
+            (gpui::black(), 0.2)
+        } else {
+            (gpui::white(), 0.1)
+        };
         let (fill, ring) = match press.get() {
             Press::Idle => return,
-            Press::Down if self.while_pointed && !hitbox.is_hovered(window) => return,
-            Press::Down => (0.1, 0.),
+            Press::Down if while_pointed && !hitbox.is_hovered(window) => return,
+            Press::Down => (opacity, 0.),
             Press::Released(at) => {
                 let progress = at.elapsed().as_secs_f32() / PRESS_FADE.as_secs_f32();
                 if progress >= 1. {
@@ -1084,7 +1080,7 @@ impl Element for PressFeedback {
                 }
                 window.request_animation_frame();
                 (
-                    0.1 * (1. - cubic_bezier(0.05, 0., 0., 1., progress)),
+                    opacity * (1. - cubic_bezier(0.05, 0., 0., 1., progress)),
                     0.2 * (1. - cubic_bezier(0.2, 0., 0.6, 1., progress)),
                 )
             }
@@ -1093,9 +1089,9 @@ impl Element for PressFeedback {
         window.paint_quad(quad(
             bounds,
             radius,
-            gpui::white().opacity(fill),
+            ink.opacity(fill),
             px(1.),
-            gpui::white().opacity(ring),
+            ink.opacity(ring),
             BorderStyle::Solid,
         ));
     }
