@@ -828,14 +828,21 @@ impl Music {
                     .unwrap_or_default();
                 div()
                     .px(px(inset))
+                    .py(px(16.))
                     .flex()
                     .flex_col()
                     .items_center()
-                    .text_size(px(16.))
-                    .child(format!("No results for \"{query}\""))
+                    .child(
+                        div()
+                            .mb(px(4.))
+                            .text_size(px(16.))
+                            .line_height(px(22.))
+                            .child(format!("No results for \"{query}\"")),
+                    )
                     .child(
                         div()
                             .text_size(px(14.))
+                            .line_height(px(20.))
                             .child("Check the spelling, or try different words"),
                     )
                     .into_any_element()

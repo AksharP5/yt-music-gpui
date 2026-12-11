@@ -112,7 +112,7 @@ impl Music {
     }
 
     /// The web's Find in playlist bar: a 28px field with a clear button,
-    /// and Cancel beside it, 20px above the songs.
+    /// and Cancel beside it, right above the songs.
     pub(in crate::app) fn playlist_find_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
         let find = self.playlist_find.as_ref()?;
         let text = rgb(0xf1f1f1);
@@ -139,7 +139,6 @@ impl Music {
         Some(
             div()
                 .h(px(30.))
-                .mb(px(20.))
                 .flex()
                 .items_center()
                 .gap(px(2.))
