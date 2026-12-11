@@ -1336,7 +1336,12 @@ impl Music {
                             .library_filters(header, inset, true, cx)
                             .into_any_element();
                     }
-                    view.list_row(index - usize::from(inline), inset, window, cx)
+                    let row = view.list_row(index - usize::from(inline), inset, window, cx);
+                    // The web leaves 112px under the last result, above the player bar.
+                    if search && index == view.list_rows.len() {
+                        return div().pb(px(112.)).child(row).into_any_element();
+                    }
+                    row
                 })
                 .into_any_element()
             } else if library && self.collection_grid() {
