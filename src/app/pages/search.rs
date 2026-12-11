@@ -360,13 +360,19 @@ impl Music {
                 .child(actions)
                 .child(end.max_w(button_height).max_h(button_height).ml(px(-8.)))
         } else if compact {
-            card.pl(px(15.))
+            card.pl(px(16.))
                 .child(art)
                 .min_h(px(132.))
                 .py(px(16.))
-                .pr(px(7.))
+                .pr(px(8.))
                 .child(text.child(actions.mt(px(4.))))
-                .child(end.max_w(button_height).max_h(button_height).ml(px(-8.)))
+                .child(
+                    end.max_w(button_height)
+                        .max_h(button_height)
+                        .self_start()
+                        .mt(px(-16.))
+                        .ml(px(-8.)),
+                )
         } else {
             // Beside related songs the card grows with them, as it does when
             // the web heads them "More from YouTube".
