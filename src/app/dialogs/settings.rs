@@ -424,7 +424,9 @@ impl Music {
                     div()
                         .id(("setting-option", index))
                         .tab_index(0)
-                        .focus_visible(|row| row.bg(rgb(0x636363)))
+                        // The web fills the focused option, the current one when the list
+                        // opens by mouse or key, and leaves a hovered one clear.
+                        .focus(|row| row.bg(rgb(0x636363)))
                         .px(px(16.))
                         .h(px(48.))
                         .flex()
@@ -435,7 +437,6 @@ impl Music {
                             row.track_focus(&self.settings_selection_focus)
                                 .font_weight(FontWeight::BOLD)
                         })
-                        .hover(|row| row.bg(rgb(0x636363)))
                         .child(label)
                         .on_click(cx.listener(move |view, _, window, cx| {
                             view.close_settings_menu(window, cx);
