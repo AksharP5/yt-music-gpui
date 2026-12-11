@@ -4,11 +4,7 @@ Bug reports, fixes and focused features are welcome. For a larger change, open a
 
 ## Setup
 
-You need stable Rust, a C compiler, pkg-config, and development files for libmpv, EGL, GLES, Wayland, X11, Xext, xcb, xkbcommon, fontconfig and freetype. On Arch:
-
-```sh
-sudo pacman -S --needed git rust base-devel mpv yt-dlp deno libglvnd wayland libx11 libxext libxcb libxkbcommon-x11 fontconfig freetype2 vulkan-icd-loader
-```
+On Linux you need stable Rust, a C compiler, pkg-config, and development files for libmpv, EGL, GLES, Wayland, X11, Xext, xcb, xkbcommon and fontconfig. On Arch, install `base-devel` and use the dependency lists in [`packaging/PKGBUILD`](packaging/PKGBUILD).
 
 On Debian and Ubuntu, [the CI setup](.github/actions/setup/install-linux) lists the build packages. Running the app also needs a working Vulkan driver. Sign-in needs system Python 3, xdg-utils and libsecret's `secret-tool`, plus KWallet's `kwallet-query` on KDE Plasma for Chromium-family browsers. Firefox and Zen also need PyGObject and GIO introspection (`python-gobject` and `glib2` on Arch, `python3-gi` and `gir1.2-glib-2.0` on Debian and Ubuntu). Without a Secret Service keyring, you can keep the session in memory or choose **Save without a keyring** (see [SECURITY.md](SECURITY.md)).
 
@@ -93,6 +89,8 @@ The tests in `src/app/native_tests/` and the `native_` tests in `src/app/player_
 - the session bus comes from `dbus-run-session`.
 
 Together these keep the tests away from your library, saved account, keyring and media keys. GPUI's application loop cannot restart within one process, so each test needs its own process and a fresh runtime. The tests set their own volume to 0.
+
+For the full suite on Linux, use a RAM-backed `/tmp` as CI does. The tests that exercise sign-in need it.
 
 `bin/test-native` runs them that way, one after another, and keeps going after a failure. It unsets `WAYLAND_DISPLAY`, because some tests compare window pixels through X11 and ImageMagick's `import`, and stops a test that hangs for ten minutes.
 

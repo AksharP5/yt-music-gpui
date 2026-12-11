@@ -2,7 +2,7 @@
 
 A fast, native YouTube Music client for Linux and macOS, built with Rust and GPUI. Audio and video play through libmpv.
 
-![Home page with Quick picks and playlist shelves](docs/screenshot.webp)
+![YouTube Music GPUI Home in guest mode, with the guide and recommendation shelves](docs/screenshot.webp)
 
 - Native views for Home, Explore, charts, artists, albums, playlists, podcasts and search.
 - Audio and video playback with a drag-to-reorder queue, shuffle, repeat, radio and autoplay.
@@ -56,7 +56,7 @@ curl -fsSL https://github.com/AksharP5/yt-music-gpui/releases/latest/download/in
 
 Use either a package or the script, not both. Uninstalling keeps your library, settings and saved account. See [SECURITY.md](SECURITY.md) for what each method checks and trusts.
 
-**Arch, from source:** `packaging/PKGBUILD` builds the latest commit. Copy it anywhere and run `makepkg -si`. It installs Arch's yt-dlp and Deno packages. Signed in, songs play from public guest streams unless that yt-dlp is the version pinned in `src/ytdlp_account.py`; the app says so when it falls back.
+**Arch, from source:** Copy [`packaging/PKGBUILD`](packaging/PKGBUILD) into an empty directory and run `makepkg -si` there to build from the latest commit. The package uses Arch's yt-dlp and Deno. Signed in, songs play from public guest streams unless that yt-dlp is the version pinned in `src/ytdlp_account.py`; the app says so when it falls back.
 
 ### macOS
 
