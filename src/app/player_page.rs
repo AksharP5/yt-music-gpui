@@ -1212,10 +1212,18 @@ impl Music {
     /// view, and only the columns in view within each, are built.
     fn related_tab(&mut self, width: f32, side: f32, cx: &mut Context<Self>) -> AnyElement {
         self.scroll_areas.page = Some(Scroller::List(self.player_page.related_list.clone()));
+        let gutter = if scrolling::scrollbars_always_shown() {
+            15.
+        } else {
+            0.
+        };
         list(
             self.player_page.related_list.clone(),
             cx.processor(move |view, index: usize, window, cx| {
-                view.related_shelf(index, width, side, window, cx)
+                div()
+                    .pr(px(gutter))
+                    .child(view.related_shelf(index, width, side - gutter, window, cx))
+                    .into_any_element()
             }),
         )
         .flex_1()
