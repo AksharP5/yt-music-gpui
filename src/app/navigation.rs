@@ -1342,6 +1342,11 @@ impl Music {
         }
         match result.result {
             Ok(mut page) => {
+                // Sorting an artist's Show all table can return the underlying playlist's cover.
+                if matches!(result.job.query, Query::Reload(_)) && self.song_table() {
+                    page.header = None;
+                    page.title = self.page.title.clone();
+                }
                 // A page reloaded in place (sort, filter chip, or podcast filter)
                 // arrives without its header or title.
                 if !append && page.title.is_empty() {
