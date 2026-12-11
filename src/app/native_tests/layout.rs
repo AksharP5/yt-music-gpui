@@ -851,6 +851,51 @@ fn the_seek_bars_end_seeks_beside_the_page_scrollbar() -> anyhow::Result<()> {
     })
 }
 
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn dragging_the_seek_thumb_seeks_to_its_released_position() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let (player, commands) = crate::player::record_mpv_commands();
+        ui.update(|view, win, cx| {
+            super::isolate_playback(view);
+            view.player = Some(player);
+            view.library.queue.replace(page(1, false).tracks(), 0);
+            view.active_id = Some(1);
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            view.measured_duration = Some((view.library.queue.current().unwrap().id.clone(), 100.));
+            view.position = 25.;
+            win.focus(&view.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        let (start, target) = ui.update(|view, _, _| {
+            let bounds = view.seek_bounds.get();
+            let at = |fraction| {
+                point(
+                    bounds.left() + bounds.size.width * fraction,
+                    bounds.center().y,
+                )
+            };
+            (at(0.25), at(0.75))
+        });
+        ui.hover(start).await;
+        ui.press(start).await;
+        ui.drag_to(target).await;
+        ui.update(|view, _, _| {
+            assert_eq!(view.seek_drag_position(), Some(75.));
+            assert_eq!(view.playback_position(), 25.);
+        });
+        assert!(commands().is_empty(), "dragging only previews the seek");
+        ui.release(target);
+        ui.update(|view, _, _| {
+            assert_eq!(view.playback_position(), 75.);
+        });
+    })
+}
+
 /// The phone-width player bar has no seek bar, so the page scrollbar keeps the strip a wider
 /// window's seek bar took.
 #[test]
