@@ -59,7 +59,7 @@ fn result_action(
                         .border_color(gpui::transparent_black())
                 })
         })
-        .child(icon(glyph, 24., ink))
+        .child(icon(glyph, 24., ink).ml(px(-6.)))
         .child(label)
 }
 
