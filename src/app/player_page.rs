@@ -88,6 +88,9 @@ pub(in crate::app) struct PlayerPage {
     pub(in crate::app) tabs_scroll: ScrollHandle,
     /// Focus handles for the tabs, made on first render, so a focused tab can scroll into view.
     pub(in crate::app) tab_focus: Option<[FocusHandle; PlayerTab::ALL.len()]>,
+    /// The tab Left or Right last moved focus to. Shift+Tab back into the tabs returns
+    /// there, as on the web; Tab into them lands on the selected tab.
+    tab_stop: Option<PlayerTab>,
     /// Focus handles for each shelf's items, so keyboard focus can scroll its carousel.
     related_controls: Vec<(ScrollHandle, Vec<FocusHandle>)>,
     pub(in crate::app) queue_scroll: UniformListScrollHandle,
@@ -169,6 +172,7 @@ impl PlayerPage {
             related_list: ListState::new(0, ListAlignment::Top, px(400.)),
             tabs_scroll: ScrollHandle::new(),
             tab_focus: None,
+            tab_stop: None,
             related_controls: Vec::new(),
             queue_scroll: UniformListScrollHandle::new(),
             followed: None,
@@ -293,6 +297,61 @@ impl Music {
             }
             self.player_page.tab = tab;
             cx.notify();
+        }
+    }
+
+    fn player_tab_available(&self, tab: PlayerTab) -> bool {
+        let watch = self.current_watch();
+        match tab {
+            PlayerTab::UpNext => true,
+            PlayerTab::Comments => watch.is_some_and(|watch| watch.comments.is_some()),
+            PlayerTab::Lyrics => watch.is_some_and(|watch| watch.lyrics.is_some()),
+            PlayerTab::Related => watch.is_some_and(|watch| watch.related.is_some()),
+        }
+    }
+
+    fn focused_player_tab(&self, window: &Window) -> Option<PlayerTab> {
+        let focus = self.player_page.tab_focus.as_ref()?;
+        PlayerTab::ALL
+            .into_iter()
+            .zip(focus)
+            .find_map(|(tab, focus)| focus.is_focused(window).then_some(tab))
+    }
+
+    /// Moves focus a Tab stop, passing over every tab but one, as the web does: Tab
+    /// lands on the selected tab, and Shift+Tab on the tab Left or Right last moved to.
+    pub(in crate::app) fn step_focus_past_player_tabs(
+        &mut self,
+        reverse: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let from = self.focused_player_tab(window);
+        let stop = [
+            from,
+            self.player_page.tab_stop.filter(|_| reverse),
+            Some(self.player_page.tab),
+            Some(PlayerTab::UpNext),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|tab| self.player_tab_available(*tab));
+        for _ in PlayerTab::ALL {
+            if reverse {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            if self
+                .focused_player_tab(window)
+                .is_none_or(|tab| Some(tab) == stop)
+            {
+                break;
+            }
+        }
+        let to = self.focused_player_tab(window);
+        if to.is_some() || (reverse && from.is_some()) {
+            self.player_page.tab_stop = to;
         }
     }
 
@@ -843,15 +902,44 @@ impl Music {
             }
         }
         let selected = self.player_page.tab;
-        let watch = self.current_watch();
-        let available = |tab: PlayerTab| match tab {
-            PlayerTab::UpNext => true,
-            PlayerTab::Comments => watch.is_some_and(|watch| watch.comments.is_some()),
-            PlayerTab::Lyrics => watch.is_some_and(|watch| watch.lyrics.is_some()),
-            PlayerTab::Related => watch.is_some_and(|watch| watch.related.is_some()),
-        };
         let tabs = div()
             .id("player-tabs")
+            // The tabs are one Tab stop, as on the web: Left and Right move focus round
+            // them without selecting, and Up and Down select the focused tab.
+            .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.modifiers.modified() {
+                    return;
+                }
+                let Some(from) = view.focused_player_tab(window) else {
+                    return;
+                };
+                match event.keystroke.key.as_str() {
+                    key @ ("left" | "right") => {
+                        let count = PlayerTab::ALL.len();
+                        let step = if key == "left" { count - 1 } else { 1 };
+                        let mut index = from as usize;
+                        loop {
+                            index = (index + step) % count;
+                            if view.player_tab_available(PlayerTab::ALL[index]) {
+                                break;
+                            }
+                        }
+                        view.player_page.tab_stop = Some(PlayerTab::ALL[index]);
+                        if let Some(focus) = &view.player_page.tab_focus {
+                            window.focus(&focus[index], cx);
+                        }
+                        cx.notify();
+                    }
+                    "up" | "down" => {
+                        view.select_player_tab(from, cx);
+                        if sheet.is_some() {
+                            view.set_sheet(true, cx);
+                        }
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
             .flex_1()
             .min_w_0()
             .overflow_x_scroll()
@@ -860,7 +948,7 @@ impl Music {
             .flex()
             .children(PlayerTab::ALL.into_iter().zip(focus).map(|(tab, focus)| {
                 let active = tab == selected;
-                let enabled = available(tab);
+                let enabled = self.player_tab_available(tab);
                 // Tabs share spare width on top of their label, like the web's `flex: 1 0 auto`.
                 div()
                     .id(tab.label())
@@ -880,11 +968,12 @@ impl Music {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if active {
                         self.theme.text
-                    } else if enabled {
-                        // The web dims its 70% labels by another 80%.
-                        gpui::white().opacity(0.56)
-                    } else {
+                    } else if !enabled {
                         gpui::white().opacity(0.3)
+                    } else if focus.is_focused(window) {
+                        gpui::white().opacity(0.7)
+                    } else {
+                        gpui::white().opacity(0.56)
                     })
                     .when(enabled, |tab| {
                         // The web's ripple fills a held tab with 25% white within a tenth of a second.
@@ -905,6 +994,7 @@ impl Music {
                     })
                     .on_click(cx.listener(move |view, _, _, cx| {
                         if enabled {
+                            view.player_page.tab_stop = None;
                             view.select_player_tab(tab, cx);
                             if sheet.is_some() {
                                 view.set_sheet(true, cx);

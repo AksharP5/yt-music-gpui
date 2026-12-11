@@ -2412,9 +2412,7 @@ fn position_samples_only_render_the_player_bar() -> Result<()> {
                 for tab in [PlayerTab::Lyrics, PlayerTab::Comments, PlayerTab::Related] {
                     ui.update(|music, window, cx| {
                         if tab == PlayerTab::Comments {
-                            // Without the guest's comment field, Tab reaches the first
-                            // comment's controls without scrolling this short window.
-                            music.seed_comments_for_render(false);
+                            music.seed_comments_for_render();
                         }
                         music.select_player_tab(tab, cx);
                         // Earlier Tab presses can leave a focus ring in the page body.
@@ -2648,7 +2646,7 @@ fn the_sidebar_rail_stays_opaque_beside_a_playing_video() -> Result<()> {
 
 #[test]
 #[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
-fn tabbing_onto_a_clipped_player_tab_scrolls_it_into_view() -> Result<()> {
+fn arrowing_onto_a_clipped_player_tab_scrolls_it_into_view() -> Result<()> {
     super::navigation::check_cache_window(async |mut ui| {
         resize_for_render(&mut ui, (1240., 700.), |music, _, cx| {
             let song = music.page.tracks().remove(0);
@@ -2678,13 +2676,13 @@ fn tabbing_onto_a_clipped_player_tab_scrolls_it_into_view() -> Result<()> {
             let comments = &music.player_page.tab_focus.as_ref().unwrap()[2];
             window.focus(comments, cx);
         });
-        key(ui.window, ui.cx, "tab").await;
+        key(ui.window, ui.cx, "right").await;
         ui.frame().await;
         ui.update(|music, window, _| {
             let focus = music.player_page.tab_focus.as_ref().unwrap();
             assert!(
                 focus[3].is_focused(window),
-                "Tab moves from Comments to Related"
+                "Right moves from Comments to Related"
             );
             let strip = &music.player_page.tabs_scroll;
             let related = strip.bounds_for_item(3).unwrap() + strip.offset();
@@ -2695,17 +2693,80 @@ fn tabbing_onto_a_clipped_player_tab_scrolls_it_into_view() -> Result<()> {
             );
         });
         for _ in 0..3 {
-            key(ui.window, ui.cx, "shift-tab").await;
+            key(ui.window, ui.cx, "left").await;
         }
         ui.update(|music, window, _| {
             let focus = music.player_page.tab_focus.as_ref().unwrap();
-            assert!(focus[0].is_focused(window), "Shift-Tab returns to Up next");
+            assert!(focus[0].is_focused(window), "Left returns to Up next");
             // The strip shows its Back arrow while its offset orders below zero.
             assert!(
                 music.player_page.tabs_scroll.offset().x >= px(0.),
                 "Up next scrolls the strip back to its start"
             );
         });
+    })
+}
+
+/// The tabs are one Tab stop, as on the web: Tab lands on the selected tab and Tab again
+/// leaves them, Left and Right move focus round the available tabs without selecting,
+/// Up and Down select, and Shift+Tab returns to the tab Left or Right last moved to.
+#[test]
+#[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
+fn player_tabs_are_one_tab_stop_moved_with_arrows() -> Result<()> {
+    use PlayerTab::{Comments, Lyrics, Related, UpNext};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        resize_for_render(&mut ui, (1440., 900.), |music, _, cx| {
+            let song = music.page.tracks().remove(0);
+            music.library.queue.replace(vec![song.clone()], 0);
+            // Without lyrics, Lyrics is disabled and focus passes over it.
+            music.now_playing = Some(crate::watch::Watch {
+                related: Some("MPTRt_related".into()),
+                comments: crate::catalog::Continuation::from_response(
+                    "comments",
+                    &serde_json::json!({}),
+                    None,
+                )
+                .ok(),
+                ..watch_without_panels(song)
+            });
+            music.player_open = true;
+            music.select_player_tab(Comments, cx);
+        });
+        ui.frame().await;
+        ui.update(|music, window, cx| {
+            let comments = &music.player_page.tab_focus.as_ref().unwrap()[2];
+            window.focus(comments, cx);
+        });
+        for (keys, focused, selected) in [
+            (&["right"][..], Some(Related), Comments),
+            (&["right"][..], Some(UpNext), Comments),
+            (&["right"][..], Some(Comments), Comments),
+            (&["left"][..], Some(UpNext), Comments),
+            (&["tab"][..], None, Comments),
+            (&["shift-tab"][..], Some(UpNext), Comments),
+            (&["shift-tab", "tab"][..], Some(Comments), Comments),
+            (&["right", "down"][..], Some(Related), Related),
+            (&["left", "up"][..], Some(Comments), Comments),
+        ] {
+            for name in keys {
+                key(ui.window, ui.cx, name).await;
+                ui.frame().await;
+            }
+            ui.update(|music, window, _| {
+                let focus = music.player_page.tab_focus.as_ref().unwrap();
+                let at = [UpNext, Lyrics, Comments, Related]
+                    .into_iter()
+                    .zip(focus)
+                    .find_map(|(tab, focus)| focus.is_focused(window).then_some(tab));
+                assert_eq!(at, focused, "focus after {keys:?}");
+                assert_eq!(
+                    music.player_page.selected_tab(),
+                    selected,
+                    "tab after {keys:?}"
+                );
+            });
+        }
     })
 }
 
@@ -3105,6 +3166,47 @@ fn a_focused_player_tab_shows_its_whole_focus_ring() -> Result<()> {
             }
         }
         panic!("No Tab stop drew a whole focus ring on Up next");
+    })
+}
+
+/// As on the web, the playing song's row keeps its speaker while the pointer is on the row
+/// and shows Pause only over the artwork.
+#[test]
+#[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
+fn the_playing_row_shows_pause_only_over_its_artwork() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|music, window, cx| {
+            music.account = None;
+            music.player_open = true;
+            music.library.queue.replace(music.page.tracks(), 0);
+            music.select_player_tab(PlayerTab::UpNext, cx);
+            music.playback = Playback::Loaded {
+                paused: false,
+                buffering: false,
+            };
+            window.focus(&music.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        let row = ui.update(|music, _, _| music.player_page.queue_bounds.get().origin);
+        let art = |ui: &mut NativeWindow| {
+            ui.update(|_, window, _| {
+                let image = capture(window, "playing-row-art");
+                let device = |n: gpui::Pixels| (f32::from(n) * window.scale_factor()) as u32;
+                let (left, top) = (device(row.x + px(8.)), device(row.y + px(13.)));
+                image::imageops::crop_imm(&image, left, top, device(px(32.)), device(px(30.)))
+                    .to_image()
+            })
+        };
+        ui.hover(point(px(4.), px(4.))).await;
+        let away = art(&mut ui);
+        ui.hover(row + point(px(160.), px(28.))).await;
+        assert!(
+            art(&mut ui) == away,
+            "The row alone must leave the speaker in place"
+        );
+        ui.hover(row + point(px(24.), px(28.))).await;
+        assert!(art(&mut ui) != away, "The artwork must show Pause");
     })
 }
 

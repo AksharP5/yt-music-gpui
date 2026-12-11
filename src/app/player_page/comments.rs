@@ -1,7 +1,7 @@
 //! Comments UI. Only the song-details worker can perform its read continuations.
 
 use super::*;
-use crate::comments::{CommentImage, CommentLink, Page, SignInPrompt, Sort, Thread};
+use crate::comments::{CommentImage, CommentLink, Page, Sort, Thread};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Load {
@@ -15,9 +15,7 @@ enum Load {
 enum Control {
     Sort,
     SortOption(usize),
-    SignIn,
     Read(usize),
-    Reply(usize),
     Toggle(usize),
     More,
     Replies(usize),
@@ -140,8 +138,7 @@ struct Entry {
 
 #[derive(Clone, Copy)]
 enum Row {
-    /// The count, sort button and sign-in field, which scroll away with the comments as
-    /// they do on the web.
+    /// The count and sort button scroll away with the comments, as on the web.
     Header,
     Comment(usize),
     Replies(usize),
@@ -158,7 +155,6 @@ pub(super) struct State {
     loaded: bool,
     retry: Option<(Load, Continuation)>,
     count: String,
-    sign_in: Option<SignInPrompt>,
     sorts: Vec<Sort>,
     sort_bounds: Rc<Cell<Bounds<Pixels>>>,
     image_timer_fired: Rc<Cell<bool>>,
@@ -187,7 +183,6 @@ impl State {
             loaded: false,
             retry: None,
             count: "Comments".into(),
-            sign_in: None,
             sorts: Vec::new(),
             sort_bounds: Rc::new(Cell::new(Bounds::default())),
             image_timer_fired: Rc::new(Cell::new(false)),
@@ -247,17 +242,11 @@ impl State {
                     if !self.sorts.is_empty() {
                         self.controls.push((row, Control::Sort));
                     }
-                    if self.sign_in.is_some() {
-                        self.controls.push((row, Control::SignIn));
-                    }
                 }
                 Row::Comment(index) => {
                     let entry = &self.entries[index];
                     if entry.long {
                         self.controls.push((row, Control::Read(index)));
-                    }
-                    if self.sign_in.is_some() {
-                        self.controls.push((row, Control::Reply(index)));
                     }
                     if !entry.replies_open
                         && (entry.thread.replies.is_some() || !entry.replies.is_empty())
@@ -271,10 +260,8 @@ impl State {
             }
         }
         self.focus.retain(|control, _| {
-            matches!(
-                control,
-                Control::Sort | Control::SortOption(_) | Control::SignIn
-            ) || self.controls.iter().any(|(_, wanted)| wanted == control)
+            matches!(control, Control::Sort | Control::SortOption(_))
+                || self.controls.iter().any(|(_, wanted)| wanted == control)
         });
         let top = self.list.logical_scroll_top();
         self.list.reset(self.rows.len());
@@ -445,9 +432,6 @@ impl State {
             if let Some(count) = page.count {
                 self.count = count;
             }
-            if page.sign_in.is_some() {
-                self.sign_in = page.sign_in;
-            }
             if !page.sorts.is_empty() {
                 self.sorts = page.sorts;
             }
@@ -479,7 +463,7 @@ impl State {
 impl Music {
     #[cfg(test)]
     #[cfg(unix)]
-    pub(in crate::app) fn seed_comments_for_render(&mut self, guest: bool) {
+    pub(in crate::app) fn seed_comments_for_render(&mut self) {
         let mut page = crate::comments::parse_page(
             &serde_json::from_str(include_str!("../../fixtures/comments/initial.json")).unwrap(),
             None,
@@ -488,13 +472,6 @@ impl Music {
         page.continuation = None;
         for thread in &mut page.comments {
             thread.comment.avatar = None;
-        }
-        if guest {
-            if let Some(prompt) = &mut page.sign_in {
-                prompt.avatar = None;
-            }
-        } else {
-            page.sign_in = None;
         }
         self.player_page.comments = State::new();
         self.player_page.comments.track = self.library.queue.current().unwrap().id.clone();
@@ -713,23 +690,39 @@ impl Music {
             .flex()
             .flex_col()
             .when(menu, |body| {
+                let trigger = sort_bounds.get();
+                let menu_width = px(295.);
+                let margin = px(8.);
+                let menu_padding = px(8.);
+                let row_height = px(72.);
+                let menu_height = row_height * sorts.len() as f32 + menu_padding * 2.;
+                let viewport = window.viewport_size();
+                let below = trigger.bottom() + px(10.);
+                let above = trigger.top() - px(24.);
+                let dropdown_clearance = px(10.);
+                let open_above = below + menu_height + dropdown_clearance > viewport.height
+                    && above >= menu_height + margin;
+                let open_right = trigger.left() + menu_width + margin <= viewport.width;
+                let (anchor, position) = match (open_above, open_right) {
+                    (false, true) => (Anchor::TopLeft, point(trigger.left(), below)),
+                    (false, false) => (Anchor::TopRight, point(trigger.right(), below)),
+                    (true, true) => (Anchor::BottomLeft, point(trigger.left(), above)),
+                    (true, false) => (Anchor::BottomRight, point(trigger.right(), above)),
+                };
                 body.child(
                     deferred(
                         anchored()
-                            .anchor(Anchor::TopRight)
-                            .position(point(
-                                sort_bounds.get().right(),
-                                sort_bounds.get().bottom() + px(10.),
-                            ))
-                            .snap_to_window_with_margin(px(8.))
+                            .anchor(anchor)
+                            .position(position)
+                            .snap_to_window_with_margin(margin)
                             .child(
                                 div()
                                     .id("comments-sort-menu")
                                     .track_focus(&self.overlay_focus)
                                     .tab_group()
                                     .tab_stop(false)
-                                    .w(px(295.))
-                                    .py(px(8.))
+                                    .w(menu_width)
+                                    .py(menu_padding)
                                     .rounded(px(12.))
                                     .bg(rgb(0x282828))
                                     .shadow_lg()
@@ -740,7 +733,7 @@ impl Music {
                                                 .id(("comment-sort-option", index))
                                                 .track_focus(&option_focus[index])
                                                 .cursor_pointer()
-                                                .min_h(px(72.))
+                                                .min_h(row_height)
                                                 .px(px(16.))
                                                 .flex()
                                                 .flex_col()
@@ -834,51 +827,21 @@ impl Music {
             .into_any_element()
     }
 
-    /// The count, sort button, the guest's sign-in field and any message in place of
-    /// comments: the list's first row.
+    /// The first row holds the count, sort button and any message in place of comments.
     fn comments_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let state = &self.player_page.comments;
         let count = state.count.clone();
-        let sign_in = state.sign_in.clone();
         let sortable = !state.sorts.is_empty();
         let measured_sort = state.sort_bounds.clone();
         let message = state.message.clone().or_else(|| {
             (state.entries.is_empty() && state.pending.is_none()).then(|| "No comments yet".into())
         });
         let sort_focus = self.player_page.comments.handle(Control::Sort, cx);
-        // Like the web, a guest's comment field asks them to sign in.
-        let sign_in = sign_in.map(|prompt| {
-            let focus = self.player_page.comments.handle(Control::SignIn, cx);
-            div()
-                .id("comment-sign-in")
-                .track_focus(&focus)
-                .keyboard_control(self.theme)
-                // The web's field stops 16px short of a list that keeps 12px for its scrollbar.
-                .mr(px(28.))
-                .mb(px(32.))
-                .flex()
-                .gap(px(12.))
-                .cursor_text()
-                .child(self.art(prompt.avatar.as_deref(), 24., ArtworkShape::Circle))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .pb(px(4.))
-                        .border_b_1()
-                        .border_color(gpui::white().opacity(0.2))
-                        .text_size(px(14.))
-                        .line_height(px(20.))
-                        .text_color(rgb(0xaaaaaa))
-                        .child(prompt.placeholder),
-                )
-                .on_click(cx.listener(|view, _, window, cx| view.connect_account(window, cx)))
-        });
         div()
             .child(
                 div()
                     .pt(px(24.))
-                    .pb(px(if sign_in.is_some() { 24. } else { 32. }))
+                    .pb(px(32.))
                     .flex()
                     .items_center()
                     .gap(px(32.))
@@ -931,7 +894,6 @@ impl Music {
                         )
                     }),
             )
-            .children(sign_in)
             .when_some(message, |header, message| {
                 header.child(
                     div()
@@ -967,6 +929,7 @@ impl Music {
                     .pl(px(indent + if indent == 0. { 52. } else { 40. }))
                     .pt(px(12.))
                     .pb(px(24.))
+                    .flex()
                     .children(self.comment_guides(row))
                     .child(self.comment_reply_toggle(index, cx))
                     .into_any_element()
@@ -1123,9 +1086,12 @@ impl Music {
             .track_focus(&focus)
             .keyboard_control(self.theme)
             .h(px(36.))
+            .ml(px(-16.))
+            .pl(px(16.))
+            .pr(px(10.))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(px(6.))
             .rounded(px(18.))
             .text_size(px(14.))
             .line_height(px(20.))
@@ -1224,12 +1190,6 @@ impl Music {
         let long = entry.long;
         let read_focus = long.then(|| self.player_page.comments.handle(Control::Read(index), cx));
         let toggle = (has_replies && !open).then(|| self.comment_reply_toggle(index, cx));
-        let reply_focus = self
-            .player_page
-            .comments
-            .sign_in
-            .is_some()
-            .then(|| self.player_page.comments.handle(Control::Reply(index), cx));
         let guides = self.comment_guides(Row::Comment(index));
         let text = self.comment_text(index, comment.text, comment.links, window, cx);
         let art = self.art(
@@ -1323,8 +1283,6 @@ impl Music {
                         )
                     })
                     .children(image)
-                    // Reaction icons are deliberately plain elements, with no focus or write
-                    // actions. Reply only asks a guest to sign in, as the web's does.
                     .child(
                         div()
                             .mt(px(4.))
@@ -1360,31 +1318,10 @@ impl Music {
                                 "thumb-down",
                                 16.,
                                 rgb(0xf1f1f1).into(),
-                            )))
-                            .when_some(reply_focus, |bar, focus| {
-                                bar.child(
-                                    div()
-                                        .id(("comment-reply", index))
-                                        .track_focus(&focus)
-                                        .keyboard_control(self.theme)
-                                        .ml(px(16.))
-                                        .h(px(32.))
-                                        .px(px(12.))
-                                        .rounded(px(16.))
-                                        .flex()
-                                        .items_center()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .cursor_pointer()
-                                        .hover(|style| style.bg(gpui::white().opacity(0.1)))
-                                        .child("Reply")
-                                        .on_click(cx.listener(|view, _, window, cx| {
-                                            view.connect_account(window, cx)
-                                        })),
-                                )
-                            }),
+                            ))),
                     )
                     .when_some(toggle, |body, toggle| {
-                        body.child(div().h(px(48.)).pt(px(12.)).child(toggle))
+                        body.child(div().h(px(48.)).pt(px(12.)).flex().child(toggle))
                     }),
             )
             .into_any_element()
@@ -1758,9 +1695,6 @@ mod tests {
                             println!("COMMENTS_PROFILE tab={tab:?} {}", String::from_utf8_lossy(&output.stdout));
                         }
                     }
-                    window.update(cx, |music, _, _| {
-                        assert!(music.player_page.comments.sign_in.is_some(), "Guests must see the sign-in comment entry");
-                    })?;
                     let sample = window.update(cx, |music, _, _| {
                         music.player_page.comments.roots.iter().copied()
                             .find(|index| music.player_page.comments.entries[*index].thread.comment.author == "@bdr8823")
@@ -1854,7 +1788,7 @@ mod tests {
                     // Exercise read-only controls against deterministic content without any writes.
                     window.update(cx, |music, window, cx| {
                         music.stop_playback(cx);
-                        music.seed_comments_for_render(true);
+                        music.seed_comments_for_render();
                         let state = &mut music.player_page.comments;
                         let original = state.entries[0].thread.comment.text.clone();
                         for (text, width, long) in [
@@ -1892,11 +1826,6 @@ mod tests {
                     window.update(cx, |music, _, _| assert!(music.player_page.comments.entries[0].expanded))?;
                     key(window, cx, "enter").await;
                     window.update(cx, |music, _, _| assert!(!music.player_page.comments.entries[0].expanded))?;
-                    // A guest's Reply sits between Read more and the replies toggle, as on the web.
-                    key(window, cx, "tab").await;
-                    window.update(cx, |music, window, _| {
-                        assert!(music.player_page.comments.focus[&Control::Reply(0)].is_focused(window));
-                    })?;
                     key(window, cx, "tab").await;
                     window.update(cx, |music, window, _| {
                         assert!(music.player_page.comments.focus[&Control::Toggle(0)].is_focused(window));
@@ -1949,14 +1878,10 @@ mod tests {
                     })?;
                     key(window, cx, "tab").await;
                     window.update(cx, |music, window, _| {
-                        assert!(music.player_page.comments.focus[&Control::Reply(300)].is_focused(window));
-                    })?;
-                    key(window, cx, "tab").await;
-                    window.update(cx, |music, window, _| {
                         assert!(music.player_page.comments.focus.get(&Control::Read(301)).is_some_and(|focus| focus.is_focused(window)));
                         assert!(music.player_page.comments.list.logical_scroll_top().item_ix >= 299);
                     })?;
-                    println!("COMMENTS_NATIVE read_more=passed replies=passed sort=passed keyboard=passed virtual_500=passed guest=passed");
+                    println!("COMMENTS_NATIVE read_more=passed replies=passed sort=passed keyboard=passed virtual_500=passed");
                     Ok(())
                 }.await;
                 let _ = finished.send(outcome).await;

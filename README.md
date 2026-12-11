@@ -6,6 +6,7 @@ A fast, native YouTube Music client for Linux and macOS, built with Rust and GPU
 
 - Native views for Home, Explore, charts, artists, albums, playlists, podcasts and search.
 - Audio and video playback with a drag-to-reorder queue, shuffle, repeat, radio and autoplay.
+- Videos with a caption track show a Captions button in the desktop player bar, even when the other controls are collapsed.
 - Player page with Up next, lyrics, credits, comments and related music. Mixes and autoplay show the website's filters (Popular, Discover, moods), which reload the songs after the current one.
 - Sign in to use your library, edit playlists and keep your YouTube Music history in sync.
 - Related playlists appear below the songs when YouTube supplies them. Editable playlists also show Suggestions, with Refresh for another batch and Add to save a song.
@@ -156,6 +157,8 @@ In podcast episode notes, use Tab and Shift+Tab to move through links. Press Ent
 On a narrow artist page, Tab and Shift+Tab move through the links in **About** and scroll them into view. Press Enter to open the focused link.
 
 The player keeps the selected tab when you change tracks. Lyrics, Comments and Related show when their content is unavailable.
+
+The player's tabs take one Tab stop. With a tab focused, the left and right arrows move between tabs instead of seeking, and the up and down arrows or Enter open the focused tab.
 
 When YouTube Music has timings for a song, Lyrics highlights the line being sung and keeps it in view. Scroll to read elsewhere; the lyrics return to the current line about three seconds after you stop. Click a line to play from it. Songs without timings show plain lyrics.
 
