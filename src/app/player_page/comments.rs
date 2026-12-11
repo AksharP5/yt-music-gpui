@@ -967,6 +967,7 @@ impl Music {
                     .pl(px(indent + if indent == 0. { 52. } else { 40. }))
                     .pt(px(12.))
                     .pb(px(24.))
+                    .flex()
                     .children(self.comment_guides(row))
                     .child(self.comment_reply_toggle(index, cx))
                     .into_any_element()
@@ -1123,9 +1124,12 @@ impl Music {
             .track_focus(&focus)
             .keyboard_control(self.theme)
             .h(px(36.))
+            .ml(px(-16.))
+            .pl(px(16.))
+            .pr(px(10.))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(px(6.))
             .rounded(px(18.))
             .text_size(px(14.))
             .line_height(px(20.))
@@ -1384,7 +1388,7 @@ impl Music {
                             }),
                     )
                     .when_some(toggle, |body, toggle| {
-                        body.child(div().h(px(48.)).pt(px(12.)).child(toggle))
+                        body.child(div().h(px(48.)).pt(px(12.)).flex().child(toggle))
                     }),
             )
             .into_any_element()
