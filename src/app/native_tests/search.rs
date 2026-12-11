@@ -824,11 +824,21 @@ fn focusing_the_empty_field_shows_only_an_accounts_recent_searches() -> anyhow::
             "A guest has no recent searches to ask for"
         );
         assert!(
-            !dropdown(ui.cx),
-            "An empty field must not open an empty suggestions box"
+            dropdown(ui.cx),
+            "The empty guest field should still open the suggestions tray"
         );
+        ui.key("escape").await;
+        assert!(!dropdown(ui.cx), "Escape must close the empty tray");
         type_with_suggestions(window, ui.cx).await;
         assert!(dropdown(ui.cx), "Suggestions must still open the dropdown");
+        ui.key("tab").await;
+        ui.key("enter").await;
+        assert_eq!(field(window, ui.cx), "");
+        assert!(dropdown(ui.cx), "Clear must return to the empty tray");
+        assert!(
+            requests().is_none(),
+            "Clearing must not request guest history"
+        );
     })
 }
 
