@@ -493,6 +493,17 @@ impl PageLayout {
         (columns, gap, width, self)
     }
 
+    fn episode_grid(self) -> (usize, f32, f32, Self) {
+        let columns = match self.window {
+            width if width < 936. => 1,
+            width if width <= 1150. => 2,
+            _ => 3,
+        };
+        let gap = 16.;
+        let width = (self.column - (columns - 1) as f32 * gap) / columns as f32;
+        (columns, gap, width, self)
+    }
+
     /// Mood and genre buttons per row in the web's Moods & genres grid.
     pub(in crate::app) fn mood_columns(self) -> usize {
         match self.tier {
@@ -706,17 +717,19 @@ impl Music {
             && !matches!(self.route, Route::Explore)
             && !self.grouped_rows()
             && !self.collection_grid()
-            && !self.video_grid()
+            && self.media_grid().is_none()
     }
 
-    /// A page that is one grid of 16:9 videos, such as New releases' Music videos.
-    pub(in crate::app) fn video_grid(&self) -> bool {
-        !self.route.is_home()
+    fn media_grid(&self) -> Option<ShelfLayout> {
+        let [shelf] = &self.page.shelves[..] else {
+            return None;
+        };
+        (!self.route.is_home()
             && !matches!(self.route, Route::Explore | Route::Search(_))
             && !self.grouped_rows()
             && !self.rows.is_empty()
-            && self.page.shelves.len() == 1
-            && self.page.shelves[0].layout == ShelfLayout::Videos
+            && matches!(shelf.layout, ShelfLayout::Videos | ShelfLayout::Episodes))
+        .then_some(shelf.layout)
     }
 
     /// Gives the page scroller and each focusable row the same virtual list.
@@ -977,8 +990,9 @@ impl Music {
         // back button, and their title scrolls away with the page.
         let guest_empty = self.guest_empty_prompt();
         let titled = !home && !search && !collection && !library && !guest_empty;
+        let media_grid = self.media_grid();
         let title_scrolls =
-            titled && (self.grouped_rows() || self.collection_grid() || self.video_grid());
+            titled && (self.grouped_rows() || self.collection_grid() || media_grid.is_some());
         if titled && !title_scrolls {
             content = content.child(self.browse_heading(inset, cx));
         }
@@ -1304,12 +1318,16 @@ impl Music {
                 // A grid page such as Albums & singles or Music videos: its
                 // title scrolls with the rows, so one list row holds one row
                 // of cards.
-                let (columns, gap, card_width, cards, shelf) = if self.video_grid() {
-                    let (columns, gap, card_width, cards) = layout.video_grid();
-                    (columns, gap, card_width, cards, ShelfLayout::Videos)
+                let shelf = media_grid.unwrap_or(ShelfLayout::Cards);
+                let (columns, gap, card_width, cards) = match shelf {
+                    ShelfLayout::Videos => layout.video_grid(),
+                    ShelfLayout::Episodes => layout.episode_grid(),
+                    _ => layout.small_grid(),
+                };
+                let row_gap = if shelf == ShelfLayout::Episodes {
+                    24.
                 } else {
-                    let (columns, gap, card_width, cards) = layout.small_grid();
-                    (columns, gap, card_width, cards, ShelfLayout::Cards)
+                    40.
                 };
                 let grid = CardGrid {
                     columns,
@@ -1333,10 +1351,9 @@ impl Music {
                             .into_any_element();
                     };
                     view.prefetch_page(row + 1, rows, 2, cx);
-                    // The web's grid pages leave 40px between rows.
                     view.card_row(row, grid, window, cx)
                         .px(px(inset))
-                        .pb(px(40.))
+                        .pb(px(row_gap))
                         .into_any_element()
                 })
                 .into_any_element()
@@ -1436,15 +1453,12 @@ impl Music {
                 .into_iter()
                 .enumerate()
                 .map(|(column, item)| {
-                    self.card(
-                        item,
-                        first + column,
-                        grid.width,
-                        grid.shelf,
-                        grid.layout,
-                        window,
-                        cx,
-                    )
+                    let index = first + column;
+                    if grid.shelf == ShelfLayout::Episodes {
+                        self.episode_row(item, index, grid.width, grid.layout, window, cx)
+                    } else {
+                        self.card(item, index, grid.width, grid.shelf, grid.layout, window, cx)
+                    }
                 })
                 .collect::<Vec<_>>(),
         )

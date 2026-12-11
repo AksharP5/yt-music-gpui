@@ -650,7 +650,7 @@ impl Music {
 const EPISODE_ROW: f32 = 120.;
 
 impl Music {
-    fn episode_row(
+    pub(super) fn episode_row(
         &mut self,
         item: Item,
         id: usize,
@@ -662,23 +662,37 @@ impl Music {
         let Item::Track(track) = item else {
             return self.card(item, id, width, ShelfLayout::Cards, page, window, cx);
         };
-        let stats = [
-            track.details.byline.clone().unwrap_or_default(),
-            track
-                .details
-                .episode
-                .as_ref()
-                .map(|episode| episode.duration_text.clone())
-                .unwrap_or_default(),
-        ]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" • ");
+        let episode = track.details.episode.as_deref();
+        let subtitle = track.details.byline.clone().unwrap_or_default();
+        let duration = episode
+            .map(|episode| episode.duration_text.as_str())
+            .filter(|duration| !duration.is_empty())
+            .map(|duration| {
+                if subtitle.is_empty() {
+                    duration.to_owned()
+                } else {
+                    format!(" • {duration}")
+                }
+            });
+        let stats = div()
+            .flex()
+            .min_w_0()
+            .text_size(px(14.))
+            .line_height(px(19.6))
+            .text_color(self.theme.muted)
+            .child(div().min_w_0().truncate().child(left_to_right(subtitle)))
+            .children(duration.map(|duration| {
+                div()
+                    .flex_shrink_0()
+                    .max_w_full()
+                    .truncate()
+                    .child(left_to_right(duration))
+            }));
+        let frame = size(px(120.), px(68.));
         let image = track
             .thumbnail
             .as_deref()
-            .and_then(|url| self.artwork.get(url, size(px(120.), px(68.))));
+            .and_then(|url| self.artwork.get(url, frame));
         let play = div()
             .id(("episode-row-play", id))
             .keyboard_control(self.theme)
@@ -687,8 +701,8 @@ impl Music {
             .cursor_pointer()
             .relative()
             .group("episode-row-play")
-            .w(px(120.))
-            .h(px(68.))
+            .w(frame.width)
+            .h(frame.height)
             .flex_shrink_0()
             .rounded(px(4.))
             .overflow_hidden()
@@ -706,7 +720,6 @@ impl Music {
                 window.focus(&view.focus, cx);
                 view.play_item(id, cx);
             }));
-        let episode = track.details.episode.as_deref();
         let title = div()
             .font_weight(FontWeight::MEDIUM)
             .line_clamp(2)
@@ -758,15 +771,10 @@ impl Music {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
-                    .text_size(px(14.))
-                    .line_height(px(16.8))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_color(self.theme.muted)
-                            .child(left_to_right(stats)),
-                    )
+                    .gap(px(2.))
+                    .text_size(px(page.text_size()))
+                    .line_height(relative(1.2))
+                    .child(stats)
                     .child(title)
                     .child(
                         div()

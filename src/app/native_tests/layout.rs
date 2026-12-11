@@ -1289,6 +1289,49 @@ fn card_and_transport_play_controls_remain_visible_on_hover() -> anyhow::Result<
 
 #[test]
 #[ignore = "requires X11 pixel capture and isolated guest data"]
+fn popular_episodes_more_lays_out_cards_in_row_order() -> anyhow::Result<()> {
+    use serde_json::json;
+    check_cache_window(async |mut ui| {
+        let items: Vec<_> = (0..6)
+            .map(|i| {
+                crate::catalog::tests::episode(&format!("episode{i:04}"), &format!("Episode {i}"))
+            })
+            .collect();
+        let response = json!({"contents":[{"gridRenderer":{"items":items}}]});
+        ui.update(|view, win, cx| {
+            win.resize(size(px(1280.), px(800.)));
+            view.sidebar_collapsed = true;
+            view.account = None;
+            view.theme.raised = gpui::rgb(0x00ff00).into();
+            view.route = Route::Browse(BrowseLink::new(
+                "FEmusic_podcasts_popular_episodes",
+                "Popular episodes",
+            ));
+            view.page = crate::catalog::parse_page(&response, "Popular episodes").unwrap();
+            view.rebuild_rows();
+            win.focus(&view.focus, cx);
+            cx.notify();
+        });
+        ui.hover(point(px(2.), px(2.))).await;
+        let image = super::render::capture_frame(ui.window, ui.cx, "popular-episodes-grid");
+        for (x, y) in [(246, 194), (583, 194), (921, 194), (246, 338)] {
+            assert!(
+                image.get_pixel(x, y)[1] > 240,
+                "There should be episode artwork at {x},{y}"
+            );
+        }
+        ui.click(point(px(583.), px(194.)), MouseButton::Right);
+        ui.update(|view, _, _| {
+            let Some(Overlay::Track { track, .. }) = &view.overlay else {
+                panic!("expected the second episode's menu");
+            };
+            assert_eq!(track.id, "episode0001");
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires X11 pixel capture and isolated guest data"]
 fn popular_episodes_open_the_matching_row_across_columns() -> anyhow::Result<()> {
     use serde_json::json;
     check_cache_window(async |mut ui| {
