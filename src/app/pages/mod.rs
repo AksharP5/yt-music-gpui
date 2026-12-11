@@ -46,7 +46,7 @@ pub(super) fn empty_state(
 }
 
 /// Whether an error means YouTube Music could not be reached at all.
-pub(super) fn is_offline(error: &str) -> bool {
+pub(crate) fn is_offline(error: &str) -> bool {
     [
         "error sending request",
         "dns error",
