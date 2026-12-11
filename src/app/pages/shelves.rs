@@ -736,7 +736,7 @@ impl Music {
             return self.card(item, id, width, ShelfLayout::Cards, page, window, cx);
         };
         let episode = track.details.episode.as_deref();
-        let subtitle = track.details.byline.clone().unwrap_or_default();
+        let subtitle = track.details.byline.as_deref().unwrap_or_default();
         let duration = episode
             .map(|episode| episode.duration_text.as_str())
             .filter(|duration| !duration.is_empty())
@@ -747,13 +747,30 @@ impl Music {
                     format!(" • {duration}")
                 }
             });
+        let (views, age) = subtitle.rsplit_once(" • ").unwrap_or(("", subtitle));
         let stats = div()
             .flex()
             .min_w_0()
             .text_size(px(14.))
             .line_height(px(19.6))
             .text_color(self.theme.muted)
-            .child(div().min_w_0().truncate().child(left_to_right(subtitle)))
+            .child(
+                div()
+                    .flex()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_color(rgb(0xaaaaaa))
+                    .when(!views.is_empty(), |line| {
+                        line.child(div().flex_shrink_0().child(format!("{views} • ")))
+                    })
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(left_to_right(age.to_owned())),
+                    ),
+            )
             .children(duration.map(|duration| {
                 div()
                     .flex_shrink_0()
