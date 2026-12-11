@@ -262,9 +262,10 @@ fn mouse_reaches_the_last_filter_in_a_clipped_search_row() -> anyhow::Result<()>
         });
         ui.frame().await;
         ui.frame().await;
-        let right = ui.update(|view, win, _| {
+        let (left, right) = ui.update(|view, win, _| {
             let layout = view.page_layout(win);
-            px(72. + layout.search_inset() + layout.search_width())
+            let left = px(view.sidebar_width(layout.window) + layout.search_inset());
+            (left, left + px(layout.search_width()))
         });
         let row = point(right - px(120.), px(86.));
         ui.hover(row).await;
@@ -279,10 +280,21 @@ fn mouse_reaches_the_last_filter_in_a_clipped_search_row() -> anyhow::Result<()>
         let podcasts = point(right - px(40.), px(86.));
         ui.hover(podcasts).await;
         ui.click(podcasts, MouseButton::Left);
+        ui.update(|view, _, cx| {
+            let route = destination(view).clone();
+            assert!(matches!(
+                &route,
+                Route::Search(search) if search.filter == SearchFilter::Podcasts
+            ));
+            view.navigate_with_page(route, Some(crate::app::sync::tests::page(1, false)), cx);
+        });
+        ui.frame().await;
+        let clear = point(left + px(16.), px(86.));
+        ui.click(clear, MouseButton::Left);
         ui.update(|view, _, _| {
             assert!(matches!(
                 destination(view),
-                Route::Search(search) if search.filter == SearchFilter::Podcasts
+                Route::Search(search) if search.filter == SearchFilter::All
             ));
         });
     })
