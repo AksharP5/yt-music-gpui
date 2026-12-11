@@ -780,8 +780,10 @@ impl Music {
         self.menu_action(id, label, cx, Self::close_overlay)
     }
 
+    /// The web's dialog close button shows no hover fill and no tooltip.
     fn overlay_close_button(&self, id: &'static str, cx: &Context<Self>) -> Stateful<Div> {
-        button(id, "close", "Close or remove", self.theme)
+        icon_button(id, icon("close", 24., self.theme.text), None, self.theme)
+            .aria_label("Close or remove")
             .on_click(cx.listener(|view, _, window, cx| view.close_overlay(window, cx)))
     }
 

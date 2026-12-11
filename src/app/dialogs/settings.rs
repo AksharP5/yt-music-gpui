@@ -370,7 +370,7 @@ impl Music {
                             None,
                             self.theme,
                         )
-                        .hint("Close or remove", self.theme)
+                        .aria_label("Close or remove")
                         .size(px(24.))
                         .on_click(
                             cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
