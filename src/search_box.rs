@@ -1,7 +1,7 @@
 use crate::{
     app::{HEADER_HEIGHT, Hinted, icon, left_to_right},
     auth::{self, Session},
-    catalog::{Catalog, Item, Rating, Track},
+    catalog::{Catalog, CreditRun, Item, Rating, Track},
     input::{InputEvent, SearchInput},
     latest_worker::LatestWorker,
     search::Suggestion,
@@ -542,6 +542,7 @@ impl SearchBox {
         &mut self,
         index: usize,
         large: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let theme = self.theme;
@@ -643,6 +644,18 @@ impl SearchBox {
                     Item::Collection(collection) => collection.details.explicit,
                     Item::Navigation(_) => false,
                 };
+                let columns = match item.as_ref() {
+                    Item::Track(track) => track.details.byline_columns.clone().or_else(|| {
+                        let credits = track.details.credits.as_ref()?;
+                        Some(Box::new([credits.visible().cloned().collect()]) as Box<[_]>)
+                    }),
+                    Item::Collection(collection)
+                        if !collection.details.subtitle_runs.is_empty() =>
+                    {
+                        Some(Box::new([collection.details.subtitle_runs.clone()]) as Box<[_]>)
+                    }
+                    _ => None,
+                };
                 let subtitle = match item.as_ref() {
                     Item::Track(track) => track
                         .details
@@ -698,6 +711,9 @@ impl SearchBox {
                         )
                     });
                 let item = item.as_ref().clone();
+                let text_size = if large { 16. } else { 14. };
+                let byline =
+                    columns.map(|columns| self.byline_columns(&columns, text_size, window, cx));
                 row.h(px(56.))
                     .pl(px(12.))
                     // The web's hidden menu keeps its 16px margin inside the row's 12px.
@@ -710,7 +726,7 @@ impl SearchBox {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .text_size(px(if large { 16. } else { 14. }))
+                            .text_size(px(text_size))
                             .line_height(relative(1.2))
                             .gap(px(3.))
                             .child(
@@ -728,15 +744,23 @@ impl SearchBox {
                                             .items_center()
                                             .gap(px(4.))
                                             .child(icon("explicit", 16., muted).flex_shrink_0())
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .child(left_to_right(subtitle.clone())),
-                                            )
+                                            .map(|line| match byline {
+                                                Some(byline) => line.child(byline),
+                                                None => line.child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .child(left_to_right(subtitle.clone())),
+                                                ),
+                                            })
                                     } else {
-                                        line.truncate().child(left_to_right(subtitle.clone()))
+                                        match byline {
+                                            Some(byline) => line.child(byline),
+                                            None => line
+                                                .truncate()
+                                                .child(left_to_right(subtitle.clone())),
+                                        }
                                     }
                                 })
                             }),
@@ -744,6 +768,78 @@ impl SearchBox {
                     .when(actions, |row| row.child(self.row_actions(index, item, cx)))
             }
         }
+    }
+
+    /// Like the web, a song's byline keeps each column apart: a column that runs
+    /// out of room ellipsizes on its own, past its share of the line. Its artist
+    /// and album open their pages.
+    fn byline_columns(
+        &self,
+        columns: &[Vec<CreditRun>],
+        size: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let font = crate::assets::roboto();
+        let measure = |text: &str| {
+            let text = left_to_right(text.to_owned());
+            let run = TextRun {
+                len: text.len(),
+                font: font.clone(),
+                ..Default::default()
+            };
+            window
+                .text_system()
+                .shape_line(text, px(size), &[run], None)
+                .width
+        };
+        let separator = "•";
+        let separator_width = measure(separator).ceil() + px(4.);
+        let mut position = 0_usize;
+        let mut line = div().flex_1().min_w_0().flex();
+        for (index, runs) in columns.iter().enumerate() {
+            let separated = index > 0;
+            let width: Pixels = runs.iter().map(|run| measure(run.label()).ceil()).sum();
+            let mut column = div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .max_w(width + if separated { separator_width } else { px(0.) })
+                .overflow_hidden()
+                .when(separated, |column| {
+                    column
+                        .ml(px(4.))
+                        .child(div().flex_shrink_0().mr(px(4.)).child(separator))
+                });
+            for (order, run) in runs.iter().enumerate() {
+                let span = div()
+                    .id(("suggestion-byline", position))
+                    .map(|span| {
+                        if order + 1 == runs.len() {
+                            span.min_w_0().truncate()
+                        } else {
+                            span.flex_shrink_0()
+                        }
+                    })
+                    .child(left_to_right(run.label().to_owned()));
+                position += 1;
+                column = column.child(match run.link().cloned() {
+                    Some(link) => span
+                        .cursor_pointer()
+                        .hover(|span| span.underline())
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            cx.stop_propagation();
+                            view.set_query(String::new(), cx);
+                            cx.emit(SearchBoxEvent::Open(Box::new(Item::Navigation(
+                                link.clone(),
+                            ))));
+                        })),
+                    None => span,
+                });
+            }
+            line = line.child(column);
+        }
+        line
     }
 
     /// The web's row actions: Like and Dislike for songs and videos, then a menu.
@@ -964,7 +1060,7 @@ impl Render for SearchBox {
             });
         if open {
             let rows = (0..self.suggestions.len())
-                .map(|index| self.suggestion_row(index, large, cx))
+                .map(|index| self.suggestion_row(index, large, window, cx))
                 .collect::<Vec<_>>();
             let dropdown = div()
                 .id("search-suggestions")

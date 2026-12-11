@@ -168,7 +168,7 @@ In short windows with enough width, the player moves the tabs and queue beside t
 
 Adding, scheduling, or removing a queued song shows a confirmation, including in **Up next**.
 
-While searching, scroll through suggestions or use ↑ and ↓ to reveal and select them. Press Enter to open the selected suggestion.
+While searching, scroll through suggestions or use ↑ and ↓ to reveal and select them. Press Enter to open the selected suggestion. Click a linked artist or album beneath a song to open its page instead of playing the song.
 
 On a podcast show page, Tab and Shift+Tab move through the Play, title, and menu controls for each episode. The list scrolls to reveal the focused episode.
 
