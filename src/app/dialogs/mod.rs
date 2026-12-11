@@ -325,6 +325,19 @@ impl Music {
         text: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) {
+        self.show_toast_with_shadow(
+            text.into(),
+            BoxShadow::new(px(0.), px(2.), gpui::black().opacity(0.26)).blur_radius(px(2.5)),
+            cx,
+        );
+    }
+
+    fn show_toast_with_shadow(
+        &mut self,
+        text: SharedString,
+        shadow: BoxShadow,
+        cx: &mut Context<Self>,
+    ) {
         let id = self
             .toast
             .as_ref()
@@ -345,7 +358,8 @@ impl Music {
         });
         self.toast = Some(Toast {
             id,
-            text: text.into(),
+            text,
+            shadow,
             closing: false,
             _dismiss: dismiss,
         });
@@ -1708,6 +1722,7 @@ impl Music {
 pub(in crate::app) struct Toast {
     id: u64,
     pub(in crate::app) text: SharedString,
+    shadow: BoxShadow,
     closing: bool,
     _dismiss: Task<()>,
 }
@@ -1736,9 +1751,7 @@ impl Toast {
             .items_center()
             .rounded(px(8.))
             .bg(rgb(0xf1f1f1))
-            .shadow(vec![
-                BoxShadow::new(px(0.), px(0.), gpui::black().opacity(0.1)).blur_radius(px(24.)),
-            ])
+            .shadow(vec![self.shadow.clone()])
             .text_color(rgb(0x0f0f0f))
             .text_size(px(14.))
             .line_height(px(20.))

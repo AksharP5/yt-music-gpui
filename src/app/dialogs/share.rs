@@ -206,7 +206,12 @@ impl Music {
                         let link = share.link.clone();
                         link.update(cx, |input, cx| input.select_all_text(cx));
                         window.focus(&link.focus_handle(cx), cx);
-                        view.show_toast("Link copied to clipboard", cx);
+                        view.show_toast_with_shadow(
+                            "Link copied to clipboard".into(),
+                            BoxShadow::new(px(0.), px(0.), gpui::black().opacity(0.1))
+                                .blur_radius(px(12.)),
+                            cx,
+                        );
                     })),
             );
         let start_at = share.start.as_ref().map(|start| {
