@@ -1451,6 +1451,10 @@ impl Music {
             } else {
                 shown.clone().into_any_element()
             };
+            // Below 936px the web gives each Top songs column its own ellipsis.
+            let columns = track
+                .filter(|_| style == RowStyle::ArtistStacked)
+                .and_then(|track| track.details.byline_columns.as_deref());
             row.child(
                 row_title(
                     heading,
@@ -1469,6 +1473,12 @@ impl Music {
                         if let Some(album) = album_column {
                             return d.child(
                                 self.playlist_credits(subtitle, album, explicit, text_size, cx),
+                            );
+                        }
+                        if let Some(columns) = columns {
+                            return d.child(
+                                self.shelf_song_byline(columns, explicit, text_size, window, cx)
+                                    .pr(px(0.)),
                             );
                         }
                         // Album bylines stay 14px when the web enlarges titles.
