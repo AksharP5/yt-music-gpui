@@ -102,7 +102,7 @@ impl Render for PlayerBar {
         {
             self.renders += 1;
         }
-        let width = window.viewport_size().width.into();
+        let width = f32::from(window.viewport_size().width);
         if width >= COMPACT_BELOW {
             self.controls_expanded = false;
         }
@@ -130,7 +130,7 @@ impl Render for PlayerBar {
         };
         self.music
             .update(cx, |music, cx| {
-                music.player_bar(width, expanded, focus, hover, sliders, cx)
+                music.player_bar(window, expanded, focus, hover, sliders, cx)
             })
             .unwrap_or_else(|_| div().into_any_element())
     }
@@ -425,16 +425,18 @@ impl Music {
 
     pub(in crate::app) fn player_bar(
         &mut self,
-        width: f32,
+        window: &Window,
         expanded: bool,
         controls_focus: FocusHandle,
         seek_hover: Option<f32>,
         sliders: Sliders,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let width = f32::from(window.viewport_size().width);
         if width < MOBILE_BELOW {
             return self.mobile_player_bar(false, cx);
         }
+        let fullscreen = self.player_open && self.library.video && window.is_fullscreen();
         let compact = width < COMPACT_BELOW;
         let narrow = width < NARROW_BELOW;
         let theme = self.theme;
@@ -841,27 +843,37 @@ impl Music {
                             .child(
                                 icon_button(
                                     "player-page-toggle",
-                                    icon("collapse", 24., theme.text).with_transformation(
-                                        Transformation::rotate(radians(
-                                            std::f32::consts::PI * self.toggle_turn(),
-                                        )),
-                                    ),
+                                    if fullscreen {
+                                        icon("exit-fullscreen", 24., theme.text)
+                                    } else {
+                                        icon("collapse", 24., theme.text).with_transformation(
+                                            Transformation::rotate(radians(
+                                                std::f32::consts::PI * self.toggle_turn(),
+                                            )),
+                                        )
+                                    },
                                     hover_fill(),
                                     theme,
                                 )
                                 .size(px(36.))
                                 .hint(
-                                    if self.player_open {
+                                    if fullscreen {
+                                        "Exit full screen"
+                                    } else if self.player_open {
                                         "Close player page"
                                     } else {
                                         "Open player page"
                                     },
                                     theme,
                                 )
-                                .on_click(cx.listener(|view, _, window, cx| {
+                                .on_click(cx.listener(move |view, _, window, cx| {
                                     cx.stop_propagation();
                                     window.focus(&view.focus, cx);
-                                    view.toggle_player_page(cx);
+                                    if fullscreen {
+                                        view.toggle_video_fullscreen(window, cx);
+                                    } else {
+                                        view.toggle_player_page(cx);
+                                    }
                                 }))
                                 .ml(px(-4.)),
                             ),
