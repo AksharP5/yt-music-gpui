@@ -150,12 +150,19 @@ impl Music {
             std::cmp::Ordering::Greater => self.detail_list.reset(count),
             std::cmp::Ordering::Equal => {}
         }
+        let ahead = if self.route.is_home()
+            && self.detail_list.state.logical_scroll_top() == ListOffset::default()
+        {
+            0
+        } else {
+            2
+        };
         content.child(
             self.page_list(window, cx, move |view, index: usize, window, cx| {
                 if index == 0 {
                     return view.home_filters(div(), layout, cx).into_any_element();
                 }
-                view.prefetch_page(index, view.page.shelves.len(), 2, cx);
+                view.prefetch_page(index, view.page.shelves.len(), ahead, cx);
                 let shelf = &view.page.shelves[index - 1];
                 if shelf.title.is_empty()
                     && shelf
