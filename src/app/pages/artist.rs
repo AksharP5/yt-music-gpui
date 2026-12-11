@@ -1214,7 +1214,7 @@ impl Music {
         if !self.artist_hero() {
             return None;
         }
-        // The hero spans the header and the artist heading in list row 0.
+        // List row 0 includes the gap before Top songs, outside the web's hero.
         let heading = self.detail_list.state.bounds_for_item(0);
         self.hero_heading = heading.map(|heading| heading.size.height);
         let url = self.page.header.as_ref()?.thumbnail.clone()?;
@@ -1229,7 +1229,8 @@ impl Music {
             }
             return None;
         };
-        let hero = 64. + f32::from(heading.size.height);
+        let gap = if width < 616. { 16. } else { 24. };
+        let hero = HEADER_HEIGHT + f32::from(heading.size.height) - gap;
         if scrolled <= -hero {
             return None;
         }
