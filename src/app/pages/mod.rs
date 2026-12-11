@@ -832,18 +832,57 @@ impl Music {
                 .text_color(self.theme.muted)
                 .child("No songs here yet.")
                 .into_any_element(),
-            ListRow::EmptyPodcast => div()
-                .px(px(inset + 8.))
-                .py(px(24.))
-                .text_color(self.theme.muted)
-                .child(
-                    self.page
-                        .podcast
-                        .as_ref()
-                        .and_then(|podcast| podcast.empty.clone())
-                        .unwrap_or_default(),
-                )
-                .into_any_element(),
+            ListRow::EmptyPodcast => {
+                let Some(podcast) = self.page.podcast.as_ref() else {
+                    return div().into_any_element();
+                };
+                let reset = match &self.route {
+                    Route::Browse(link) if podcast.chips.iter().any(|chip| chip.selected) => Some(
+                        Route::Browse(BrowseLink::new(link.id.clone(), self.page.title.clone())),
+                    ),
+                    _ => None,
+                };
+                div()
+                    .px(px(inset))
+                    .pt(px(56.))
+                    .pb(px(20.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(20.))
+                    .child(
+                        div()
+                            .text_center()
+                            .text_size(px(18.))
+                            .line_height(px(20.))
+                            .text_color(self.theme.muted)
+                            .children(podcast.empty.clone()),
+                    )
+                    .when_some(reset, |empty, route| {
+                        empty.child(
+                            div()
+                                .id("podcast-clear-filters")
+                                .keyboard_control(self.theme)
+                                .h(px(36.))
+                                .px(px(15.))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(gpui::white().opacity(0.2))
+                                .flex()
+                                .items_center()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .cursor_pointer()
+                                .hover(|button| button.bg(gpui::white().opacity(0.1)))
+                                .child("Clear filters")
+                                .page_link(route.clone(), cx)
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.navigate(route.clone(), cx);
+                                })),
+                        )
+                    })
+                    .into_any_element()
+            }
             ListRow::SuggestionsHeading => div()
                 .h(px(96.))
                 .px(px(inset))
