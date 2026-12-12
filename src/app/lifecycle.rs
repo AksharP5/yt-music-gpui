@@ -136,13 +136,15 @@ impl Music {
         // What belonged to the closed window: its dialogs, drags and fullscreen.
         self.drop_overlay(cx);
         self.overlay_subscription = None;
-        self.playlist_find = None;
         self.drag = None;
         self.video_click = None;
         self.video_fullscreen = false;
         if cfg!(windows) || (cfg!(target_os = "linux") && !self.is_playing()) {
             cx.quit();
             return;
+        }
+        if self.playlist_find.take().is_some() {
+            self.rebuild_rows();
         }
         self.update_background_lifetime(cx);
     }
