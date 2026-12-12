@@ -98,7 +98,10 @@ impl Library {
         if let Some(i) = self.liked.iter().position(|t| t.id == track.id) {
             self.liked.remove(i);
         } else {
-            self.liked.insert(0, track.clone());
+            // Liked songs hold one copy per song, not the playlist occurrence it was liked from.
+            let mut track = track.clone();
+            track.details.set_video_id = None;
+            self.liked.insert(0, track);
         }
     }
     pub fn record_play(&mut self, track: &Track) {

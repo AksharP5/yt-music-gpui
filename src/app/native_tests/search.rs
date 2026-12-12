@@ -326,6 +326,56 @@ fn repeated_playlist_songs_select_and_play_independently() -> anyhow::Result<()>
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn a_guest_liked_copy_pauses_the_other_playing_copy_from_liked_music() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let requests = ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            let (player, requests) = crate::player::record_play_requests();
+            view.player = Some(player);
+            let tracks = repeated_songs().tracks();
+            view.toggle_like(&tracks[1], cx);
+            view.library.queue.replace(tracks, 2);
+            view.active_id = Some(42);
+            view.playback = crate::app::Playback::Loaded {
+                paused: false,
+                buffering: false,
+            };
+            view.position = 23.;
+            view.navigate(Route::Liked, cx);
+            requests
+        });
+        ui.frame().await;
+        let art = ui.update(|view, window, _| {
+            assert_eq!(view.page.tracks().len(), 1);
+            let row = view
+                .list_rows
+                .iter()
+                .position(|row| matches!(row, crate::app::ListRow::Item(0)))
+                .unwrap()
+                + usize::from(view.detail_list.inline_header);
+            let bounds = view.detail_list.state.bounds_for_item(row).unwrap();
+            // The local list starts at the page inset; the artwork is 48 px, 8 px in.
+            point(
+                bounds.left() + px(view.page_layout(window).inset + 32.),
+                bounds.center().y,
+            )
+        });
+        ui.hover(art).await;
+        ui.click(art, MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(view.playback.is_paused());
+            assert_eq!(view.position, 23.);
+            assert_eq!(view.library.queue.tracks.len(), 3);
+            assert_eq!(view.library.queue.index, Some(2));
+            assert!(requests().is_empty(), "The song must not restart");
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn episode_title_opens_notes_and_its_thumbnail_plays() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         let show_search =
