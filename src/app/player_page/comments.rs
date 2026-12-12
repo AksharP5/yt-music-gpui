@@ -154,7 +154,7 @@ pub(super) struct State {
     session: Option<Arc<Session>>,
     pending: Option<Pending>,
     loaded: bool,
-    retry: Option<(Load, Continuation)>,
+    sorting: Option<usize>,
     count: String,
     sorts: Vec<Sort>,
     sort_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -183,7 +183,7 @@ impl State {
             session: None,
             pending: None,
             loaded: false,
-            retry: None,
+            sorting: None,
             count: "Comments".into(),
             sorts: Vec::new(),
             sort_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -237,7 +237,7 @@ impl State {
                 }
             }
         }
-        if self.continuation.is_some() || self.error.is_some() {
+        if self.continuation.is_some() || self.sorting.is_some() {
             self.rows.push(Row::More);
         }
         self.controls.clear();
@@ -388,6 +388,13 @@ impl State {
         })
     }
 
+    fn load_error(&mut self, load: Load) -> &mut Option<String> {
+        match load {
+            Load::Replies(index) => &mut self.entries[index].error,
+            _ => &mut self.error,
+        }
+    }
+
     fn complete(
         &mut self,
         event: song_text::Event,
@@ -402,18 +409,8 @@ impl State {
             return None;
         }
         match event.result {
-            Ok(SongText::Comments(page)) => {
-                self.retry = None;
-                self.apply(*page, pending.load);
-            }
-            Err(error) => {
-                if let Load::Replies(index) = pending.load {
-                    self.entries[index].error = Some(error);
-                } else {
-                    self.error = Some(error);
-                }
-                self.rebuild(false);
-            }
+            Ok(SongText::Comments(page)) => self.apply(*page, pending.load),
+            Err(error) => *self.load_error(pending.load) = Some(error),
             Ok(_) => return None,
         }
         Some(event.session_rejected)
@@ -458,7 +455,7 @@ impl State {
                 .filter(|_| self.entries.len() > previous_count);
             self.entries[index].error = page.message;
         } else {
-            if matches!(load, Load::Initial | Load::Sort(_)) {
+            if load == Load::Initial {
                 self.generation = Rc::new(());
                 self.entries.clear();
                 self.roots.clear();
@@ -470,6 +467,7 @@ impl State {
                 self.sorts = page.sorts;
             }
             if let Load::Sort(selected) = load {
+                self.sorting = None;
                 for (index, sort) in self.sorts.iter_mut().enumerate() {
                     sort.selected = index == selected;
                 }
@@ -625,15 +623,6 @@ impl Music {
                 self.overlay = None;
             }
         }
-        if state.pending.is_none()
-            && state.error.is_none()
-            && let Some((load, token)) = state.retry.clone().filter(|(load, _)| {
-                !matches!(load, Load::Replies(index) if state.entries[*index].error.is_some())
-            })
-        {
-            self.request_comments(load, token);
-            return;
-        }
         if state.loaded || state.pending.is_some() || state.error.is_some() {
             return;
         }
@@ -650,10 +639,15 @@ impl Music {
         if state.pending.is_some() {
             return;
         }
-        state.error = None;
-        state.retry = Some((load, token.clone()));
-        if let Load::Replies(index) = load {
-            state.entries[index].error = None;
+        *state.load_error(load) = None;
+        if let Load::Sort(index) = load {
+            state.generation = Rc::new(());
+            state.sorting = Some(index);
+            state.entries.clear();
+            state.roots.clear();
+            state.message = None;
+            state.continuation = None;
+            state.rebuild(true);
         }
         match self
             .player_page
@@ -664,7 +658,7 @@ impl Music {
                 self.player_page.latest_request = id;
                 state.pending = Some(Pending { id, load });
             }
-            Err(error) => state.error = Some(format!("{error:#}")),
+            Err(error) => *state.load_error(load) = Some(format!("{error:#}")),
         }
     }
 
@@ -692,7 +686,7 @@ impl Music {
             if let Some(error) = &state.error {
                 return div()
                     .pt(px(16.))
-                    .child(error.clone())
+                    .child(pages::error_summary(error))
                     .child(
                         div()
                             .id("retry-comments")
@@ -701,12 +695,7 @@ impl Music {
                             .py(px(8.))
                             .child("Retry")
                             .on_click(cx.listener(|view, _, _, cx| {
-                                if let Some((load, token)) = view.player_page.comments.retry.clone()
-                                {
-                                    view.request_comments(load, token);
-                                } else {
-                                    view.player_page.comments.error = None;
-                                }
+                                view.player_page.comments.error = None;
                                 cx.notify();
                             })),
                     )
@@ -907,7 +896,7 @@ impl Music {
         let sortable = !state.sorts.is_empty();
         let measured_sort = state.sort_bounds.clone();
         let message = state.message.clone().or_else(|| {
-            (state.entries.is_empty() && state.pending.is_none()).then(|| "No comments yet".into())
+            (state.entries.is_empty() && state.sorting.is_none()).then(|| "No comments yet".into())
         });
         let sort_focus = self.player_page.comments.handle(Control::Sort, cx);
         div()
@@ -1021,13 +1010,14 @@ impl Music {
                         entry.thread.replies.clone(),
                         entry.error.clone(),
                     )
+                } else if let Some(index) = state.sorting {
+                    (
+                        Load::Sort(index),
+                        Some(state.sorts[index].continuation.clone()),
+                        state.error.clone(),
+                    )
                 } else {
-                    let (load, token) = state
-                        .retry
-                        .clone()
-                        .map(|(load, token)| (load, Some(token)))
-                        .unwrap_or((Load::More, state.continuation.clone()));
-                    (load, token, state.error.clone())
+                    (Load::More, state.continuation.clone(), state.error.clone())
                 };
                 if error.is_none()
                     && state.pending.is_none()
@@ -1068,7 +1058,7 @@ impl Music {
                     .child(
                         error
                             .as_ref()
-                            .map(|error| format!("{error}. Retry"))
+                            .map(|error| format!("{}  Retry", pages::error_summary(error)))
                             .unwrap_or_else(|| "Loading…".into()),
                     )
                     .on_click(cx.listener(move |view, _, _, cx| {
@@ -1712,6 +1702,123 @@ mod tests {
         state.apply(page(), Load::More);
         assert_eq!(state.roots.len(), 2);
         assert!(state.continuation.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires an isolated native window; uses fixture comments"]
+    fn native_comment_failures_retry_only_the_requested_page() -> Result<()> {
+        isolate()?;
+        let (finished, result) = async_channel::bounded(1);
+        gpui_platform::application()
+            .with_assets(crate::assets::Assets)
+            .run(move |cx| {
+                crate::assets::load_fonts(cx).unwrap();
+                crate::input::init(cx);
+                let window = cx
+                    .open_window(
+                        WindowOptions {
+                            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                                point(px(20.), px(20.)),
+                                size(px(1280.), px(800.)),
+                            ))),
+                            focus: false,
+                            kind: WindowKind::PopUp,
+                            ..Default::default()
+                        },
+                        |window, cx| {
+                            cx.new(|cx| {
+                                let mut music = Music::new(Startup::Guest, None, window, cx);
+                                for target in CatalogTarget::ALL {
+                                    music.catalog_requests.cancel(target);
+                                }
+                                music.player = None;
+                                music.library.volume = 0.;
+                                let songs =
+                                    crate::queue_source::tests::watch(&["aaaaaaaaaaa"], None, None)
+                                        .queue;
+                                music.library.queue.replace(songs, 0);
+                                music.player_open = true;
+                                music
+                            })
+                        },
+                    )
+                    .unwrap();
+                cx.spawn(async move |cx| {
+                    let requests = window
+                        .update(cx, |music, _, cx| {
+                            let requests = music.player_page.worker.intercept();
+                            music.seed_comments_for_render();
+                            let state = &mut music.player_page.comments;
+                            state.continuation = Some(
+                                super::Continuation::from_response(
+                                    "more",
+                                    &serde_json::json!({}),
+                                    None,
+                                )
+                                .unwrap(),
+                            );
+                            state.set_replies_open(0, true);
+                            music.select_player_tab(PlayerTab::Comments, cx);
+                            requests
+                        })
+                        .unwrap();
+                    let requested = |token: &str| {
+                        let (id, (song_text::Query::Comments(page), _)) =
+                            requests.try_recv().unwrap()
+                        else {
+                            panic!("Expected comments")
+                        };
+                        assert_eq!(page.token(), token);
+                        id
+                    };
+                    let fail = |id| song_text::Event {
+                        id,
+                        result: Err("Connection lost".into()),
+                        session_rejected: false,
+                    };
+                    wait_for_presented_frame(window, cx).await;
+                    window
+                        .update(cx, |music, window, cx| {
+                            music.comments_loaded(fail(requested("replies-page")), cx);
+                            music
+                                .player_page
+                                .comments
+                                .focus_control(Control::More, window, cx);
+                        })
+                        .unwrap();
+                    wait_for_presented_frame(window, cx).await;
+                    let more = requested("more");
+                    window
+                        .update(cx, |music, window, cx| {
+                            music
+                                .player_page
+                                .comments
+                                .focus_control(Control::Sort, window, cx)
+                        })
+                        .unwrap();
+                    wait_for_presented_frame(window, cx).await;
+                    for k in ["enter", "down", "enter"] {
+                        key(window, cx, k).await;
+                    }
+                    window
+                        .update(cx, |music, _, cx| {
+                            music.comments_loaded(fail(more), cx);
+                            music.comments_loaded(fail(requested("new-sort")), cx);
+                        })
+                        .unwrap();
+                    wait_for_presented_frame(window, cx).await;
+                    key(window, cx, "tab").await;
+                    key(window, cx, "enter").await;
+                    requested("new-sort");
+                    finished.send(()).await.unwrap();
+                    cx.update(|cx| cx.quit());
+                })
+                .detach();
+            });
+        result
+            .recv_blocking()
+            .context("Comment retry check did not finish")
     }
 
     #[cfg(unix)]
