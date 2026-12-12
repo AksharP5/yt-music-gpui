@@ -46,6 +46,7 @@ pub struct Thread {
     pub comment: Comment,
     pub replies_label: String,
     pub replies: Option<Continuation>,
+    pub more_replies: Option<String>,
     pub children: Vec<Thread>,
 }
 
@@ -63,6 +64,7 @@ pub struct Page {
     pub sorts: Vec<Sort>,
     pub comments: Vec<Thread>,
     pub continuation: Option<Continuation>,
+    pub continuation_button: Option<String>,
     pub message: Option<String>,
 }
 
@@ -197,6 +199,7 @@ fn parse_items(
                 comment,
                 replies_label: text(&replies["viewReplies"]["buttonRenderer"]["text"]),
                 replies: children.continuation,
+                more_replies: children.continuation_button,
                 children: children.comments,
             });
         } else if item.get("commentViewModel").is_some() || item.get("commentRenderer").is_some() {
@@ -204,10 +207,14 @@ fn parse_items(
                 comment: parse_comment(item, entities)?,
                 replies_label: String::new(),
                 replies: None,
+                more_replies: None,
                 children: Vec::new(),
             });
         } else if let Some(token) = continuation(item, response, session.clone())? {
             page.continuation = Some(token);
+            page.continuation_button = item
+                .pointer("/continuationItemRenderer/button/buttonRenderer")
+                .map(|button| text(&button["text"]));
         } else if let Some(message) = item.get("messageRenderer") {
             page.message = Some(text(&message["text"]));
         } else if let Some(contents) = item

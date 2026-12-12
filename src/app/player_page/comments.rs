@@ -137,6 +137,12 @@ struct Entry {
     error: Option<String>,
 }
 
+impl Entry {
+    fn has_replies(&self) -> bool {
+        self.thread.replies.is_some() || !self.replies.is_empty()
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Row {
     /// The count and sort button scroll away with the comments, as on the web.
@@ -154,7 +160,7 @@ pub(super) struct State {
     session: Option<Arc<Session>>,
     pending: Option<Pending>,
     loaded: bool,
-    retry: Option<(Load, Continuation)>,
+    sorting: Option<usize>,
     count: String,
     sorts: Vec<Sort>,
     sort_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -183,7 +189,7 @@ impl State {
             session: None,
             pending: None,
             loaded: false,
-            retry: None,
+            sorting: None,
             count: "Comments".into(),
             sorts: Vec::new(),
             sort_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -214,6 +220,8 @@ impl State {
     }
 
     fn rebuild(&mut self, reset: bool) {
+        let mut top = self.list.logical_scroll_top();
+        let anchor = self.rows.get(top.item_ix).copied();
         self.rows.clear();
         self.rows.push(Row::Header);
         let mut pending = self
@@ -227,15 +235,20 @@ impl State {
             if let Row::Comment(index) = row {
                 let entry = &self.entries[index];
                 if entry.replies_open {
-                    pending.push(Row::Toggle(index));
-                    if entry.thread.replies.is_some() || entry.error.is_some() {
+                    if entry.has_replies() {
+                        pending.push(Row::Toggle(index));
+                    }
+                    if entry.thread.replies.is_some()
+                        || entry.error.is_some()
+                        || entry.replies.is_empty()
+                    {
                         pending.push(Row::Replies(index));
                     }
                     pending.extend(entry.replies.iter().rev().map(|reply| Row::Comment(*reply)));
                 }
             }
         }
-        if self.continuation.is_some() || self.error.is_some() {
+        if self.continuation.is_some() || self.sorting.is_some() {
             self.rows.push(Row::More);
         }
         self.controls.clear();
@@ -247,18 +260,23 @@ impl State {
                     }
                 }
                 Row::Comment(index) => {
+                    if matches!(anchor, Some(Row::Comment(id)) if id == index) {
+                        top.item_ix = row;
+                    }
                     let entry = &self.entries[index];
                     if entry.long {
                         self.controls.push((row, Control::Read(index)));
                     }
-                    if !entry.replies_open
-                        && (entry.thread.replies.is_some() || !entry.replies.is_empty())
-                    {
+                    if !entry.replies_open && entry.has_replies() {
                         self.controls.push((row, Control::Toggle(index)));
                     }
                 }
                 Row::More => self.controls.push((row, Control::More)),
-                Row::Replies(parent) => self.controls.push((row, Control::Replies(parent))),
+                Row::Replies(parent) => {
+                    if self.entries[parent].thread.replies.is_some() {
+                        self.controls.push((row, Control::Replies(parent)));
+                    }
+                }
                 Row::Toggle(index) => self.controls.push((row, Control::Toggle(index))),
             }
         }
@@ -266,7 +284,6 @@ impl State {
             matches!(control, Control::Sort | Control::SortOption(_))
                 || self.controls.iter().any(|(_, wanted)| wanted == control)
         });
-        let top = self.list.logical_scroll_top();
         self.list.reset(self.rows.len());
         if reset {
             self.reply_anchor = None;
@@ -384,6 +401,13 @@ impl State {
         })
     }
 
+    fn load_error(&mut self, load: Load) -> &mut Option<String> {
+        match load {
+            Load::Replies(index) => &mut self.entries[index].error,
+            _ => &mut self.error,
+        }
+    }
+
     fn complete(
         &mut self,
         event: song_text::Event,
@@ -398,18 +422,8 @@ impl State {
             return None;
         }
         match event.result {
-            Ok(SongText::Comments(page)) => {
-                self.retry = None;
-                self.apply(*page, pending.load);
-            }
-            Err(error) => {
-                if let Load::Replies(index) = pending.load {
-                    self.entries[index].error = Some(error);
-                } else {
-                    self.error = Some(error);
-                }
-                self.rebuild(false);
-            }
+            Ok(SongText::Comments(page)) => self.apply(*page, pending.load),
+            Err(error) => *self.load_error(pending.load) = Some(error),
             Ok(_) => return None,
         }
         Some(event.session_rejected)
@@ -452,9 +466,10 @@ impl State {
             self.entries[index].thread.replies = page
                 .continuation
                 .filter(|_| self.entries.len() > previous_count);
+            self.entries[index].thread.more_replies = page.continuation_button;
             self.entries[index].error = page.message;
         } else {
-            if matches!(load, Load::Initial | Load::Sort(_)) {
+            if load == Load::Initial {
                 self.generation = Rc::new(());
                 self.entries.clear();
                 self.roots.clear();
@@ -466,6 +481,7 @@ impl State {
                 self.sorts = page.sorts;
             }
             if let Load::Sort(selected) = load {
+                self.sorting = None;
                 for (index, sort) in self.sorts.iter_mut().enumerate() {
                     sort.selected = index == selected;
                 }
@@ -621,15 +637,6 @@ impl Music {
                 self.overlay = None;
             }
         }
-        if state.pending.is_none()
-            && state.error.is_none()
-            && let Some((load, token)) = state.retry.clone().filter(|(load, _)| {
-                !matches!(load, Load::Replies(index) if state.entries[*index].error.is_some())
-            })
-        {
-            self.request_comments(load, token);
-            return;
-        }
         if state.loaded || state.pending.is_some() || state.error.is_some() {
             return;
         }
@@ -646,10 +653,15 @@ impl Music {
         if state.pending.is_some() {
             return;
         }
-        state.error = None;
-        state.retry = Some((load, token.clone()));
-        if let Load::Replies(index) = load {
-            state.entries[index].error = None;
+        *state.load_error(load) = None;
+        if let Load::Sort(index) = load {
+            state.generation = Rc::new(());
+            state.sorting = Some(index);
+            state.entries.clear();
+            state.roots.clear();
+            state.message = None;
+            state.continuation = None;
+            state.rebuild(true);
         }
         match self
             .player_page
@@ -660,7 +672,7 @@ impl Music {
                 self.player_page.latest_request = id;
                 state.pending = Some(Pending { id, load });
             }
-            Err(error) => state.error = Some(format!("{error:#}")),
+            Err(error) => *state.load_error(load) = Some(format!("{error:#}")),
         }
     }
 
@@ -688,7 +700,7 @@ impl Music {
             if let Some(error) = &state.error {
                 return div()
                     .pt(px(16.))
-                    .child(error.clone())
+                    .child(pages::error_summary(error))
                     .child(
                         div()
                             .id("retry-comments")
@@ -697,12 +709,7 @@ impl Music {
                             .py(px(8.))
                             .child("Retry")
                             .on_click(cx.listener(|view, _, _, cx| {
-                                if let Some((load, token)) = view.player_page.comments.retry.clone()
-                                {
-                                    view.request_comments(load, token);
-                                } else {
-                                    view.player_page.comments.error = None;
-                                }
+                                view.player_page.comments.error = None;
                                 cx.notify();
                             })),
                     )
@@ -903,7 +910,7 @@ impl Music {
         let sortable = !state.sorts.is_empty();
         let measured_sort = state.sort_bounds.clone();
         let message = state.message.clone().or_else(|| {
-            (state.entries.is_empty() && state.pending.is_none()).then(|| "No comments yet".into())
+            (state.entries.is_empty() && state.sorting.is_none()).then(|| "No comments yet".into())
         });
         let sort_focus = self.player_page.comments.handle(Control::Sort, cx);
         div()
@@ -1017,19 +1024,43 @@ impl Music {
                         entry.thread.replies.clone(),
                         entry.error.clone(),
                     )
+                } else if let Some(index) = state.sorting {
+                    (
+                        Load::Sort(index),
+                        Some(state.sorts[index].continuation.clone()),
+                        state.error.clone(),
+                    )
                 } else {
-                    let (load, token) = state
-                        .retry
-                        .clone()
-                        .map(|(load, token)| (load, Some(token)))
-                        .unwrap_or((Load::More, state.continuation.clone()));
-                    (load, token, state.error.clone())
+                    (Load::More, state.continuation.clone(), state.error.clone())
                 };
-                if error.is_none()
-                    && state.pending.is_none()
-                    && let Some(token) = token.clone()
-                {
+                let row = div()
+                    .relative()
+                    .when_some(parent, |body, parent| {
+                        let depth = state.entries[parent].depth;
+                        body.pl(px(
+                            comment_indent(depth) + if depth == 0 { 52. } else { 40. }
+                        ))
+                    })
+                    .children(self.comment_guides(row))
+                    .text_size(px(13.))
+                    .text_color(self.theme.muted);
+                let Some(token) = token else {
+                    return row
+                        .py(px(16.))
+                        .child(error.unwrap_or_else(|| "No replies".into()))
+                        .into_any_element();
+                };
+                let button = parent.and_then(|index| {
+                    let entry = &state.entries[index];
+                    entry
+                        .thread
+                        .more_replies
+                        .clone()
+                        .filter(|_| !entry.replies.is_empty())
+                });
+                if button.is_none() && error.is_none() && state.pending.is_none() {
                     // Queue after layout; the list's measurement pass must not perform IO.
+                    let token = token.clone();
                     let view = cx.weak_entity();
                     let generation = generation.clone();
                     cx.defer(move |cx| {
@@ -1044,37 +1075,49 @@ impl Music {
                         });
                     });
                 }
+                let show_more = button.filter(|_| {
+                    error.is_none() && !state.pending.as_ref().is_some_and(|p| p.load == load)
+                });
                 let control = parent.map_or(Control::More, Control::Replies);
                 let focus = self.player_page.comments.handle(control, cx);
-                div()
-                    .relative()
-                    .when_some(parent, |body, parent| {
-                        body.pl(px(comment_indent(
-                            self.player_page.comments.entries[parent].depth,
-                        ) + 52.))
-                    })
-                    .children(self.comment_guides(row))
-                    .id(("comments-more", index))
+                let click = cx.listener(move |view, _, _, cx| {
+                    if Rc::ptr_eq(&view.player_page.comments.generation, &generation) {
+                        view.request_comments(load, token.clone());
+                        cx.notify();
+                    }
+                });
+                if let Some(label) = show_more {
+                    let label = if label.is_empty() {
+                        "Show more replies".into()
+                    } else {
+                        label
+                    };
+                    return row
+                        .flex()
+                        .pt(px(REPLY_TOGGLE_TOP))
+                        .child(
+                            self.comment_reply_button(
+                                ("comments-more", index),
+                                &focus,
+                                label,
+                                false,
+                            )
+                            .on_click(click),
+                        )
+                        .into_any_element();
+                }
+                row.id(("comments-more", index))
                     .track_focus(&focus)
                     .keyboard_control(self.theme)
                     .cursor_pointer()
                     .py(px(16.))
-                    .text_size(px(13.))
-                    .text_color(self.theme.muted)
                     .child(
                         error
                             .as_ref()
-                            .map(|error| format!("{error}. Retry"))
+                            .map(|error| format!("{}  Retry", pages::error_summary(error)))
                             .unwrap_or_else(|| "Loading…".into()),
                     )
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        if Rc::ptr_eq(&view.player_page.comments.generation, &generation)
-                            && let Some(token) = token.clone()
-                        {
-                            view.request_comments(load, token);
-                            cx.notify();
-                        }
-                    }))
+                    .on_click(click)
                     .into_any_element()
             }
         }
@@ -1150,9 +1193,27 @@ impl Music {
         };
         let focus = self.player_page.comments.handle(Control::Toggle(index), cx);
         let generation = self.player_page.comments.generation.clone();
+        self.comment_reply_button(("comment-replies", index), &focus, label, expanded)
+            .on_click(cx.listener(move |view, _, _, cx| {
+                let state = &mut view.player_page.comments;
+                if Rc::ptr_eq(&state.generation, &generation) {
+                    state.set_replies_open(index, !expanded);
+                    cx.notify();
+                }
+            }))
+            .into_any_element()
+    }
+
+    fn comment_reply_button(
+        &self,
+        id: (&'static str, usize),
+        focus: &FocusHandle,
+        label: String,
+        expanded: bool,
+    ) -> Stateful<Div> {
         div()
-            .id(("comment-replies", index))
-            .track_focus(&focus)
+            .id(id)
+            .track_focus(focus)
             .keyboard_control(self.theme)
             .h(px(36.))
             .ml(px(-16.))
@@ -1178,14 +1239,6 @@ impl Music {
                 24.,
                 rgb(0xf1f1f1).into(),
             ))
-            .on_click(cx.listener(move |view, _, _, cx| {
-                let state = &mut view.player_page.comments;
-                if Rc::ptr_eq(&state.generation, &generation) {
-                    state.set_replies_open(index, !expanded);
-                    cx.notify();
-                }
-            }))
-            .into_any_element()
     }
 
     /// Each virtual row paints the part of its ancestors' thread lines that crosses it.
@@ -1218,7 +1271,7 @@ impl Music {
             _ => None,
         };
         let branch = match row {
-            Row::Comment(_) if entry.thread.replies.is_some() || !entry.replies.is_empty() => {
+            Row::Comment(_) if entry.has_replies() => {
                 let (top, bottom) = if depth == 0 { (40., 42.) } else { (28., 30.) };
                 let segment = if entry.replies_open {
                     straight(depth)
@@ -1227,7 +1280,7 @@ impl Music {
                 };
                 Some(segment.top(px(top)))
             }
-            Row::Replies(_) => Some(straight(depth).top_0()),
+            Row::Replies(_) if entry.has_replies() => Some(straight(depth).top_0()),
             Row::Toggle(_) => Some(elbow(depth).top_0().h(px(30.))),
             _ => None,
         };
@@ -1254,7 +1307,7 @@ impl Music {
         let generation = self.player_page.comments.generation.clone();
         let depth = entry.depth;
         let open = entry.replies_open;
-        let has_replies = entry.thread.replies.is_some() || !entry.replies.is_empty();
+        let has_replies = entry.has_replies();
         let long = entry.long;
         let read_focus = long.then(|| self.player_page.comments.handle(Control::Read(index), cx));
         let toggle = (has_replies && !open).then(|| {
@@ -1669,6 +1722,53 @@ mod tests {
     }
 
     #[test]
+    fn late_replies_keep_the_comment_being_read_at_the_same_offset() {
+        let page = |fixture: &str| {
+            crate::comments::parse_page(&serde_json::from_str(fixture).unwrap(), None).unwrap()
+        };
+        let mut state = State::new();
+        state.apply(
+            page(include_str!("../../fixtures/comments/initial.json")),
+            Load::Initial,
+        );
+        state.set_replies_open(0, true);
+        state.list.scroll_to(gpui::ListOffset {
+            item_ix: 4,
+            offset_in_item: gpui::px(13.),
+        });
+        state.apply(
+            page(include_str!("../../fixtures/comments/replies.json")),
+            Load::Replies(0),
+        );
+        let top = state.list.logical_scroll_top();
+        assert!(matches!(state.rows[top.item_ix], super::Row::Comment(1)));
+        assert_eq!(top.offset_in_item, gpui::px(13.));
+    }
+
+    #[test]
+    fn an_empty_reply_page_has_nothing_to_hide_or_retry() {
+        for message in [None, Some("Replies are unavailable.".to_owned())] {
+            let mut state = State::new();
+            let initial =
+                serde_json::from_str(include_str!("../../fixtures/comments/initial.json")).unwrap();
+            state.apply(
+                crate::comments::parse_page(&initial, None).unwrap(),
+                Load::Initial,
+            );
+            state.set_replies_open(0, true);
+            state.apply(
+                super::Page {
+                    message,
+                    ..Default::default()
+                },
+                Load::Replies(0),
+            );
+            assert!(state.control_row(super::Control::Replies(0)).is_none());
+            assert!(state.control_row(super::Control::Toggle(0)).is_none());
+        }
+    }
+
+    #[test]
     fn repeated_pages_stop_paging_instead_of_refetching_forever() {
         let page = || {
             crate::comments::parse_page(
@@ -1684,6 +1784,172 @@ mod tests {
         state.apply(page(), Load::More);
         assert_eq!(state.roots.len(), 2);
         assert!(state.continuation.is_none());
+    }
+
+    #[cfg(unix)]
+    fn check_comment_window(
+        check: impl AsyncFnOnce(WindowHandle<Music>, &mut AsyncApp) + 'static,
+    ) -> Result<()> {
+        isolate()?;
+        let (finished, result) = async_channel::bounded(1);
+        gpui_platform::application()
+            .with_assets(crate::assets::Assets)
+            .run(move |cx| {
+                crate::assets::load_fonts(cx).unwrap();
+                crate::input::init(cx);
+                let window = cx
+                    .open_window(
+                        WindowOptions {
+                            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                                point(px(20.), px(20.)),
+                                size(px(1280.), px(800.)),
+                            ))),
+                            focus: false,
+                            kind: WindowKind::PopUp,
+                            ..Default::default()
+                        },
+                        |window, cx| {
+                            cx.new(|cx| {
+                                let mut music = Music::new(Startup::Guest, None, window, cx);
+                                for target in CatalogTarget::ALL {
+                                    music.catalog_requests.cancel(target);
+                                }
+                                music.player = None;
+                                music.library.volume = 0.;
+                                let songs =
+                                    crate::queue_source::tests::watch(&["aaaaaaaaaaa"], None, None)
+                                        .queue;
+                                music.library.queue.replace(songs, 0);
+                                music.player_open = true;
+                                music
+                            })
+                        },
+                    )
+                    .unwrap();
+                cx.spawn(async move |cx| {
+                    check(window, cx).await;
+                    finished.send(()).await.unwrap();
+                    cx.update(|cx| cx.quit());
+                })
+                .detach();
+            });
+        result
+            .recv_blocking()
+            .context("Comment check did not finish")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires an isolated native window; uses fixture comments"]
+    fn native_comment_failures_retry_only_the_requested_page() -> Result<()> {
+        check_comment_window(async |window, cx| {
+            let requests = window
+                .update(cx, |music, _, cx| {
+                    let requests = music.player_page.worker.intercept();
+                    music.seed_comments_for_render();
+                    let state = &mut music.player_page.comments;
+                    state.continuation = Some(
+                        super::Continuation::from_response("more", &serde_json::json!({}), None)
+                            .unwrap(),
+                    );
+                    state.set_replies_open(0, true);
+                    music.select_player_tab(PlayerTab::Comments, cx);
+                    requests
+                })
+                .unwrap();
+            let requested = |token: &str| {
+                let (id, (song_text::Query::Comments(page), _)) = requests.try_recv().unwrap()
+                else {
+                    panic!("Expected comments")
+                };
+                assert_eq!(page.token(), token);
+                id
+            };
+            let fail = |id| song_text::Event {
+                id,
+                result: Err("Connection lost".into()),
+                session_rejected: false,
+            };
+            wait_for_presented_frame(window, cx).await;
+            window
+                .update(cx, |music, window, cx| {
+                    music.comments_loaded(fail(requested("replies-page")), cx);
+                    music
+                        .player_page
+                        .comments
+                        .focus_control(Control::More, window, cx);
+                })
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+            let more = requested("more");
+            window
+                .update(cx, |music, window, cx| {
+                    music
+                        .player_page
+                        .comments
+                        .focus_control(Control::Sort, window, cx)
+                })
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+            for k in ["enter", "down", "enter"] {
+                key(window, cx, k).await;
+            }
+            window
+                .update(cx, |music, _, cx| {
+                    music.comments_loaded(fail(more), cx);
+                    music.comments_loaded(fail(requested("new-sort")), cx);
+                })
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+            key(window, cx, "tab").await;
+            key(window, cx, "enter").await;
+            requested("new-sort");
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires an isolated native window; uses fixture comments"]
+    fn native_show_more_replies_waits_for_the_reader() -> Result<()> {
+        check_comment_window(async |window, cx| {
+            let requests =
+                window
+                    .update(cx, |music, window, cx| {
+                        let requests = music.player_page.worker.intercept();
+                        music.seed_comments_for_render();
+                        music.select_player_tab(PlayerTab::Comments, cx);
+                        let state = &mut music.player_page.comments;
+                        state.set_replies_open(0, true);
+                        let mut response: serde_json::Value = serde_json::from_str(include_str!(
+                            "../../fixtures/comments/replies.json"
+                        ))
+                        .unwrap();
+                        response["onResponseReceivedEndpoints"][0]["appendContinuationItemsAction"]
+                            ["continuationItems"][1] = serde_json::json!({
+                            "continuationItemRenderer": {"button": {"buttonRenderer": {
+                                "text": {"simpleText": "Show more replies"},
+                                "command": {"continuationCommand": {"token":"reply-tail"}}
+                            }}}
+                        });
+                        state.apply(
+                            crate::comments::parse_page(&response, None).unwrap(),
+                            Load::Replies(0),
+                        );
+                        state.focus_control(Control::Replies(0), window, cx);
+                        requests
+                    })
+                    .unwrap();
+            wait_for_presented_frame(window, cx).await;
+            assert!(
+                requests.is_empty(),
+                "scrolling to Show more must not fetch replies"
+            );
+            key(window, cx, "enter").await;
+            let (_, (song_text::Query::Comments(page), _)) = requests.try_recv().unwrap() else {
+                panic!("Expected replies")
+            };
+            assert_eq!(page.token(), "reply-tail");
+        })
     }
 
     #[cfg(unix)]
@@ -1938,7 +2204,7 @@ mod tests {
                         state.entries = (0..500).map(|index| {
                             let mut comment = template.clone(); comment.id = format!("virtual-{index}");
 
-                            super::Entry { long: false, thread: crate::comments::Thread { comment, replies_label: String::new(), replies: None, children: Vec::new() }, expanded: false, replies_open: false, replies: Vec::new(), depth: 0, error: None }
+                            super::Entry { long: false, thread: crate::comments::Thread { comment, replies_label: String::new(), replies: None, more_replies: None, children: Vec::new() }, expanded: false, replies_open: false, replies: Vec::new(), depth: 0, error: None }
                         }).collect();
                         state.measured_width = None;
                         state.roots = (0..500).collect();
