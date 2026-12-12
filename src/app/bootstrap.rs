@@ -576,6 +576,10 @@ impl Music {
             if let Some(video) = &view.video {
                 video.set_hidden(!visibility.is_visible());
             }
+            if !visibility.is_visible() && matches!(view.drag, Some(Drag::Seek { .. })) {
+                view.drag = None;
+                cx.notify();
+            }
             if visibility.is_visible() && view.player_open && view.library.video {
                 cx.notify();
             }
