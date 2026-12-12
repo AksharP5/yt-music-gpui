@@ -7,6 +7,7 @@ use gpui::SharedString;
 
 pub(super) struct PlayerBar {
     music: WeakEntity<Music>,
+    _subscription: Subscription,
     pub(super) controls_expanded: bool,
     controls_focus: FocusHandle,
     /// Where the pointer rests on the seek bar, as a fraction of its width.
@@ -77,9 +78,11 @@ impl SliderStop {
 }
 
 impl PlayerBar {
-    pub(super) fn new(music: WeakEntity<Music>, cx: &Context<Self>) -> Self {
+    pub(super) fn new(music: Entity<Music>, cx: &mut Context<Self>) -> Self {
+        let subscription = cx.observe(&music, |_, _, cx| cx.notify());
         Self {
-            music,
+            music: music.downgrade(),
+            _subscription: subscription,
             controls_expanded: false,
             controls_focus: cx.focus_handle(),
             seek_hover: None,
@@ -858,7 +861,7 @@ impl Music {
                                     } else {
                                         icon("collapse", 24., theme.text).with_transformation(
                                             Transformation::rotate(radians(
-                                                std::f32::consts::PI * self.toggle_turn(),
+                                                std::f32::consts::PI * self.toggle_turn(window),
                                             )),
                                         )
                                     },
@@ -1243,10 +1246,11 @@ impl Music {
 impl Music {
     /// Half turns of the player page toggle's chevron, which points down while the page is
     /// open and up while it is closed. It turns with the web's `transform 0.3s ease-in-out`.
-    fn toggle_turn(&self) -> f32 {
+    fn toggle_turn(&self, window: &Window) -> f32 {
         let Some(slide) = self.player_slide else {
             return if self.player_page_shown { 0. } else { 1. };
         };
+        window.request_animation_frame();
         let eased = cubic_bezier(0.42, 0., 0.58, 1., slide.progress());
         if slide.opening { 1. - eased } else { eased }
     }
