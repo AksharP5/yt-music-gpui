@@ -212,6 +212,7 @@ pub struct Music {
     library: Library,
     store: Option<LibraryWriter>,
     player: Option<Player>,
+    player_startup_error: Option<String>,
     media_controls: Option<media_controls::MediaControls>,
     seekable: bool,
     /// The playing track, when its video has captions.
