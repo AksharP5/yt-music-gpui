@@ -150,6 +150,114 @@ impl RenderOnce for CardSubtitle {
     }
 }
 
+/// Each span sits beside everything after it, and that tail shrinks to nothing
+/// before the span shrinks at all.
+fn give_way_from_end(mut spans: Vec<AnyElement>) -> Option<AnyElement> {
+    let mut line = spans.pop()?;
+    while let Some(span) = spans.pop() {
+        let mut tail = div().flex().min_w_0().overflow_hidden().child(line);
+        tail.style().flex_shrink = Some(1e9);
+        line = div()
+            .flex()
+            .min_w_0()
+            .overflow_hidden()
+            .child(span)
+            .child(tail)
+            .into_any_element();
+    }
+    Some(line)
+}
+
+enum CreditSpan {
+    Text(Div),
+    Link(Stateful<Div>),
+}
+
+impl CreditSpan {
+    fn into_any_element(self) -> AnyElement {
+        match self {
+            Self::Text(text) => text.into_any_element(),
+            Self::Link(link) => link.into_any_element(),
+        }
+    }
+}
+
+/// A list row's text column, which the web lays out as one flex item per run: only the
+/// last run can shrink and end in an ellipsis, and the column clips the runs before it.
+/// While a link has keyboard focus it takes priority, so a clipped name comes into view:
+/// the runs after it give way first, then the runs before it ellipsize from their end,
+/// and the link itself last.
+#[derive(IntoElement)]
+struct CreditColumn {
+    key: SharedString,
+    spans: Vec<CreditSpan>,
+}
+
+impl RenderOnce for CreditColumn {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let links = self
+            .spans
+            .iter()
+            .filter(|span| matches!(span, CreditSpan::Link(_)))
+            .count();
+        let focus = window.use_keyed_state(self.key, cx, |_, _| Vec::<FocusHandle>::new());
+        focus.update(cx, |handles, cx| {
+            handles.resize_with(links, || cx.focus_handle().tab_index(0).tab_stop(true));
+        });
+        let mut handles = focus.read(cx).clone().into_iter();
+        let mut focused = None;
+        let mut spans = Vec::with_capacity(self.spans.len());
+        for span in self.spans {
+            let span = match span {
+                CreditSpan::Text(text) => text.into_any_element(),
+                CreditSpan::Link(link) => {
+                    let handle = handles.next();
+                    if window.last_input_was_keyboard()
+                        && handle
+                            .as_ref()
+                            .is_some_and(|handle| handle.is_focused(window))
+                    {
+                        focused = Some(spans.len());
+                    }
+                    link.when_some(handle, |link, handle| link.track_focus(&handle))
+                        .into_any_element()
+                }
+            };
+            spans.push(span);
+        }
+        let line = div().flex().min_w_0().overflow_hidden().whitespace_nowrap();
+        let clipped = |mut spans: Vec<AnyElement>| {
+            let last = spans.pop();
+            spans
+                .into_iter()
+                .map(|span| div().flex_shrink_0().child(span).into_any_element())
+                .chain(last)
+        };
+        let Some(focused) = focused else {
+            return line.children(clipped(spans));
+        };
+        let mut after = spans.split_off(focused);
+        let link = after.remove(0);
+        let mut tail = div()
+            .flex()
+            .min_w_0()
+            .overflow_hidden()
+            .children(clipped(after));
+        tail.style().flex_shrink = Some(1e18);
+        let head = give_way_from_end(spans).map(|head| {
+            div()
+                .flex()
+                .min_w_0()
+                .overflow_hidden()
+                .flex_shrink(1e9)
+                .child(head)
+        });
+        line.children(head)
+            .child(div().min_w_0().child(link))
+            .child(tail)
+    }
+}
+
 fn row_title(title: impl IntoElement, text: &str, size: f32, gap: f32, theme: Theme) -> Div {
     let line = div()
         .truncate()
@@ -375,24 +483,16 @@ impl Music {
             return left_to_right(runs.iter().map(CreditRun::label).collect::<String>())
                 .into_any_element();
         }
-        let mut spans = self.run_spans(runs, cx);
+        let spans = self
+            .run_spans(runs, cx)
+            .into_iter()
+            .map(CreditSpan::into_any_element)
+            .collect();
         // Like the web's one-line bylines, the text gives way from its end
-        // and ellipsizes there. Each span sits beside everything after it,
-        // and that tail shrinks to nothing before the span shrinks at all.
-        let Some(mut line) = spans.pop() else {
+        // and ellipsizes there.
+        let Some(line) = give_way_from_end(spans) else {
             return String::new().into_any_element();
         };
-        while let Some(span) = spans.pop() {
-            let mut tail = div().flex().min_w_0().overflow_hidden().child(line);
-            tail.style().flex_shrink = Some(1e9);
-            line = div()
-                .flex()
-                .min_w_0()
-                .overflow_hidden()
-                .child(span)
-                .child(tail)
-                .into_any_element();
-        }
         div()
             .flex()
             .min_w_0()
@@ -402,9 +502,7 @@ impl Music {
             .into_any_element()
     }
 
-    /// A list row's text column, which the web lays out as one flex item per run:
-    /// only the last run can shrink and end in an ellipsis, and the column clips
-    /// the runs before it.
+    /// A list row's text column. See [`CreditColumn`].
     pub(in crate::app) fn column_text(
         &self,
         runs: Vec<CreditRun>,
@@ -413,23 +511,19 @@ impl Music {
         if runs.iter().all(|r| r.link().is_none()) {
             return self.linked_text(runs, cx);
         }
-        let mut spans = self.run_spans(runs, cx);
-        let last = spans.pop();
-        div()
-            .flex()
-            .min_w_0()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .children(
-                spans
-                    .into_iter()
-                    .map(|span| div().flex_shrink_0().child(span)),
-            )
-            .children(last)
-            .into_any_element()
+        let key = runs
+            .iter()
+            .find_map(CreditRun::link)
+            .map(|link| SharedString::from(format!("credit-column-{}", link.id)))
+            .unwrap_or_default();
+        CreditColumn {
+            key,
+            spans: self.run_spans(runs, cx),
+        }
+        .into_any_element()
     }
 
-    fn run_spans(&self, runs: Vec<CreditRun>, cx: &Context<Self>) -> Vec<AnyElement> {
+    fn run_spans(&self, runs: Vec<CreditRun>, cx: &Context<Self>) -> Vec<CreditSpan> {
         runs.into_iter()
             .enumerate()
             .map(|(index, run)| {
@@ -438,22 +532,23 @@ impl Music {
                     .truncate()
                     .child(left_to_right(run.label().to_owned()));
                 let CreditRun::Link(link) = run else {
-                    return span.into_any_element();
+                    return CreditSpan::Text(span);
                 };
                 // The line clips each span at its text, which would cut a ring
                 // down to a sliver, so focus underlines the link as cards do.
-                span.id(SharedString::from(format!("text-link-{}-{index}", link.id)))
-                    .tab_index(0)
-                    .focus_visible(|style| style.underline())
-                    .cursor_pointer()
-                    .hover(|style| style.underline())
-                    .page_link(Route::Browse(link.clone()), cx)
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        cx.stop_propagation();
-                        window.focus(&view.focus, cx);
-                        view.navigate(Route::Browse(link.clone()), cx);
-                    }))
-                    .into_any_element()
+                CreditSpan::Link(
+                    span.id(SharedString::from(format!("text-link-{}-{index}", link.id)))
+                        .tab_index(0)
+                        .focus_visible(|style| style.underline())
+                        .cursor_pointer()
+                        .hover(|style| style.underline())
+                        .page_link(Route::Browse(link.clone()), cx)
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            cx.stop_propagation();
+                            window.focus(&view.focus, cx);
+                            view.navigate(Route::Browse(link.clone()), cx);
+                        })),
+                )
             })
             .collect()
     }

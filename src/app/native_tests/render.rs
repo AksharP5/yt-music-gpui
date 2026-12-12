@@ -1472,6 +1472,122 @@ fn guest_library_header_fits_sign_in_at_the_minimum_width() -> Result<()> {
     })
 }
 
+/// Tab reaches every name in a Top songs credit. A name past the column's clip takes
+/// priority while it has keyboard focus, so its underline shows before Enter opens it.
+#[test]
+#[ignore = "requires an isolated native window; synthetic artist response only"]
+fn a_focused_clipped_credit_link_comes_into_view() -> Result<()> {
+    use crate::catalog::{BrowseLink, Shelf, ShelfLayout};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let names = ["Daft Punk", "Pharrell Williams", "Nile Rodgers"];
+        let artist = |index: usize| serde_json::json!({"text":names[index],"navigationEndpoint":{"browseEndpoint":{"browseId":format!("UCcredit{index}")}}});
+        let column = |runs| serde_json::json!({"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":runs}}});
+        let row = serde_json::json!({"musicResponsiveListItemRenderer":{
+            "playlistItemData":{"videoId":"abcdefghijk"},
+            "flexColumns":[
+                column(serde_json::json!([{"text":"Get Lucky"}])),
+                column(serde_json::json!([artist(0),{"text":", "},artist(1),{"text":" & "},artist(2)])),
+                column(serde_json::json!([{"text":"1.9B plays"}])),
+                column(serde_json::json!([{"text":"Top song album","navigationEndpoint":{"browseEndpoint":{"browseId":"MPREcreditAlbum"}}}]))
+            ]
+        }});
+        let mut page = crate::app::sync::tests::page(1, false);
+        page.title = "Artist".into();
+        page.header = crate::catalog::parse_page(
+            &serde_json::json!({"header": {"musicImmersiveHeaderRenderer": {
+                "title": {"runs": [{"text": "Artist"}]}
+            }}, "contents": []}),
+            "Artist",
+        )
+        .unwrap()
+        .header;
+        page.shelves = vec![Shelf {
+            title: "Top songs".into(),
+            layout: ShelfLayout::Songs,
+            items: vec![crate::catalog::parse_item(&row).unwrap()],
+            ..Default::default()
+        }];
+        resize_for_render(&mut ui, (1280., 800.), |music, window, cx| {
+            set_responsive_page(
+                music,
+                Route::Browse(BrowseLink::new("UCcreditSongs", "Artist")),
+                page,
+                false,
+            );
+            window.focus(&music.focus, cx);
+        });
+        ui.frame().await;
+        ui.hover(point(px(1.), px(90.))).await;
+        let mut row = None;
+        for _ in 0..32 {
+            ui.key("tab").await;
+            row = ui.update(|music, window, cx| {
+                let list = &music.detail_list;
+                let item = list.state.item_count() - 1;
+                (list.focused_item(window, cx) == Some(item))
+                    .then(|| list.state.bounds_for_item(item).unwrap())
+            });
+            if row.is_some() {
+                break;
+            }
+        }
+        let row = row.expect("Tab must reach the song row");
+        let (top, bottom) = (f32::from(row.top()) as u32, f32::from(row.bottom()) as u32);
+        let row_focused = capture_frame(ui.window, ui.cx, "credit-row-focused");
+        ui.key("tab").await;
+        let first = capture_frame(ui.window, ui.cx, "credit-first-focused");
+        ui.key("tab").await;
+        let second = capture_frame(ui.window, ui.cx, "credit-second-focused");
+        // Focus moving off the first name starts the artist column, which is 106.8px wide here.
+        let left = (0..first.width())
+            .find(|&x| (top..bottom).any(|y| first.get_pixel(x, y) != second.get_pixel(x, y)))
+            .unwrap();
+        let underline = |image: &image::RgbaImage| {
+            (top..bottom)
+                .map(|y| {
+                    let mut run = 0;
+                    let mut longest = 0;
+                    for x in left..left + 106 {
+                        run = if image.get_pixel(x, y)[0] > 120 {
+                            run + 1
+                        } else {
+                            0
+                        };
+                        longest = longest.max(run);
+                    }
+                    longest
+                })
+                .max()
+                .unwrap()
+        };
+        let column = |image: &image::RgbaImage| {
+            image::imageops::crop_imm(image, left, top + 4, 106, bottom - top - 8).to_image()
+        };
+        ui.key("tab").await;
+        let third = capture_frame(ui.window, ui.cx, "credit-third-focused");
+        assert!(
+            underline(&third) >= 60,
+            "The focused third name must show its underline in the column, longest run {}",
+            underline(&third)
+        );
+        ui.key("tab").await;
+        let past = capture_frame(ui.window, ui.cx, "credit-past-focused");
+        assert!(
+            column(&past) == column(&row_focused),
+            "The credit must return to its resting layout once focus moves on"
+        );
+        ui.key("shift-tab").await;
+        ui.key("enter").await;
+        ui.update(|music, _, _| {
+            assert!(
+                matches!(super::keyboard::destination(music), Route::Browse(link) if link.id == "UCcredit2"),
+                "Enter must open the focused third name"
+            );
+        });
+    })
+}
+
 async fn home_chips_and_narrow_error(ui: &mut NativeWindow<'_>) {
     let chip = |label, selected, params| {
         serde_json::json!({"chipCloudChipRenderer": {
