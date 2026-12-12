@@ -432,19 +432,22 @@ impl SyncState {
     }
 }
 
+fn matches_playlist(route: &Route, id: &str) -> bool {
+    matches!(route, Route::Browse(link) if link.id.trim_start_matches("VL") == id.trim_start_matches("VL"))
+}
+
 // A repaired removal is evidence that a playlist response is stale.
 pub(super) fn patch_page(page: &mut Page, route: &Route, mutation: &Mutation) -> bool {
-    let playlist = |id: &str| matches!(route, Route::Browse(link) if link.id.trim_start_matches("VL") == id.trim_start_matches("VL"));
     let liked = matches!(route, Route::Liked | Route::Library(Section::Liked));
     let songs = matches!(route, Route::Library(Section::Songs));
     match mutation {
         Mutation::RemoveFromPlaylist {
             id, set_video_id, ..
-        } if playlist(id) => {
+        } if matches_playlist(route, id) => {
             page.playlist_edits.remove(set_video_id.clone());
             return remove_playlist_rows(&mut page.shelves, |id| id == set_video_id);
         }
-        Mutation::DeletePlaylist { id } if playlist(id) => {
+        Mutation::DeletePlaylist { id } if matches_playlist(route, id) => {
             page.playlist_edits = PlaylistEdits::default();
         }
         _ => {}
@@ -563,7 +566,7 @@ pub(super) fn patch_page(page: &mut Page, route: &Route, mutation: &Mutation) ->
         description,
         privacy,
     } = mutation
-        && playlist(id)
+        && matches_playlist(route, id)
     {
         page.title = title.trim().into();
         page.description = description.clone();
@@ -574,7 +577,7 @@ pub(super) fn patch_page(page: &mut Page, route: &Route, mutation: &Mutation) ->
         set_video_id,
         before,
     } = mutation
-        && playlist(id)
+        && matches_playlist(route, id)
     {
         let position = |id: &str| {
             page.shelves.iter().flat_map(|shelf| &shelf.items).position(|item| matches!(item, Item::Track(track) if track.details.set_video_id.as_deref() == Some(id)))
@@ -1280,6 +1283,14 @@ impl Music {
         }
         for (page, route) in self.visited_pages_mut() {
             patch_page(page, route, mutation);
+        }
+        if let Mutation::RemoveFromPlaylist {
+            id, set_video_id, ..
+        } = mutation
+            && matches_playlist(&self.route, id)
+        {
+            self.selected_songs
+                .retain(|track| track.details.set_video_id.as_ref() != Some(set_video_id));
         }
         for refresh in &mut self.sync.playlist_refreshes {
             if let Some(order) = &mut refresh.rows {

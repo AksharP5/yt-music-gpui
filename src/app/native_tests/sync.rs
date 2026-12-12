@@ -1889,6 +1889,27 @@ fn playlist_refreshes_keep_independent_edits_and_scope_failures() -> Result<()> 
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn playlist_removal_deselects_only_the_removed_copy() -> Result<()> {
+    check_playlist(|view, window, cx| {
+        let mut songs = playlist_snapshot(&[0, 50], 2, false);
+        songs.editable = true;
+        view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
+        reply(view, songs, cx);
+        let copies = view.page.tracks();
+        assert_eq!(copies[0].id, copies[1].id);
+        for track in &copies {
+            view.toggle_selected(track, cx);
+        }
+
+        confirm(view, window, remove_row("beta", 0), cx);
+        assert_eq!(view.selected_songs, copies);
+        confirm(view, window, remove_row("alpha", 0), cx);
+        assert_eq!(view.selected_songs, copies[1..]);
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_edits_refresh_details_without_replacing_loaded_songs() -> Result<()> {
     check_cache_window(async |mut ui| {
         let window = ui.window;
