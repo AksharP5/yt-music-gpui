@@ -1,6 +1,6 @@
 //! The app's window and process lifetime. Music lives on the app, not its window. On macOS
-//! closing the window never quits, and the Dock opens it again. On Linux closing it while a
-//! song plays keeps playing, and a second launch (MPRIS Raise) opens it again. Windows has
+//! closing the window never quits, and the Dock opens it again. On Linux music keeps playing
+//! if a second launch can reopen the window through MPRIS Raise. Windows has
 //! no tray or media controls to reach a windowless app, so closing there quits.
 
 use super::*;
@@ -144,17 +144,24 @@ impl Music {
             cx.quit();
             return;
         }
-        self.schedule_idle_quit(cx);
+        self.update_background_lifetime(cx);
     }
 
     fn is_playing(&self) -> bool {
         self.transport().status == media_controls::PlaybackStatus::Playing
     }
 
-    /// Without a window on Linux, nothing else would end a paused or finished app, so it
-    /// quits after a while without playing. Each playback change starts the wait again.
-    pub(in crate::app) fn schedule_idle_quit(&mut self, cx: &mut Context<Self>) {
-        if !cfg!(target_os = "linux") || self.window_handle.is_some() || self.is_playing() {
+    /// A windowless Linux player needs MPRIS to reopen. With controls available, each
+    /// playback change restarts the idle wait.
+    pub(in crate::app) fn update_background_lifetime(&mut self, cx: &mut Context<Self>) {
+        if !cfg!(target_os = "linux") || self.window_handle.is_some() {
+            return;
+        }
+        if self.media_controls.is_none() {
+            cx.quit();
+            return;
+        }
+        if self.is_playing() {
             self.idle_quit = None;
             return;
         }

@@ -14,6 +14,37 @@ fn continuation_page(indices: std::ops::Range<usize>, token: Option<&str>) -> cr
 }
 
 #[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn guest_history_follows_started_songs_without_reloading() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.clear_account_state(cx);
+            let songs = view.page.tracks()[..2].to_vec();
+            view.library.queue.replace(songs.clone(), 0);
+            view.navigate(Route::Recent, cx);
+            assert!(view.guest_empty_prompt());
+            for track_id in 1..=2 {
+                view.library.queue.select(track_id as usize - 1);
+                view.active_id = Some(track_id);
+                view.player_event(
+                    crate::player::PlayerEvent::Started {
+                        track_id,
+                        paused: false,
+                        captions: false,
+                    },
+                    cx,
+                );
+                assert!(!view.guest_empty_prompt());
+                assert_eq!(view.page.tracks(), view.library.recent);
+            }
+            assert_eq!(view.page.tracks(), [songs[1].clone(), songs[0].clone()]);
+        });
+    })
+}
+
+#[test]
 #[ignore = "requires an isolated desktop and libmpv; stopped player, null audio, synthetic radio"]
 fn next_reaches_radio_past_a_disliked_queue_tail() -> Result<()> {
     super::navigation::check_cache_window(async |mut ui| {

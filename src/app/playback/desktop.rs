@@ -100,7 +100,10 @@ impl Music {
                 }
                 return;
             }
-            media_controls::Event::Error(error) => self.error = Some(error),
+            media_controls::Event::Error(error) => {
+                self.media_controls = None;
+                self.error = Some(error);
+            }
             // Bootstrap handles these outside Music.
             media_controls::Event::Raise | media_controls::Event::Quit => return,
         }

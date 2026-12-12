@@ -526,7 +526,7 @@ impl Music {
         }
         self.prepare_upcoming();
         self.publish_desktop();
-        self.schedule_idle_quit(cx);
+        self.update_background_lifetime(cx);
         cx.notify();
     }
 
@@ -938,6 +938,9 @@ impl Music {
                     } else {
                         self.library.record_play(&track);
                         self.save();
+                        if self.route == Route::Recent {
+                            self.reload_current_page(cx);
+                        }
                     }
                 }
             }

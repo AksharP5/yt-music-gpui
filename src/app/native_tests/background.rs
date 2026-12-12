@@ -1,9 +1,10 @@
 //! Closing the window keeps playing on Linux, and MPRIS Raise opens it again.
 use crate::{
-    app::{CatalogRequests, Music, Playback, Startup, lifecycle},
+    app::{CatalogRequests, Music, Playback, Route, Startup, lifecycle},
     library::Repeat,
     player::{Player, PlayerOptions, tests::local_song_extractor},
     queue_source::tests::watch,
+    search::{Search, SearchFilter, SearchScope},
 };
 use anyhow::{Result, ensure};
 use gpui::{App, AppContext, AsyncApp, Entity, Task, WindowHandle};
@@ -129,7 +130,16 @@ fn closing_the_window_keeps_playing_and_raise_opens_it_again() -> Result<()> {
         move |cx| {
             let window = open(cx, &path);
             cx.spawn(async move |cx| {
-                let route = window.update(cx, |view, _, _| view.route.clone()).unwrap();
+                let route = Route::Search(Search {
+                    filter: SearchFilter::Songs,
+                    ..Search::new("Daft Punk", SearchScope::Catalog)
+                });
+                window
+                    .update(cx, |view, _, cx| {
+                        let page = crate::app::sync::tests::page(2, false);
+                        view.navigate_with_page(route.clone(), Some(page), cx);
+                    })
+                    .unwrap();
                 let music = close_while_playing(window, cx).await;
 
                 // The song ends with no window: the queue moves on and the desktop hears it.
@@ -156,8 +166,10 @@ fn closing_the_window_keeps_playing_and_raise_opens_it_again() -> Result<()> {
                 assert_eq!(reopened.entity(cx).unwrap(), music);
                 super::render::wait_for_presented_frame(reopened, cx).await;
                 let position = reopened
-                    .update(cx, |view, _, _| {
+                    .update(cx, |view, _, cx| {
                         assert!(view.route == route, "The window reopens on the same page");
+                        assert_eq!(view.search.read(cx).value(cx), "Daft Punk");
+                        assert_eq!(view.page.tracks().len(), 2);
                         assert_eq!(view.library.queue.current().unwrap().id, SONGS[2]);
                         assert_eq!(view.window_handle, Some(reopened.into()));
                         assert!(view.video.is_some());
@@ -202,6 +214,35 @@ fn expect_quit(
     armed
         .get()
         .ok_or_else(|| anyhow::anyhow!("{name}: the app quit too early"))
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "requires an isolated native desktop, private D-Bus and libmpv; local streams and null audio"]
+fn closing_while_playing_quits_if_the_desktop_controls_could_not_start() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().to_owned();
+    expect_quit("Closing without desktop controls", move |cx, armed| {
+        let owner = zbus::blocking::Connection::session().unwrap();
+        owner
+            .request_name_with_flags(NAME, zbus::fdo::RequestNameFlags::DoNotQueue.into())
+            .unwrap();
+        let window = open(cx, &path);
+        cx.spawn(async move |cx| {
+            let music = window.entity(cx).unwrap();
+            until(cx, "playing without desktop controls", |cx| {
+                playing(&music, cx, SONGS[0])
+            })
+            .await;
+            armed.set(Some(Instant::now()));
+            cx.update_window(window.into(), |_, window, cx| {
+                crate::app::close_window(window, cx)
+            })
+            .unwrap();
+            drop(owner);
+        })
+    })
+    .map(drop)
 }
 
 #[test]

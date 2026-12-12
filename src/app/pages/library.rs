@@ -116,7 +116,9 @@ impl Music {
         }
         match self.route {
             Route::Recent | Route::Library(Section::History) => true,
-            Route::Saved | Route::Library(_) => self.library.saved.is_empty(),
+            Route::Saved | Route::Library(_) => {
+                guest_collections(&self.library.saved).next().is_none()
+            }
             _ => false,
         }
     }

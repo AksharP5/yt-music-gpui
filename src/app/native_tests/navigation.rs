@@ -689,6 +689,63 @@ fn quick_edits_to_one_playlist_are_sent_in_order() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn guest_library_edits_warn_when_the_writer_is_unavailable() -> Result<()> {
+    check_cache(|view, _, cx| {
+        view.account = None;
+        view.clear_account_state(cx);
+        assert!(view.store.is_none());
+        let track = view.page.tracks()[0].clone();
+        view.navigate(Route::Saved, cx);
+        let album = serde_json::from_value(serde_json::json!({
+            "id":"MPREguest", "title":"Guest album", "subtitle":"Album"
+        }))
+        .unwrap();
+        view.save_collection(album, cx);
+        assert_eq!(view.library.saved[0].id, "MPREguest");
+        assert_eq!(
+            view.toast.as_ref().unwrap().text,
+            "Library changes are temporary"
+        );
+        view.toast = None;
+        view.toggle_like(&track, cx);
+        assert!(view.is_liked(&track));
+        assert_eq!(
+            view.toast.as_ref().unwrap().text,
+            "Library changes are temporary"
+        );
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn guest_history_keeps_scroll_positions_without_copying_local_lists() -> Result<()> {
+    check_cache(|view, _, cx| {
+        view.account = None;
+        view.clear_account_state(cx);
+        view.library.liked = page("Songs", "tail").tracks();
+        view.navigate(Route::Liked, cx);
+        view.detail_list.state.scroll_to(gpui::ListOffset {
+            item_ix: 30,
+            offset_in_item: px(12.),
+        });
+        view.navigate(Route::Recent, cx);
+        assert!(view.back.last().unwrap().page.is_none());
+
+        let removed = view.library.liked.pop().unwrap();
+        view.go_back(cx);
+        assert_eq!(view.rows.len(), view.library.liked.len());
+        assert_eq!(view.detail_list.state.logical_scroll_top().item_ix, 30);
+        assert!(view.forward.last().unwrap().page.is_none());
+
+        view.library.recent.push(removed.clone());
+        view.navigate_history(gpui::NavigationDirection::Forward, cx);
+        assert_eq!(view.rows[0].id(), removed.id);
+        assert!(!view.page_loading());
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn guest_likes_and_saves_invalidate_cached_catalog_pages() -> Result<()> {
     check_cache(|view, _, cx| {

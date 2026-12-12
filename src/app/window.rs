@@ -279,17 +279,25 @@ impl Render for Music {
         }
         // music.youtube.com titles its tab after the song only while it plays, not
         // while it loads, buffers or pauses.
-        let title = match (self.playback, self.library.queue.current()) {
+        let playing_title = match (self.playback, self.library.queue.current()) {
             (
                 Playback::Loaded {
                     paused: false,
                     buffering: false,
                 },
                 Some(track),
-            ) => format!("{} | YouTube Music", track.title),
-            _ => "YouTube Music".into(),
+            ) => Some(track.title.as_str()),
+            _ => None,
         };
-        if self.window_title != title {
+        let title_matches = match playing_title {
+            Some(title) => self.window_title.strip_suffix(" | YouTube Music") == Some(title),
+            None => self.window_title == "YouTube Music",
+        };
+        if !title_matches {
+            let title = match playing_title {
+                Some(title) => format!("{title} | YouTube Music"),
+                None => "YouTube Music".into(),
+            };
             window.set_window_title(&title);
             self.window_title = title;
         }
@@ -517,8 +525,13 @@ impl Network {
             Self::Online => (0., false),
             Self::Offline(since) => slid(since),
             Self::BackOnline(at) => {
-                let (eased, moving) = slid(at + Self::BACK_ONLINE);
-                (1. - eased, moving)
+                let hide = at + Self::BACK_ONLINE;
+                if now < hide {
+                    (1., false)
+                } else {
+                    let (eased, moving) = slid(hide);
+                    (1. - eased, moving)
+                }
             }
         }
     }
@@ -567,7 +580,7 @@ impl Music {
 /// banner and the player bar it lifts, not the page.
 pub(super) struct NetworkBanner {
     music: WeakEntity<Music>,
-    wake: Option<Task<()>>,
+    wake: Option<(Instant, Task<()>)>,
     _subscription: Subscription,
 }
 
@@ -591,16 +604,28 @@ impl Render for NetworkBanner {
         let now = Instant::now();
         let (shown, moving) = network.shown(now);
         if moving {
+            self.wake = None;
             window.request_animation_frame();
         } else if let Network::BackOnline(at) = network
             && shown > 0.
         {
             // Wake for the slide away without drawing every frame of the wait.
-            let wait = (at + Network::BACK_ONLINE).saturating_duration_since(now);
-            self.wake = Some(cx.spawn(async move |banner, cx| {
-                cx.background_executor().timer(wait).await;
-                let _ = banner.update(cx, |_, cx| cx.notify());
-            }));
+            let deadline = at + Network::BACK_ONLINE;
+            if self.wake.as_ref().is_none_or(|(due, _)| *due != deadline) {
+                let wait = deadline.saturating_duration_since(now);
+                self.wake = Some((
+                    deadline,
+                    cx.spawn(async move |banner, cx| {
+                        cx.background_executor().timer(wait).await;
+                        let _ = banner.update(cx, |banner, cx| {
+                            banner.wake = None;
+                            cx.notify();
+                        });
+                    }),
+                ));
+            }
+        } else {
+            self.wake = None;
         }
         if shown == 0. {
             return div();
@@ -760,14 +785,14 @@ impl Render for PageProgress {
             self.run = None;
             return div();
         }
-        let width = run.width(now);
-        if run.done.is_some() || width < ProgressRun::WAIT {
-            window.request_animation_frame();
-        }
         // The web draws the bar under its header, which hides it once the header
         // turns solid, and over an expanded guide, where the header has its own background.
         if music.header_solid() {
             return div();
+        }
+        let width = run.width(now);
+        if run.done.is_some() || width < ProgressRun::WAIT {
+            window.request_animation_frame();
         }
         let window_width: f32 = window.viewport_size().width.into();
         let left = if music.sidebar_compact(window_width) {
@@ -832,5 +857,28 @@ mod tests {
             let eased = cubic_bezier(0.2, 0., 0.6, 1., x);
             assert!((eased - y).abs() < 1e-3, "{x}: {eased} != {y}");
         }
+    }
+
+    #[test]
+    fn back_online_stays_still_until_its_slide_out_starts() {
+        use std::time::{Duration, Instant};
+
+        let at = Instant::now();
+        let banner = Network::BackOnline(at);
+        assert_eq!(banner.shown(at), (1., false));
+        assert_eq!(banner.shown(at + Duration::from_secs(1)), (1., false));
+        assert_eq!(
+            banner.shown(at + Network::BACK_ONLINE.saturating_sub(Duration::from_millis(1))),
+            (1., false)
+        );
+
+        let (shown, moving) = banner.shown(at + Network::BACK_ONLINE + Duration::from_millis(100));
+        assert!(moving);
+        assert!(shown > 0. && shown < 1.);
+
+        assert_eq!(
+            banner.shown(at + Network::BACK_ONLINE + Network::SLIDE),
+            (0., false)
+        );
     }
 }

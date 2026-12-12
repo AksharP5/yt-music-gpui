@@ -207,7 +207,7 @@ impl MediaControls {
             .name("music-media".into())
             .spawn(move || {
                 if let Err(error) = serve(published, events.clone(), updates) {
-                    let _ = events.try_send(Event::Error(format!(
+                    let _ = events.send_blocking(Event::Error(format!(
                         "Desktop media controls unavailable: {error:#}"
                     )));
                 }

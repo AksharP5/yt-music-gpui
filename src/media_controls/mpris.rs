@@ -89,7 +89,7 @@ pub(super) fn serve(
 ) -> Result<()> {
     let player = DesktopPlayer {
         published: published.clone(),
-        events,
+        events: events.clone(),
     };
     let root = DesktopRoot {
         events: player.events.clone(),
@@ -99,6 +99,18 @@ pub(super) fn serve(
         .serve_at(PATH, AppPlayer(player))?
         .name(NAME)?
         .build()?;
+    let bus = connection.inner().clone();
+    let _disconnect = connection.inner().executor().spawn(
+        async move {
+            bus.closed().await;
+            let _ = events
+                .send(Event::Error(
+                    "Desktop media controls unavailable: session bus disconnected".into(),
+                ))
+                .await;
+        },
+        "MPRIS disconnect",
+    );
     let mut previous = properties(&State::default());
     while updates.recv().is_ok() {
         let (state, seeked) = {

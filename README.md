@@ -8,7 +8,8 @@ A fast, native YouTube Music client for Linux and macOS, built with Rust and GPU
 - Audio and video playback with a drag-to-reorder queue, shuffle, repeat, radio and autoplay.
 - Videos with a caption track show a Captions button in the desktop player bar, even when the other controls are collapsed.
 - Player page with Up next, lyrics, credits, comments and related music. Mixes and autoplay show the website's filters (Popular, Discover, moods), which reload the songs after the current one.
-- Sign in to use your library, edit playlists and keep your YouTube Music history in sync.
+- Guests can queue songs from Liked Music. This playlist stays on the device and has no share link. History updates as each song starts.
+- Sign in to use your YouTube Music library, edit playlists and keep your history in sync.
 - Related playlists appear below the songs when YouTube supplies them, even after sorting. Back keeps your place there as a guest. Editable playlists also show Suggestions, with Refresh for another batch and Add to save a song.
 - Volume levelled between songs like the YouTube Music website (needs mpv 0.38 or newer).
 - Autoplay and Next skip songs the app knows you disliked.
@@ -91,7 +92,11 @@ For shortcuts marked CTRL/CMD, use Command on macOS and Ctrl on Linux or Windows
 
 On macOS, CMD + h hides the app, CMD + m minimizes the window and CMD + w closes it, as in the menu bar.
 
-Closing the window keeps the music playing. On macOS the app stays in the Dock: click its icon to open the window again, and press CMD + q to quit. On Linux the app keeps playing without a window while a song plays, and media keys and desktop media controls still work. Launch it again to bring the window back. Closing while nothing plays quits, and so does 30 minutes without playing once the window is closed. On Windows, closing the window quits.
+On macOS, closing the window keeps the music playing. Click the Dock icon to open the window again, or press CMD + q to quit.
+
+On Linux, closing the window keeps the music playing if desktop media controls (MPRIS) are available. Media keys still work. Launch the app again to bring the window back. If nothing is playing or desktop controls are unavailable, closing the window quits the app. While the window is closed, the app quits if it loses the connection to the desktop or goes 30 minutes without playback.
+
+On Windows, closing the window quits.
 
 In the search box, playlist Find and the playlist dialog, CTRL/CMD + z undoes an edit and CTRL/CMD + SHIFT + z redoes it.
 
@@ -159,6 +164,8 @@ In podcast episode notes, use Tab and Shift+Tab to move through links. Press Ent
 On an artist page opened in a narrow window, **About** shows the first four lines of a longer biography. Click it, or press Enter while it has focus, to show or hide the rest. A page opened in a wider window and then narrowed shows the whole biography. Either way, Tab and Shift+Tab move through its links and scroll them into view. Press Enter to open the focused link.
 
 The player keeps the selected tab when you change tracks. Lyrics, Comments and Related show when their content is unavailable.
+
+Comments load as you scroll. Open a thread to read replies. When YouTube Music offers **Show more replies**, choose it to keep reading or **Hide replies** to return to the conversation list.
 
 The player's tabs take one Tab stop. With a tab focused, the left and right arrows move between tabs instead of seeking, and the up and down arrows or Enter open the focused tab.
 
