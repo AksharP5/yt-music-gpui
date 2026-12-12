@@ -1486,6 +1486,39 @@ fn country_arrows_choose_the_highlighted_country_after_tabbing_into_rows() -> an
 }
 
 #[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn shift_tab_reveals_the_last_country_before_enter_selects_it() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            view.account = None;
+            view.page.countries = (0..12)
+                .map(|index| BrowseChoice {
+                    label: format!("Country {index}"),
+                    selected: index == 0,
+                    target: BrowseLink::new(format!("country-{index}"), format!("Country {index}")),
+                })
+                .collect();
+            view.country_picker(window, cx);
+        });
+        ui.frame().await;
+        ui.key("shift-tab").await;
+        let focused = super::render::capture_frame(ui.window, ui.cx, "country-shift-tab");
+        assert!(
+            focused
+                .pixels()
+                .filter(|p| p.0[..3] == [0x3e, 0xa6, 0xff])
+                .count()
+                > 300,
+            "The focused country's blue ring must be visible"
+        );
+        ui.key("enter").await;
+        ui.update(|view, _, _| {
+            assert!(matches!(destination(view), Route::Browse(link) if link.id == "country-11"));
+        });
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn compact_playlist_menu_focus_reveals_the_last_action() -> anyhow::Result<()> {
     use crate::{
