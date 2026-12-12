@@ -27,7 +27,7 @@ struct MpvEvent {
 
 type WakeupCallback = Option<unsafe extern "C" fn(*mut c_void)>;
 
-#[cfg(not(windows))]
+#[cfg(not(any(target_os = "linux", windows)))]
 #[link(name = "mpv")]
 unsafe extern "C" {
     fn mpv_create() -> *mut c_void;
@@ -53,7 +53,7 @@ struct MpvApi {
     _library: libloading::os::windows::Library,
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(target_os = "linux", windows)))]
 fn api() -> Result<&'static MpvApi> {
     static API: MpvApi = MpvApi {
         create: mpv_create,
@@ -64,6 +64,68 @@ fn api() -> Result<&'static MpvApi> {
         terminate_destroy: mpv_terminate_destroy,
     };
     Ok(&API)
+}
+
+#[cfg(target_os = "linux")]
+fn api() -> Result<&'static MpvApi> {
+    static API: std::sync::OnceLock<Result<MpvApi, String>> = std::sync::OnceLock::new();
+    API.get_or_init(|| MpvApi::load_linux().map_err(|error| format!("{error:#}")))
+        .as_ref()
+        .map_err(|message| anyhow::anyhow!(message.clone()))
+}
+
+#[cfg(target_os = "linux")]
+impl MpvApi {
+    fn load_linux() -> Result<Self> {
+        let dlerror = || -> String {
+            let err = unsafe { libc::dlerror() };
+            if err.is_null() {
+                "unknown dlopen error".into()
+            } else {
+                unsafe { CStr::from_ptr(err) }
+                    .to_string_lossy()
+                    .into_owned()
+            }
+        };
+        let handle =
+            unsafe { libc::dlopen(c"libmpv.so.2".as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) };
+        if handle.is_null() {
+            bail!("Could not load libmpv.so.2: {}", dlerror());
+        }
+        unsafe fn symbol<T: Copy>(
+            handle: *mut c_void,
+            name: &CStr,
+            dlerror: &impl Fn() -> String,
+        ) -> Result<T> {
+            const {
+                assert!(std::mem::size_of::<T>() == std::mem::size_of::<*mut c_void>());
+            }
+            let _ = unsafe { libc::dlerror() };
+            let ptr = unsafe { libc::dlsym(handle, name.as_ptr()) };
+            if ptr.is_null() {
+                bail!(
+                    "Could not resolve {} in libmpv.so.2: {}",
+                    name.to_string_lossy(),
+                    dlerror()
+                );
+            }
+            Ok(unsafe { std::mem::transmute_copy(&ptr) })
+        }
+        let result = (|| unsafe {
+            Ok(Self {
+                create: symbol(handle, c"mpv_create", &dlerror)?,
+                set_option_string: symbol(handle, c"mpv_set_option_string", &dlerror)?,
+                initialize: symbol(handle, c"mpv_initialize", &dlerror)?,
+                wait_event: symbol(handle, c"mpv_wait_event", &dlerror)?,
+                set_wakeup_callback: symbol(handle, c"mpv_set_wakeup_callback", &dlerror)?,
+                terminate_destroy: symbol(handle, c"mpv_terminate_destroy", &dlerror)?,
+            })
+        })();
+        if result.is_err() {
+            unsafe { libc::dlclose(handle) };
+        }
+        result
+    }
 }
 
 #[cfg(windows)]
