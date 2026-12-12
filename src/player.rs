@@ -1480,7 +1480,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "measures /proc actor wakeups and latency with libmpv, null audio and synthetic silence"]
+    #[ignore = "measures actor wakeups on Linux and playback/seek latency with libmpv, null audio and synthetic silence"]
     fn local_actor_wakeups_and_latency() {
         let directory = tempfile::tempdir().unwrap();
         let path = silent_audio(directory.path(), 120);
@@ -1498,36 +1498,43 @@ os.kill(os.getpid(), signal.SIGSTOP)
             );
         };
         wait_for(&|event| matches!(event, PlayerEvent::Speed(_)));
-        let status = fs::read_dir("/proc/self/task")
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .find(|path| {
-                fs::read_to_string(path.join("comm"))
-                    .is_ok_and(|name| name.trim() == "music-player")
-            })
-            .unwrap()
-            .join("status");
-        let switches = || -> u64 {
-            fs::read_to_string(&status)
+        #[cfg(target_os = "linux")]
+        let measure = {
+            let status = fs::read_dir("/proc/self/task")
                 .unwrap()
-                .lines()
-                .find_map(|line| {
-                    line.strip_prefix("voluntary_ctxt_switches:")
-                        .map(|n| n.trim().parse().unwrap())
+                .map(|entry| entry.unwrap().path())
+                .find(|path| {
+                    fs::read_to_string(path.join("comm"))
+                        .is_ok_and(|name| name.trim() == "music-player")
                 })
                 .unwrap()
-        };
-        let measure = |mode: &str| {
-            thread::sleep(Duration::from_secs(2));
-            for sample in 1..=3 {
-                let before = switches();
-                let start = Instant::now();
-                thread::sleep(Duration::from_secs(5));
-                println!(
-                    "mode={mode} sample={sample} wakeups_per_s={:.2}",
-                    (switches() - before) as f64 / start.elapsed().as_secs_f64()
-                );
+                .join("status");
+            let switches = move || -> u64 {
+                fs::read_to_string(&status)
+                    .unwrap()
+                    .lines()
+                    .find_map(|line| {
+                        line.strip_prefix("voluntary_ctxt_switches:")
+                            .map(|n| n.trim().parse().unwrap())
+                    })
+                    .unwrap()
+            };
+            move |mode: &str| {
+                thread::sleep(Duration::from_secs(2));
+                for sample in 1..=3 {
+                    let before = switches();
+                    let start = Instant::now();
+                    thread::sleep(Duration::from_secs(5));
+                    println!(
+                        "mode={mode} sample={sample} wakeups_per_s={:.2}",
+                        (switches() - before) as f64 / start.elapsed().as_secs_f64()
+                    );
+                }
             }
+        };
+        #[cfg(not(target_os = "linux"))]
+        let measure = |mode: &str| {
+            println!("mode={mode} wakeups_per_s=unsupported");
         };
         measure("idle");
         for trial in 1..=3 {
