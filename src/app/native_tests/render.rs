@@ -2711,6 +2711,99 @@ fn the_sidebar_rail_stays_opaque_beside_a_playing_video() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires an isolated X11 desktop and ImageMagick; fixture comments and queue"]
+fn player_tabs_restore_their_text_and_scrollbar_on_the_first_frame() -> Result<()> {
+    use PlayerTab::{Comments, UpNext};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        resize_for_render(&mut ui, (1280., 460.), |music, _, cx| {
+            music.account = None;
+            music
+                .library
+                .queue
+                .replace(crate::app::sync::tests::page(30, false).tracks(), 0);
+            music.now_playing = Some(Watch {
+                comments: crate::catalog::Continuation::from_response(
+                    "comments",
+                    &serde_json::json!({}),
+                    None,
+                )
+                .ok(),
+                ..watch_without_panels(music.library.queue.current().unwrap().clone())
+            });
+            music.player_open = true;
+            music.seed_comments_for_render();
+            music.select_player_tab(UpNext, cx);
+            music.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+        });
+        ui.frame().await;
+        ui.frame().await;
+        let click_tab = |ui: &mut NativeWindow, tab: PlayerTab| {
+            let center = ui.update(|music, _, _| {
+                music
+                    .player_page
+                    .tabs_scroll
+                    .bounds_for_item(tab as usize)
+                    .unwrap()
+                    .center()
+            });
+            ui.click(center, gpui::MouseButton::Left);
+        };
+        let panel = |ui: &mut NativeWindow, name: &str| {
+            ui.update(|music, window, _| {
+                let bounds = music
+                    .player_page
+                    .queue_scroll
+                    .0
+                    .borrow()
+                    .base_handle
+                    .bounds();
+                let device =
+                    |n: gpui::Pixels| (f32::from(n) * window.scale_factor()).round() as u32;
+                let image = capture(window, name);
+                image::imageops::crop_imm(
+                    &image,
+                    device(bounds.left()),
+                    device(bounds.top()),
+                    device(bounds.size.width),
+                    device(bounds.size.height),
+                )
+                .to_image()
+            })
+        };
+        let queue = panel(&mut ui, "queue-at-top");
+        click_tab(&mut ui, Comments);
+        ui.frame().await;
+        scroll_wheel(&mut ui, 2, 0.8, px(205.), point(px(0.), px(-60.))).await;
+        ui.frame().await;
+        ui.update(|music, _, _| {
+            let Some(crate::app::Scroller::List(list)) = &music.scroll_areas.page else {
+                panic!("Comments should be visible");
+            };
+            assert!(list.scroll_px_offset_for_scrollbar().y < px(0.));
+        });
+        let comments = panel(&mut ui, "comments-scrolled");
+        click_tab(&mut ui, UpNext);
+        ui.frame().await;
+        let restored_queue = panel(&mut ui, "queue-first-frame");
+        click_tab(&mut ui, Comments);
+        ui.frame().await;
+        let restored_comments = panel(&mut ui, "comments-first-frame");
+        assert!(
+            queue == restored_queue,
+            "Up next should still be at the top"
+        );
+        assert!(
+            comments == restored_comments,
+            "Comments should keep the reading position"
+        );
+    })
+}
+
+#[test]
 #[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
 fn arrowing_onto_a_clipped_player_tab_scrolls_it_into_view() -> Result<()> {
     super::navigation::check_cache_window(async |mut ui| {
