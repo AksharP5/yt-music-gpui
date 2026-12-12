@@ -108,6 +108,8 @@ pub struct Music {
     #[cfg(test)]
     renders: usize,
     #[cfg(test)]
+    row_rebuilds: usize,
+    #[cfg(test)]
     focus_restores: usize,
     #[cfg(test)]
     shelf_render_times: Vec<std::time::Duration>,

@@ -278,6 +278,8 @@ impl Music {
             #[cfg(test)]
             renders: 0,
             #[cfg(test)]
+            row_rebuilds: 0,
+            #[cfg(test)]
             focus_restores: 0,
             content_view,
             player_bar,

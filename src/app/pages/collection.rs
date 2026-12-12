@@ -27,8 +27,17 @@ struct EpisodeLinkFocus {
 }
 
 impl PlaylistFind {
-    pub(in crate::app) fn matches(&self, item: &Item) -> bool {
-        find_matches(&self.query, item)
+    pub(in crate::app) fn filtered_rows(&self, items: &[Item]) -> Vec<ListRow> {
+        let mut rows: Vec<_> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| find_matches(&self.query, item))
+            .map(|(index, _)| ListRow::Item(index))
+            .collect();
+        if rows.is_empty() {
+            rows.push(ListRow::EmptyPlaylist);
+        }
+        rows
     }
 
     pub(in crate::app) fn text(&self, cx: &App) -> String {
@@ -83,10 +92,17 @@ impl Music {
                 |view, input, event, window, cx| match event {
                     InputEvent::Changed => {
                         let query = input.read(cx).value().trim().to_lowercase();
-                        if let Some(find) = &mut view.playlist_find {
+                        if let Some(find) = &mut view.playlist_find
+                            && find.query != query
+                        {
                             find.query = query;
+                            if find.filtering() {
+                                view.list_rows = find.filtered_rows(&view.rows);
+                                view.detail_list.reset_rows(view.list_rows.len());
+                            } else {
+                                view.rebuild_rows();
+                            }
                         }
-                        view.rebuild_rows();
                         cx.notify();
                     }
                     InputEvent::Blur => view.close_playlist_find(window, cx),
