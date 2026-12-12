@@ -445,7 +445,7 @@ if not hasattr(Gio, "DesktopAppInfo"):
     fi
     if ! helper runtime "$runtime_zip" "${deno_version:-}"; then
         if [ "$action" = check ]; then
-            printf '%s\n' 'No supported JavaScript runtime. Re-run the installer to add private Deno.' >&2
+            printf '%s\n' 'Re-run the installer to restore yt-dlp or add private Deno.' >&2
             exit 1
         fi
         printf 'Installing private Deno %s (%s bytes download).\n' "$deno_version" "$deno_size"
