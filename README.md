@@ -114,6 +114,8 @@ Shuffle switches between shuffled and regular playback for albums, playlists, ar
 
 PAGE UP and PAGE DOWN scroll the page, the player page's open tab or an open dialog by most of a screen. HOME and END jump to the top or bottom, and the up and down arrows scroll a little, as in a browser. While a shelf has focus, the left and right arrows scroll it a little instead of seeking. They scroll the guide instead while one of its playlists has focus and, with no control focused, the guide or album header under the pointer.
 
+In the Charts country menu, Tab and Shift+Tab scroll the focused country into view. Press Enter to select it.
+
 ### Playback
 
 | Key | Action |

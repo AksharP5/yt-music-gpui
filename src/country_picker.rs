@@ -33,8 +33,12 @@ const LIST_HEIGHT: f32 = 438.;
 impl EventEmitter<CountryPickerEvent> for CountryPicker {}
 
 impl CountryPicker {
-    pub fn new(choices: Vec<BrowseChoice>, divider: Option<usize>, cx: &mut Context<Self>) -> Self {
-        let scroll = ScrollHandle::new();
+    pub fn new(
+        choices: Vec<BrowseChoice>,
+        divider: Option<usize>,
+        scroll: ScrollHandle,
+        cx: &mut Context<Self>,
+    ) -> Self {
         if let Some(selected) = choices.iter().position(|choice| choice.selected) {
             scroll.scroll_to_item(selected);
         }

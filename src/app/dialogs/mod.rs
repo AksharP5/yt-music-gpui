@@ -370,8 +370,14 @@ impl Music {
         if self.page.countries.is_empty() {
             return;
         }
+        self.menu_scroll = ScrollHandle::new();
         let picker = cx.new(|cx| {
-            CountryPicker::new(self.page.countries.clone(), self.page.country_divider, cx)
+            CountryPicker::new(
+                self.page.countries.clone(),
+                self.page.country_divider,
+                self.menu_scroll.clone(),
+                cx,
+            )
         });
         self.open_overlay(Overlay::CountryPicker(picker.clone()), window, cx);
         self.overlay_subscription = Some(cx.subscribe_in(
@@ -530,7 +536,7 @@ impl Music {
                 Some(1 + usize::from(track_menu_subtitle(track).is_some()))
             }
             Some(Overlay::Collection(_) | Overlay::Selection) => Some(1),
-            Some(Overlay::SettingChoices(..)) => Some(0),
+            Some(Overlay::SettingChoices(..) | Overlay::CountryPicker(_)) => Some(0),
             _ => None,
         };
         if let Some(preamble) = menu_preamble {
