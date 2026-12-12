@@ -168,7 +168,7 @@ pub(in crate::app) fn stacked_wheel(
                 scroller.scroll_by_px(-delta.y);
                 cx.stop_propagation();
                 if scroller.position() != before {
-                    notify(&music, cx);
+                    notify(Surface::Page, &music, cx);
                 }
             });
         },
@@ -650,7 +650,7 @@ fn scrollbar(
                             * REPEAT_PAGES_PER_SECOND
                             * now.saturating_duration_since(last_step).as_secs_f32();
                         scroller.scroll_by_px(if pointer < thumb.top { -step } else { step });
-                        notify(&music, cx);
+                        notify(surface, &music, cx);
                     }
                     bar.press = Some(Press::Track {
                         pointer,
@@ -699,7 +699,7 @@ fn scrollbar(
                         }
                         let moved = (event.position.y - grab - track.top()) / travel;
                         move_scroller.scroll_to_px(moved.clamp(0., 1.) * max);
-                        notify(&move_music, cx);
+                        notify(surface, &move_music, cx);
                     }
                     Some(Press::Track {
                         since, last_step, ..
@@ -751,7 +751,7 @@ fn scrollbar(
                         since: now,
                         last_step: now,
                     });
-                    notify(&down_music, cx);
+                    notify(surface, &down_music, cx);
                 }
                 cx.notify(view);
             });
@@ -777,9 +777,27 @@ fn scrollbar(
     .size_full()
 }
 
-/// Redraws the area a scrollbar moved.
-fn notify(music: &WeakEntity<Music>, cx: &mut App) {
-    let _ = music.update(cx, |_, cx| cx.notify());
+/// Redraws only the view owning the scrolled surface, keeping sibling cached views warm.
+fn notify(surface: Surface, music: &WeakEntity<Music>, cx: &mut App) {
+    let Some(music) = music.upgrade() else {
+        return;
+    };
+    match surface {
+        Surface::Page => {
+            let content = music.read(cx).content_view.entity_id();
+            cx.notify(content);
+        }
+        Surface::Guide => {
+            let view = music.read(cx);
+            if view.guide_drawer {
+                cx.notify(music.entity_id());
+            } else {
+                let sidebar = view.content_view.read(cx).sidebar_view.entity_id();
+                cx.notify(sidebar);
+            }
+        }
+        Surface::Dialog => cx.notify(music.entity_id()),
+    }
 }
 
 impl Music {

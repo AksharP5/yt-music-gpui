@@ -4505,3 +4505,210 @@ fn artist_biography_reveals_links_and_ignores_secondary_clicks() -> anyhow::Resu
         }
     })
 }
+
+#[test]
+#[ignore = "requires an isolated desktop; set YT_MUSIC_NATIVE_TESTS=1"]
+fn cached_chrome_keeps_scrollbar_and_guide_in_sync() -> Result<()> {
+    use crate::catalog::{Collection, Track};
+
+    super::run_window_test(
+        "Cached chrome scrollbar and guide sync",
+        Some(Duration::from_secs(90)),
+        move |cx| {
+            let window = cx
+                .open_window(
+                    super::popup(point(px(0.), px(0.)), size(px(1320.), px(860.)), true, None),
+                    |window, cx| {
+                        cx.new(|cx| {
+                            let mut music = Music::new(Startup::Guest, None, window, cx);
+                            super::isolate_playback(&mut music);
+                            let (tx, _rx) = async_channel::bounded(8);
+                            super::intercept_guest_requests(&mut music, tx);
+                            music.library.liked = (0..200)
+                                .map(|i| {
+                                    serde_json::from_value::<Track>(serde_json::json!({
+                                        "id": format!("like{i:07}"),
+                                        "title": format!("Liked Song {i}"),
+                                        "artist": format!("Artist {i}"),
+                                        "album": format!("Album {}", i % 20),
+                                        "duration": 180 + (i % 90),
+                                    }))
+                                    .unwrap()
+                                })
+                                .collect();
+                            let active = music.library.liked[0].clone();
+                            music.library.queue.replace(vec![active], 0);
+                            music.playback = Playback::Loaded {
+                                paused: true,
+                                buffering: false,
+                            };
+                            music.sidebar_collapsed = false;
+                            music.navigate(Route::Liked, cx);
+                            music
+                        })
+                    },
+                )
+                .unwrap();
+            cx.spawn(async move |cx| {
+                let mut ui = NativeWindow { window, cx };
+                ui.frame().await;
+                ui.frame().await;
+
+                // 1. Toggle guide in both directions (collapse then expand), move across the
+                // header without touching any song row, verify zero idle redraws, and drag
+                // the scrollbar thumb cleanly deep into Liked Music.
+                for collapsed in [true, false] {
+                    ui.update(|music, _, cx| {
+                        music.detail_list.state.scroll_to_reveal_item(0);
+                        music.sidebar_collapsed = collapsed;
+                        cx.notify();
+                    });
+                    ui.frame().await;
+                    ui.frame().await;
+                    ui.frame().await;
+
+                    let (max_y, width) = ui.update(|music, window, _| {
+                        (
+                            music.detail_list.state.max_offset_for_scrollbar().y,
+                            f32::from(window.viewport_size().width),
+                        )
+                    });
+                    assert!(
+                        max_y > px(5000.),
+                        "collapsed={collapsed}: scrollbar max offset stayed stale at {max_y:?}"
+                    );
+
+                    // Move straight across the header to the right scrollbar edge.
+                    let sb_x = px(width - 5.);
+                    ui.hover(point(px(200.), px(20.))).await;
+                    ui.hover(point(sb_x, px(18.))).await;
+                    let before_idle = ui.update(|music, _, cx| music.content_view.read(cx).renders);
+                    ui.cx
+                        .background_executor()
+                        .timer(Duration::from_millis(500))
+                        .await;
+                    let after_idle = ui.update(|music, _, cx| music.content_view.read(cx).renders);
+                    assert_eq!(
+                        after_idle, before_idle,
+                        "collapsed={collapsed}: width-change refresh caused idle redraws"
+                    );
+
+                    // Grab thumb at the top and drag to y=351 (skipping frame 0 where header_solid flips).
+                    ui.press(point(sb_x, px(18.))).await;
+                    ui.drag_to(point(sb_x, px(60.))).await;
+                    let before_drag = ui.update(|music, _, cx| {
+                        let content = music.content_view.read(cx);
+                        (
+                            content.header_view.read(cx).renders,
+                            content.sidebar_view.read(cx).renders,
+                            music.player_bar.read(cx).renders,
+                        )
+                    });
+                    for y in [140., 220., 290., 351.] {
+                        ui.drag_to(point(sb_x, px(y))).await;
+                    }
+                    let (after_drag, landed) = ui.update(|music, _, cx| {
+                        let content = music.content_view.read(cx);
+                        (
+                            (
+                                content.header_view.read(cx).renders,
+                                content.sidebar_view.read(cx).renders,
+                                music.player_bar.read(cx).renders,
+                            ),
+                            music.detail_list.state.logical_scroll_top().item_ix,
+                        )
+                    });
+                    ui.release(point(sb_x, px(351.)));
+                    ui.frame().await;
+                    assert!(
+                        landed >= 40,
+                        "collapsed={collapsed}: first scrollbar drag only reached song {landed}"
+                    );
+                    assert_eq!(
+                        after_drag, before_drag,
+                        "collapsed={collapsed}: scrollbar drag redrew cached chrome/bar"
+                    );
+                }
+
+                // 2. Saving a guest playlist updates the cached guide immediately and Tab
+                // focus lands on that playlist row.
+                let before_save = ui.update(|music, _, cx| {
+                    music.content_view.read(cx).sidebar_view.read(cx).renders
+                });
+                ui.update(|music, _, cx| {
+                    let playlist: Collection = serde_json::from_value(serde_json::json!({
+                        "id": "VLPLguestcheck1",
+                        "title": "Guest Saved Mix",
+                        "subtitle": "Playlist • 12 songs",
+                    }))
+                    .unwrap();
+                    music.save_collection(playlist, cx);
+                });
+                ui.frame().await;
+                let (after_save, count) = ui.update(|music, _, cx| {
+                    (
+                        music.content_view.read(cx).sidebar_view.read(cx).renders,
+                        music.sidebar_playlist_count(),
+                    )
+                });
+                assert!(
+                    after_save > before_save,
+                    "saving a guest playlist did not redraw sidebar"
+                );
+                assert_eq!(count, 1);
+
+                ui.update(|music, window, cx| {
+                    window.focus(&music.guide_toggle, cx);
+                });
+                let mut reached_saved = false;
+                for _ in 0..20 {
+                    key(window, ui.cx, "tab").await;
+                    if ui.update(|music, window, _| music.sidebar_focus.focused(window) == Some(0))
+                    {
+                        reached_saved = true;
+                        break;
+                    }
+                }
+                assert!(
+                    reached_saved,
+                    "Tab did not reach the newly saved guest playlist in the cached sidebar"
+                );
+
+                // 3. Updating search text redraws HeaderView without redrawing the page,
+                // sidebar or player bar.
+                ui.update(|music, window, cx| music.open_search(window, cx));
+                ui.frame().await;
+                let before_search = ui.update(|music, _, cx| {
+                    let content = music.content_view.read(cx);
+                    (
+                        content.renders,
+                        content.header_view.read(cx).renders,
+                        content.sidebar_view.read(cx).renders,
+                        music.player_bar.read(cx).renders,
+                    )
+                });
+                for step in 0..5 {
+                    ui.update(|music, _, cx| {
+                        music
+                            .search
+                            .update(cx, |s, cx| s.set_query(format!("mix {step}"), cx));
+                    });
+                    ui.frame().await;
+                }
+                let after_search = ui.update(|music, _, cx| {
+                    let content = music.content_view.read(cx);
+                    (
+                        content.renders,
+                        content.header_view.read(cx).renders,
+                        content.sidebar_view.read(cx).renders,
+                        music.player_bar.read(cx).renders,
+                    )
+                });
+                assert!(after_search.1 > before_search.1);
+                assert_eq!(after_search.0, before_search.0);
+                assert_eq!(after_search.2, before_search.2);
+                assert_eq!(after_search.3, before_search.3);
+            })
+        },
+    )
+}
