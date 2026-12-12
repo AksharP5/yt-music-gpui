@@ -18,7 +18,7 @@ install_main() {
         --help|-h)
             printf '%s\n' 'Usage: sh install.sh [--archive FILE | --check-deps | --uninstall | --help]' \
                 'Without options, installs or updates the latest release in your home folder.' \
-                '--check-deps checks an existing install and offers to install missing system packages.' \
+                '--check-deps reports missing dependencies without installing anything.' \
                 'Local archives require FILE.sha256 alongside them. No library or account data is removed.'
             exit 0 ;;
     esac
