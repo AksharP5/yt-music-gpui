@@ -3287,6 +3287,38 @@ fn read_more_wraps_the_whole_comment() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires an isolated native window; uses fixture comments"]
+fn hiding_replies_keeps_the_same_toggle_under_the_pointer() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|music, _, _| {
+            prepare_panel_song(music);
+        });
+        for nested in [false, true] {
+            let (list, toggle) = ui.update(|music, _, cx| {
+                let thread = music.seed_open_thread_for_test(nested);
+                music.select_player_tab(PlayerTab::Comments, cx);
+                cx.notify();
+                thread
+            });
+            ui.frame().await;
+            let count = list.item_count();
+            let bounds = list.bounds_for_item(toggle).unwrap();
+            let button = bounds.origin + point(px(110.), px(30.));
+            ui.click(button, gpui::MouseButton::Left);
+            ui.frame().await;
+            assert!(list.item_count() < count);
+            ui.click(button, gpui::MouseButton::Left);
+            ui.frame().await;
+            assert_eq!(
+                list.item_count(),
+                count,
+                "reopen at {button:?}, nested={nested}"
+            );
+        }
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data"]
 fn failed_lyrics_offer_a_retry_that_asks_again() -> Result<()> {
     super::navigation::check_cache_window(async |mut ui| {
