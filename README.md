@@ -160,6 +160,8 @@ On an artist page opened in a narrow window, **About** shows the first four line
 
 The player keeps the selected tab when you change tracks. Lyrics, Comments and Related show when their content is unavailable.
 
+Comments load as you scroll. Open a thread to read replies. When YouTube Music offers **Show more replies**, choose it to keep reading or **Hide replies** to return to the conversation list.
+
 The player's tabs take one Tab stop. With a tab focused, the left and right arrows move between tabs instead of seeking, and the up and down arrows or Enter open the focused tab.
 
 When YouTube Music has timings for a song, Lyrics highlights the line being sung and keeps it in view. Scroll to read elsewhere; the lyrics return to the current line about three seconds after you stop. Click a line to play from it. Songs without timings show plain lyrics.
