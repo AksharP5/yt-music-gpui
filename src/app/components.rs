@@ -570,11 +570,7 @@ impl Music {
         {
             return;
         }
-        let sidebar_count = if self.account.is_some() {
-            self.sidebar_playlists.len()
-        } else {
-            self.library.saved.len()
-        };
+        let sidebar_count = self.sidebar_playlist_count();
         let up_next = self.up_next_layout();
         let queue_count = up_next.stops();
         let advanced = self

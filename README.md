@@ -8,8 +8,9 @@ A fast, native YouTube Music client for Linux and macOS, built with Rust and GPU
 - Audio and video playback with a drag-to-reorder queue, shuffle, repeat, radio and autoplay.
 - Videos with a caption track show a Captions button in the desktop player bar, even when the other controls are collapsed.
 - Player page with Up next, lyrics, credits, comments and related music. Mixes and autoplay show the website's filters (Popular, Discover, moods), which reload the songs after the current one.
-- Sign in to use your library, edit playlists and keep your YouTube Music history in sync.
-- Related playlists appear below the songs when YouTube supplies them. Editable playlists also show Suggestions, with Refresh for another batch and Add to save a song.
+- Guests can queue songs from Liked Music. This playlist stays on the device and has no share link. History updates as each song starts.
+- Sign in to use your YouTube Music library, edit playlists and keep your history in sync.
+- Related playlists appear below the songs when YouTube supplies them, even after sorting. Back keeps your place there as a guest. Editable playlists also show Suggestions, with Refresh for another batch and Add to save a song.
 - Volume levelled between songs like the YouTube Music website (needs mpv 0.38 or newer).
 - Autoplay and Next skip songs the app knows you disliked.
 - Picks up the last song where you left off after a restart.
@@ -45,7 +46,7 @@ curl -fsSL https://github.com/AksharP5/yt-music-gpui/releases/latest/download/in
 
 The script installs into your home folder, tells you which system packages are missing and asks before using sudo. Run it again to upgrade.
 
-Run `sh install.sh --check-deps` to check an existing install. It can offer to install missing system packages but does not reinstall the app. Run `sh install.sh --help` for usage.
+Run `sh install.sh --check-deps` to check an existing install without installing anything. If system packages are missing, it prints the command to install them and exits with status 1. Run `sh install.sh --help` for usage.
 
 If you already have the release tarball and its matching `.sha256` file, use `sh install.sh --archive /path/to/release.tar.gz`. Offline upgrades require the pinned yt-dlp and a supported Deno. If you use the installer’s private Deno, its version must match the release pin.
 

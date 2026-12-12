@@ -4,9 +4,11 @@ Bug reports, fixes and focused features are welcome. For a larger change, open a
 
 ## Setup
 
-On Linux you need stable Rust, a C compiler, pkg-config, and development files for libmpv, EGL, GLES, Wayland, X11, Xext, xcb, xkbcommon and fontconfig. On Arch, install `base-devel` and use the dependency lists in [`packaging/PKGBUILD`](packaging/PKGBUILD).
+To build on Linux, use stable Rust, a C compiler, pkg-config, and development files for libmpv, EGL, GLES, Wayland, X11, Xext, xcb, xkbcommon, xkbcommon-x11, fontconfig and FreeType. On Arch, install `base-devel` and use the dependency lists in [`packaging/PKGBUILD`](packaging/PKGBUILD). On Debian and Ubuntu, [the CI setup](.github/actions/setup/install-linux) lists the build packages.
 
-On Debian and Ubuntu, [the CI setup](.github/actions/setup/install-linux) lists the build packages. Running the app also needs a working Vulkan driver. Sign-in needs system Python 3, xdg-utils and libsecret's `secret-tool`, plus KWallet's `kwallet-query` on KDE Plasma for Chromium-family browsers. Firefox and Zen also need PyGObject and GIO introspection (`python-gobject` and `glib2` on Arch, `python3-gi` and `gir1.2-glib-2.0` on Debian and Ubuntu). Without a Secret Service keyring, you can keep the session in memory or choose **Save without a keyring** (see [SECURITY.md](SECURITY.md)).
+To run the Linux app, you need a working Vulkan driver. Put `yt-dlp` and `deno` on your desktop session's `PATH`. The player won't start without yt-dlp, even in guest mode. yt-dlp uses Deno when a stream needs JavaScript.
+
+Sign-in on Linux needs system Python 3, xdg-utils and libsecret's `secret-tool`, plus KWallet's `kwallet-query` on KDE Plasma for Chromium-family browsers. Firefox and Zen also need PyGObject and GIO introspection (`python-gobject` and `glib2` on Arch, `python3-gi` and `gir1.2-glib-2.0` on Debian and Ubuntu). Without a Secret Service keyring, you can keep the session in memory or choose **Save without a keyring** (see [SECURITY.md](SECURITY.md)).
 
 On macOS, install Xcode's command line tools and `brew install mpv yt-dlp deno`, then build with `cargo build --release --locked`. See [Release](#release) to package it as an app. Source builds use Homebrew's libmpv; the macOS app ships an LGPL libmpv built from source (see [Release](#release)). On macOS, sign-in runs the browser reader with Apple's `/usr/bin/python3` from the command line tools; the app uses its bundled Python. Media keys and Control Center's Now Playing work on macOS, and CI checks the build on Apple Silicon with macOS 15.
 
@@ -23,7 +25,7 @@ bin/install
 
 On Linux, `bin/install` copies the app to `~/.local/bin` and the launcher, icon and licenses under `${XDG_DATA_HOME:-~/.local/share}`. It does not install dependencies or the reviewed yt-dlp; with any other yt-dlp version, signed-in lookups fall back to guest extraction. Deno runs the player JavaScript for yt-dlp, including when guest playback falls back to yt-dlp. Node, Bun and QuickJS are never used (see [SECURITY.md](SECURITY.md)).
 
-`yt-music-gpui --version` prints the app version on the first line, followed by the detected yt-dlp and Deno paths.
+The Linux launcher works even if `~/.local/bin` is missing from the desktop's `PATH`. Run `~/.local/bin/yt-music-gpui --version` to see the app version and the yt-dlp and Deno paths the app detects in your shell.
 
 ## How playback works
 
@@ -36,6 +38,8 @@ Starting a playlist, album or mix fetches its queue on a separate worker so it c
 Account playback uses an extractor (`src/ytdlp_account.py`) reviewed against one yt-dlp release, pinned in that file. If the version differs or the version check takes more than three seconds, the app falls back to guest streams and says so. A weekly CI job tests each new yt-dlp release so the pin can be bumped. The app hands the account to the extractor as one JSON line on its stdin. Credentials never appear in an argument, an environment variable or a file.
 
 Playback sockets and the extractor live in a private directory under `$XDG_RUNTIME_DIR` (`/tmp` on macOS, where `$TMPDIR` can be too long for a socket path; `%LOCALAPPDATA%\yt-music-gpui\runtime` on Windows), removed on normal shutdown, SIGTERM and SIGINT. The queue, preferences and guest library live in `${XDG_DATA_HOME:-~/.local/share}/yt-music-gpui/library.json` (`~/Library/Application Support/yt-music-gpui/library.json` on macOS, `%LOCALAPPDATA%\yt-music-gpui\library.json` on Windows).
+
+If the app can't read an existing `library.json`, it leaves the file untouched. Guest likes and collection edits work until you quit, with a reminder that the changes are temporary.
 
 libmpv can report a truncated download as the end of a track. When playback stops well before the measured duration, the app requests a fresh stream and resumes the same track at its last confirmed position. It retries again only after 30 seconds of playback since the last retry; seeking doesn't count as playback, so a stream that keeps failing at the same spot stops with an error. Play then tries again from where it stopped.
 

@@ -131,6 +131,14 @@ impl Music {
             .into_any_element()
     }
 
+    pub(in crate::app) fn sidebar_playlist_count(&self) -> usize {
+        if self.account.is_some() {
+            self.sidebar_playlists.len()
+        } else {
+            guest_collections(&self.library.saved).count()
+        }
+    }
+
     pub(in crate::app) fn sidebar(
         &self,
         compact: bool,
@@ -359,15 +367,10 @@ impl Music {
                     })),
             );
         }
-        let playlists = if self.account.is_some() {
-            &self.sidebar_playlists
-        } else {
-            &self.library.saved
-        };
         sidebar = sidebar.child(
             uniform_list(
                 "sidebar-playlists",
-                playlists.len(),
+                self.sidebar_playlist_count(),
                 cx.processor(|view, range: std::ops::Range<usize>, window, cx| {
                     if view.account.is_some()
                         && range.end.saturating_add(5) >= view.sidebar_playlists.len()
@@ -379,14 +382,17 @@ impl Music {
                     }
                     view.sidebar_focus
                         .retain(range.clone(), window, |index| index);
-                    let playlists = if view.account.is_some() {
-                        &view.sidebar_playlists
-                    } else {
-                        &view.library.saved
-                    };
+                    let mut local = guest_collections(&view.library.saved).skip(range.start);
                     range
-                        .map(|index| {
-                            let playlist = &playlists[index];
+                        .filter_map(|index| {
+                            let playlist = if view.account.is_some() {
+                                view.sidebar_playlists.get(index)?
+                            } else {
+                                local.next()?
+                            };
+                            Some((index, playlist))
+                        })
+                        .map(|(index, playlist)| {
                             let link = BrowseLink::new(playlist.id.clone(), playlist.title.clone());
                             div()
                                 .id(("sidebar-playlist", index))
