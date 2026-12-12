@@ -18,7 +18,7 @@ install_main() {
         --help|-h)
             printf '%s\n' 'Usage: sh install.sh [--archive FILE | --check-deps | --uninstall | --help]' \
                 'Without options, installs or updates the latest release in your home folder.' \
-                '--check-deps checks an existing install and offers to install missing system packages.' \
+                '--check-deps reports missing dependencies without installing anything.' \
                 'Local archives require FILE.sha256 alongside them. No library or account data is removed.'
             exit 0 ;;
     esac
@@ -445,7 +445,7 @@ if not hasattr(Gio, "DesktopAppInfo"):
     fi
     if ! helper runtime "$runtime_zip" "${deno_version:-}"; then
         if [ "$action" = check ]; then
-            printf '%s\n' 'No supported JavaScript runtime. Re-run the installer to add private Deno.' >&2
+            printf '%s\n' 'Re-run the installer to restore yt-dlp or add private Deno.' >&2
             exit 1
         fi
         printf 'Installing private Deno %s (%s bytes download).\n' "$deno_version" "$deno_size"
