@@ -23,7 +23,7 @@ bin/install
 
 On Linux, `bin/install` copies the app to `~/.local/bin` and the launcher, icon and licenses under `${XDG_DATA_HOME:-~/.local/share}`. It does not install dependencies or the reviewed yt-dlp; with any other yt-dlp version, signed-in lookups fall back to guest extraction. Deno runs the player JavaScript for yt-dlp, including when guest playback falls back to yt-dlp. Node, Bun and QuickJS are never used (see [SECURITY.md](SECURITY.md)).
 
-`yt-music-gpui --version` prints the app version on the first line, followed by the detected yt-dlp and Deno paths.
+The Linux launcher works even if `~/.local/bin` is missing from the desktop's `PATH`. Run `~/.local/bin/yt-music-gpui --version` to see the app version and the yt-dlp and Deno paths the app detects in your shell.
 
 ## How playback works
 
