@@ -77,7 +77,9 @@ fn prepares_and_plays_the_next_song_without_rendering() -> Result<()> {
                     .update(cx, |_, win, _| win.minimize_window())
                     .unwrap();
                 #[cfg(target_os = "linux")]
-                window.update(cx, |_, win, _| unmap_x11(win)).unwrap();
+                window
+                    .update(cx, |_, win, _| set_x11_mapped(win, false))
+                    .unwrap();
                 let hidden = |cx: &mut AsyncApp| {
                     window
                         .update(cx, |_, win, _| !win.visibility().is_visible())
@@ -325,15 +327,69 @@ fi
     drop(forward_events);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires an isolated X11 window and private D-Bus; synthetic playback only"]
+fn hiding_the_window_discards_an_unreleased_seek() -> Result<()> {
+    use gpui::{MouseButton, point, px};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let (player, _commands) = crate::player::record_mpv_commands();
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.player = Some(player);
+            view.library
+                .queue
+                .replace(watch(&["aaaaaaaaaaa"], None, None).queue, 0);
+            view.active_id = Some(1);
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            view.measured_duration = Some(("aaaaaaaaaaa".into(), 100.));
+            view.position = 25.;
+            cx.notify();
+        });
+        ui.frame().await;
+        let bar = ui.update(|view, _, _| view.seek_bounds.get());
+        let at = |fraction| point(bar.left() + bar.size.width * fraction, bar.center().y);
+        ui.hover(at(0.25)).await;
+        ui.press(at(0.25)).await;
+        ui.drag_to(at(0.75)).await;
+        ui.update(|view, _, _| assert_eq!(view.seek_drag_position(), Some(75.)));
+
+        let window = ui.window;
+        for mapped in [false, true] {
+            ui.update(|_, win, _| set_x11_mapped(win, mapped));
+            until(ui.cx, "window visibility change", |cx| {
+                window
+                    .update(cx, |_, win, _| win.is_visible() == mapped)
+                    .unwrap()
+            })
+            .await;
+        }
+        ui.frame().await;
+        let preview = ui.update(|view, _, _| view.seek_drag_position());
+        ui.click(point(px(950.), px(30.)), MouseButton::Left);
+        ui.update(|view, _, _| {
+            assert_eq!(view.playback_position(), 25.);
+            assert!(view.pending_seek.is_none());
+            assert_eq!(preview, None);
+        });
+    })
+}
+
 // Xvfb has no window manager to handle minimize requests. Unmapping the
 // live window delivers UnmapNotify to GPUI and stops its frame timer.
 #[cfg(target_os = "linux")]
-fn unmap_x11(window: &gpui::Window) {
+fn set_x11_mapped(window: &gpui::Window, mapped: bool) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     unsafe extern "C" {
         fn XOpenDisplay(name: *const libc::c_char) -> *mut libc::c_void;
         fn XUnmapWindow(display: *mut libc::c_void, window: libc::c_ulong) -> libc::c_int;
+        fn XMapWindow(display: *mut libc::c_void, window: libc::c_ulong) -> libc::c_int;
         fn XCloseDisplay(display: *mut libc::c_void) -> libc::c_int;
     }
 
@@ -341,16 +397,20 @@ fn unmap_x11(window: &gpui::Window) {
     else {
         panic!("Run the background playback test on X11");
     };
-    assert!(
-        window.is_visible(),
-        "Player must be visible before unmapping"
-    );
+    assert_ne!(window.is_visible(), mapped);
     // SAFETY: DISPLAY identifies the test server and GPUI owns this live XID.
     // Closing our separate connection flushes the request before returning.
     unsafe {
         let display = XOpenDisplay(std::ptr::null());
-        assert!(!display.is_null(), "Connect to X11 to unmap the player");
-        XUnmapWindow(display, handle.window.get().into());
+        assert!(
+            !display.is_null(),
+            "Connect to X11 to change player visibility"
+        );
+        if mapped {
+            XMapWindow(display, handle.window.get().into());
+        } else {
+            XUnmapWindow(display, handle.window.get().into());
+        }
         XCloseDisplay(display);
     }
 }
