@@ -207,6 +207,35 @@ fn expect_quit(
 #[test]
 #[cfg(target_os = "linux")]
 #[ignore = "requires an isolated native desktop, private D-Bus and libmpv; local streams and null audio"]
+fn closing_while_playing_quits_if_the_desktop_controls_could_not_start() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().to_owned();
+    expect_quit("Closing without desktop controls", move |cx, armed| {
+        let owner = zbus::blocking::Connection::session().unwrap();
+        owner
+            .request_name_with_flags(NAME, zbus::fdo::RequestNameFlags::DoNotQueue.into())
+            .unwrap();
+        let window = open(cx, &path);
+        cx.spawn(async move |cx| {
+            let music = window.entity(cx).unwrap();
+            until(cx, "playing without desktop controls", |cx| {
+                playing(&music, cx, SONGS[0])
+            })
+            .await;
+            armed.set(Some(Instant::now()));
+            cx.update_window(window.into(), |_, window, cx| {
+                crate::app::close_window(window, cx)
+            })
+            .unwrap();
+            drop(owner);
+        })
+    })
+    .map(drop)
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "requires an isolated native desktop, private D-Bus and libmpv; local streams and null audio"]
 fn closing_the_window_while_paused_quits() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().to_owned();
