@@ -524,6 +524,7 @@ pub(in crate::app) struct NavigationState {
     pub(in crate::app) page_error: Option<String>,
     pub(in crate::app) detail_list: DetailList,
     pub(in crate::app) shelf_scroll: HashMap<usize, ScrollHandle>,
+    related: Option<Box<suggestions::Suggestions>>,
 }
 
 impl Music {
@@ -708,7 +709,9 @@ impl Music {
     /// Where a link to `route` goes. A guest's Liked Music is the local list of liked songs.
     fn destination(&self, route: Route) -> Route {
         match route {
-            Route::Browse(link) if self.account.is_none() && link.id == "VLLM" => Route::Liked,
+            Route::Browse(link) if self.account.is_none() && link.id == LIKED_MUSIC_ID => {
+                Route::Liked
+            }
             route => route,
         }
     }
@@ -806,7 +809,6 @@ impl Music {
                 coverage: self.sync.page_coverage,
             });
         }
-        self.clear_suggestions();
         self.playlist_find = None;
         self.selected_songs.clear();
         if self.route != *route {
@@ -816,6 +818,8 @@ impl Music {
             if self.back.len() > 12 {
                 self.back.remove(0);
             }
+        } else {
+            self.clear_suggestions();
         }
         self.forward_page = Some(ForwardPage::new(
             self.list_id.wrapping_add(1),
@@ -838,15 +842,22 @@ impl Music {
     }
 
     fn take_navigation_state(&mut self) -> NavigationState {
+        let related = self
+            .suggestions
+            .take_if(|s| self.account.is_none() && !s.related.is_empty())
+            .map(Box::new);
+        self.clear_suggestions();
+        let local = self.account.is_none() && self.route.library_section().is_some();
         let loaded = !self.rows.is_empty()
             || (!self.catalog_requests.is_loading(CatalogTarget::Page)
                 && self.sync.page_error.is_none());
         NavigationState {
             route: self.route.clone(),
-            page: loaded.then(|| std::mem::take(&mut self.page)),
+            page: (loaded && !local).then(|| std::mem::take(&mut self.page)),
             fetched_at: self.sync.page_fetched_at,
             coverage: self.sync.page_coverage,
             page_error: self.sync.page_error.take(),
+            related,
             shelf_scroll: std::mem::take(&mut self.shelf_scroll),
             detail_list: std::mem::replace(&mut self.detail_list, DetailList::new()),
         }
@@ -1118,7 +1129,6 @@ impl Music {
         self.guide_drawer = false;
         self.focus_after_navigation(cx);
         self.focus_page = self.keyboard_in_use;
-        self.clear_suggestions();
         self.playlist_find = None;
         self.selected_songs.clear();
         let previous = self.take_navigation_state();
@@ -1146,11 +1156,13 @@ impl Music {
             self.sync.page_error = state.page_error;
             self.error = self.sync.page_error.clone();
             self.notice = None;
+            if let Some(mut related) = state.related {
+                related.visit = self.list_id;
+                self.suggestions = Some(*related);
+            }
             self.rebuild_rows();
             if self.account.is_some() {
                 self.revalidate_page(cx);
-            } else {
-                self.refresh_local();
             }
         } else {
             self.route = state.route.clone();
@@ -1267,6 +1279,7 @@ impl Music {
             (Err(error), Network::Online | Network::BackOnline(_)) if pages::is_offline(error) => {
                 self.network = Network::Offline(Instant::now());
                 self.network_recheck = Some(self.recheck_network(cx));
+                cx.notify();
             }
             (Ok(_), Network::Offline(_)) => {
                 self.network = Network::BackOnline(Instant::now());
@@ -1381,7 +1394,12 @@ impl Music {
                     self.replay_playlist_edits(&mut page, !append, &mut retained_coverage);
                 self.remember_track_ratings(&page);
                 self.sync.page_error = None;
-                if !append && self.sync.page_reload.is_some() {
+                if matches!(result.job.query, Query::Reload(_))
+                    && !self.page.editable
+                    && self.suggestions.is_some()
+                {
+                    self.clear_suggestions();
+                } else if !append && self.sync.page_reload.is_some() {
                     self.clear_failed_public_recommendations();
                 }
                 if revalidate {
@@ -1700,9 +1718,17 @@ fn local_section(id: &str) -> Section {
     }
 }
 
+pub(super) const LIKED_MUSIC_ID: &str = "VLLM";
+
+pub(super) fn guest_collections(saved: &[Collection]) -> impl Iterator<Item = &Collection> {
+    saved
+        .iter()
+        .filter(|collection| collection.id != LIKED_MUSIC_ID)
+}
+
 fn local_library_items(saved: &[Collection], section: Option<Section>) -> Vec<Item> {
     let liked = matches!(section, None | Some(Section::Playlists)).then(|| Collection {
-        id: "VLLM".into(),
+        id: LIKED_MUSIC_ID.into(),
         title: "Liked Music".into(),
         subtitle: "Auto playlist".into(),
         thumbnail: Some(LIKED_MUSIC_ART.into()),
@@ -1711,8 +1737,7 @@ fn local_library_items(saved: &[Collection], section: Option<Section>) -> Vec<It
     liked
         .into_iter()
         .chain(
-            saved
-                .iter()
+            guest_collections(saved)
                 .filter(|collection| section.is_none_or(|s| local_section(&collection.id) == s))
                 .cloned(),
         )
@@ -1785,6 +1810,23 @@ mod tests {
         let items = local_library_items(&[], Some(Section::Playlists));
         assert!(matches!(&items[..], [Item::Collection(liked)] if liked.id == "VLLM"));
         assert!(local_library_items(&[], Some(Section::Albums)).is_empty());
+    }
+
+    #[test]
+    fn a_saved_copy_of_guest_liked_music_does_not_add_a_second_card() {
+        let Item::Collection(liked) = local_library_items(&[], None).remove(0) else {
+            panic!("Expected Liked Music");
+        };
+        let mut other = liked.clone();
+        other.id = "VLother".into();
+        let saved = [liked, other];
+        for section in [None, Some(Section::Playlists)] {
+            let items = local_library_items(&saved, section);
+            assert_eq!(
+                items.iter().map(Item::id).collect::<Vec<_>>(),
+                ["VLLM", "VLother"]
+            );
+        }
     }
 
     #[test]

@@ -1263,7 +1263,7 @@ impl Catalog {
             }
         }
         if let Some(header) = page.header.as_mut()
-            && let Some(sections) = response.pointer(SECONDARY_SECTIONS)
+            && let Some(sections) = secondary_sections(response)
             && (page.editable
                 || entries(&sections["contents"])
                     .any(|section| section.get("musicPlaylistShelfRenderer").is_some()))
@@ -2949,10 +2949,13 @@ fn playlist_sort(data: &Value, playlist_shelf: Option<&Value>) -> Vec<SortChoice
         .collect()
 }
 
+fn secondary_sections(data: &Value) -> Option<&Value> {
+    data.pointer(SECONDARY_SECTIONS)
+        .or_else(|| data.pointer("/continuationContents/sectionListContinuation"))
+}
+
 fn podcast_controls(data: &Value) -> Option<(Vec<SortChoice>, PodcastFilters)> {
-    let section = data
-        .pointer(SECONDARY_SECTIONS)
-        .or_else(|| data.pointer("/continuationContents/sectionListContinuation"))?;
+    let section = secondary_sections(data)?;
     let chips = || {
         entries(&section["header"]["chipCloudRenderer"]["chips"])
             .filter_map(|chip| chip.get("chipCloudChipRenderer"))
@@ -5117,6 +5120,26 @@ pub(crate) mod tests {
         );
         assert_eq!(page.track_index(0), Some(0));
         assert_eq!(page.track_index(1), None);
+        Ok(())
+    }
+
+    #[test]
+    fn sorted_playlists_keep_both_song_and_related_continuations() -> Result<()> {
+        let response = json!({
+            "header":{"musicResponsiveHeaderRenderer":{"title":{"simpleText":"Playlist"}}},
+            "continuationContents":{"sectionListContinuation":{
+                "contents":[{"musicPlaylistShelfRenderer":{"contents":[{
+                    "continuationItemRenderer":{"continuationEndpoint":{
+                        "continuationCommand":{"token":"songs"}
+                    }}
+                }]}}],
+                "continuations":[{"nextContinuationData":{"continuation":"related"}}]
+            }}
+        });
+        let page = bind_first_page(&Catalog::new()?, &response, "Playlist")?;
+        assert_eq!(page.continuation.unwrap().token(), "songs");
+        let related = page.header.unwrap().related_playlists;
+        assert_eq!(related.context("missing related seed")?.token(), "related");
         Ok(())
     }
 
