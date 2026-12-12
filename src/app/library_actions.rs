@@ -88,11 +88,8 @@ impl Music {
             );
             return;
         }
-        self.account_generation = self.account_generation.wrapping_add(1);
         self.library.toggle_like(track);
-        self.save();
-        self.refresh_local();
-        cx.notify();
+        self.finish_guest_edit(None, cx);
     }
 
     /// The player bar's Dislike and its keyboard shortcut.
@@ -142,20 +139,29 @@ impl Music {
             self.mutate(Mutation::CollectionLibrary { collection, save }, cx);
             return;
         }
-        self.account_generation = self.account_generation.wrapping_add(1);
-        if let Some(i) = self
+        let saved = if let Some(i) = self
             .library
             .saved
             .iter()
             .position(|c| c.id == collection.id)
         {
             self.library.saved.remove(i);
-            self.show_library_toast(false, cx);
+            false
         } else {
             self.library.saved.insert(0, collection);
-            self.show_library_toast(true, cx);
-        }
+            true
+        };
+        self.finish_guest_edit(Some(saved), cx);
+    }
+
+    fn finish_guest_edit(&mut self, collection_saved: Option<bool>, cx: &mut Context<Self>) {
+        self.account_generation = self.account_generation.wrapping_add(1);
         self.save();
+        if self.store.is_none() {
+            self.show_toast("Library changes are temporary", cx);
+        } else if let Some(saved) = collection_saved {
+            self.show_library_toast(saved, cx);
+        }
         self.refresh_local();
         cx.notify();
     }
