@@ -1432,6 +1432,46 @@ fn narrow_top_songs_truncate_each_byline_column() -> Result<()> {
     })
 }
 
+/// A guest's Library adds History beside Sign in. At the 360px minimum window the whole
+/// pill still fits, as it does on Home.
+#[test]
+#[ignore = "requires an isolated native window and guest data"]
+fn guest_library_header_fits_sign_in_at_the_minimum_width() -> Result<()> {
+    // The rightmost run of the pill's #f1f1f1 at its middle row, from the end of its label.
+    fn pill_end(image: &image::RgbaImage) -> (u32, u32) {
+        let pill = |x: u32| image.get_pixel(x, 32).0[..3].iter().all(|&c| c > 220);
+        let end = (0..image.width()).rev().find(|&x| pill(x)).unwrap();
+        let start = (0..end).rev().find(|&x| !pill(x)).unwrap() + 1;
+        (start, end)
+    }
+
+    super::navigation::check_cache_window(async |mut ui| {
+        resize_for_render(&mut ui, (360., 600.), |music, window, cx| {
+            set_responsive_page(
+                music,
+                Route::Home,
+                crate::app::sync::tests::page(1, false),
+                true,
+            );
+            window.focus(&music.focus, cx);
+        });
+        ui.frame().await;
+        ui.hover(point(px(1.), px(90.))).await;
+        let home = pill_end(&capture_frame(ui.window, ui.cx, "guest-home-header-360"));
+        ui.key("g").await;
+        ui.key("l").await;
+        ui.frame().await;
+        ui.update(|music, _, _| {
+            assert!(matches!(music.route, Route::Saved) && music.account.is_none());
+        });
+        let library = pill_end(&capture_frame(ui.window, ui.cx, "guest-library-header-360"));
+        assert!(
+            library.1 < 359 && library.1 - library.0 == home.1 - home.0,
+            "Sign in must end inside the window as on Home: library={library:?} home={home:?}"
+        );
+    })
+}
+
 async fn home_chips_and_narrow_error(ui: &mut NativeWindow<'_>) {
     let chip = |label, selected, params| {
         serde_json::json!({"chipCloudChipRenderer": {
