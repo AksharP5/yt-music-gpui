@@ -1307,9 +1307,11 @@ impl Music {
         };
         let saved = self.is_saved(collection);
         let kind = if album { "Album" } else { "Playlist" };
+        let local_likes = self.account.is_none() && collection.id == LIKED_MUSIC_ID;
         let items = collection_actions(
             collection,
             CollectionMenuPlace {
+                local_likes,
                 artist_header,
                 header,
                 podcast_header,
@@ -1353,20 +1355,36 @@ impl Music {
                     };
                     let collection = collection.clone();
                     Some(self.menu_action(id, label, cx, move |view, _, cx| {
+                        let queue = move |view: &mut Self, tracks, cx: &mut Context<Self>| {
+                            if next {
+                                view.play_next(tracks, cx);
+                                view.show_toast(format!("{kind} will play next"), cx);
+                            } else {
+                                view.library.queue.tracks_mut().extend(tracks);
+                                view.queue_changed(cx);
+                                view.show_toast(format!("{kind} added to queue"), cx);
+                            }
+                        };
+                        if local_likes {
+                            let tracks: Vec<_> = view
+                                .library
+                                .liked
+                                .iter()
+                                .filter(|track| !track.details.unavailable)
+                                .cloned()
+                                .collect();
+                            if tracks.is_empty() {
+                                view.show_toast("No songs here yet.", cx);
+                            } else {
+                                queue(view, tracks, cx);
+                            }
+                            return;
+                        }
                         view.with_collection_tracks(
                             &collection,
                             CollectionTrackSource::ReusePage,
                             cx,
-                            move |view, tracks, _, cx| {
-                                if next {
-                                    view.play_next(tracks, cx);
-                                    view.show_toast(format!("{kind} will play next"), cx);
-                                } else {
-                                    view.library.queue.tracks_mut().extend(tracks);
-                                    view.queue_changed(cx);
-                                    view.show_toast(format!("{kind} added to queue"), cx);
-                                }
-                            },
+                            move |view, tracks, _, cx| queue(view, tracks, cx),
                         )
                     }))
                 }
@@ -1935,6 +1953,7 @@ enum CollectionAction {
 
 #[derive(Clone, Copy, Debug, Default)]
 struct CollectionMenuPlace {
+    local_likes: bool,
     artist_header: bool,
     header: bool,
     podcast_header: bool,
@@ -1950,6 +1969,9 @@ fn collection_actions(
     place: CollectionMenuPlace,
 ) -> Vec<CollectionAction> {
     use CollectionAction::*;
+    if place.local_likes {
+        return vec![PlayNext, AddToQueue];
+    }
     if place.artist_header {
         // Shuffle, Mix and Subscribe sit beside the artist header menu.
         return vec![Share];

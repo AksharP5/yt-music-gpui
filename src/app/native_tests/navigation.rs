@@ -689,6 +689,35 @@ fn quick_edits_to_one_playlist_are_sent_in_order() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn guest_library_edits_warn_when_the_writer_is_unavailable() -> Result<()> {
+    check_cache(|view, _, cx| {
+        view.account = None;
+        view.clear_account_state(cx);
+        assert!(view.store.is_none());
+        let track = view.page.tracks()[0].clone();
+        view.navigate(Route::Saved, cx);
+        let album = serde_json::from_value(serde_json::json!({
+            "id":"MPREguest", "title":"Guest album", "subtitle":"Album"
+        }))
+        .unwrap();
+        view.save_collection(album, cx);
+        assert_eq!(view.library.saved[0].id, "MPREguest");
+        assert_eq!(
+            view.toast.as_ref().unwrap().text,
+            "Library changes are temporary"
+        );
+        view.toast = None;
+        view.toggle_like(&track, cx);
+        assert!(view.is_liked(&track));
+        assert_eq!(
+            view.toast.as_ref().unwrap().text,
+            "Library changes are temporary"
+        );
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn guest_history_keeps_scroll_positions_without_copying_local_lists() -> Result<()> {
     check_cache(|view, _, cx| {
