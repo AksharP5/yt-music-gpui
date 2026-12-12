@@ -514,6 +514,21 @@ pub enum Suggestion {
     Item(Box<Item>),
 }
 
+impl Suggestion {
+    pub(crate) fn same_destination(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Query { query: a, .. }, Self::Query { query: b, .. }) => a == b,
+            (Self::Item(a), Self::Item(b)) => match (a.as_ref(), b.as_ref()) {
+                (Item::Track(a), Item::Track(b)) => a.id == b.id,
+                (Item::Collection(a), Item::Collection(b)) => a.id == b.id,
+                (Item::Navigation(a), Item::Navigation(b)) => a == b,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
 fn parse_suggestions(response: &Value) -> Result<Vec<Suggestion>> {
     let mut suggestions = Vec::new();
     for section in entries(&response["contents"]) {

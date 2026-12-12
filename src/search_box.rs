@@ -325,6 +325,27 @@ impl SearchBox {
     }
 
     #[cfg(all(test, unix))]
+    pub(crate) fn repeat_suggestions(
+        &mut self,
+        (query, session): SuggestionInput,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.received(
+            SuggestionResult {
+                request: SuggestionRequest {
+                    id: self.jobs.generation(),
+                    query,
+                    session,
+                },
+                result: Ok(self.suggestions.clone()),
+            },
+            window,
+            cx,
+        );
+    }
+
+    #[cfg(all(test, unix))]
     pub(crate) fn reject_test_suggestion(
         &mut self,
         session: Arc<Session>,
@@ -456,10 +477,17 @@ impl SearchBox {
         }
         match result.result {
             Ok(suggestions) => {
+                let selected = self.selected.filter(|&index| {
+                    self.suggestions
+                        .get(index)
+                        .zip(suggestions.get(index))
+                        .is_some_and(|(old, new)| old.same_destination(new))
+                });
                 self.suggestions = suggestions;
                 self.hovered = None;
                 self.answered = result.request.query;
                 self.error = None;
+                self.select(selected, cx);
             }
             Err(error) => {
                 if auth::session_was_rejected(&error)
@@ -473,7 +501,6 @@ impl SearchBox {
                 }
             }
         }
-        self.select(None, cx);
         cx.notify();
     }
 

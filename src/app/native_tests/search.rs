@@ -791,6 +791,40 @@ fn enter_searches_the_typed_text_unless_a_suggestion_was_chosen_with_the_keyboar
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn an_unchanged_reply_keeps_the_suggestion_selected_before_enter() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let requests = ui.update(|music, window, cx| {
+            music.account = None;
+            music.clear_account_state(cx);
+            window.focus(&music.search.focus_handle(cx), cx);
+            music.search.update(cx, |search, cx| {
+                search.set_query("rad".into(), cx);
+                search.show_suggestions(&["radiohead"], cx);
+                search.intercept_requests()
+            })
+        });
+        ui.frame().await;
+        ui.key("i").await;
+        let request = requests().unwrap();
+        assert_eq!(request.0, "radi");
+        ui.key("down").await;
+        assert_eq!(field(window, ui.cx), "radiohead");
+        ui.update(|music, window, cx| {
+            music.search.update(cx, |search, cx| {
+                search.repeat_suggestions(request, window, cx)
+            });
+        });
+        ui.frame().await;
+        assert_eq!(field(window, ui.cx), "radiohead");
+        ui.key("enter").await;
+        assert_eq!(searched(window, ui.cx), "radiohead");
+        assert!(ui.update(|music, window, _| music.focus.is_focused(window)));
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn arrows_preview_suggestions_and_escape_closes_in_one_press() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         let window = ui.window;
