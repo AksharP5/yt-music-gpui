@@ -111,7 +111,7 @@ impl MpvApi {
             }
             Ok(unsafe { std::mem::transmute_copy(&ptr) })
         }
-        let result = unsafe {
+        let result = (|| unsafe {
             Ok(Self {
                 create: symbol(handle, c"mpv_create", &dlerror)?,
                 set_option_string: symbol(handle, c"mpv_set_option_string", &dlerror)?,
@@ -120,7 +120,7 @@ impl MpvApi {
                 set_wakeup_callback: symbol(handle, c"mpv_set_wakeup_callback", &dlerror)?,
                 terminate_destroy: symbol(handle, c"mpv_terminate_destroy", &dlerror)?,
             })
-        };
+        })();
         if result.is_err() {
             unsafe { libc::dlclose(handle) };
         }
