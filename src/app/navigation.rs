@@ -1274,19 +1274,6 @@ impl Music {
             *reply = Some(Box::new(result));
             return;
         }
-        // Like the web, a banner along the bottom says when YouTube Music can't be reached.
-        match (&result.result, self.network) {
-            (Err(error), Network::Online | Network::BackOnline(_)) if pages::is_offline(error) => {
-                self.network = Network::Offline(Instant::now());
-                self.network_recheck = Some(self.recheck_network(cx));
-                cx.notify();
-            }
-            (Ok(_), Network::Offline(_)) => {
-                self.network = Network::BackOnline(Instant::now());
-                self.network_recheck = None;
-            }
-            _ => {}
-        }
         // Quarantine early responses before finish(), refresh, ratings, page/cache,
         // or sidebar state can observe them. Activation consumes each held request.
         if let Some(restoring) = &mut self.catalog_requests.restoring
@@ -1305,6 +1292,19 @@ impl Music {
             || !self.catalog_requests.finish(target, result.job.id)
         {
             return;
+        }
+        // Like the web, a banner along the bottom says when YouTube Music can't be reached.
+        match (&result.result, self.network) {
+            (Err(error), Network::Online | Network::BackOnline(_)) if pages::is_offline(error) => {
+                self.network = Network::Offline(Instant::now());
+                self.network_recheck = Some(self.recheck_network(cx));
+                cx.notify();
+            }
+            (Ok(_), Network::Offline(_)) => {
+                self.network = Network::BackOnline(Instant::now());
+                self.network_recheck = None;
+            }
+            _ => {}
         }
         if result.session_rejected {
             self.refresh_session(false, cx);

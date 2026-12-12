@@ -1349,6 +1349,40 @@ fn guest_startup_skips_saved_account_reads() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn late_guest_home_does_not_stop_explore_recovery() -> Result<()> {
+    use super::navigation::{deliver_page, reply, take_page_request};
+
+    startup_window(Startup::Guest, async |window, _, cx| {
+        window
+            .update(cx, |view, _, cx| {
+                view.player = None;
+                let home = only_guest_home(view);
+                view.navigate(Route::Explore, cx);
+                let explore = take_page_request(view);
+                assert!(matches!(explore.query, Query::Explore));
+                deliver_page(view, explore, Err("Connection refused".into()), cx);
+                view.catalog_result(startup_result(&home), cx);
+                assert!(view.rows.is_empty());
+                assert!(view.catalog_requests.pending.is_empty());
+
+                view.back_online(cx);
+                let mut page = crate::app::sync::tests::page(2, false);
+                page.title = "Explore recovered".into();
+                assert!(matches!(
+                    reply(view, page, cx),
+                    Query::Revalidate(query) if matches!(*query, Query::Explore)
+                ));
+                assert_eq!(view.page.title, "Explore recovered");
+                assert_eq!(view.rows.len(), 2);
+                assert!(view.sync.page_error.is_none());
+                assert!(view.catalog_requests.pending.is_empty());
+            })
+            .unwrap();
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn connect_startup_keeps_guest_home_and_explicit_signin() -> Result<()> {
     guest_startup(Startup::Connect)
