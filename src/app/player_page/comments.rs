@@ -23,6 +23,7 @@ enum Control {
 
 /// Room after a comment's text: the web list's 12 px scrollbar and its 4 px margin.
 const COMMENT_END: f32 = 16.;
+const REPLY_TOGGLE_TOP: f32 = 12.;
 const COMMENT_IMAGE_BATCH_WINDOW: Duration = Duration::from_millis(20);
 
 #[derive(Default)]
@@ -166,6 +167,7 @@ pub(super) struct State {
     error: Option<String>,
     rows: Vec<Row>,
     list: ListState,
+    reply_anchor: Option<(usize, Pixels)>,
     controls: Vec<(usize, Control)>,
     focus: HashMap<Control, FocusHandle>,
     revealing: Option<(Control, Rc<Cell<bool>>)>,
@@ -194,6 +196,7 @@ impl State {
             error: None,
             rows: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(200.)),
+            reply_anchor: None,
             controls: Vec::new(),
             focus: HashMap::new(),
             revealing: None,
@@ -265,8 +268,35 @@ impl State {
         });
         let top = self.list.logical_scroll_top();
         self.list.reset(self.rows.len());
-        if !reset {
+        if reset {
+            self.reply_anchor = None;
+        } else {
             self.list.scroll_to(top);
+        }
+    }
+
+    fn control_row(&self, control: Control) -> Option<usize> {
+        self.controls
+            .iter()
+            .find_map(|&(row, item)| (item == control).then_some(row))
+    }
+
+    fn set_replies_open(&mut self, index: usize, open: bool) {
+        let toggle = Control::Toggle(index);
+        let previous = self
+            .control_row(toggle)
+            .and_then(|row| self.list.bounds_for_item(row));
+        self.entries[index].replies_open = open;
+        self.rebuild(false);
+        if !open
+            && let Some(bounds) = previous
+            && let Some(row) = self.control_row(toggle)
+        {
+            self.reply_anchor = Some((index, bounds.top() + px(REPLY_TOGGLE_TOP)));
+            self.list.scroll_to(ListOffset {
+                item_ix: row,
+                offset_in_item: px(0.),
+            });
         }
     }
 
@@ -295,7 +325,7 @@ impl State {
                 px(14.),
                 &[run],
                 Some(available),
-                Some(5),
+                None,
             ) {
                 Ok(lines) => {
                     lines
@@ -328,13 +358,13 @@ impl State {
         let pending = Rc::new(Cell::new(true));
         self.revealing = Some((control, pending.clone()));
         window.focus(&self.handle(control, cx), cx);
-        if let Some((row, _)) = self.controls.iter().find(|(_, item)| *item == control) {
-            if self.list.bounds_for_item(*row).is_some() {
-                self.list.scroll_to_reveal_item(*row);
+        if let Some(row) = self.control_row(control) {
+            if self.list.bounds_for_item(row).is_some() {
+                self.list.scroll_to_reveal_item(row);
             } else {
                 // ListState gives unmeasured rows zero height. Reveal by index first.
                 self.list.scroll_to(ListOffset {
-                    item_ix: *row,
+                    item_ix: row,
                     offset_in_item: px(0.),
                 });
             }
@@ -476,6 +506,45 @@ impl Music {
         self.player_page.comments = State::new();
         self.player_page.comments.track = self.library.queue.current().unwrap().id.clone();
         self.player_page.comments.apply(page, Load::Initial);
+    }
+
+    #[cfg(test)]
+    #[cfg(unix)]
+    pub(in crate::app) fn seed_open_thread_for_test(&mut self, nested: bool) -> (ListState, usize) {
+        self.seed_comments_for_render();
+        let state = &mut self.player_page.comments;
+        let template = state.entries[1].thread.clone();
+        let comment = |name: String| {
+            let mut thread = template.clone();
+            thread.comment.id = name.clone();
+            thread.comment.author = format!("@{name}");
+            thread
+        };
+        for index in 0..20 {
+            let root = state.insert(comment(format!("listener{index}")), None);
+            state.roots.push(root);
+        }
+        let mut parent = state.roots[6];
+        if nested {
+            let child = state.insert(comment("nested".into()), Some(parent));
+            state.entries[parent].replies.push(child);
+            state.entries[parent].replies_open = true;
+            parent = child;
+        }
+        state.entries[parent].thread.comment.author = "@parent".into();
+        state.entries[parent].thread.replies_label = "12 replies".into();
+        state.entries[parent].replies_open = true;
+        for index in 0..12 {
+            let reply = state.insert(comment(format!("reply{index}")), Some(parent));
+            state.entries[parent].replies.push(reply);
+        }
+        state.rebuild(true);
+        let toggle = state.control_row(Control::Toggle(parent)).unwrap();
+        state.list.scroll_to(ListOffset {
+            item_ix: toggle - 4,
+            offset_in_item: px(17.),
+        });
+        (state.list.clone(), toggle)
     }
 
     #[cfg(all(test, unix))]
@@ -927,7 +996,7 @@ impl Music {
                     .relative()
                     .h(px(72.))
                     .pl(px(indent + if indent == 0. { 52. } else { 40. }))
-                    .pt(px(12.))
+                    .pt(px(REPLY_TOGGLE_TOP))
                     .pb(px(24.))
                     .flex()
                     .children(self.comment_guides(row))
@@ -1112,8 +1181,7 @@ impl Music {
             .on_click(cx.listener(move |view, _, _, cx| {
                 let state = &mut view.player_page.comments;
                 if Rc::ptr_eq(&state.generation, &generation) {
-                    state.entries[index].replies_open = !expanded;
-                    state.rebuild(false);
+                    state.set_replies_open(index, !expanded);
                     cx.notify();
                 }
             }))
@@ -1189,7 +1257,25 @@ impl Music {
         let has_replies = entry.thread.replies.is_some() || !entry.replies.is_empty();
         let long = entry.long;
         let read_focus = long.then(|| self.player_page.comments.handle(Control::Read(index), cx));
-        let toggle = (has_replies && !open).then(|| self.comment_reply_toggle(index, cx));
+        let toggle = (has_replies && !open).then(|| {
+            let anchor = self
+                .player_page
+                .comments
+                .reply_anchor
+                .take_if(|(parent, _)| *parent == index);
+            div()
+                .h(px(48.))
+                .pt(px(REPLY_TOGGLE_TOP))
+                .flex()
+                .child(self.comment_reply_toggle(index, cx))
+                .when_some(anchor, |row, (_, top)| {
+                    row.on_children_prepainted(move |children, window, _| {
+                        let mut viewport = window.content_mask().bounds;
+                        viewport.origin.y += children[0].top() - top;
+                        window.request_autoscroll(viewport);
+                    })
+                })
+        });
         let guides = self.comment_guides(Row::Comment(index));
         let text = self.comment_text(index, comment.text, comment.links, window, cx);
         let art = self.art(
@@ -1258,7 +1344,7 @@ impl Music {
                         div()
                             .whitespace_normal()
                             .when(long && !expanded, |text| {
-                                text.line_clamp(4).max_h(px(80.)).overflow_hidden()
+                                text.max_h(px(80.)).overflow_hidden()
                             })
                             .child(text),
                     )
@@ -1320,9 +1406,7 @@ impl Music {
                                 rgb(0xf1f1f1).into(),
                             ))),
                     )
-                    .when_some(toggle, |body, toggle| {
-                        body.child(div().h(px(48.)).pt(px(12.)).flex().child(toggle))
-                    }),
+                    .children(toggle),
             )
             .into_any_element()
     }
