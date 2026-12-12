@@ -431,6 +431,10 @@ impl Music {
     pub(in crate::app) fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.account.as_ref().map(|account| account.session.clone());
         self.search = Self::search_box(session, window, cx);
+        if let Route::Search(search) = &self.route {
+            self.search
+                .update(cx, |input, cx| input.set_query(search.query.clone(), cx));
+        }
         self.search_open = false;
         self.bind_window(window, cx);
     }
