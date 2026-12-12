@@ -182,19 +182,24 @@ struct video *video_create_x11(unsigned long parent) {
 int video_resize(struct video *v, int x, int y, int width, int height, int pixel_width, int pixel_height) {
     if (width < 1 || height < 1 || pixel_width < 1 || pixel_height < 1) return 0;
     pthread_mutex_lock(&v->mutex);
-    if (v->x == x && v->y == y && v->width == width && v->height == height &&
-        v->pixel_width == pixel_width && v->pixel_height == pixel_height) {
+    int pos_changed = v->x != x || v->y != y;
+    int size_changed = v->width != width || v->height != height ||
+                       v->pixel_width != pixel_width || v->pixel_height != pixel_height;
+    if (!pos_changed && !size_changed) {
         pthread_mutex_unlock(&v->mutex);
         return 1;
     }
     v->x = x; v->y = y; v->width = width; v->height = height;
     v->pixel_width = pixel_width; v->pixel_height = pixel_height;
     if (!v->x11) {
-        wl_subsurface_set_position(v->subsurface, x, y);
-        wp_viewport_set_destination(v->viewport, width, height);
+        if (pos_changed) wl_subsurface_set_position(v->subsurface, x, y);
     }
-    v->geometry_dirty = 1;
-    pthread_cond_signal(&v->condition);
+    /* On Wayland, a position-only move commits with the parent surface and needs
+       no GL re-render or buffer swap; only size changes touch the viewport and EGL window. */
+    if (v->x11 || size_changed) {
+        v->geometry_dirty = 1;
+        pthread_cond_signal(&v->condition);
+    }
     pthread_mutex_unlock(&v->mutex);
     return 1;
 }
@@ -318,13 +323,20 @@ static int initialize_egl(struct video *v) {
     EGLint major, minor;
     if (v->egl_display == EGL_NO_DISPLAY || !eglInitialize(v->egl_display, &major, &minor)) return 0;
     if (!eglBindAPI(EGL_OPENGL_ES_API)) return 0;
-    const EGLint attributes[] = {
+    const EGLint opaque_attributes[] = {
         EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
-        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, v->x11 ? 0 : 8, EGL_NONE
+        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 0, EGL_NONE
+    };
+    const EGLint alpha_attributes[] = {
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE
     };
     EGLConfig config;
-    EGLint count, visual_id;
-    if (!eglChooseConfig(v->egl_display, attributes, &config, 1, &count) || count < 1) return 0;
+    EGLint count = 0, visual_id;
+    if (!eglChooseConfig(v->egl_display, opaque_attributes, &config, 1, &count) || count < 1) {
+        if (v->x11 || !eglChooseConfig(v->egl_display, alpha_attributes, &config, 1, &count) || count < 1)
+            return 0;
+    }
     if (v->x11) {
         if (!eglGetConfigAttrib(v->egl_display, config, EGL_NATIVE_VISUAL_ID, &visual_id)) return 0;
         XVisualInfo wanted = { .visualid = visual_id, .screen = XScreenNumberOfScreen(parent_attributes.screen) };
@@ -417,6 +429,7 @@ static void *render_worker(void *data) {
             pthread_cond_wait(&v->condition, &v->mutex);
         int stop = v->stop, dirty = v->geometry_dirty, hidden = v->hidden, dimmed = v->dimmed;
         int width = v->pixel_width, height = v->pixel_height;
+        int logical_width = v->width, logical_height = v->height;
         int x = v->x, y = v->y;
         XRectangle cutouts[VIDEO_CUTOUTS];
         int cutout_count = v->cutout_count;
@@ -449,6 +462,13 @@ static void *render_worker(void *data) {
                 }
             } else {
                 wl_egl_window_resize(v->window, width, height, 0, 0);
+                wp_viewport_set_destination(v->viewport, logical_width, logical_height);
+                struct wl_region *opaque = wl_compositor_create_region(v->compositor);
+                if (opaque) {
+                    wl_region_add(opaque, 0, 0, logical_width, logical_height);
+                    wl_surface_set_opaque_region(v->surface, opaque);
+                    wl_region_destroy(opaque);
+                }
             }
         }
         uint64_t flags = mpv_render_context_update(render);
