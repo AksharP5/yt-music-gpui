@@ -60,6 +60,8 @@ pub(in crate::app) struct LyricsFollow {
     seen: Option<Pixels>,
     /// Set while the user reads elsewhere; following resumes when it fires.
     resume: Option<Task<()>>,
+    /// Avoid looping animation frames if the lyrics pane remains unlaid-out.
+    layout_retry: bool,
 }
 
 const LYRICS_RESUME_DELAY: Duration = Duration::from_secs(3);
@@ -72,7 +74,12 @@ impl LyricsFollow {
             line: None,
             seen: None,
             resume: None,
+            layout_retry: false,
         }
+    }
+
+    fn request_layout_retry(&mut self) -> bool {
+        !std::mem::replace(&mut self.layout_retry, true)
     }
 }
 
@@ -1235,6 +1242,9 @@ impl Music {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let current = current_line(lines, position);
+        if follow.line != current {
+            follow.layout_retry = false;
+        }
         follow.line = current;
         let scroll = follow.scroll.clone();
         let offset = scroll.offset().y;
@@ -1250,6 +1260,7 @@ impl Music {
         if follow.resume.is_none() {
             match scroll.bounds_for_item(current.unwrap_or(0)) {
                 Some(line) => {
+                    follow.layout_retry = false;
                     // Keep the playing line a third of the way down, with the lines before it in view.
                     let view = scroll.bounds();
                     let target = (line.top() - view.top() - view.size.height / 3.)
@@ -1258,7 +1269,8 @@ impl Music {
                     scroll.set_offset(point(scroll.offset().x, px(0.) - target));
                 }
                 // The lines have no layout until their first frame.
-                None => window.request_animation_frame(),
+                None if follow.request_layout_retry() => window.request_animation_frame(),
+                None => {}
             }
         }
         follow.seen = Some(scroll.offset().y);
@@ -2076,6 +2088,15 @@ mod tests {
             Some((true, Ok(Content::Lyrics(_))))
         ));
         assert!(page.lyrics.as_ref().unwrap().result.is_some());
+    }
+
+    #[test]
+    fn lyrics_layout_retry_fires_once_until_reset() {
+        let mut follow = super::LyricsFollow::new("MPLYsong".into());
+        assert!(follow.request_layout_retry());
+        assert!(!follow.request_layout_retry());
+        follow.layout_retry = false;
+        assert!(follow.request_layout_retry());
     }
 
     #[test]
