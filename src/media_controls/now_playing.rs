@@ -31,6 +31,12 @@ enum ArtworkFetch {
     Failed(String),
 }
 
+impl ArtworkFetch {
+    fn is_for(&self, url: &str) -> bool {
+        matches!(self, Self::Pending(current) | Self::Failed(current) if current == url)
+    }
+}
+
 struct ArtworkSlot {
     stopped: bool,
     fetch: ArtworkFetch,
@@ -42,6 +48,20 @@ const ARTWORK_SIDE: u32 = 512;
 
 fn lock(published: &Mutex<Published>) -> MutexGuard<'_, Published> {
     published.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn next_artwork_url(rx: &mpsc::Receiver<String>, slot: &Mutex<ArtworkSlot>) -> Option<String> {
+    while let Ok(url) = rx.recv() {
+        let url = rx.try_iter().last().unwrap_or(url);
+        let guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.stopped {
+            return None;
+        }
+        if guard.fetch.is_for(&url) {
+            return Some(url);
+        }
+    }
+    None
 }
 
 /// Serves Now Playing until the app drops its `MediaControls`.
@@ -140,12 +160,7 @@ pub(super) fn serve(
                     guard.fetch = ArtworkFetch::Idle;
                     None
                 }
-                Some(url)
-                    if guard.fetch == ArtworkFetch::Pending(url.clone())
-                        || guard.fetch == ArtworkFetch::Failed(url.clone()) =>
-                {
-                    None
-                }
+                Some(url) if guard.fetch.is_for(url) => None,
                 Some(url) => {
                     guard.fetch = ArtworkFetch::Pending(url.clone());
                     Some(url.clone())
@@ -181,18 +196,7 @@ pub(super) fn serve(
                     let Some(client) = client else { return };
                     // SAFETY: process-wide singleton documented for use from any thread.
                     let center = unsafe { MPNowPlayingInfoCenter::defaultCenter() };
-                    while let Ok(mut next_url) = rx.recv() {
-                        // Coalesce rapid skips so only the newest track's artwork downloads.
-                        while let Ok(newer) = rx.try_recv() {
-                            next_url = newer;
-                        }
-                        if worker_slot
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .stopped
-                        {
-                            break;
-                        }
+                    while let Some(next_url) = next_artwork_url(&rx, &worker_slot) {
                         let Ok(bytes) =
                             crate::artwork::download_square(&client, &next_url, ARTWORK_SIDE)
                         else {
@@ -339,4 +343,27 @@ fn item_artwork(bytes: &[u8]) -> Option<Retained<MPMediaItemArtwork>> {
             &handler,
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queued_reselection_retries_only_if_the_first_download_failed() {
+        for (cached, fetch, expected) in [
+            ("B", ArtworkFetch::Idle, None),
+            ("A", ArtworkFetch::Failed("B".into()), Some("B")),
+        ] {
+            let (tx, rx) = mpsc::channel();
+            tx.send("B".into()).unwrap();
+            drop(tx);
+            let slot = Mutex::new(ArtworkSlot {
+                stopped: false,
+                fetch,
+                latest: Some((cached.into(), vec![1])),
+            });
+            assert_eq!(next_artwork_url(&rx, &slot).as_deref(), expected);
+        }
+    }
 }
