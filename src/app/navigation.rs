@@ -524,6 +524,7 @@ pub(in crate::app) struct NavigationState {
     pub(in crate::app) page_error: Option<String>,
     pub(in crate::app) detail_list: DetailList,
     pub(in crate::app) shelf_scroll: HashMap<usize, ScrollHandle>,
+    related: Option<Box<suggestions::Suggestions>>,
 }
 
 impl Music {
@@ -806,7 +807,6 @@ impl Music {
                 coverage: self.sync.page_coverage,
             });
         }
-        self.clear_suggestions();
         self.playlist_find = None;
         self.selected_songs.clear();
         if self.route != *route {
@@ -816,6 +816,8 @@ impl Music {
             if self.back.len() > 12 {
                 self.back.remove(0);
             }
+        } else {
+            self.clear_suggestions();
         }
         self.forward_page = Some(ForwardPage::new(
             self.list_id.wrapping_add(1),
@@ -838,6 +840,11 @@ impl Music {
     }
 
     fn take_navigation_state(&mut self) -> NavigationState {
+        let related = self
+            .suggestions
+            .take_if(|s| self.account.is_none() && !s.related.is_empty())
+            .map(Box::new);
+        self.clear_suggestions();
         let local = self.account.is_none() && self.route.library_section().is_some();
         let loaded = !self.rows.is_empty()
             || (!self.catalog_requests.is_loading(CatalogTarget::Page)
@@ -848,6 +855,7 @@ impl Music {
             fetched_at: self.sync.page_fetched_at,
             coverage: self.sync.page_coverage,
             page_error: self.sync.page_error.take(),
+            related,
             shelf_scroll: std::mem::take(&mut self.shelf_scroll),
             detail_list: std::mem::replace(&mut self.detail_list, DetailList::new()),
         }
@@ -1119,7 +1127,6 @@ impl Music {
         self.guide_drawer = false;
         self.focus_after_navigation(cx);
         self.focus_page = self.keyboard_in_use;
-        self.clear_suggestions();
         self.playlist_find = None;
         self.selected_songs.clear();
         let previous = self.take_navigation_state();
@@ -1147,6 +1154,10 @@ impl Music {
             self.sync.page_error = state.page_error;
             self.error = self.sync.page_error.clone();
             self.notice = None;
+            if let Some(mut related) = state.related {
+                related.visit = self.list_id;
+                self.suggestions = Some(*related);
+            }
             self.rebuild_rows();
             if self.account.is_some() {
                 self.revalidate_page(cx);
@@ -1380,7 +1391,12 @@ impl Music {
                     self.replay_playlist_edits(&mut page, !append, &mut retained_coverage);
                 self.remember_track_ratings(&page);
                 self.sync.page_error = None;
-                if !append && self.sync.page_reload.is_some() {
+                if matches!(result.job.query, Query::Reload(_))
+                    && !self.page.editable
+                    && self.suggestions.is_some()
+                {
+                    self.clear_suggestions();
+                } else if !append && self.sync.page_reload.is_some() {
                     self.clear_failed_public_recommendations();
                 }
                 if revalidate {
