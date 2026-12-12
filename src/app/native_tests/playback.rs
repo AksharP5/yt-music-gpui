@@ -470,6 +470,57 @@ fn play_after_navigation_shows_why_the_player_could_not_start() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires an isolated desktop and libmpv; invalid audio option, no playback"]
+fn play_after_navigation_preserves_a_failed_player_thread_start() -> Result<()> {
+    use crate::{
+        app::{CatalogRequests, lifecycle},
+        player::Player,
+    };
+
+    super::run_window_test("Player thread startup failure", None, |cx| {
+        let window = lifecycle::open(cx, |window, cx| {
+            Music::new_with_workers(
+                Startup::Guest,
+                window,
+                cx,
+                |mut options| {
+                    options.audio_output = Some("null\0".into());
+                    options.volume = 0.;
+                    Player::with_extractor(options, PathBuf::from("unused"))
+                },
+                crate::account::start,
+                |_| CatalogRequests::new(),
+            )
+        })
+        .unwrap();
+        cx.spawn(async move |cx| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let cause = loop {
+                if let Some(error) = window.update(cx, |view, _, _| view.error.clone()).unwrap() {
+                    assert!(error.starts_with("Invalid mpv startup option"), "{error}");
+                    break error;
+                }
+                assert!(Instant::now() < deadline, "Missing player startup error");
+                cx.background_executor()
+                    .timer(Duration::from_millis(10))
+                    .await;
+            };
+            window
+                .update(cx, |view, _, cx| {
+                    view.navigate(Route::Saved, cx);
+                    assert!(view.error.is_none());
+                    view.library
+                        .queue
+                        .replace(continuation_page(0..1, None).tracks(), 0);
+                    view.toggle_play(cx);
+                    assert_eq!(view.error.as_ref(), Some(&cause));
+                })
+                .unwrap();
+        })
+    })
+}
+
+#[test]
 #[ignore = "requires an isolated desktop, private D-Bus and libmpv; uses null audio"]
 fn restored_song_preparation_preserves_the_player_startup_error() -> Result<()> {
     use super::navigation::{check_cache_window, reply};

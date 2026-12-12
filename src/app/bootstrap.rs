@@ -213,13 +213,26 @@ impl Music {
         if let Some(player) = &player {
             let events = player.events();
             cx.spawn(async move |view, cx| {
+                let mut first_event = true;
                 while let Ok(event) = events.recv().await {
                     if view
-                        .update(cx, |view, cx| view.player_event(event, cx))
+                        .update(cx, |view, cx| {
+                            if first_event
+                                && let PlayerEvent::Error {
+                                    track_id: None,
+                                    message,
+                                } = &event
+                            {
+                                view.player = None;
+                                view.player_startup_error = Some(message.clone());
+                            }
+                            view.player_event(event, cx);
+                        })
                         .is_err()
                     {
                         break;
                     }
+                    first_event = false;
                 }
             })
             .detach();
