@@ -41,6 +41,8 @@ Playback sockets and the extractor live in a private directory under `$XDG_RUNTI
 
 If the app can't read an existing `library.json`, it leaves the file untouched. Guest likes and collection edits work until you quit, with a reminder that the changes are temporary.
 
+If a song still won't open after a retry, the app stops mpv and keeps that song selected, even if mpv already started the next one.
+
 libmpv can report a truncated download as the end of a track. When playback stops well before the measured duration, the app requests a fresh stream and resumes the same track at its last confirmed position. It retries again only after 30 seconds of playback since the last retry; seeking doesn't count as playback, so a stream that keeps failing at the same spot stops with an error. Play then tries again from where it stopped.
 
 New queue entries save the artist runs with their public browse destinations. An empty `details.credits` means the field had no links. Older entries have only `details.links`, which also includes secondary columns. A lone Alex link could have come from the visible subtitle or from a hidden field. Both inputs produced the same file, so Alex stays plain until playback supplies a fresh credit.
