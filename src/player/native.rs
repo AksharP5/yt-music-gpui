@@ -253,36 +253,155 @@ impl Lookup {
 fn visitor_data(mut page: impl Read) -> Result<String> {
     // Like auth::page_config, stop at the first complete ytcfg bootstrap. That
     // parser also validates a signed-in account, which this path must not use.
+    const NEEDLE: &[u8] = b"ytcfg.set({";
     let mut bytes = Vec::new();
     let mut chunk = [0; 16 * 1024];
+    let mut scan_from = 0usize;
+    let mut object_start: Option<usize> = None;
+    let mut parse_pos = 0usize;
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut after_open_brace = false;
+    let mut object_end: Option<usize> = None;
+    let mut tail_pos = 0usize;
+
     loop {
         let count = page.read(&mut chunk)?;
         bytes.extend_from_slice(&chunk[..count]);
         ensure!(bytes.len() <= 4 * 1024 * 1024, "Oversized visitor page");
-        let text = String::from_utf8_lossy(&bytes);
-        // yt-dlp's ytcfg pattern requires an object; `ytcfg.set("KEY", value)`
-        // calls are skipped.
-        if let Some(bootstrap) = text
-            .find("ytcfg.set({")
-            .and_then(|start| text.get(start + "ytcfg.set(".len()..))
-        {
-            let mut values = serde_json::Deserializer::from_str(bootstrap).into_iter::<Value>();
-            match values.next() {
-                Some(Ok(config))
-                    if bootstrap
-                        .get(values.byte_offset()..)
-                        .is_some_and(|rest| rest.trim_start().starts_with(')')) =>
-                {
-                    return config["VISITOR_DATA"]
-                        .as_str()
-                        .filter(|data| !data.is_empty())
-                        .map(str::to_owned)
-                        .context("Missing visitor data");
-                }
-                Some(Err(error)) if !error.is_eof() => return Err(error.into()),
-                _ => {}
+
+        if object_start.is_none() {
+            if let Some(rel) = bytes[scan_from..]
+                .windows(NEEDLE.len())
+                .position(|window| window == NEEDLE)
+            {
+                let start = scan_from + rel + "ytcfg.set(".len();
+                object_start = Some(start);
+                parse_pos = start;
+            } else {
+                scan_from = bytes.len().saturating_sub(NEEDLE.len() - 1);
             }
         }
+
+        if let Some(start) = object_start {
+            if object_end.is_none() {
+                let mut suspect_syntax = false;
+                while parse_pos < bytes.len() {
+                    let byte = bytes[parse_pos];
+                    parse_pos += 1;
+                    if in_string {
+                        if escaped {
+                            escaped = false;
+                            if !matches!(
+                                byte,
+                                b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' | b'u'
+                            ) {
+                                suspect_syntax = true;
+                                break;
+                            }
+                        } else if byte == b'\\' {
+                            escaped = true;
+                        } else if byte == b'"' {
+                            in_string = false;
+                        } else if byte < 0x20 {
+                            suspect_syntax = true;
+                            break;
+                        }
+                    } else {
+                        if after_open_brace && !matches!(byte, b' ' | b'\t' | b'\n' | b'\r') {
+                            after_open_brace = false;
+                            if !matches!(byte, b'"' | b'}') {
+                                suspect_syntax = true;
+                                break;
+                            }
+                        }
+                        match byte {
+                            b'"' => in_string = true,
+                            b'{' => {
+                                depth += 1;
+                                after_open_brace = true;
+                            }
+                            b'}' => {
+                                depth = depth.saturating_sub(1);
+                                if depth == 0 {
+                                    object_end = Some(parse_pos);
+                                    tail_pos = parse_pos;
+                                    break;
+                                }
+                            }
+                            b' '
+                            | b'\t'
+                            | b'\n'
+                            | b'\r'
+                            | b'['
+                            | b']'
+                            | b':'
+                            | b','
+                            | b'-'
+                            | b'+'
+                            | b'.'
+                            | b'0'..=b'9'
+                            | b'e'
+                            | b'E'
+                            | b't'
+                            | b'r'
+                            | b'u'
+                            | b'f'
+                            | b'a'
+                            | b'l'
+                            | b's'
+                            | b'n' => {}
+                            _ => {
+                                suspect_syntax = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if suspect_syntax {
+                    let text = String::from_utf8_lossy(&bytes[start..]);
+                    let mut values = serde_json::Deserializer::from_str(&text).into_iter::<Value>();
+                    if let Some(Err(error)) = values.next()
+                        && !error.is_eof()
+                    {
+                        return Err(error.into());
+                    }
+                }
+            }
+
+            if let Some(end) = object_end {
+                let tail = &bytes[tail_pos..];
+                let (valid, incomplete_utf8) = match std::str::from_utf8(tail) {
+                    Ok(valid) => (valid, false),
+                    Err(error) => {
+                        let prefix =
+                            std::str::from_utf8(&tail[..error.valid_up_to()]).unwrap_or("");
+                        (prefix, error.error_len().is_none())
+                    }
+                };
+                for ch in valid.chars() {
+                    if ch.is_whitespace() {
+                        tail_pos += ch.len_utf8();
+                        continue;
+                    }
+                    if ch == ')' {
+                        let text = String::from_utf8_lossy(&bytes[start..end]);
+                        let config: Value = serde_json::from_str(&text)?;
+                        return config["VISITOR_DATA"]
+                            .as_str()
+                            .filter(|data| !data.is_empty())
+                            .map(str::to_owned)
+                            .context("Missing visitor data");
+                    }
+                    bail!("Unreadable visitor page");
+                }
+                if !incomplete_utf8 && tail_pos < bytes.len() {
+                    bail!("Unreadable visitor page");
+                }
+            }
+        }
+
         ensure!(count != 0, "Unreadable visitor page");
     }
 }
@@ -1316,5 +1435,77 @@ print('27 selectors matched')
                 }
             }
         }
+    }
+
+    #[test]
+    fn visitor_data_handles_chunk_boundaries_and_escaped_strings() {
+        struct Chunked<'a> {
+            data: &'a [u8],
+            pos: usize,
+            step: usize,
+        }
+        impl Read for Chunked<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let remaining = &self.data[self.pos..];
+                let count = remaining.len().min(self.step).min(buf.len());
+                buf[..count].copy_from_slice(&remaining[..count]);
+                self.pos += count;
+                Ok(count)
+            }
+        }
+        let mut html = String::with_capacity(1_050_000);
+        html.push_str("<script>ytcfg.set(\"OTHER\", 1);</script>");
+        while html.len() < 400_000 {
+            html.push_str("<div>padding text without ytcfg bootstrap 0123456789</div>");
+        }
+        html.push_str(
+            "<script>ytcfg.set({\"TRICKY\":\"escaped \\\"quote\\\" and } brace\",\"NESTED\":{\"A\":\"",
+        );
+        while html.len() < 950_000 {
+            html.push_str("abcdefghij0123456789");
+        }
+        html.push_str("\"},\"VISITOR_DATA\":\"Cgt2aXNpdG9yMTIz\"});</script>");
+        let reader = Chunked {
+            data: html.as_bytes(),
+            pos: 0,
+            step: 16 * 1024,
+        };
+        assert_eq!(visitor_data(reader).unwrap(), "Cgt2aXNpdG9yMTIz");
+
+        // Unicode whitespace (U+00A0 = C2 A0) between `}` and `)`, split across reads.
+        let nbsp_page = "ytcfg.set({\"VISITOR_DATA\":\"v\"}\u{00A0})";
+        let split_at = nbsp_page.find('\u{00A0}').unwrap() + 1;
+        struct TwoChunks<'a>(&'a [u8], &'a [u8], usize);
+        impl Read for TwoChunks<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let src = match self.2 {
+                    0 => self.0,
+                    1 => self.1,
+                    _ => return Ok(0),
+                };
+                self.2 += 1;
+                let n = src.len().min(buf.len());
+                buf[..n].copy_from_slice(&src[..n]);
+                Ok(n)
+            }
+        }
+        let (head, tail) = nbsp_page.as_bytes().split_at(split_at);
+        assert_eq!(visitor_data(TwoChunks(head, tail, 0)).unwrap(), "v");
+
+        // Invalid syntax fails immediately on the first chunk without reading again.
+        struct SingleChunkFailOnSecond<'a>(&'a [u8], usize);
+        impl Read for SingleChunkFailOnSecond<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                assert_eq!(
+                    self.1, 0,
+                    "visitor_data read again after invalid JSON syntax"
+                );
+                self.1 += 1;
+                let n = self.0.len().min(buf.len());
+                buf[..n].copy_from_slice(&self.0[..n]);
+                Ok(n)
+            }
+        }
+        assert!(visitor_data(SingleChunkFailOnSecond(b"ytcfg.set({!", 0)).is_err());
     }
 }
