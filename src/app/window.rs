@@ -213,6 +213,14 @@ pub(super) fn player_bar_height(width: f32, fullscreen_overlay: bool) -> f32 {
     height + if fullscreen_overlay { 16. } else { 0. }
 }
 
+fn fullscreen_video_inset(player_height: f32, banner_height: f32, overlay: bool) -> f32 {
+    if overlay {
+        0.
+    } else {
+        player_height + banner_height
+    }
+}
+
 impl Render for Music {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
@@ -298,8 +306,12 @@ impl Render for Music {
         } else {
             0.
         };
-        let reserved_player_height = if fullscreen_overlay {
-            0.
+        let fullscreen =
+            has_player && self.player_open && self.library.video && window.is_fullscreen();
+        let (banner, _) = self.network.shown(Instant::now());
+        let banner_height = Network::HEIGHT * banner;
+        let reserved_player_height = if fullscreen {
+            fullscreen_video_inset(player_height, banner_height, fullscreen_overlay)
         } else {
             player_height
         };
@@ -332,18 +344,12 @@ impl Render for Music {
         });
         let (slide_under_bar, slide_over_bar) = if mobile { (None, slide) } else { (slide, None) };
         // Like the web, the network banner lifts the player bar as it slides in.
-        let (banner, _) = self.network.shown(Instant::now());
         let player = has_player.then(|| {
             div()
-                .when(fullscreen_overlay, |view| {
-                    view.absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom(px(Network::HEIGHT * banner))
+                .when(fullscreen, |view| {
+                    view.absolute().left_0().right_0().bottom(px(banner_height))
                 })
-                .when(!fullscreen_overlay, |view| {
-                    view.relative().top(px(-Network::HEIGHT * banner))
-                })
+                .when(!fullscreen, |view| view.relative().top(px(-banner_height)))
                 .child(self.player_bar.clone().cached(StyleRefinement {
                     size: SizeRefinement {
                         width: Some(relative(1.).into()),
@@ -795,7 +801,23 @@ impl Render for PageProgress {
 
 #[cfg(test)]
 mod tests {
-    use super::cubic_bezier;
+    use super::{Network, cubic_bezier, fullscreen_video_inset, player_bar_height};
+
+    #[test]
+    fn fullscreen_video_stops_at_the_raised_bar_unless_controls_overlay_it() {
+        for (width, height, online, offline) in
+            [(850., 680., 616., 588.), (1440., 900., 828., 800.)]
+        {
+            let bar = player_bar_height(width, false);
+            assert_eq!(
+                height - fullscreen_video_inset(bar, Network::HEIGHT, false),
+                offline
+            );
+            assert_eq!(height - fullscreen_video_inset(bar, 0., false), online);
+            let overlay = player_bar_height(width, true);
+            assert_eq!(fullscreen_video_inset(overlay, Network::HEIGHT, true), 0.);
+        }
+    }
 
     #[test]
     fn slide_easing_matches_chromium() {
