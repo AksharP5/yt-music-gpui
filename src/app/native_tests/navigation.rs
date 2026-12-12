@@ -3183,6 +3183,53 @@ fn removing_the_last_queued_song_leaves_back_available() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn scrolling_up_next_moves_the_drop_slot_under_a_stationary_pointer() -> Result<()> {
+    check_cache_window(async |mut ui| {
+        let expected = ui.update(|view, _, cx| {
+            view.account = None;
+            let tracks = view.page.tracks()[..15].to_vec();
+            let expected = [5, 1, 6].map(|i| tracks[i].id.clone());
+            view.library.queue.replace(tracks, 0);
+            view.player_open = true;
+            cx.notify();
+            expected
+        });
+        ui.frame().await;
+        let bounds = ui.update(|view, _, _| view.player_page.queue_bounds.get());
+        let row = |index: usize| {
+            point(
+                bounds.left() + px(120.),
+                bounds.top() + px(57. * index as f32 + 28.),
+            )
+        };
+        ui.hover(row(1)).await;
+        ui.press(row(1)).await;
+        ui.drag_to(row(3)).await;
+        ui.dispatch([gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+            position: row(3),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-114.))),
+            modifiers: Default::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        })]);
+        ui.frame().await;
+        let preview = ui.update(|view, _, _| {
+            let scroll = view.player_page.queue_scroll.0.borrow();
+            assert_eq!(scroll.base_handle.offset().y, px(-114.));
+            view.player_page.reorder.unwrap().to
+        });
+        ui.release(row(3));
+        ui.update(|view, _, _| {
+            let queue = &view.library.queue;
+            assert_eq!(queue.index, Some(0));
+            assert_eq!([4, 5, 6].map(|i| queue.tracks[i].id.clone()), expected);
+            assert_eq!(preview, 5);
+        });
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn clicking_a_queued_row_plays_it_and_dragging_reorders() -> Result<()> {
     use super::NativeWindow;

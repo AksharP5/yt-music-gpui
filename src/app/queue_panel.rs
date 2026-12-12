@@ -203,6 +203,7 @@ impl Music {
                             "up-next",
                             rows,
                             cx.processor(move |view, range: std::ops::Range<usize>, window, cx| {
+                                view.retarget_queue_row();
                                 let text = up_next_text(window);
                                 let layout = view.up_next_layout();
                                 view.queue_focus
@@ -979,7 +980,6 @@ impl Music {
         self.player_page.drag_pointer = position;
         // The floating row follows every move.
         cx.notify();
-        self.retarget_queue_row(cx);
         if self.queue_edge_speed() != 0. && !self.player_page.autoscrolling {
             self.player_page.autoscrolling = true;
             cx.spawn(async move |view, cx| {
@@ -1081,35 +1081,30 @@ impl Music {
             }
             handle.set_offset(point(offset.x, y));
         }
-        self.retarget_queue_row(cx);
         cx.notify();
         true
     }
 
-    fn retarget_queue_row(&mut self, cx: &mut Context<Self>) {
-        let position = self.player_page.drag_pointer;
-        let bounds = self.player_page.queue_bounds.get();
-        let scrolled = self
-            .player_page
-            .queue_scroll
-            .0
-            .borrow()
-            .base_handle
-            .offset()
-            .y;
-        let row = f32::from(position.y - bounds.top() - scrolled) / self.up_next_row_height();
-        let last = self.library.queue.tracks.len().saturating_sub(1);
-        let to = (row.max(0.) as usize).min(last);
+    fn retarget_queue_row(&mut self) {
+        let height = self.up_next_row_height();
         let Some(reorder) = &mut self.player_page.reorder else {
             return;
         };
-        if reorder.to != to {
-            reorder.to = to;
-            cx.notify();
+        if self.player_page.press.is_some() {
+            return;
         }
+        let position = self.player_page.drag_pointer;
+        let bounds = self.player_page.queue_bounds.get();
+        let scroll = self.player_page.queue_scroll.0.borrow();
+        let handle = &scroll.base_handle;
+        let scrolled = handle.offset().y.clamp(-handle.max_offset().y, px(0.));
+        let row = f32::from(position.y - bounds.top() - scrolled) / height;
+        let last = self.library.queue.tracks.len().saturating_sub(1);
+        reorder.to = (row.max(0.) as usize).min(last);
     }
 
     pub(in crate::app) fn drop_queue_row(&mut self, cx: &mut Context<Self>) {
+        self.retarget_queue_row();
         let Some(Reorder { from, to }) = self.player_page.reorder.take() else {
             return;
         };
