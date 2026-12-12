@@ -20,8 +20,22 @@ use objc2_media_player::{
 use std::{
     ptr::NonNull,
     sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
+    thread,
     time::{Duration, Instant},
 };
+
+#[derive(PartialEq, Eq)]
+enum ArtworkFetch {
+    Idle,
+    Pending(String),
+    Failed(String),
+}
+
+struct ArtworkSlot {
+    stopped: bool,
+    fetch: ArtworkFetch,
+    latest: Option<(String, Vec<u8>)>,
+}
 
 /// Control Center draws art at up to 256 points on Retina displays.
 const ARTWORK_SIDE: u32 = 512;
@@ -96,17 +110,49 @@ pub(super) fn serve(
         })
     });
 
-    let client = reqwest::blocking::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(3))
-        .timeout(Duration::from_secs(6))
-        .build()
-        .ok();
+    let slot = Arc::new(Mutex::new(ArtworkSlot {
+        stopped: false,
+        fetch: ArtworkFetch::Idle,
+        latest: None,
+    }));
+    let mut artwork_sender: Option<mpsc::Sender<String>> = None;
     let mut artwork: Option<(String, Retained<MPMediaItemArtwork>)> = None;
-    // Set even when the download failed, so later updates do not retry it.
-    let mut tried: Option<String> = None;
     while updates.recv().is_ok() {
-        let state = update(&center, &published, artwork.as_ref());
+        let (state, fetch_url) = {
+            let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some((url, bytes)) = &guard.latest
+                && artwork.as_ref().map(|(cached, _)| cached) != Some(url)
+            {
+                artwork = item_artwork(bytes).map(|image| (url.clone(), image));
+            }
+            let state = update(&center, &published, artwork.as_ref());
+            let fetch_url = match state
+                .metadata
+                .as_ref()
+                .and_then(|track| track.art_url.as_ref())
+            {
+                None => {
+                    artwork = None;
+                    guard.fetch = ArtworkFetch::Idle;
+                    None
+                }
+                Some(url) if artwork.as_ref().map(|(cached, _)| cached) == Some(url) => {
+                    guard.fetch = ArtworkFetch::Idle;
+                    None
+                }
+                Some(url)
+                    if guard.fetch == ArtworkFetch::Pending(url.clone())
+                        || guard.fetch == ArtworkFetch::Failed(url.clone()) =>
+                {
+                    None
+                }
+                Some(url) => {
+                    guard.fetch = ArtworkFetch::Pending(url.clone());
+                    Some(url.clone())
+                }
+            };
+            (state, fetch_url)
+        };
         // SAFETY: toggling availability is documented for any thread.
         unsafe {
             play.setEnabled(state.can_play);
@@ -116,26 +162,103 @@ pub(super) fn serve(
             previous.setEnabled(state.can_go_previous);
             position.setEnabled(state.can_seek);
         }
-        let url = state.metadata.and_then(|track| track.art_url);
-        if url == tried {
+        let Some(url) = fetch_url else {
             continue;
-        }
-        tried.clone_from(&url);
-        artwork = url.zip(client.as_ref()).and_then(|(url, client)| {
-            let bytes = crate::artwork::download_square(client, &url, ARTWORK_SIDE).ok()?;
-            Some((url, item_artwork(&bytes)?))
+        };
+        let sender = artwork_sender.get_or_insert_with(|| {
+            let (tx, rx) = mpsc::channel::<String>();
+            let worker_slot = slot.clone();
+            let worker_published = published.clone();
+            let _ = thread::Builder::new()
+                .name("media-artwork".into())
+                .spawn(move || {
+                    let client = reqwest::blocking::Client::builder()
+                        .redirect(reqwest::redirect::Policy::none())
+                        .connect_timeout(Duration::from_secs(3))
+                        .timeout(Duration::from_secs(6))
+                        .build()
+                        .ok();
+                    let Some(client) = client else { return };
+                    // SAFETY: process-wide singleton documented for use from any thread.
+                    let center = unsafe { MPNowPlayingInfoCenter::defaultCenter() };
+                    while let Ok(mut next_url) = rx.recv() {
+                        // Coalesce rapid skips so only the newest track's artwork downloads.
+                        while let Ok(newer) = rx.try_recv() {
+                            next_url = newer;
+                        }
+                        if worker_slot
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .stopped
+                        {
+                            break;
+                        }
+                        let Ok(bytes) =
+                            crate::artwork::download_square(&client, &next_url, ARTWORK_SIDE)
+                        else {
+                            let mut guard =
+                                worker_slot.lock().unwrap_or_else(PoisonError::into_inner);
+                            if !guard.stopped
+                                && guard.fetch == ArtworkFetch::Pending(next_url.clone())
+                            {
+                                let still_current = lock(&worker_published)
+                                    .state
+                                    .metadata
+                                    .as_ref()
+                                    .and_then(|track| track.art_url.as_deref())
+                                    == Some(next_url.as_str());
+                                guard.fetch = if still_current {
+                                    ArtworkFetch::Failed(next_url)
+                                } else {
+                                    ArtworkFetch::Idle
+                                };
+                            }
+                            continue;
+                        };
+                        let mut guard = worker_slot.lock().unwrap_or_else(PoisonError::into_inner);
+                        if guard.stopped {
+                            break;
+                        }
+                        let still_current = lock(&worker_published)
+                            .state
+                            .metadata
+                            .as_ref()
+                            .and_then(|track| track.art_url.as_deref())
+                            == Some(next_url.as_str());
+                        if !still_current {
+                            // Discarding a superseded download is distinct from a failed fetch,
+                            // so returning to this track can request its cover again.
+                            if guard.fetch == ArtworkFetch::Pending(next_url) {
+                                guard.fetch = ArtworkFetch::Idle;
+                            }
+                            continue;
+                        }
+                        let decoded = item_artwork(&bytes).map(|image| (next_url.clone(), image));
+                        if decoded.is_some() {
+                            guard.latest = Some((next_url, bytes));
+                            guard.fetch = ArtworkFetch::Idle;
+                            update(&center, &worker_published, decoded.as_ref());
+                        } else {
+                            guard.fetch = ArtworkFetch::Failed(next_url);
+                        }
+                    }
+                });
+            tx
         });
-        if artwork.is_some() {
-            update(&center, &published, artwork.as_ref());
-        }
+        let _ = sender.send(url);
     }
-    // SAFETY: removing every target releases the handlers registered above.
-    unsafe {
-        for command in [&*play, &*pause, &*toggle, &*next, &*previous, &position] {
-            command.removeTarget(None);
+    drop(artwork_sender);
+    {
+        let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.stopped = true;
+        // SAFETY: removing every target releases the handlers registered above.
+        unsafe {
+            for command in [&*play, &*pause, &*toggle, &*next, &*previous, &position] {
+                command.removeTarget(None);
+            }
+            center.setNowPlayingInfo(None);
+            center.setPlaybackState(MPNowPlayingPlaybackState::Stopped);
         }
-        center.setNowPlayingInfo(None);
-        center.setPlaybackState(MPNowPlayingPlaybackState::Stopped);
     }
     Ok(())
 }
