@@ -6,7 +6,7 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, Raw
 use std::ffi::c_ulong;
 use std::{
     ffi::c_void,
-    os::fd::{AsFd, AsRawFd},
+    os::fd::AsRawFd,
     ptr::NonNull,
     sync::{Mutex, PoisonError, TryLockError},
 };
@@ -198,7 +198,7 @@ impl NativeVideo {
         let handle = self.handle.lock().unwrap_or_else(PoisonError::into_inner);
         let handle = handle.context("The video surface was detached")?;
         ensure!(
-            unsafe { video_start(handle.as_ptr(), core, wake.as_fd().as_raw_fd()) } != 0,
+            unsafe { video_start(handle.as_ptr(), core, wake.notify_fd().as_raw_fd()) } != 0,
             "Could not attach the video renderer"
         );
         Ok(())

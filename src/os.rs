@@ -287,6 +287,11 @@ impl Waker {
             }
         }
     }
+
+    /// The writable descriptor foreign workers write to when waking the player actor.
+    pub fn notify_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -358,6 +363,11 @@ impl Waker {
             }
         }
     }
+
+    /// The writable descriptor foreign workers write to when waking the player actor.
+    pub fn notify_fd(&self) -> BorrowedFd<'_> {
+        self.write.as_fd()
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -417,5 +427,44 @@ pub fn wait_readable<const N: usize>(
         if error.kind() != ErrorKind::Interrupted {
             return Err(error);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn notify_fd_wakes_wait_readable() {
+        let waker = Waker::new().unwrap();
+        #[cfg(target_os = "linux")]
+        let payload = 1_u64.to_ne_bytes();
+        #[cfg(target_os = "macos")]
+        let payload = [1_u8];
+
+        let written = unsafe {
+            libc::write(
+                waker.notify_fd().as_raw_fd(),
+                payload.as_ptr().cast(),
+                payload.len(),
+            )
+        };
+        assert_eq!(written, payload.len() as isize);
+
+        let ready = wait_readable(
+            [Some(waker.as_waitable())],
+            Some(Instant::now() + Duration::from_secs(1)),
+        )
+        .unwrap();
+        assert_eq!(ready, [true]);
+
+        waker.drain().unwrap();
+        let drained = wait_readable(
+            [Some(waker.as_waitable())],
+            Some(Instant::now() + Duration::from_millis(5)),
+        )
+        .unwrap();
+        assert_eq!(drained, [false]);
     }
 }

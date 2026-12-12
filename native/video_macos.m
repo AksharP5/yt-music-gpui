@@ -162,7 +162,7 @@ static void set_status(struct video *v, int status) {
     v->status = status;
     pthread_mutex_unlock(&v->mutex);
     if (changed) {
-        uint64_t one = 1;
+        uint8_t one = 1;
         while (write(v->notify_fd, &one, sizeof(one)) < 0 && errno == EINTR) {}
     }
 }
