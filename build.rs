@@ -48,6 +48,9 @@ fn main() {
         .include("native")
         .warnings(true)
         .compile("native_video");
+    // Linux loads libmpv.so.2 at runtime via dlopen on the player thread so its
+    // transitive FFmpeg/audio/video libraries do not delay process startup or
+    // CLI/raise invocations.
     for library in [
         "EGL",
         "X11",
@@ -55,7 +58,6 @@ fn main() {
         "GLESv2",
         "wayland-client",
         "wayland-egl",
-        "mpv",
         "pthread",
     ] {
         println!("cargo:rustc-link-lib={library}");

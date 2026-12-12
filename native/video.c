@@ -10,6 +10,7 @@
 #include <mpv/client.h>
 #include <mpv/render_gl.h>
 #include <pthread.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
@@ -397,6 +398,35 @@ static void *render_worker(void *data) {
     mpv_render_context *render = NULL;
     GLuint dim_program = 0;
     int status = -1, mapped = 0;
+    void *mpv_lib = dlopen("libmpv.so.2", RTLD_LAZY | RTLD_LOCAL);
+    int (*fn_set_option_string)(mpv_handle *, const char *, const char *) = NULL;
+    int (*fn_render_context_create)(mpv_render_context **, mpv_handle *, mpv_render_param *) = NULL;
+    void (*fn_render_context_set_update_callback)(mpv_render_context *, mpv_render_update_fn, void *) = NULL;
+    uint64_t (*fn_render_context_update)(mpv_render_context *) = NULL;
+    int (*fn_render_context_render)(mpv_render_context *, mpv_render_param *) = NULL;
+    void (*fn_render_context_report_swap)(mpv_render_context *) = NULL;
+    void (*fn_render_context_free)(mpv_render_context *) = NULL;
+    if (!mpv_lib) goto done;
+    void *sym;
+    sym = dlsym(mpv_lib, "mpv_set_option_string");
+    memcpy(&fn_set_option_string, &sym, sizeof(fn_set_option_string));
+    sym = dlsym(mpv_lib, "mpv_render_context_create");
+    memcpy(&fn_render_context_create, &sym, sizeof(fn_render_context_create));
+    sym = dlsym(mpv_lib, "mpv_render_context_set_update_callback");
+    memcpy(&fn_render_context_set_update_callback, &sym, sizeof(fn_render_context_set_update_callback));
+    sym = dlsym(mpv_lib, "mpv_render_context_update");
+    memcpy(&fn_render_context_update, &sym, sizeof(fn_render_context_update));
+    sym = dlsym(mpv_lib, "mpv_render_context_render");
+    memcpy(&fn_render_context_render, &sym, sizeof(fn_render_context_render));
+    sym = dlsym(mpv_lib, "mpv_render_context_report_swap");
+    memcpy(&fn_render_context_report_swap, &sym, sizeof(fn_render_context_report_swap));
+    sym = dlsym(mpv_lib, "mpv_render_context_free");
+    memcpy(&fn_render_context_free, &sym, sizeof(fn_render_context_free));
+    if (!fn_set_option_string || !fn_render_context_create ||
+        !fn_render_context_set_update_callback || !fn_render_context_update ||
+        !fn_render_context_render || !fn_render_context_report_swap ||
+        !fn_render_context_free)
+        goto done;
     if (!initialize_egl(v)) goto done;
     eglBindAPI(EGL_OPENGL_ES_API);
     if (!eglMakeCurrent(v->egl_display, v->egl_surface, v->egl_surface, v->context)) goto done;
@@ -404,8 +434,8 @@ static void *render_worker(void *data) {
     /* libmpv loads every hwdec interop while creating a renderer, even with
        hwdec=no. Without a render node, libva's Wayland probe can crash. */
     if (!v->x11 && !can_open_render_node() &&
-        (mpv_set_option_string(v->core, "gpu-hwdec-interop", "no") < 0 ||
-         mpv_set_option_string(v->core, "hwdec", "no") < 0))
+        (fn_set_option_string(v->core, "gpu-hwdec-interop", "no") < 0 ||
+         fn_set_option_string(v->core, "hwdec", "no") < 0))
         goto done;
     mpv_opengl_init_params gl = {get_proc_address, NULL};
     int advanced = 1;
@@ -417,11 +447,11 @@ static void *render_worker(void *data) {
         {MPV_RENDER_PARAM_ADVANCED_CONTROL, &advanced},
         {MPV_RENDER_PARAM_INVALID, NULL}
     };
-    int error = mpv_render_context_create(&render, v->core, init);
+    int error = fn_render_context_create(&render, v->core, init);
     if (error < 0) {
         goto done;
     }
-    mpv_render_context_set_update_callback(render, wake_worker, v);
+    fn_render_context_set_update_callback(render, wake_worker, v);
     set_status(v, 1);
     for (;;) {
         pthread_mutex_lock(&v->mutex);
@@ -471,7 +501,7 @@ static void *render_worker(void *data) {
                 }
             }
         }
-        uint64_t flags = mpv_render_context_update(render);
+        uint64_t flags = fn_render_context_update(render);
         if (dirty || (flags & MPV_RENDER_UPDATE_FRAME)) {
             mpv_opengl_fbo fbo = {0, width, height, 0};
             int flip = 1;
@@ -481,12 +511,12 @@ static void *render_worker(void *data) {
                 {MPV_RENDER_PARAM_SKIP_RENDERING, &hidden},
                 {MPV_RENDER_PARAM_INVALID, NULL}
             };
-            error = mpv_render_context_render(render, params);
+            error = fn_render_context_render(render, params);
             if (error < 0) { status = -2; break; }
             if (!hidden && dimmed && !draw_dim(&dim_program, width, height)) { status = -2; break; }
             if (!hidden && !eglSwapBuffers(v->egl_display, v->egl_surface)) { status = -3; break; }
             /* mpv expects the timing report even for skipped frames. */
-            mpv_render_context_report_swap(render);
+            fn_render_context_report_swap(render);
             if (hidden) continue;
             set_status(v, 2);
             if (v->x_display) {
@@ -503,11 +533,12 @@ static void *render_worker(void *data) {
 done:
     if (dim_program) glDeleteProgram(dim_program);
     if (render) {
-        mpv_render_context_set_update_callback(render, NULL, NULL);
-        mpv_render_context_free(render);
+        fn_render_context_set_update_callback(render, NULL, NULL);
+        fn_render_context_free(render);
     }
     if (v->egl_display != EGL_NO_DISPLAY)
         eglMakeCurrent(v->egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    if (mpv_lib) dlclose(mpv_lib);
     set_status(v, status);
     return NULL;
 }

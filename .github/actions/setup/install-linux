@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -eo pipefail
-# build.rs links EGL, GLESv2, X11, Xext, Wayland and libmpv; GPUI needs xcb, xkbcommon,
+# build.rs links EGL, GLESv2, X11, Xext and Wayland, and compiles against libmpv
+# headers (libmpv.so.2 is loaded at runtime); GPUI needs xcb, xkbcommon,
 # fontconfig and freetype.
 packages=(
   pkg-config libegl-dev libgles-dev libwayland-dev libx11-dev libxext-dev libxcb1-dev
