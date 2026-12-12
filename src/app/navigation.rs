@@ -1277,6 +1277,7 @@ impl Music {
             (Err(error), Network::Online | Network::BackOnline(_)) if pages::is_offline(error) => {
                 self.network = Network::Offline(Instant::now());
                 self.network_recheck = Some(self.recheck_network(cx));
+                cx.notify();
             }
             (Ok(_), Network::Offline(_)) => {
                 self.network = Network::BackOnline(Instant::now());
