@@ -45,7 +45,7 @@ curl -fsSL https://github.com/AksharP5/yt-music-gpui/releases/latest/download/in
 
 The script installs into your home folder, tells you which system packages are missing and asks before using sudo. Run it again to upgrade.
 
-Run `sh install.sh --check-deps` to check an existing install. It can offer to install missing system packages but does not reinstall the app. Run `sh install.sh --help` for usage.
+Run `sh install.sh --check-deps` to check an existing install without installing anything. If system packages are missing, it prints the command to install them and exits with status 1. Run `sh install.sh --help` for usage.
 
 If you already have the release tarball and its matching `.sha256` file, use `sh install.sh --archive /path/to/release.tar.gz`. Offline upgrades require the pinned yt-dlp and a supported Deno. If you use the installer’s private Deno, its version must match the release pin.
 
