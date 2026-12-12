@@ -235,6 +235,95 @@ fn the_current_songs_number_or_art_pauses_and_resumes_in_place() -> anyhow::Resu
     })
 }
 
+fn repeated_songs() -> crate::catalog::Page {
+    use serde_json::json;
+    let row = |video, title, set| {
+        json!({"musicResponsiveListItemRenderer":{
+            "playlistItemData":{"videoId":video,"playlistSetVideoId":set},
+            "flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{
+                "text":title,"navigationEndpoint":{"watchEndpoint":{"videoId":video,"playlistId":"PLrepeat"}}
+            }]}}}]
+        }})
+    };
+    crate::catalog::parse_page(
+        &json!({
+            "header":{"musicResponsiveHeaderRenderer":{"title":{"simpleText":"Songs"}}},
+            "contents":{"musicPlaylistShelfRenderer":{"playlistId":"PLrepeat","contents":[
+                row("abcdefghijk", "Another song", "first"),
+                row("wKoHR305w_c", "You Belong With Me", "second"),
+                row("wKoHR305w_c", "You Belong With Me", "third")
+            ]}}
+        }),
+        "Songs",
+    )
+    .unwrap()
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
+fn repeated_playlist_songs_select_and_play_independently() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let requests = ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            let (player, requests) = crate::player::record_play_requests();
+            view.player = Some(player);
+            let page = repeated_songs();
+            view.library.queue.replace(page.tracks(), 1);
+            view.active_id = Some(42);
+            view.playback = crate::app::Playback::Loaded {
+                paused: false,
+                buffering: false,
+            };
+            view.navigate_with_page(
+                Route::Browse(crate::catalog::BrowseLink::new("VLPLrepeat", "Songs")),
+                Some(page),
+                cx,
+            );
+            requests
+        });
+        ui.frame().await;
+        for (i, y) in [238., 314.].into_iter().enumerate() {
+            let check = point(px(1171.), px(y));
+            ui.hover(check).await;
+            ui.click(check, MouseButton::Left);
+            ui.frame().await;
+            ui.update(|view, _, _| {
+                assert_eq!(view.selected_songs.len(), i + 1);
+                assert_eq!(view.is_selected(&view.page.tracks()[2]), i == 1);
+            });
+        }
+        ui.click(point(px(730.), px(660.)), MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(view.selected_songs.is_empty());
+            assert_eq!(view.library.queue.tracks.len(), 5);
+            assert_eq!(
+                [2, 3].map(|i| view.library.queue.tracks[i].details.set_video_id.as_deref()),
+                [Some("second"), Some("third")]
+            );
+        });
+        let art = point(px(695.), px(314.));
+        ui.hover(art).await;
+        ui.click(art, MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert_eq!(view.library.queue.index, Some(2));
+            assert_eq!(
+                view.library
+                    .queue
+                    .current()
+                    .unwrap()
+                    .details
+                    .set_video_id
+                    .as_deref(),
+                Some("third")
+            );
+            assert_eq!(requests(), [(0., false)]);
+        });
+    })
+}
+
 #[test]
 #[ignore = "requires an isolated native window"]
 fn episode_title_opens_notes_and_its_thumbnail_plays() -> anyhow::Result<()> {
