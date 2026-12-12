@@ -1381,7 +1381,12 @@ impl Music {
                     self.replay_playlist_edits(&mut page, !append, &mut retained_coverage);
                 self.remember_track_ratings(&page);
                 self.sync.page_error = None;
-                if !append && self.sync.page_reload.is_some() {
+                if matches!(result.job.query, Query::Reload(_))
+                    && !self.page.editable
+                    && self.suggestions.is_some()
+                {
+                    self.clear_suggestions();
+                } else if !append && self.sync.page_reload.is_some() {
                     self.clear_failed_public_recommendations();
                 }
                 if revalidate {

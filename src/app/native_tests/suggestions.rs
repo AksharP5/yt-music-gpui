@@ -5,8 +5,8 @@ use crate::{
     account::{self, Effect, Mutation},
     app::{CatalogResult, CatalogTarget, Job, ListRow, Music, Overlay, Query, Route},
     catalog::{
-        BrowseLink, Collection, Item, Page, PlaylistSuggestion, PlaylistSuggestions, Shelf,
-        ShelfLayout,
+        BrowseLink, Collection, Continuation, Item, Page, PlaylistSuggestion, PlaylistSuggestions,
+        Shelf, ShelfLayout,
     },
 };
 use anyhow::Result;
@@ -16,6 +16,51 @@ use gpui::{
 };
 use serde_json::json;
 use std::time::Instant;
+
+fn guest_playlist(cursor: &str) -> Page {
+    let mut page = crate::app::sync::tests::page(100, false);
+    page.header = crate::catalog::parse_page(
+        &json!({"header":{"musicResponsiveHeaderRenderer":{}},"contents":[]}),
+        "Playlist",
+    )
+    .unwrap()
+    .header;
+    page.header.as_mut().unwrap().related_playlists =
+        Some(Continuation::from_response(cursor, &json!({}), None).unwrap());
+    page
+}
+
+fn open_guest_playlist(view: &mut Music, cx: &mut Context<Music>) -> Job {
+    view.account = None;
+    view.navigate_with_page(
+        Route::Browse(BrowseLink::new("VLpublic", "Playlist")),
+        Some(guest_playlist("original")),
+        cx,
+    );
+    view.prefetch_related(cx);
+    std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok())
+        .find(|job| job.query.target() == CatalogTarget::Suggestions)
+        .unwrap()
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
+fn sorting_a_public_playlist_replaces_its_related_read() -> Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            open_guest_playlist(view, cx);
+            let sort = Continuation::from_response("title", &json!({}), None).unwrap();
+            view.request(Query::Reload(sort), cx);
+            reply(view, guest_playlist("sorted"), cx);
+            view.prefetch_related(cx);
+            let next = view.catalog_requests.pending.try_recv().unwrap();
+            assert!(matches!(
+                next.query,
+                Query::PlaylistSuggestions { token: Some(token), .. } if token.token() == "sorted"
+            ));
+        });
+    })
+}
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
