@@ -2,10 +2,83 @@
 
 use super::*;
 
-// Music owns commands and state. This cached sibling of PlayerBar only redraws
-// when Music notifies, rather than on playback position samples.
+// Music owns commands and state. These cached siblings of PlayerBar isolate
+// page scrolling from the header, sidebar and playback bar.
+pub(super) struct HeaderView {
+    music: WeakEntity<Music>,
+    _subscription: Subscription,
+    #[cfg(test)]
+    pub(super) renders: usize,
+}
+
+impl HeaderView {
+    fn new(music: Entity<Music>, cx: &mut Context<Self>) -> Self {
+        let subscription = cx.observe(&music, |_, _, cx| cx.notify());
+        Self {
+            music: music.downgrade(),
+            _subscription: subscription,
+            #[cfg(test)]
+            renders: 0,
+        }
+    }
+}
+
+impl Render for HeaderView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.renders += 1;
+        }
+        let width: f32 = window.viewport_size().width.into();
+        self.music
+            .update(cx, |music, cx| {
+                let compact = music.sidebar_compact(width);
+                music.header(compact, width, cx)
+            })
+            .unwrap_or_else(|_| div().into_any_element())
+    }
+}
+
+pub(super) struct SidebarView {
+    music: WeakEntity<Music>,
+    _subscription: Subscription,
+    #[cfg(test)]
+    pub(super) renders: usize,
+}
+
+impl SidebarView {
+    fn new(music: Entity<Music>, cx: &mut Context<Self>) -> Self {
+        let subscription = cx.observe(&music, |_, _, cx| cx.notify());
+        Self {
+            music: music.downgrade(),
+            _subscription: subscription,
+            #[cfg(test)]
+            renders: 0,
+        }
+    }
+}
+
+impl Render for SidebarView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.renders += 1;
+        }
+        let width: f32 = window.viewport_size().width.into();
+        self.music
+            .update(cx, |music, cx| {
+                let compact = music.sidebar_compact(width);
+                music.sidebar(compact, false, cx).into_any_element()
+            })
+            .unwrap_or_else(|_| div().into_any_element())
+    }
+}
+
 pub(super) struct MusicContent {
     music: WeakEntity<Music>,
+    pub(super) header_view: Entity<HeaderView>,
+    pub(super) sidebar_view: Entity<SidebarView>,
+    last_body_width: Option<f32>,
     _subscription: Subscription,
     #[cfg(test)]
     pub(super) renders: usize,
@@ -13,9 +86,14 @@ pub(super) struct MusicContent {
 
 impl MusicContent {
     pub(super) fn new(music: Entity<Music>, cx: &mut Context<Self>) -> Self {
+        let header_view = cx.new(|cx| HeaderView::new(music.clone(), cx));
+        let sidebar_view = cx.new(|cx| SidebarView::new(music.clone(), cx));
         let subscription = cx.observe(&music, |_, _, cx| cx.notify());
         Self {
             music: music.downgrade(),
+            header_view,
+            sidebar_view,
+            last_body_width: None,
             _subscription: subscription,
             #[cfg(test)]
             renders: 0,
@@ -29,8 +107,25 @@ impl Render for MusicContent {
         {
             self.renders += 1;
         }
+        let body_width = self
+            .music
+            .read_with(cx, |music, _| {
+                let width: f32 = window.viewport_size().width.into();
+                (width - music.sidebar_width(width)).max(0.)
+            })
+            .unwrap_or(0.);
+        // Changing the page column width resets GPUI's list row-height estimates;
+        // schedule one page-only follow-up render so scrollbar metrics settle while
+        // header, sidebar and player bar stay cached.
+        if self
+            .last_body_width
+            .replace(body_width)
+            .is_some_and(|previous| (previous - body_width).abs() > 0.5)
+        {
+            cx.defer_in(window, |_, _, cx| cx.notify());
+        }
         self.music
-            .update(cx, |music, cx| music.render_content(window, cx))
+            .update(cx, |music, cx| music.render_page(window, cx))
             .unwrap_or_else(|_| div().into_any_element())
     }
 }
@@ -94,7 +189,7 @@ impl Music {
         width < GUIDE_DRAWER_BELOW || self.sidebar_collapsed
     }
 
-    fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         #[cfg(ytm_perf)]
         self.mark_startup_frames(window);
         // While it slides, the player page is drawn above this view, over the page.
@@ -111,17 +206,8 @@ impl Music {
         if player_page && width < MOBILE_BELOW {
             return self.player_page(width, 0., height, window, cx);
         }
-        let compact = self.sidebar_compact(width);
         let sidebar_width = self.sidebar_width(width);
         let available = width - sidebar_width;
-        let background = self.page_background(compact, width, height, window, cx);
-        let header = (!fullscreen).then(|| self.header(compact, width, cx));
-        let sidebar = (!fullscreen && sidebar_width > 0.)
-            .then(|| self.sidebar(compact, false, cx).into_any_element());
-        let rule = (!fullscreen)
-            .then(|| self.guide_rule(sidebar_width))
-            .flatten();
-        let divider = (!fullscreen).then(|| self.header_divider()).flatten();
         let content = if player_page {
             let body = if self.fullscreen_video_overlay(window) {
                 height
@@ -137,24 +223,7 @@ impl Music {
             }
             self.content(width, available, window, cx)
         };
-        div()
-            .size_full()
-            .relative()
-            .flex()
-            .flex_col()
-            .children(background)
-            .children(header)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .children(sidebar)
-                    .child(content),
-            )
-            .children(rule)
-            .children(divider)
-            .into_any_element()
+        div().size_full().flex().child(content).into_any_element()
     }
     /// The player page on its way up or down, until it settles into the content view.
     fn render_slide(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -323,14 +392,94 @@ impl Render for Music {
         } else {
             player_height
         };
-        let content = self.content_view.clone().cached(StyleRefinement {
-            size: SizeRefinement {
-                width: Some(px(width).into()),
-                height: Some(px((height - reserved_player_height).max(0.)).into()),
-            },
-            flex_shrink: Some(0.),
-            ..Default::default()
-        });
+        let content_height = (height - reserved_player_height).max(0.);
+        let player_page = self.player_open
+            && self.library.queue.current().is_some()
+            && self.player_slide.is_none();
+        let hide_chrome = (player_page && self.library.video && window.is_fullscreen())
+            || (player_page && mobile);
+        let content = if hide_chrome {
+            self.content_view
+                .clone()
+                .cached(StyleRefinement {
+                    size: SizeRefinement {
+                        width: Some(px(width).into()),
+                        height: Some(px(content_height).into()),
+                    },
+                    flex_shrink: Some(0.),
+                    ..Default::default()
+                })
+                .into_any_element()
+        } else {
+            let compact = self.sidebar_compact(width);
+            let sidebar_width = self.sidebar_width(width);
+            let body_width = (width - sidebar_width).max(0.);
+            let body_height = (content_height - HEADER_HEIGHT).max(0.);
+            let solid = self.header_solid();
+            let (header_view, sidebar_view) = {
+                let content = self.content_view.read(cx);
+                (content.header_view.clone(), content.sidebar_view.clone())
+            };
+            let background = self.page_background(compact, width, height, window, cx);
+            let header = div()
+                .id(("header-cache", usize::from(solid)))
+                .w(px(width))
+                .h(px(HEADER_HEIGHT))
+                .flex_shrink_0()
+                .child(header_view.cached(StyleRefinement {
+                    size: SizeRefinement {
+                        width: Some(px(width).into()),
+                        height: Some(px(HEADER_HEIGHT).into()),
+                    },
+                    flex_shrink: Some(0.),
+                    ..Default::default()
+                }));
+            let sidebar = (sidebar_width > 0.).then(|| {
+                div()
+                    .id(("sidebar-cache", usize::from(solid)))
+                    .w(px(sidebar_width))
+                    .h(px(body_height))
+                    .flex_shrink_0()
+                    .child(sidebar_view.cached(StyleRefinement {
+                        size: SizeRefinement {
+                            width: Some(px(sidebar_width).into()),
+                            height: Some(px(body_height).into()),
+                        },
+                        flex_shrink: Some(0.),
+                        ..Default::default()
+                    }))
+            });
+            let page = self.content_view.clone().cached(StyleRefinement {
+                size: SizeRefinement {
+                    width: Some(px(body_width).into()),
+                    height: Some(px(body_height).into()),
+                },
+                flex_shrink: Some(0.),
+                ..Default::default()
+            });
+            let rule = self.guide_rule(sidebar_width);
+            let divider = self.header_divider();
+            div()
+                .w(px(width))
+                .h(px(content_height))
+                .flex_shrink_0()
+                .relative()
+                .flex()
+                .flex_col()
+                .children(background)
+                .child(header)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .children(sidebar)
+                        .child(page),
+                )
+                .children(rule)
+                .children(divider)
+                .into_any_element()
+        };
         // The web's player page sits below the header and beside the guide, and slides
         // up from behind the player bar.
         // Below 616px it covers the whole window and slides over the player bar.
