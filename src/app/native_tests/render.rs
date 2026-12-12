@@ -3235,6 +3235,57 @@ fn timed_lyrics_follow_the_playing_line_until_the_user_scrolls() -> Result<()> {
     })
 }
 
+#[test]
+#[ignore = "requires an isolated native window; synthetic lyrics only"]
+fn paused_lyrics_keep_the_current_line_visible_after_rewrapping() -> Result<()> {
+    use crate::song_text::{Lyrics, LyricsText, TimedLine};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        resize_for_render(&mut ui, (1240., 700.), |music, _, cx| {
+            let song = prepare_panel_song(music);
+            music.position = 151.;
+            music.now_playing = Some(Watch {
+                lyrics: Some("MPLYtimed".into()),
+                ..watch_without_panels(song)
+            });
+            music.select_player_tab(PlayerTab::Lyrics, cx);
+            let lines = (0..40)
+                .map(|line| TimedLine {
+                    start_seconds: f64::from(line) * 5. + 0.5,
+                    text: format!(
+                        "Line {line}: a long synthetic verse that wraps across the lyrics pane"
+                    ),
+                })
+                .collect();
+            music.player_page.show_lyrics(
+                "MPLYtimed",
+                Lyrics {
+                    text: LyricsText::Timed(lines),
+                    source: None,
+                },
+            );
+        });
+        ui.frame().await;
+        ui.frame().await;
+        for width in [990., 1240.] {
+            ui.update(|_, window, _| window.resize(size(px(width), px(700.))));
+            ui.frame().await;
+            ui.frame().await;
+            ui.update(|music, window, _| {
+                assert_eq!(window.viewport_size().width, px(width));
+                let follow = &music.player_page.lyrics_follow;
+                assert_eq!(follow.line, Some(30));
+                let pane = follow.scroll.bounds();
+                let line = follow.scroll.bounds_for_item(30).unwrap() + follow.scroll.offset();
+                assert!(
+                    line.top() >= pane.top() && line.bottom() <= pane.bottom(),
+                    "Current lyric at {width}px: {line:?} outside {pane:?}"
+                );
+            });
+        }
+    })
+}
+
 fn prepare_panel_song(music: &mut Music) -> crate::catalog::Track {
     super::isolate_playback(music);
     music.account = None;

@@ -56,6 +56,7 @@ pub(in crate::app) struct LyricsFollow {
     id: String,
     pub(in crate::app) scroll: ScrollHandle,
     pub(in crate::app) line: Option<usize>,
+    viewport: Size<Pixels>,
     /// The offset after the last frame. A different one means the user scrolled.
     seen: Option<Pixels>,
     /// Set while the user reads elsewhere; following resumes when it fires.
@@ -72,6 +73,7 @@ impl LyricsFollow {
             id,
             scroll: ScrollHandle::new(),
             line: None,
+            viewport: Size::default(),
             seen: None,
             resume: None,
             layout_retry: false,
@@ -1242,13 +1244,19 @@ impl Music {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let current = current_line(lines, position);
-        if follow.line != current {
+        let viewport = window.viewport_size();
+        let resized = follow.viewport != viewport;
+        if follow.line != current || resized {
             follow.layout_retry = false;
         }
         follow.line = current;
+        follow.viewport = viewport;
         let scroll = follow.scroll.clone();
         let offset = scroll.offset().y;
-        if follow.seen.is_some_and(|seen| seen != offset) {
+        if follow
+            .seen
+            .is_some_and(|seen| seen.max(-scroll.max_offset().y) != offset)
+        {
             follow.resume = Some(cx.spawn(async move |view, cx| {
                 cx.background_executor().timer(LYRICS_RESUME_DELAY).await;
                 let _ = view.update(cx, |view, cx| {
@@ -1259,7 +1267,7 @@ impl Music {
         }
         if follow.resume.is_none() {
             match scroll.bounds_for_item(current.unwrap_or(0)) {
-                Some(line) => {
+                Some(line) if !resized => {
                     follow.layout_retry = false;
                     // Keep the playing line a third of the way down, with the lines before it in view.
                     let view = scroll.bounds();
@@ -1268,9 +1276,8 @@ impl Music {
                     // Subtracting from zero keeps the top at +0, not -0.
                     scroll.set_offset(point(scroll.offset().x, px(0.) - target));
                 }
-                // The lines have no layout until their first frame.
-                None if follow.request_layout_retry() => window.request_animation_frame(),
-                None => {}
+                _ if follow.request_layout_retry() => window.request_animation_frame(),
+                _ => {}
             }
         }
         follow.seen = Some(scroll.offset().y);
