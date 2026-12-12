@@ -74,20 +74,27 @@ fn measure_shelf_height(shelf: &Shelf, size: ShelfSize, window: &Window) -> f32 
             }
         }
     };
-    shelf
-        .items
-        .iter()
-        .map(|item| {
-            let title = text_height(item.title(), size.width, FontWeight::MEDIUM, 2);
-            let subtitle = text_height(
-                item.card_subtitle(),
-                size.width - if item.explicit() { 20. } else { 0. },
-                FontWeight::NORMAL,
-                size.subtitle_lines,
-            );
-            size.art_height + 19. + title + subtitle
-        })
-        .fold(0., f32::max)
+    let max_possible = size.art_height + 19. + line_height * (2 + size.subtitle_lines) as f32;
+    let subtitle_ceiling = line_height * size.subtitle_lines as f32;
+    let mut best = 0_f32;
+    for item in &shelf.items {
+        let title = text_height(item.title(), size.width, FontWeight::MEDIUM, 2);
+        // If even a full-height subtitle could not beat `best`, skip shaping it.
+        if size.art_height + 19. + title + subtitle_ceiling <= best + 1e-3 {
+            continue;
+        }
+        let subtitle = text_height(
+            item.card_subtitle(),
+            size.width - if item.explicit() { 20. } else { 0. },
+            FontWeight::NORMAL,
+            size.subtitle_lines,
+        );
+        best = best.max(size.art_height + 19. + title + subtitle);
+        if best >= max_possible - 1e-3 {
+            break;
+        }
+    }
+    best
 }
 
 impl Music {

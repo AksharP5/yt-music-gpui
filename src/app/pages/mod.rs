@@ -218,10 +218,28 @@ impl DetailList {
     /// The item holding keyboard focus.
     pub(in crate::app) fn focused_item(&self, window: &Window, cx: &App) -> Option<usize> {
         let focused = window.focused(cx)?;
-        self.focus.iter().position(|focus| {
+        let len = self.focus.len();
+        if len == 0 {
+            return None;
+        }
+        let matches = |focus: &Option<FocusHandle>| {
             focus
                 .as_ref()
                 .is_some_and(|focus| focus.contains(&focused, window))
+        };
+        // Focused items are almost always in or near the visible viewport; check that
+        // window before scanning thousands of offscreen handles.
+        let top = self.state.logical_scroll_top().item_ix.min(len);
+        let start = top.saturating_sub(4);
+        let end = (top + 32).min(len);
+        if let Some(offset) = self.focus[start..end].iter().position(matches) {
+            return Some(start + offset);
+        }
+        self.focus[..start].iter().position(matches).or_else(|| {
+            self.focus[end..]
+                .iter()
+                .position(matches)
+                .map(|offset| end + offset)
         })
     }
 
