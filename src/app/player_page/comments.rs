@@ -214,6 +214,8 @@ impl State {
     }
 
     fn rebuild(&mut self, reset: bool) {
+        let mut top = self.list.logical_scroll_top();
+        let anchor = self.rows.get(top.item_ix).copied();
         self.rows.clear();
         self.rows.push(Row::Header);
         let mut pending = self
@@ -247,6 +249,9 @@ impl State {
                     }
                 }
                 Row::Comment(index) => {
+                    if matches!(anchor, Some(Row::Comment(id)) if id == index) {
+                        top.item_ix = row;
+                    }
                     let entry = &self.entries[index];
                     if entry.long {
                         self.controls.push((row, Control::Read(index)));
@@ -266,7 +271,6 @@ impl State {
             matches!(control, Control::Sort | Control::SortOption(_))
                 || self.controls.iter().any(|(_, wanted)| wanted == control)
         });
-        let top = self.list.logical_scroll_top();
         self.list.reset(self.rows.len());
         if reset {
             self.reply_anchor = None;
@@ -1666,6 +1670,30 @@ mod tests {
             Some(true)
         );
         assert!(state.error.is_some());
+    }
+
+    #[test]
+    fn late_replies_keep_the_comment_being_read_at_the_same_offset() {
+        let page = |fixture: &str| {
+            crate::comments::parse_page(&serde_json::from_str(fixture).unwrap(), None).unwrap()
+        };
+        let mut state = State::new();
+        state.apply(
+            page(include_str!("../../fixtures/comments/initial.json")),
+            Load::Initial,
+        );
+        state.set_replies_open(0, true);
+        state.list.scroll_to(gpui::ListOffset {
+            item_ix: 4,
+            offset_in_item: gpui::px(13.),
+        });
+        state.apply(
+            page(include_str!("../../fixtures/comments/replies.json")),
+            Load::Replies(0),
+        );
+        let top = state.list.logical_scroll_top();
+        assert!(matches!(state.rows[top.item_ix], super::Row::Comment(1)));
+        assert_eq!(top.offset_in_item, gpui::px(13.));
     }
 
     #[test]
