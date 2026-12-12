@@ -25,7 +25,7 @@ This is an independent client using YouTube Music's unofficial API. YouTube chan
 
 ### Linux
 
-Requires x86_64 Linux with glibc 2.39 or newer and a working Vulkan driver: Ubuntu 24.04+, Debian 13+, Fedora, openSUSE Tumbleweed or Arch. Start it from a desktop session, which sets `XDG_RUNTIME_DIR`. Sign-in also needs that directory to be RAM-backed, as `/run/user` is.
+Requires x86_64 Linux with glibc 2.39 or newer and a working Vulkan driver: Ubuntu 24.04+, Debian 13+, Fedora, openSUSE Tumbleweed or Arch. Start it from a desktop session, which sets `XDG_RUNTIME_DIR`. Sign-in also needs that directory to be RAM-backed, as `/run/user` is. With software rendering, a scaler bug in some Linux libmpv builds can leave the video black while audio continues. [mpv 0.42 includes the fix](https://github.com/mpv-player/mpv/commit/72d43dc9c999a21d867cdc0f934f3e4cd2195aa9), but it isn't required to run the app.
 
 **Ubuntu, Debian, Fedora, openSUSE:** download the `.deb` or `.rpm` from the [latest release](https://github.com/AksharP5/yt-music-gpui/releases/latest) and install it:
 
@@ -156,7 +156,7 @@ Right-click a song, card or collection for its menu. Use ↑ and ↓ to move bet
 
 In podcast episode notes, use Tab and Shift+Tab to move through links. Press Enter to open the focused link.
 
-On a narrow artist page, **About** shows the first four lines of a longer biography. Click it, or press Enter while it has focus, to show or hide the rest. Tab and Shift+Tab move through its links and scroll them into view. Press Enter to open the focused link.
+On an artist page opened in a narrow window, **About** shows the first four lines of a longer biography. Click it, or press Enter while it has focus, to show or hide the rest. A page opened in a wider window and then narrowed shows the whole biography. Either way, Tab and Shift+Tab move through its links and scroll them into view. Press Enter to open the focused link.
 
 The player keeps the selected tab when you change tracks. Lyrics, Comments and Related show when their content is unavailable.
 
