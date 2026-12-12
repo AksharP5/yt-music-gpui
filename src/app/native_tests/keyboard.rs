@@ -1620,6 +1620,33 @@ fn album_card_menu_queues_and_goes_to_its_artist() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn guest_guide_skips_saved_copies_of_the_liked_music_shortcut() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            view.account = None;
+            view.clear_account_state(cx);
+            view.library.saved = ["VLLM", "VLother"]
+                .map(|id| {
+                    serde_json::from_value(serde_json::json!({
+                        "id": id, "title": id, "subtitle": "Playlist"
+                    }))
+                    .unwrap()
+                })
+                .into();
+            view.sidebar_focus.focus(0, window, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.key("enter").await;
+        ui.update(|view, _, _| {
+            assert!(matches!(destination(view), Route::Browse(link) if link.id == "VLother"));
+            assert_eq!(view.library.saved[0].id, "VLLM");
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn guest_liked_music_menu_queues_only_local_songs() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         let songs = ui.update(|view, _, cx| {

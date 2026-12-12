@@ -1720,6 +1720,12 @@ fn local_section(id: &str) -> Section {
 
 pub(super) const LIKED_MUSIC_ID: &str = "VLLM";
 
+pub(super) fn guest_collections(saved: &[Collection]) -> impl Iterator<Item = &Collection> {
+    saved
+        .iter()
+        .filter(|collection| collection.id != LIKED_MUSIC_ID)
+}
+
 fn local_library_items(saved: &[Collection], section: Option<Section>) -> Vec<Item> {
     let liked = matches!(section, None | Some(Section::Playlists)).then(|| Collection {
         id: LIKED_MUSIC_ID.into(),
@@ -1731,9 +1737,7 @@ fn local_library_items(saved: &[Collection], section: Option<Section>) -> Vec<It
     liked
         .into_iter()
         .chain(
-            saved
-                .iter()
-                .filter(|collection| collection.id != LIKED_MUSIC_ID)
+            guest_collections(saved)
                 .filter(|collection| section.is_none_or(|s| local_section(&collection.id) == s))
                 .cloned(),
         )

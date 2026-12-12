@@ -117,7 +117,7 @@ impl Music {
         match self.route {
             Route::Recent | Route::Library(Section::History) => true,
             Route::Saved | Route::Library(_) => {
-                self.library.saved.iter().all(|c| c.id == LIKED_MUSIC_ID)
+                guest_collections(&self.library.saved).next().is_none()
             }
             _ => false,
         }
