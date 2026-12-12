@@ -88,6 +88,8 @@ On Linux, Firefox sign-in supports the standard native launcher, [Mozilla's syst
 
 Press ? for this list in the app. Escape also closes a dialog, fullscreen or search.
 
+For two-key shortcuts like `ge`, press the second key within 1.5 seconds of `g`. Tab or Shift+Tab cancels the shortcut and moves focus.
+
 For shortcuts marked CTRL/CMD, use Command on macOS and Ctrl on Linux or Windows.
 
 On macOS, CMD + h hides the app, CMD + m minimizes the window and CMD + w closes it, as in the menu bar.
