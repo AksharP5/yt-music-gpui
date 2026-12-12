@@ -295,7 +295,7 @@ impl State {
                 px(14.),
                 &[run],
                 Some(available),
-                Some(5),
+                None,
             ) {
                 Ok(lines) => {
                     lines
@@ -1258,7 +1258,7 @@ impl Music {
                         div()
                             .whitespace_normal()
                             .when(long && !expanded, |text| {
-                                text.line_clamp(4).max_h(px(80.)).overflow_hidden()
+                                text.max_h(px(80.)).overflow_hidden()
                             })
                             .child(text),
                     )

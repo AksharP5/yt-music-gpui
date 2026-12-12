@@ -3250,6 +3250,43 @@ fn prepare_panel_song(music: &mut Music) -> crate::catalog::Track {
 }
 
 #[test]
+#[ignore = "requires an isolated native window; uses fixture comments"]
+fn read_more_wraps_the_whole_comment() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|music, _, cx| {
+            prepare_panel_song(music);
+            music.seed_comments_for_render();
+            music.select_player_tab(PlayerTab::Comments, cx);
+        });
+        for (width, lines) in [(1280., 11.), (1920., 7.)] {
+            resize_for_render(&mut ui, (width, 900.), |_, _, _| {});
+            ui.frame().await;
+            let list = ui.update(|music, window, cx| {
+                music
+                    .focus_first_comment_reply_for_test(window, cx)
+                    .unwrap();
+                let Some(crate::app::Scroller::List(list)) = &music.scroll_areas.page else {
+                    panic!("expected a comment list");
+                };
+                list.clone()
+            });
+            ui.frame().await;
+            ui.key("shift-tab").await;
+            let height = || list.bounds_for_item(1).unwrap().size.height;
+            let collapsed = height();
+            ui.key("enter").await;
+            assert_eq!(
+                height() - collapsed,
+                px((lines - 4.) * 20.),
+                "Read more at {width}px"
+            );
+            ui.key("enter").await;
+            assert_eq!(height(), collapsed);
+        }
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data"]
 fn failed_lyrics_offer_a_retry_that_asks_again() -> Result<()> {
     super::navigation::check_cache_window(async |mut ui| {
