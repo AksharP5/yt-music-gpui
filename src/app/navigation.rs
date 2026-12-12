@@ -934,6 +934,10 @@ impl Music {
     }
 
     pub(in crate::app) fn rebuild_rows(&mut self) {
+        #[cfg(test)]
+        {
+            self.row_rebuilds += 1;
+        }
         self.rows.clear();
         self.list_rows.clear();
         self.append_rows(0);
@@ -1038,13 +1042,7 @@ impl Music {
             }
         }
         if let Some(find) = self.playlist_find.as_ref().filter(|find| find.filtering()) {
-            self.list_rows = (0..self.rows.len())
-                .filter(|&index| find.matches(&self.rows[index]))
-                .map(ListRow::Item)
-                .collect();
-            if self.list_rows.is_empty() {
-                self.list_rows.push(ListRow::EmptyPlaylist);
-            }
+            self.list_rows = find.filtered_rows(&self.rows);
             return 0;
         }
         self.append_suggestion_rows();

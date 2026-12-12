@@ -45,6 +45,32 @@ fn open_guest_playlist(view: &mut Music, cx: &mut Context<Music>) -> Job {
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn playlist_find_filters_the_loaded_rows_without_rebuilding_them() -> Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| open_guest_playlist(view, cx));
+        ui.frame().await;
+        ui.update(|view, window, cx| view.open_playlist_find(window, cx));
+        ui.frame().await;
+        let before = ui.update(|view, _, _| view.row_rebuilds);
+        for key in ["s", "o", "n", "g", "space", "9", "9"] {
+            ui.key(key).await;
+        }
+        ui.update(|view, _, cx| {
+            assert_eq!(view.playlist_find.as_ref().unwrap().text(cx), "song 99");
+            assert!(matches!(view.list_rows.as_slice(), [ListRow::Item(98)]));
+            assert_eq!(view.row_rebuilds, before);
+        });
+        ui.key(crate::input::secondary!("a")).await;
+        ui.key("backspace").await;
+        ui.update(|view, _, _| {
+            assert!(matches!(view.list_rows.first(), Some(ListRow::Heading(0))));
+            assert_eq!(view.playlist_rows_end(), 101);
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn sorting_a_public_playlist_replaces_its_related_read() -> Result<()> {
     check_cache_window(async |mut ui| {
         ui.update(|view, _, cx| {
