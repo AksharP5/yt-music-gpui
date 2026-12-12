@@ -966,7 +966,11 @@ impl Music {
                         cx.notify();
                     }
                 }
-                if self.player_open && self.player_page.lyrics_line_changed(seconds) {
+                if self.player_open
+                    && self
+                        .player_page
+                        .lyrics_line_changed(self.current_watch(), seconds)
+                {
                     cx.notify();
                 }
                 return;
