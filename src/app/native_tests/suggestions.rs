@@ -63,6 +63,45 @@ fn sorting_a_public_playlist_replaces_its_related_read() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires an isolated native window"]
+fn back_keeps_the_guest_playlist_at_its_related_shelf() -> Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            let job = open_guest_playlist(view, cx);
+            let response =
+                serde_json::from_str(include_str!("../../fixtures/playlists/related-shelf.json"))
+                    .unwrap();
+            let batch = PlaylistSuggestions {
+                tracks: Vec::new(),
+                reload: None,
+                related: Some(
+                    crate::catalog::parse_page(&response, "Related")
+                        .unwrap()
+                        .shelves,
+                ),
+                auto_reload_when_empty: false,
+            };
+            deliver(view, job, Ok(batch), window, cx);
+            window.focus(&view.focus, cx);
+        });
+        ui.frame().await;
+        ui.key("end").await;
+        let top = ui.update(|view, _, cx| {
+            let top = super::page_top(view);
+            view.navigate(Route::Recent, cx);
+            top
+        });
+        ui.frame().await;
+        ui.key("alt-left").await;
+        ui.update(|view, _, _| {
+            assert_eq!(super::page_top(view), top);
+            assert!(matches!(view.list_rows.last(), Some(ListRow::Related(0))));
+            assert!(!view.catalog_requests.is_loading(CatalogTarget::Suggestions));
+        });
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn reloading_a_public_playlist_retries_related_with_the_new_cursor() -> Result<()> {
     check_cache_window(async |mut ui| {
