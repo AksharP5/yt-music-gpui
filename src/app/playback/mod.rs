@@ -830,11 +830,11 @@ impl Music {
     }
 
     fn playback_failed(&mut self, message: Option<String>) {
+        // mpv may already have started the appended entry.
+        self.stop_stream();
         self.error = message;
         self.autoplay_waiting = None;
         self.queue_waiting = None;
-        self.active_id = None;
-        self.seekable = false;
         self.playback = Playback::Stopped;
         // Play and the seek bar pick up where the stream stopped, as after a restart.
         self.listening.restored = self
@@ -1056,8 +1056,6 @@ impl Music {
                     Some(id) == self.active_id && seconds < at + RETRY_PROGRESS_SECONDS
                 });
                 if stalled {
-                    // mpv may already have started the appended entry.
-                    self.player_command(Player::stop);
                     self.playback_failed(Some(
                         "The stream stopped early. Press Play to try again.".into(),
                     ));

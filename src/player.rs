@@ -895,6 +895,16 @@ pub(crate) mod tests {
     }
 
     #[cfg(unix)]
+    pub(crate) fn record_stops() -> (Player, impl Fn() -> bool) {
+        let (player, received) = player_command_queue(1);
+        (player, move || {
+            received
+                .try_iter()
+                .any(|cmd| matches!(cmd, PlayerCommand::Stop))
+        })
+    }
+
+    #[cfg(unix)]
     pub(crate) fn record_mpv_commands() -> (Player, impl Fn() -> Vec<Value>) {
         record_requests(|command| match command {
             PlayerCommand::Json(command) => Some(command),

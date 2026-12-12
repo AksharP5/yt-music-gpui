@@ -104,6 +104,40 @@ fn prepares_and_plays_the_next_song_without_rendering() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn a_failed_retry_stops_the_player_before_preparing_the_current_song_again() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            let (player, stopped) = crate::player::tests::record_stops();
+            super::isolate_playback(view);
+            view.account = None;
+            view.player = Some(player);
+            let songs = watch(&["aaaaaaaaaaa", "bbbbbbbbbbb"], None, None).queue;
+            view.library.queue.replace(songs, 0);
+            view.play_current(cx);
+            let failure = |track_id| PlayerEvent::Error {
+                track_id: Some(track_id),
+                message: "Could not open the stream".into(),
+            };
+            let first = view.active_id.unwrap();
+            view.player_event(failure(first), cx);
+            let retry = view.active_id.unwrap();
+            assert_ne!(first, retry);
+            view.player_event(failure(first), cx);
+            assert!(!stopped(), "A late error must not stop the retry");
+
+            view.player_event(failure(retry), cx);
+            assert_eq!(view.playback, Playback::Stopped);
+            assert!(stopped(), "mpv may already be playing the next song");
+            assert_eq!(
+                view.player.as_ref().unwrap().next_preparation().as_deref(),
+                Some("https://music.youtube.com/watch?v=aaaaaaaaaaa")
+            );
+        });
+    })
+}
+
+#[test]
 #[ignore = "requires an isolated native desktop and libmpv; local streams and null audio"]
 fn a_failed_prepared_song_retries_before_preparing_the_following_song() -> Result<()> {
     run_prepared_retry_case("Prepared stream retry with Repeat Off", Repeat::Off)
