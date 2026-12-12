@@ -95,7 +95,7 @@ impl Music {
                 Startup::Connect => true,
                 Startup::Guest => false,
             };
-        let (player, mut error) = match start_player(PlayerOptions {
+        let (player, player_startup_error) = match start_player(PlayerOptions {
             credentials: None,
             check_account_at_startup,
             initial_video: (library.video && crate::video::SUPPORTED)
@@ -105,9 +105,10 @@ impl Music {
             captions: library.captions,
             ..Default::default()
         }) {
-            Ok(p) => (Some(p), error),
+            Ok(p) => (Some(p), None),
             Err(e) => (None, Some(format!("{e:#}"))),
         };
+        let mut error = player_startup_error.clone().or(error);
         let (artwork, loaded) = Artwork::new();
         let catalog_requests = start_catalog(cx);
         let PlaybackChannels {
@@ -354,6 +355,7 @@ impl Music {
             library,
             store,
             player,
+            player_startup_error,
             media_controls,
             seekable: false,
             captions_track: None,

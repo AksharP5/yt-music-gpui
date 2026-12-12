@@ -433,9 +433,9 @@ impl Music {
         self.playback = Playback::Stopped;
         self.position = start;
         let Some(player) = &self.player else {
-            self.playback = Playback::Stopped;
-            self.error =
-                Some("The audio player is unavailable. Restart the app to try again.".into());
+            self.error = Some(self.player_startup_error.clone().unwrap_or_else(|| {
+                "The audio player is unavailable. Restart the app to try again.".into()
+            }));
             self.notify_playback(cx);
             return;
         };

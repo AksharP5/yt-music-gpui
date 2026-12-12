@@ -404,6 +404,41 @@ fn now_playing_keeps_artist_links_missing_from_watch_details() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires an isolated desktop; synthetic player startup failure"]
+fn play_after_navigation_shows_why_the_player_could_not_start() -> Result<()> {
+    use crate::app::{CatalogRequests, lifecycle};
+
+    const CAUSE: &str = "Missing audio helper. Install it, then restart the app.";
+    super::run_window_test("Player startup failure", None, |cx| {
+        let window = lifecycle::open(cx, |window, cx| {
+            Music::new_with_workers(
+                Startup::Guest,
+                window,
+                cx,
+                |_| anyhow::bail!(CAUSE),
+                crate::account::start,
+                |_| CatalogRequests::new(),
+            )
+        })
+        .unwrap();
+        cx.spawn(async move |cx| {
+            window
+                .update(cx, |view, _, cx| {
+                    assert_eq!(view.error.as_deref(), Some(CAUSE));
+                    view.navigate(Route::Saved, cx);
+                    assert!(view.error.is_none());
+                    view.library
+                        .queue
+                        .replace(continuation_page(0..1, None).tracks(), 0);
+                    view.toggle_play(cx);
+                    assert_eq!(view.error.as_deref(), Some(CAUSE));
+                })
+                .unwrap();
+        })
+    })
+}
+
+#[test]
 #[ignore = "requires an isolated desktop, private D-Bus and libmpv; uses null audio"]
 fn restored_song_preparation_preserves_the_player_startup_error() -> Result<()> {
     use super::navigation::{check_cache_window, reply};
