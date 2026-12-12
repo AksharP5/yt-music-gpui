@@ -1619,6 +1619,51 @@ fn album_card_menu_queues_and_goes_to_its_artist() -> anyhow::Result<()> {
 }
 
 #[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn guest_liked_music_menu_queues_only_local_songs() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let songs = ui.update(|view, _, cx| {
+            view.account = None;
+            view.clear_account_state(cx);
+            let songs = view.page.tracks()[..4].to_vec();
+            view.library.queue.replace(songs[..2].to_vec(), 0);
+            view.navigate(Route::Saved, cx);
+            songs
+        });
+        for (key, expected) in [
+            ("end", &[0, 1][..]),
+            ("home", &[0, 2, 3, 1]),
+            ("end", &[0, 2, 3, 1, 2, 3]),
+        ] {
+            ui.update(|view, window, cx| {
+                view.open_item_menu(0, window, cx);
+            });
+            ui.frame().await;
+            ui.update(|view, _, _| {
+                assert!(view.menu_scroll.bounds_for_item(3).is_none());
+            });
+            ui.key(key).await;
+            ui.key("enter").await;
+            ui.update(|view, _, _| {
+                if view.library.liked.is_empty() {
+                    assert_eq!(view.toast.as_ref().unwrap().text, "No songs here yet.");
+                    view.library.liked = songs[2..].to_vec();
+                }
+                assert_eq!(
+                    *view.library.queue.tracks,
+                    expected
+                        .iter()
+                        .map(|&i: &usize| songs[i].clone())
+                        .collect::<Vec<_>>()
+                );
+                assert_eq!(view.library.queue.index, Some(0));
+                assert_eq!(view.playback, crate::app::Playback::Stopped);
+            });
+        }
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic tracks only"]
 fn queue_menu_actions_show_the_first_song_without_starting_playback() -> anyhow::Result<()> {
     use crate::app::Playback;

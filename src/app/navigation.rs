@@ -708,7 +708,9 @@ impl Music {
     /// Where a link to `route` goes. A guest's Liked Music is the local list of liked songs.
     fn destination(&self, route: Route) -> Route {
         match route {
-            Route::Browse(link) if self.account.is_none() && link.id == "VLLM" => Route::Liked,
+            Route::Browse(link) if self.account.is_none() && link.id == LIKED_MUSIC_ID => {
+                Route::Liked
+            }
             route => route,
         }
     }
@@ -1700,9 +1702,11 @@ fn local_section(id: &str) -> Section {
     }
 }
 
+pub(super) const LIKED_MUSIC_ID: &str = "VLLM";
+
 fn local_library_items(saved: &[Collection], section: Option<Section>) -> Vec<Item> {
     let liked = matches!(section, None | Some(Section::Playlists)).then(|| Collection {
-        id: "VLLM".into(),
+        id: LIKED_MUSIC_ID.into(),
         title: "Liked Music".into(),
         subtitle: "Auto playlist".into(),
         thumbnail: Some(LIKED_MUSIC_ART.into()),
@@ -1713,6 +1717,7 @@ fn local_library_items(saved: &[Collection], section: Option<Section>) -> Vec<It
         .chain(
             saved
                 .iter()
+                .filter(|collection| collection.id != LIKED_MUSIC_ID)
                 .filter(|collection| section.is_none_or(|s| local_section(&collection.id) == s))
                 .cloned(),
         )
@@ -1785,6 +1790,23 @@ mod tests {
         let items = local_library_items(&[], Some(Section::Playlists));
         assert!(matches!(&items[..], [Item::Collection(liked)] if liked.id == "VLLM"));
         assert!(local_library_items(&[], Some(Section::Albums)).is_empty());
+    }
+
+    #[test]
+    fn a_saved_copy_of_guest_liked_music_does_not_add_a_second_card() {
+        let Item::Collection(liked) = local_library_items(&[], None).remove(0) else {
+            panic!("Expected Liked Music");
+        };
+        let mut other = liked.clone();
+        other.id = "VLother".into();
+        let saved = [liked, other];
+        for section in [None, Some(Section::Playlists)] {
+            let items = local_library_items(&saved, section);
+            assert_eq!(
+                items.iter().map(Item::id).collect::<Vec<_>>(),
+                ["VLLM", "VLother"]
+            );
+        }
     }
 
     #[test]
