@@ -231,8 +231,9 @@ impl PlayerPage {
     }
 
     /// Whether playing at `seconds` would highlight another line of the timed lyrics on screen.
-    pub(in crate::app) fn lyrics_line_changed(&self, seconds: f64) -> bool {
+    pub(in crate::app) fn lyrics_line_changed(&self, watch: Option<&Watch>, seconds: f64) -> bool {
         let Some(Details {
+            id,
             result: Some(Ok(SongText::Lyrics(lyrics))),
             ..
         }) = &self.lyrics
@@ -242,7 +243,9 @@ impl PlayerPage {
         let LyricsText::Timed(lines) = &lyrics.text else {
             return false;
         };
-        self.tab == PlayerTab::Lyrics && current_line(lines, seconds) != self.lyrics_follow.line
+        self.tab == PlayerTab::Lyrics
+            && watch.and_then(|w| w.lyrics.as_ref()) == Some(id)
+            && current_line(lines, seconds) != self.lyrics_follow.line
     }
 }
 

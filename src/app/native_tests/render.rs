@@ -3237,6 +3237,55 @@ fn timed_lyrics_follow_the_playing_line_until_the_user_scrolls() -> Result<()> {
 
 #[test]
 #[ignore = "requires an isolated native window; synthetic lyrics only"]
+fn unavailable_lyrics_do_not_redraw_on_position_samples() -> Result<()> {
+    use crate::song_text::{Lyrics, LyricsText, TimedLine};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|music, _, cx| {
+            let song = prepare_panel_song(music);
+            music.catalog_requests = crate::app::CatalogRequests::new();
+            music.position = 6.;
+            music.now_playing = Some(Watch {
+                lyrics: Some("MPLYtimed".into()),
+                ..watch_without_panels(song)
+            });
+            music.player_page.show_lyrics(
+                "MPLYtimed",
+                Lyrics {
+                    text: LyricsText::Timed(vec![TimedLine {
+                        start_seconds: 5.,
+                        text: "First line".into(),
+                    }]),
+                    source: None,
+                },
+            );
+            music.select_player_tab(PlayerTab::Lyrics, cx);
+        });
+        ui.frame().await;
+        ui.update(|music, _, cx| {
+            assert_eq!(music.player_page.lyrics_follow.line, Some(0));
+            let next = music.page.tracks().remove(1);
+            music.library.queue.replace(vec![next.clone()], 0);
+            music.now_playing = Some(watch_without_panels(next));
+            music.active_id = Some(42);
+            music.position = 0.;
+            music.playback = Playback::Loaded {
+                paused: false,
+                buffering: false,
+            };
+            cx.notify();
+        });
+        let before = wait_for_quiescence(ui.window, ui.cx).await;
+        send_position(&mut ui, 1);
+        ui.frame().await;
+        let after = ui.update(|music, _, cx| render_counts(music, cx));
+        assert!(after.1 > before.1, "The player bar must still advance");
+        assert_eq!(after.0, before.0, "Unavailable lyrics should stay idle");
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window; synthetic lyrics only"]
 fn paused_lyrics_keep_the_current_line_visible_after_rewrapping() -> Result<()> {
     use crate::song_text::{Lyrics, LyricsText, TimedLine};
 
