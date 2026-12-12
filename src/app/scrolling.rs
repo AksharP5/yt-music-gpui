@@ -337,18 +337,16 @@ pub(in crate::app) enum Surface {
     Dialog,
 }
 
-/// A scroll area's scrollbar as Music last drew it.
-pub(in crate::app) struct ScrollbarArea {
-    pub(in crate::app) surface: Surface,
-    pub(in crate::app) scroller: Scroller,
+struct ScrollbarArea {
+    scroller: Scroller,
     /// The web scrolls a browse page with the whole document, so its thumb travels the
     /// window's full height, over the header and player bar.
-    pub(in crate::app) spans_window: bool,
+    spans_window: bool,
     /// The page visit it scrolls, so landing on a page doesn't count as a scroll.
-    pub(in crate::app) visit: usize,
+    visit: usize,
     /// The seek bar's strip, which a track spanning the window crosses. The seek bar keeps
     /// the pointer there, or its end would be out of reach wherever thumbs always show.
-    pub(in crate::app) seek: Option<Rc<Cell<Bounds<Pixels>>>>,
+    seek: Option<Bounds<Pixels>>,
 }
 
 impl Scroller {
@@ -507,40 +505,36 @@ impl Scrollbars {
 }
 
 impl Render for Scrollbars {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let always_shown = scrollbars_always_shown();
-        let areas = self
-            .music
-            .upgrade()
-            .map(|music| music.read(cx).scrollbar_areas(window))
-            .unwrap_or_default();
         div()
             .absolute()
             .inset_0()
-            .children(areas.into_iter().map(|area| {
-                let state = self.bars[area.surface as usize].clone();
-                scrollbar(area, state, always_shown, self.music.clone())
-            }))
+            .children(
+                [Surface::Page, Surface::Guide, Surface::Dialog].map(|surface| {
+                    let state = self.bars[surface as usize].clone();
+                    scrollbar(surface, state, always_shown, self.music.clone())
+                }),
+            )
     }
 }
 
 fn scrollbar(
-    area: ScrollbarArea,
+    surface: Surface,
     state: Rc<RefCell<BarState>>,
     always_shown: bool,
     music: WeakEntity<Music>,
 ) -> impl IntoElement {
-    let ScrollbarArea {
-        scroller,
-        spans_window,
-        visit,
-        seek,
-        ..
-    } = area;
     let paint_state = state.clone();
-    let paint_scroller = scroller.clone();
+    let source = music.clone();
     canvas(
-        move |_, window, _| {
+        move |_, window, cx| {
+            let ScrollbarArea {
+                scroller,
+                spans_window,
+                visit,
+                seek,
+            } = source.upgrade()?.read(cx).scrollbar_area(surface, window)?;
             let now = Instant::now();
             let mut bar = state.borrow_mut();
             let (offset, max) = scroller.position();
@@ -573,7 +567,7 @@ fn scrollbar(
                 point(track.right() - width, track.top()),
                 size(width, height),
             );
-            let strips = match seek.map(|seek| seek.get()) {
+            let strips = match seek {
                 Some(seek) if seek.intersects(&strip) => vec![
                     Bounds::from_corners(strip.origin, point(strip.right(), seek.top())),
                     Bounds::from_corners(point(strip.left(), seek.bottom()), strip.bottom_right()),
@@ -587,7 +581,7 @@ fn scrollbar(
             // A thumb that appears under a resting pointer is hovered at once.
             let mouse = window.mouse_position();
             bar.hovered |= !bar.pointer_out && strips.iter().any(|strip| strip.contains(&mouse));
-            Some(Thumb {
+            let thumb = Thumb {
                 hitboxes: strips
                     .into_iter()
                     .map(|strip| {
@@ -599,11 +593,11 @@ fn scrollbar(
                 length,
                 max,
                 opacity,
-            })
+            };
+            Some((scroller, thumb))
         },
         move |_, thumb, window, cx| {
             let state = paint_state;
-            let scroller = paint_scroller;
             let view = window.current_view();
             let exit_state = state.clone();
             window.on_mouse_event(move |_: &MouseExitEvent, _, _, cx| {
@@ -614,7 +608,7 @@ fn scrollbar(
                     cx.notify(view);
                 }
             });
-            let Some(thumb) = thumb else {
+            let Some((scroller, thumb)) = thumb else {
                 let back_state = state.clone();
                 window.on_mouse_event(move |_: &MouseMoveEvent, _, _, _| {
                     back_state.borrow_mut().pointer_out = false;
@@ -840,41 +834,28 @@ impl Music {
             && !(self.player_open && self.library.video && window.is_fullscreen())
     }
 
-    /// The areas that draw a scrollbar: the page or the player page's open tab, the guide's
-    /// playlists, and a dialog's body.
-    fn scrollbar_areas(&self, window: &Window) -> Vec<ScrollbarArea> {
-        let player_page = self.player_open && self.library.queue.current().is_some();
-        let page = self
-            .scroll_areas
-            .page
-            .clone()
-            .map(|scroller| ScrollbarArea {
-                surface: Surface::Page,
-                scroller,
-                spans_window: !player_page,
-                visit: self.list_id,
-                // With the player page closed, a current song means the player bar shows. The
-                // phone-width bar has no seek strip, so the last one measured is stale there.
-                seek: (!player_page
-                    && self.library.queue.current().is_some()
-                    && f32::from(window.viewport_size().width) >= MOBILE_BELOW)
-                    .then(|| self.seek_bounds.clone()),
-            });
-        let guide = (self.guide_drawer || self.guide_shown(window)).then(|| ScrollbarArea {
-            surface: Surface::Guide,
-            scroller: Scroller::from(&self.sidebar_scroll),
-            spans_window: false,
-            visit: 0,
-            seek: None,
-        });
-        let dialog = self.dialog_scroller().map(|scroller| ScrollbarArea {
-            surface: Surface::Dialog,
+    /// The cached content publishes the visible tab's scroller during prepaint, after layout.
+    fn scrollbar_area(&self, surface: Surface, window: &Window) -> Option<ScrollbarArea> {
+        let scroller = match surface {
+            Surface::Page => self.scroll_areas.page.clone()?,
+            Surface::Guide if self.guide_drawer || self.guide_shown(window) => {
+                Scroller::from(&self.sidebar_scroll)
+            }
+            Surface::Guide => return None,
+            Surface::Dialog => self.dialog_scroller()?,
+        };
+        let page = matches!(surface, Surface::Page);
+        let spans_window = page && !(self.player_open && self.library.queue.current().is_some());
+        Some(ScrollbarArea {
             scroller,
-            spans_window: false,
-            visit: 0,
-            seek: None,
-        });
-        page.into_iter().chain(guide).chain(dialog).collect()
+            spans_window,
+            visit: if page { self.list_id } else { 0 },
+            // The phone-width bar has no seek strip, so the last one measured is stale there.
+            seek: (spans_window
+                && self.library.queue.current().is_some()
+                && f32::from(window.viewport_size().width) >= MOBILE_BELOW)
+                .then(|| self.seek_bounds.get()),
+        })
     }
 
     /// Scrolls for an unmodified scroll key, returning whether it was one.
