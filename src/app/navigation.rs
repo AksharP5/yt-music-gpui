@@ -845,12 +845,13 @@ impl Music {
             .take_if(|s| self.account.is_none() && !s.related.is_empty())
             .map(Box::new);
         self.clear_suggestions();
+        let local = self.account.is_none() && self.route.library_section().is_some();
         let loaded = !self.rows.is_empty()
             || (!self.catalog_requests.is_loading(CatalogTarget::Page)
                 && self.sync.page_error.is_none());
         NavigationState {
             route: self.route.clone(),
-            page: loaded.then(|| std::mem::take(&mut self.page)),
+            page: (loaded && !local).then(|| std::mem::take(&mut self.page)),
             fetched_at: self.sync.page_fetched_at,
             coverage: self.sync.page_coverage,
             page_error: self.sync.page_error.take(),
@@ -1160,8 +1161,6 @@ impl Music {
             self.rebuild_rows();
             if self.account.is_some() {
                 self.revalidate_page(cx);
-            } else {
-                self.refresh_local();
             }
         } else {
             self.route = state.route.clone();
