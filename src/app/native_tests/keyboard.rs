@@ -168,6 +168,38 @@ fn menu_keys_open_a_focused_autoplay_songs_menu() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn tab_in_up_next_cancels_a_pending_navigation_shortcut() -> anyhow::Result<()> {
+    use crate::app::{player_page::PlayerTab, sync::tests::page};
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            view.account = None;
+            view.navigate(Route::Home, cx);
+            reply(view, page(3, false), cx);
+            view.library.queue.replace(view.page.tracks(), 0);
+            view.player_open = true;
+            view.select_player_tab(PlayerTab::UpNext, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|view, window, cx| view.queue_focus.focus(2, window, cx));
+        ui.frame().await;
+        ui.key("g").await;
+        ui.key("tab").await;
+        ui.update(|view, window, _| assert_eq!(view.queue_focus.focused(window), Some(3)));
+        ui.key("e").await;
+        ui.update(|view, _, _| {
+            assert!(matches!(destination(view), Route::Home));
+            assert!(view.player_open);
+        });
+        ui.key("g").await;
+        ui.key("e").await;
+        ui.update(|view, _, _| assert!(matches!(destination(view), Route::Explore)));
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn tab_reaches_a_stacked_playlist_header_before_its_songs() -> anyhow::Result<()> {
     use crate::app::sync::tests::page;
 

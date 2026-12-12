@@ -220,7 +220,10 @@ impl Music {
     ) {
         self.keyboard_in_use = true;
         match event.keystroke.key.as_str() {
-            "tab" => self.quiet_menu_button = false,
+            "tab" => {
+                self.go_chord = GoChord::default();
+                self.quiet_menu_button = false;
+            }
             // GPUI clicks a focused control only on a bare Enter, but the web takes Shift+Enter
             // as Enter, so it goes round again without Shift.
             "enter"
