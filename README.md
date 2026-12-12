@@ -98,6 +98,8 @@ On Linux, closing the window keeps the music playing if desktop media controls (
 
 On Windows, closing the window quits.
 
+Escape clears playlist Find and shows all loaded songs. Closing the window while playback continues also clears the filter.
+
 In the search box, playlist Find and the playlist dialog, CTRL/CMD + z undoes an edit and CTRL/CMD + SHIFT + z redoes it.
 
 In the playlist description, ENTER starts a new line and CTRL/CMD + ENTER saves.

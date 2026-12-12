@@ -185,6 +185,60 @@ fn closing_the_window_keeps_playing_and_raise_opens_it_again() -> Result<()> {
     )
 }
 
+#[test]
+#[ignore = "requires an isolated native desktop, private D-Bus and libmpv; local streams and null audio"]
+fn reopening_a_playlist_after_find_shows_all_songs() -> Result<()> {
+    use super::NativeWindow;
+    use crate::{app::ListRow, catalog::BrowseLink};
+
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().to_owned();
+    super::run_window_test(
+        "Reopening a filtered playlist",
+        Some(Duration::from_secs(60)),
+        move |cx| {
+            let window = open(cx, &path);
+            cx.spawn(async move |cx| {
+                let route = Route::Browse(BrowseLink::new("VLtest", "Playlist"));
+                let mut ui = NativeWindow { window, cx };
+                ui.update(|view, _, cx| {
+                    let page = super::sync::playlist(2, false, "2 songs");
+                    view.navigate_with_page(route.clone(), Some(page), cx);
+                });
+                ui.frame().await;
+                ui.update(|view, window, cx| view.open_playlist_find(window, cx));
+                ui.frame().await;
+                ui.key("9").await;
+                ui.update(|view, _, _| {
+                    assert!(matches!(
+                        view.list_rows.as_slice(),
+                        [ListRow::EmptyPlaylist]
+                    ));
+                });
+                let music = close_while_playing(window, cx).await;
+
+                let _: () = mpris("org.mpris.MediaPlayer2").call("Raise", &()).unwrap();
+                until(cx, "the window reopened", |cx| {
+                    cx.update(|cx| cx.windows().len() == 1)
+                })
+                .await;
+                let reopened = cx.update(|cx| cx.windows()[0].downcast::<Music>()).unwrap();
+                assert_eq!(reopened.entity(cx).unwrap(), music);
+                super::render::wait_for_presented_frame(reopened, cx).await;
+                music.read_with(cx, |view, _| {
+                    assert!(view.route == route);
+                    assert!(view.playlist_find.is_none());
+                    let titles = view.list_rows.iter().filter_map(|row| match row {
+                        ListRow::Item(i) => Some(view.rows[*i].title()),
+                        _ => None,
+                    });
+                    assert_eq!(titles.collect::<Vec<_>>(), ["Song 1", "Song 2"]);
+                });
+            })
+        },
+    )
+}
+
 /// Runs the app until it quits by itself, which must happen after `check` arms it and
 /// before the timeout.
 fn expect_quit(

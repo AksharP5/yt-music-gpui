@@ -29,7 +29,7 @@ fn playlist_header(stats: &str, owner: Option<&str>) -> Option<crate::catalog::P
     .header
 }
 
-fn playlist(rows: usize, continued: bool, stats: &str) -> Page {
+pub(super) fn playlist(rows: usize, continued: bool, stats: &str) -> Page {
     let mut page = page(rows, continued);
     page.header = playlist_header(stats, Some("Fixture owner"));
     page
