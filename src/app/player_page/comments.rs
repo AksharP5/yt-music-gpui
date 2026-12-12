@@ -137,6 +137,12 @@ struct Entry {
     error: Option<String>,
 }
 
+impl Entry {
+    fn has_replies(&self) -> bool {
+        self.thread.replies.is_some() || !self.replies.is_empty()
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Row {
     /// The count and sort button scroll away with the comments, as on the web.
@@ -229,8 +235,13 @@ impl State {
             if let Row::Comment(index) = row {
                 let entry = &self.entries[index];
                 if entry.replies_open {
-                    pending.push(Row::Toggle(index));
-                    if entry.thread.replies.is_some() || entry.error.is_some() {
+                    if entry.has_replies() {
+                        pending.push(Row::Toggle(index));
+                    }
+                    if entry.thread.replies.is_some()
+                        || entry.error.is_some()
+                        || entry.replies.is_empty()
+                    {
                         pending.push(Row::Replies(index));
                     }
                     pending.extend(entry.replies.iter().rev().map(|reply| Row::Comment(*reply)));
@@ -256,14 +267,16 @@ impl State {
                     if entry.long {
                         self.controls.push((row, Control::Read(index)));
                     }
-                    if !entry.replies_open
-                        && (entry.thread.replies.is_some() || !entry.replies.is_empty())
-                    {
+                    if !entry.replies_open && entry.has_replies() {
                         self.controls.push((row, Control::Toggle(index)));
                     }
                 }
                 Row::More => self.controls.push((row, Control::More)),
-                Row::Replies(parent) => self.controls.push((row, Control::Replies(parent))),
+                Row::Replies(parent) => {
+                    if self.entries[parent].thread.replies.is_some() {
+                        self.controls.push((row, Control::Replies(parent)));
+                    }
+                }
                 Row::Toggle(index) => self.controls.push((row, Control::Toggle(index))),
             }
         }
@@ -1020,6 +1033,23 @@ impl Music {
                 } else {
                     (Load::More, state.continuation.clone(), state.error.clone())
                 };
+                let row = div()
+                    .relative()
+                    .when_some(parent, |body, parent| {
+                        let depth = state.entries[parent].depth;
+                        body.pl(px(
+                            comment_indent(depth) + if depth == 0 { 52. } else { 40. }
+                        ))
+                    })
+                    .children(self.comment_guides(row))
+                    .text_size(px(13.))
+                    .text_color(self.theme.muted);
+                let Some(token) = token else {
+                    return row
+                        .py(px(16.))
+                        .child(error.unwrap_or_else(|| "No replies".into()))
+                        .into_any_element();
+                };
                 let button = parent.and_then(|index| {
                     let entry = &state.entries[index];
                     entry
@@ -1028,12 +1058,9 @@ impl Music {
                         .clone()
                         .filter(|_| !entry.replies.is_empty())
                 });
-                if button.is_none()
-                    && error.is_none()
-                    && state.pending.is_none()
-                    && let Some(token) = token.clone()
-                {
+                if button.is_none() && error.is_none() && state.pending.is_none() {
                     // Queue after layout; the list's measurement pass must not perform IO.
+                    let token = token.clone();
                     let view = cx.weak_entity();
                     let generation = generation.clone();
                     cx.defer(move |cx| {
@@ -1051,22 +1078,11 @@ impl Music {
                 let show_more = button.filter(|_| {
                     error.is_none() && !state.pending.as_ref().is_some_and(|p| p.load == load)
                 });
-                let row = div()
-                    .relative()
-                    .when_some(parent, |body, parent| {
-                        let depth = state.entries[parent].depth;
-                        body.pl(px(
-                            comment_indent(depth) + if depth == 0 { 52. } else { 40. }
-                        ))
-                    })
-                    .children(self.comment_guides(row));
                 let control = parent.map_or(Control::More, Control::Replies);
                 let focus = self.player_page.comments.handle(control, cx);
                 let click = cx.listener(move |view, _, _, cx| {
-                    if Rc::ptr_eq(&view.player_page.comments.generation, &generation)
-                        && let Some(token) = token.clone()
-                    {
-                        view.request_comments(load, token);
+                    if Rc::ptr_eq(&view.player_page.comments.generation, &generation) {
+                        view.request_comments(load, token.clone());
                         cx.notify();
                     }
                 });
@@ -1095,8 +1111,6 @@ impl Music {
                     .keyboard_control(self.theme)
                     .cursor_pointer()
                     .py(px(16.))
-                    .text_size(px(13.))
-                    .text_color(self.theme.muted)
                     .child(
                         error
                             .as_ref()
@@ -1257,7 +1271,7 @@ impl Music {
             _ => None,
         };
         let branch = match row {
-            Row::Comment(_) if entry.thread.replies.is_some() || !entry.replies.is_empty() => {
+            Row::Comment(_) if entry.has_replies() => {
                 let (top, bottom) = if depth == 0 { (40., 42.) } else { (28., 30.) };
                 let segment = if entry.replies_open {
                     straight(depth)
@@ -1266,7 +1280,7 @@ impl Music {
                 };
                 Some(segment.top(px(top)))
             }
-            Row::Replies(_) => Some(straight(depth).top_0()),
+            Row::Replies(_) if entry.has_replies() => Some(straight(depth).top_0()),
             Row::Toggle(_) => Some(elbow(depth).top_0().h(px(30.))),
             _ => None,
         };
@@ -1293,7 +1307,7 @@ impl Music {
         let generation = self.player_page.comments.generation.clone();
         let depth = entry.depth;
         let open = entry.replies_open;
-        let has_replies = entry.thread.replies.is_some() || !entry.replies.is_empty();
+        let has_replies = entry.has_replies();
         let long = entry.long;
         let read_focus = long.then(|| self.player_page.comments.handle(Control::Read(index), cx));
         let toggle = (has_replies && !open).then(|| {
@@ -1729,6 +1743,29 @@ mod tests {
         let top = state.list.logical_scroll_top();
         assert!(matches!(state.rows[top.item_ix], super::Row::Comment(1)));
         assert_eq!(top.offset_in_item, gpui::px(13.));
+    }
+
+    #[test]
+    fn an_empty_reply_page_has_nothing_to_hide_or_retry() {
+        for message in [None, Some("Replies are unavailable.".to_owned())] {
+            let mut state = State::new();
+            let initial =
+                serde_json::from_str(include_str!("../../fixtures/comments/initial.json")).unwrap();
+            state.apply(
+                crate::comments::parse_page(&initial, None).unwrap(),
+                Load::Initial,
+            );
+            state.set_replies_open(0, true);
+            state.apply(
+                super::Page {
+                    message,
+                    ..Default::default()
+                },
+                Load::Replies(0),
+            );
+            assert!(state.control_row(super::Control::Replies(0)).is_none());
+            assert!(state.control_row(super::Control::Toggle(0)).is_none());
+        }
     }
 
     #[test]
