@@ -173,6 +173,53 @@ fn removing_the_playing_last_row_moves_on_like_next() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires an isolated desktop; recorded player, synthetic queue"]
+fn removing_the_playing_row_wraps_to_the_only_playable_row_with_repeat_all() -> Result<()> {
+    use crate::{catalog::Rating, library::Repeat, queue_source::tests::watch};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.account_operation = None;
+            view.startup_settled = false;
+            view.library.autoplay = false;
+            view.library.repeat = Repeat::All;
+            let songs = watch(&["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"], None, None).queue;
+            // A B with B playing, and A B C with B playing and C disliked.
+            for (rows, disliked) in [(2, None), (3, Some(&songs[2]))] {
+                view.stop_playback(cx);
+                view.ratings.clear();
+                if let Some(song) = disliked {
+                    view.ratings.insert(song.id.clone(), Rating::Dislike);
+                }
+                let (player, requests) = crate::player::record_play_requests();
+                view.player = Some(player);
+                view.library.queue.replace(songs[..rows].to_vec(), 1);
+                view.active_id = Some(1);
+                view.playback = Playback::Loaded {
+                    paused: false,
+                    buffering: false,
+                };
+
+                view.remove_queue_track(1, cx);
+                assert_eq!(view.library.queue.current(), Some(&songs[0]), "{rows}");
+                assert_eq!(
+                    requests(),
+                    [(0., false)],
+                    "Next from the removed row starts A ({rows} rows)"
+                );
+                assert_ne!(view.playback, Playback::Stopped, "{rows}");
+                assert!(
+                    !view.transport().can_go_next,
+                    "Next still never restarts the only playable song ({rows} rows)"
+                );
+            }
+        });
+    })
+}
+
+#[test]
 #[ignore = "requires an isolated desktop; synthetic mix and queue responses"]
 fn removing_an_old_queue_row_keeps_the_start_of_a_loading_mix() -> Result<()> {
     use crate::{

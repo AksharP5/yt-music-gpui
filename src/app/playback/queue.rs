@@ -1122,7 +1122,18 @@ impl Music {
         if removed_current {
             // Continue from the row before it, as Next would, so the last row
             // reaches Autoplay or Repeat All instead of replaying the one above.
-            self.library.queue.index = index.checked_sub(1);
+            let queue = &mut self.library.queue;
+            queue.index = index.checked_sub(1);
+            // Next never wraps onto its current row, but this row was not
+            // playing: Repeat All may return to it when nothing else can play.
+            let skip = |track: &Track| is_disliked(&self.ratings, track);
+            if self.library.repeat == Repeat::All
+                && !queue.incomplete
+                && queue.next_index(Repeat::All, false, skip).is_none()
+                && queue.current().is_some_and(|track| !skip(track))
+            {
+                queue.index = None;
+            }
             self.finish_listening(false);
             let playback = self
                 .queue_waiting
