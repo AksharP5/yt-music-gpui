@@ -5,7 +5,7 @@ use crate::catalog::{PlaylistSuggestion, PlaylistSuggestions};
 
 pub(super) struct Suggestions {
     playlist: BrowseLink,
-    visit: usize,
+    pub(super) visit: usize,
     editable: bool,
     pub tracks: Vec<SuggestionRow>,
     reload: Option<Continuation>,
