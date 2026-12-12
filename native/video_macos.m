@@ -52,6 +52,7 @@ static void place_view(struct video *v) {
     if (![v->app_view isFlipped])
         rect.origin.y = NSHeight([v->app_view bounds]) - NSMaxY(rect);
     NSRect frame = [v->app_view convertRect:rect toView:[v->view superview]];
+    if (NSEqualRects(frame, [v->view frame])) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     [v->view setFrame:frame];
@@ -70,6 +71,7 @@ struct video *video_create(void *app_view) {
     v->app_view = [parent retain];
     v->layer = [[CALayer alloc] init];
     v->layer.contentsGravity = kCAGravityResize;
+    v->layer.opaque = YES;
     v->view = [[YTMVideoView alloc] initWithFrame:NSZeroRect];
     [v->view setLayer:v->layer];
     [v->view setWantsLayer:YES];
@@ -83,11 +85,10 @@ int video_resize(struct video *v, int x, int y, int width, int height, int pixel
     if (width < 1 || height < 1 || pixel_width < 1 || pixel_height < 1) return 0;
     if (![NSThread isMainThread]) return 0;
     pthread_mutex_lock(&v->mutex);
-    int changed = v->x != x || v->y != y || v->width != width || v->height != height;
     int resized = v->pixel_width != pixel_width || v->pixel_height != pixel_height;
     v->x = x; v->y = y; v->width = width; v->height = height;
     v->pixel_width = pixel_width; v->pixel_height = pixel_height;
-    if (changed || resized) {
+    if (resized) {
         v->geometry_dirty = 1;
         pthread_cond_signal(&v->condition);
     }
