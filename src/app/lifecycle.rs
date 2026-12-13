@@ -104,7 +104,7 @@ pub(in crate::app) fn window_should_close(window: &mut Window, cx: &mut App) -> 
     let Some(Some(music)) = window.root::<Music>() else {
         return true;
     };
-    music.update(cx, |music, cx| {
+    let close = music.update(cx, |music, cx| {
         // A window closed from fullscreen opens again beside the others. macOS reports
         // the frame with its title bar but opens windows by their content size.
         music.window_bounds = Some(match window.window_bounds() {
@@ -118,7 +118,12 @@ pub(in crate::app) fn window_should_close(window: &mut Window, cx: &mut App) -> 
             .video
             .as_ref()
             .is_none_or(|video| video.close(window, cx))
-    })
+    });
+    #[cfg(windows)]
+    if close {
+        crate::os::unmark_app_window(window);
+    }
+    close
 }
 
 /// Cmd+W, which skips the window's close handler.
