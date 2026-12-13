@@ -460,6 +460,7 @@ impl Music {
         let mut content = div()
             .id("settings-content")
             .flex_1()
+            .min_w_0()
             .h_full()
             .overflow_y_scroll()
             .track_scroll(&self.overlay_scroll)
@@ -558,8 +559,8 @@ impl Music {
                         "Restart to update",
                         AboutUpdateAction::Restart,
                     ),
-                    UpdateStatus::ManualRequired { release, reason } => (
-                        reason.clone(),
+                    UpdateStatus::ManualRequired { release, .. } => (
+                        format!("Version {} couldn't be installed.", release.version),
                         "Open release",
                         AboutUpdateAction::OpenUrl(release.url.clone()),
                     ),
@@ -568,6 +569,10 @@ impl Music {
                         "Check for updates",
                         AboutUpdateAction::Check,
                     ),
+                };
+                let failure_reason = match &self.update_status {
+                    UpdateStatus::ManualRequired { reason, .. } => Some(reason.clone()),
+                    _ => None,
                 };
                 let busy = matches!(update_action, AboutUpdateAction::Busy);
                 let action = div()
@@ -595,13 +600,16 @@ impl Music {
                             }))
                     })
                     .child(action_label);
+                let update_row = settings_row();
+                #[cfg(all(test, unix))]
+                let update_row = crate::app::native_tests::layout::observe_update_row(update_row);
                 content = content
                     .child(about_row(
                         "YouTube Music",
                         format!("Version {}", env!("CARGO_PKG_VERSION")),
                     ))
                     .child(
-                        settings_row()
+                        update_row
                             .flex()
                             .items_center()
                             .justify_between()
@@ -624,7 +632,8 @@ impl Music {
                                             .text_size(px(14.))
                                             .line_height(px(19.6))
                                             .text_color(rgb(0xaaaaaa))
-                                            .child(update_summary),
+                                            .child(update_summary)
+                                            .children(failure_reason),
                                     ),
                             )
                             .child(action),
@@ -754,14 +763,17 @@ impl Music {
                             .size(px(24.)),
                     ),
             )
-            .child(
-                div()
+            .child({
+                let panes = div();
+                #[cfg(all(test, unix))]
+                let panes = crate::app::native_tests::layout::observe_settings_panes(panes);
+                panes
                     .flex_1()
                     .min_h_0()
                     .flex()
                     .when(!phone || listed, |body| body.child(categories))
-                    .when(!listed, |body| body.child(content)),
-            );
+                    .when(!listed, |body| body.child(content))
+            });
         let mut overlay = div()
             .absolute()
             .inset_0()
