@@ -8,7 +8,7 @@ A fast, native YouTube Music client for Linux and macOS, built with Rust and GPU
 - Audio and video playback with captions, a drag-to-reorder queue, shuffle, repeat, radio and autoplay.
 - Player page with Up next, synced timed lyrics, credits, comments and related music.
 - Sign in with your browser session to use your YouTube Music library, edit playlists and keep history in sync, or browse and play in guest mode.
-- Keeps playing after you close the window (click the Dock icon on macOS, or launch again on Linux when MPRIS is available) and picks up where you left off after a restart.
+- Keeps playing after you close the window (click the Dock icon on macOS; on Linux with MPRIS, launch again or use the system tray icon's Show and Quit) and picks up where you left off after a restart.
 - Responsive down to a 360x480 window, with keyboard shortcuts and system media controls (MPRIS on Linux, Now Playing in Control Center on macOS).
 - Volume levelled between songs like the YouTube Music website (needs mpv 0.38 or newer).
 

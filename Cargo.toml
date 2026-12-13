@@ -30,6 +30,9 @@ sha1 = "0.10"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 flate2 = "1"
+# Already built for GPUI and zbus.
+futures-lite = "2"
+resvg = { version = "0.46", default-features = false }
 sha2 = "0.10"
 zbus = "=5.19.0"
 
