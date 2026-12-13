@@ -514,6 +514,127 @@ fn history_buttons_restore_visited_pages() -> Result<()> {
     })
 }
 
+/// As on the web, a song menu leaves the page live: a press outside closes it and still
+/// reaches what it landed on, and mouse Back closes it and goes back, wherever the pointer
+/// is. Only the wheel stays with the menu.
+#[test]
+#[ignore = "requires an isolated native window"]
+fn a_press_outside_a_song_menu_closes_it_and_still_acts() -> Result<()> {
+    use crate::app::{ListRow, Overlay};
+    use gpui::{MouseButton, NavigationDirection, PlatformInput, ScrollDelta, ScrollEvent};
+
+    check_cache_window(async |mut ui| {
+        let album = Route::Browse(BrowseLink::new("MPREboutside", "Album"));
+        ui.update(|view, window, cx| {
+            view.account = None;
+            let mut page = crate::app::sync::tests::page(30, false);
+            page.header = crate::catalog::parse_page(
+                &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{"title":{"simpleText":"Album"}}},"contents":[]}),
+                "Album",
+            )
+            .unwrap()
+            .header;
+            view.navigate_with_page(album.clone(), Some(page), cx);
+            window.focus(&view.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        // Each row's number, which plays it, and a spot on its title.
+        let rows = ui.update(|view, window, _| {
+            (0..3)
+                .map(|index| {
+                    let item = view
+                        .list_rows
+                        .iter()
+                        .position(|row| matches!(row, ListRow::Item(i) if *i == index))
+                        .unwrap()
+                        + usize::from(view.detail_list.inline_header);
+                    let bounds = view.detail_list.state.bounds_for_item(item).unwrap();
+                    let left = bounds.left() + super::row_left(view, window);
+                    (
+                        point(left + px(16.), bounds.center().y),
+                        point(left + px(160.), bounds.center().y),
+                    )
+                })
+                .collect::<Vec<_>>()
+        });
+        let menu_for = |view: &Music| match &view.overlay {
+            Some(Overlay::Track { track, .. }) => Some(track.title.clone()),
+            _ => None,
+        };
+
+        ui.hover(rows[0].1).await;
+        ui.click(rows[0].1, MouseButton::Right);
+        ui.frame().await;
+        ui.update(|view, _, _| assert_eq!(menu_for(view).as_deref(), Some("Song 1")));
+        ui.hover(rows[2].1).await;
+        ui.click(rows[2].1, MouseButton::Right);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert_eq!(
+                menu_for(view).as_deref(),
+                Some("Song 3"),
+                "A right-click on another row moves the menu there"
+            );
+        });
+
+        let scroll = ui.update(|view, _, _| view.detail_list.state.logical_scroll_top());
+        ui.dispatch([PlatformInput::Scroll(ScrollEvent {
+            position: rows[2].0,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-300.))),
+            ..Default::default()
+        })]);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert_eq!(menu_for(view).as_deref(), Some("Song 3"));
+            assert_eq!(
+                view.detail_list.state.logical_scroll_top(),
+                scroll,
+                "The wheel does not scroll the page under an open menu"
+            );
+        });
+
+        // The menu opens at the pointer, so this spot is inside it.
+        let inside = rows[0].1 + point(px(40.), px(40.));
+        for (position, place) in [(rows[2].0, "the page"), (inside, "the menu")] {
+            ui.click(position, MouseButton::Navigate(NavigationDirection::Back));
+            ui.frame().await;
+            ui.update(|view, _, _| {
+                assert!(view.overlay.is_none(), "Back over {place} closes the menu");
+                assert!(
+                    matches!(view.route, Route::Explore),
+                    "Back over {place} goes back in the same press"
+                );
+            });
+            ui.click(
+                position,
+                MouseButton::Navigate(NavigationDirection::Forward),
+            );
+            ui.frame().await;
+            ui.update(|view, _, _| assert!(view.route == album));
+            ui.hover(rows[0].1).await;
+            ui.click(rows[0].1, MouseButton::Right);
+            ui.frame().await;
+            ui.update(|view, _, _| assert!(menu_for(view).is_some()));
+        }
+
+        ui.hover(rows[1].0).await;
+        ui.click(rows[1].0, MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(view.overlay.is_none(), "A press outside closes the menu");
+            assert_eq!(
+                view.library
+                    .queue
+                    .current()
+                    .map(|track| track.title.as_str()),
+                Some("Song 2"),
+                "The same press plays the song it landed on"
+            );
+        });
+    })
+}
+
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn liking_a_song_refetches_cached_library_songs() -> Result<()> {
