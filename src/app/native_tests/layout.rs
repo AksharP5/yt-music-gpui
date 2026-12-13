@@ -7,6 +7,7 @@ use super::{
 };
 use crate::app::{Music, Overlay, Playback, Route, sync::tests::page};
 use crate::catalog::{BrowseChoice, BrowseLink, ShelfLayout};
+use crate::library::Repeat;
 use crate::theme::Theme;
 use gpui::{
     App, AsyncApp, Bounds, FocusHandle, Global, MouseButton, Pixels, PlatformInput, Point,
@@ -868,6 +869,48 @@ fn a_hebrew_titles_tooltip_reads_left_to_right_like_its_row() -> anyhow::Result<
         ui.frame().await;
         let shown = ui.cx.update(|cx| cx.global::<ShownHint>().0.clone());
         assert_eq!(shown.as_deref(), Some(format!("\u{200E}{title}").as_str()));
+    })
+}
+
+/// GPUI builds a tooltip from the frame the pointer arrived in. A click before it shows
+/// changes the label, and like the web's title, the tooltip must show the new one.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn a_quick_click_on_repeat_shows_its_new_label() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            win.resize(size(px(1280.), px(800.)));
+            view.library.queue.replace(page(1, false).tracks(), 0);
+            view.active_id = Some(1);
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            cx.notify();
+        });
+        ui.frame().await;
+        let (repeat, away) = (
+            point(px(1280. - 127.), px(800. - 37.)),
+            point(px(640.), px(300.)),
+        );
+        let shown = async |ui: &mut NativeWindow<'_>| {
+            ui.cx
+                .background_executor()
+                .timer(std::time::Duration::from_millis(800))
+                .await;
+            ui.frame().await;
+            ui.cx.update(|cx| cx.global_mut::<ShownHint>().0.take())
+        };
+        ui.update(|_, _, cx| cx.set_global(ShownHint::default()));
+        ui.hover(repeat).await;
+        assert_eq!(shown(&mut ui).await.as_deref(), Some("Repeat off"));
+
+        ui.hover(away).await;
+        ui.frame().await;
+        ui.hover(repeat).await;
+        ui.click(repeat, MouseButton::Left);
+        assert_eq!(ui.update(|view, _, _| view.library.repeat), Repeat::All);
+        assert_eq!(shown(&mut ui).await.as_deref(), Some("Repeat all"));
     })
 }
 

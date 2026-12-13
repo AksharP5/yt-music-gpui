@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::app::player_bar::hover_fill;
+use std::cell::{OnceCell, RefCell};
 
 pub(in crate::app) fn text_link_hover(
     id: impl Into<ElementId>,
@@ -683,45 +684,83 @@ pub(crate) fn icon(name: &'static str, edge: f32, color: Hsla) -> Svg {
 /// The window bounds of the control a tooltip describes, measured as it paints.
 pub(crate) type HintAnchor = Rc<Cell<Bounds<Pixels>>>;
 
+/// A tooltip's text, kept in its control's element state and rewritten every frame. GPUI
+/// shows a tooltip with the builder from the frame the pointer arrived in and keeps the view
+/// it built, so text captured then would still read "Pause" after a click paused the song.
+type HintLabel = Rc<RefCell<SharedString>>;
+
 pub(crate) trait Hinted: Sized {
     /// Show `build`'s view as this control's tooltip, placed by [`HintPlacement`].
     fn anchored_tooltip<V: Render>(self, build: impl Fn(HintAnchor) -> V + 'static) -> Self;
 
+    /// Show `text` as this control's tooltip, updated whenever the control renders new text.
+    fn hint(self, text: impl Into<SharedString>, theme: Theme) -> Self;
+}
+
+impl Hinted for Stateful<Div> {
+    fn anchored_tooltip<V: Render>(self, build: impl Fn(HintAnchor) -> V + 'static) -> Self {
+        measured_tooltip(self, None, move |anchor, _| build(anchor))
+    }
+
     fn hint(self, text: impl Into<SharedString>, theme: Theme) -> Self {
-        let text = text.into();
-        self.anchored_tooltip(move |anchor| Hint {
-            text: text.clone(),
+        measured_tooltip(self, Some(text.into()), move |anchor, label| Hint {
+            label,
             theme,
             anchor,
         })
     }
 }
 
-impl Hinted for Stateful<Div> {
-    fn anchored_tooltip<V: Render>(self, build: impl Fn(HintAnchor) -> V + 'static) -> Self {
-        let anchor = HintAnchor::default();
-        let measured = anchor.clone();
-        self.child(
-            canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {})
-                .absolute()
-                .inset_0(),
+fn measured_tooltip<V: Render>(
+    control: Stateful<Div>,
+    text: Option<SharedString>,
+    build: impl Fn(HintAnchor, Rc<OnceCell<HintLabel>>) -> V + 'static,
+) -> Stateful<Div> {
+    let anchor = HintAnchor::default();
+    let measured = anchor.clone();
+    let label = Rc::new(OnceCell::new());
+    let stored = label.clone();
+    control
+        .child(
+            canvas(
+                move |bounds, window, _| {
+                    measured.set(bounds);
+                    let Some(text) = text else { return };
+                    let lasting = window.with_global_id("hint".into(), |id, window| {
+                        window.with_element_state(id, |label: Option<HintLabel>, _| {
+                            let label = label.unwrap_or_default();
+                            label.replace(text);
+                            (label.clone(), label)
+                        })
+                    });
+                    stored.set(lasting).ok();
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
         )
         .tooltip(move |_, cx| {
-            let anchor = anchor.clone();
-            cx.new(|_| build(anchor)).into()
+            let (anchor, label) = (anchor.clone(), label.clone());
+            cx.new(|_| build(anchor, label)).into()
         })
-    }
 }
 
 struct Hint {
-    text: SharedString,
+    /// Filled while the control paints, before any tooltip can show.
+    label: Rc<OnceCell<HintLabel>>,
     theme: Theme,
     anchor: HintAnchor,
 }
 impl Render for Hint {
     fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let text = self
+            .label
+            .get()
+            .map(|label| label.borrow().clone())
+            .unwrap_or_default();
         #[cfg(all(test, unix))]
-        crate::app::native_tests::layout::observe_hint(&self.text, _cx);
+        crate::app::native_tests::layout::observe_hint(&text, _cx);
         HintPlacement::new(
             &self.anchor,
             div()
@@ -732,7 +771,7 @@ impl Render for Hint {
                 .bg(self.theme.raised)
                 .text_color(self.theme.text)
                 .text_size(px(12.))
-                .child(self.text.clone()),
+                .child(text),
         )
     }
 }
