@@ -4,8 +4,16 @@
 //! redirects, keeping account cookies off the request and avoiding GitHub's
 //! unauthenticated REST API rate limit.
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub mod linux;
+
 use anyhow::{Result, bail};
-use std::{fmt, path::Path, sync::OnceLock, time::Duration};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+    time::Duration,
+};
 
 const LATEST_URL: &str = "https://github.com/AksharP5/yt-music-gpui/releases/latest";
 const TAG_PREFIX_HTTPS: &str = "https://github.com/AksharP5/yt-music-gpui/releases/tag/";
@@ -104,6 +112,10 @@ impl InstallKind {
 
     pub fn auto_check_supported(self) -> bool {
         self != Self::Development
+    }
+
+    pub fn supports_self_update(self) -> bool {
+        cfg!(all(target_os = "linux", target_arch = "x86_64")) && self == Self::LinuxHome
     }
 }
 
@@ -206,9 +218,74 @@ pub struct ReleaseInfo {
 pub enum UpdateStatus {
     Idle,
     Checking,
-    UpToDate { checked: Version },
+    UpToDate {
+        checked: Version,
+    },
     Available(ReleaseInfo),
+    Installing(ReleaseInfo),
+    ReadyToRestart(ReleaseInfo),
+    /// Self-update left the installation untouched; keep the release page link available.
+    ManualRequired {
+        release: ReleaseInfo,
+        reason: String,
+    },
     Failed(String),
+}
+
+/// Installs an authenticated update for Linux home-folder installations.
+/// Returns `Err(reason)` when the installation was left untouched and manual update is needed.
+pub fn install_update(version: Version) -> Result<(), String> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        linux::install_release(version)
+    }
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    {
+        let _ = version;
+        Err(
+            "Automatic installation is only supported for x86_64 Linux home-folder installs."
+                .into(),
+        )
+    }
+}
+
+pub fn home_install_binary() -> Option<PathBuf> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        let home = std::env::var_os("HOME").map(PathBuf::from)?;
+        let bin = home.join(".local/bin/yt-music-gpui");
+        bin.is_absolute().then_some(bin)
+    }
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    {
+        None
+    }
+}
+
+#[cfg(unix)]
+static RELAUNCH_PATH: OnceLock<std::sync::Mutex<Option<PathBuf>>> = OnceLock::new();
+
+pub fn request_relaunch(path: PathBuf) {
+    #[cfg(unix)]
+    {
+        let lock = RELAUNCH_PATH.get_or_init(|| std::sync::Mutex::new(None));
+        if let Ok(mut guard) = lock.lock() {
+            *guard = Some(path);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+#[cfg(unix)]
+pub fn take_relaunch() -> Option<PathBuf> {
+    RELAUNCH_PATH
+        .get()?
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.take())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

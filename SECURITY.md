@@ -43,6 +43,15 @@ Signed-in and some guest playback runs YouTube's player JavaScript through Deno 
 
 The installer refuses root, asks before running any package command with sudo, rejects archive paths and links, and anchors destination writes to checked directory descriptors. The app only prefers private tools whose file and parent directories through `HOME` belong to the current user and are not writable by group or others. This does not defend against root or another process already running as your user. Uninstall checks its manifest and file hashes; it keeps modified files, library data, settings and saved accounts.
 
+### In-app Linux home-folder updates
+
+On x86_64 Linux installs created in your home folder with `install.sh`, the app can install newer stable releases directly from **Settings → About** or via the separate opt-in **Install updates automatically** toggle (off by default). It never downloads or runs `install.sh`, never invokes `sudo`, and never falls back to checksum-only installation:
+
+- Resolves the exact `vX.Y.Z` tag through GitHub's git-ref API (peeling annotated tags to the exact commit SHA) and downloads the tarball, `.sha256`, and Sigstore attestation bundle over HTTPS with a strict GitHub host allowlist and no cookies or credentials.
+- Verifies both the archive's SHA-256 checksum and its signed SLSA build provenance attestation via `gh attestation verify` running with an isolated temporary configuration and no credentials, pinning `--repo`, `--signer-workflow`, `--source-ref`, `--source-digest`, `--deny-self-hosted-runners`, and the GitHub Actions OIDC issuer, and checking the verified subject digest in the JSON output.
+- Unpacks the archive in Rust without following links or path segments, checks `runtime-pins.json` against the installed `yt-dlp` hash and Deno version, checks required shared libraries, and verifies the staged binary's `--version` output before replacing anything.
+- Requires a valid `install-manifest.json`, safe user-owned non-group/world-writable directories (`O_NOFOLLOW`), and an unmodified installed binary. User-modified non-binary files are preserved, replacements follow the installer's two-phase `previous_sha256` atomic write protocol with rollback on error, and restarts happen only when you click **Restart to update**. If verification or runtime checks fail, the installation stays untouched and the app offers **Open release**.
+
 ## Packages
 
 The `.deb` and `.rpm` come from the same release build and binary as the tarball and trust the same sources, plus the nFPM packaging tool, pinned by version and SHA-256. The build downloads the yt-dlp zipapp and Deno and fails unless both match the reviewed hashes in `src/ytdlp_account.py`, then ships them in `/usr/lib/yt-music-gpui`.

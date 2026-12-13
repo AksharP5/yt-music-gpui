@@ -189,6 +189,22 @@ fn main() {
             cx.quit();
         }
     });
+    drop(_library_lock);
+    drop(_instance);
+    #[cfg(unix)]
+    if let Some(exe) = updates::take_relaunch() {
+        use std::os::unix::process::CommandExt;
+        let mut command = std::process::Command::new(&exe);
+        if startup == app::Startup::Guest {
+            command.arg("--guest");
+        }
+        let error = command.exec();
+        eprintln!(
+            "Could not restart into updated binary {}: {error}",
+            exe.display()
+        );
+        std::process::exit(1);
+    }
 }
 
 #[cfg(all(test, unix))]

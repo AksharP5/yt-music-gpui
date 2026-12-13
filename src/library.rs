@@ -53,6 +53,8 @@ pub struct Library {
     pub captions: bool,
     /// Whether the app checks GitHub Releases for newer stable versions in the background.
     pub check_updates: bool,
+    /// Whether verified Linux home-folder updates install automatically in the background.
+    pub auto_install_updates: bool,
 }
 
 impl Default for Library {
@@ -75,6 +77,7 @@ impl Default for Library {
             video_quality: VideoQuality::default(),
             captions: false,
             check_updates: true,
+            auto_install_updates: false,
         }
     }
 }
@@ -455,6 +458,7 @@ struct Preferences {
     video_quality: VideoQuality,
     captions: bool,
     check_updates: bool,
+    auto_install_updates: bool,
 }
 
 impl From<&Library> for Preferences {
@@ -471,6 +475,7 @@ impl From<&Library> for Preferences {
             video_quality: library.video_quality,
             captions: library.captions,
             check_updates: library.check_updates,
+            auto_install_updates: library.auto_install_updates,
         }
     }
 }
@@ -488,6 +493,7 @@ impl Preferences {
         library.video_quality = self.video_quality;
         library.captions = self.captions;
         library.check_updates = self.check_updates;
+        library.auto_install_updates = self.auto_install_updates;
     }
 }
 
@@ -1404,13 +1410,16 @@ mod tests {
 
         let (store, mut library) = Store::open(path.clone()).unwrap();
         assert!(library.check_updates);
+        assert!(!library.auto_install_updates);
 
         library.check_updates = false;
+        library.auto_install_updates = true;
         let (writer, _) = LibraryWriter::new(store);
         writer.save_preferences(&library);
         drop(writer);
 
         let (_, reloaded) = Store::open(path).unwrap();
         assert!(!reloaded.check_updates);
+        assert!(reloaded.auto_install_updates);
     }
 }
