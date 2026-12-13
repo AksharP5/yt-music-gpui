@@ -543,7 +543,7 @@ impl LibraryWriter {
             .spawn(move || {
                 let mut current = None;
                 loop {
-                    let request = {
+                    let (request, closing) = {
                         let mut pending = worker_queue
                             .pending
                             .lock()
@@ -557,7 +557,7 @@ impl LibraryWriter {
                         let Some(request) = pending.request.take() else {
                             break;
                         };
-                        request
+                        (request, pending.closed)
                     };
                     if let Some(snapshot) = request.snapshot {
                         current = Some(*snapshot);
@@ -579,8 +579,17 @@ impl LibraryWriter {
                         library.positions = positions;
                         library.last_position = last_position;
                     }
-                    if let Err(error) = save(&store, library) {
-                        let _ = errors.send_blocking(format!("{error:#}"));
+                    match save(&store, library) {
+                        // Later partial saves keep writing this queue. A private copy lets
+                        // the app edit its own in place instead of copying every song per
+                        // edit. The final save on exit needs none.
+                        Ok(()) if !closing && Arc::strong_count(&library.queue.tracks) > 1 => {
+                            library.queue.tracks = Arc::new(library.queue.tracks.to_vec());
+                        }
+                        Ok(()) => {}
+                        Err(error) => {
+                            let _ = errors.send_blocking(format!("{error:#}"));
+                        }
                     }
                 }
             })
@@ -806,6 +815,85 @@ mod tests {
             assert_eq!(saved.volume, 99.);
             assert_eq!(saved.queue.tracks, library.queue.tracks);
         }
+    }
+
+    #[test]
+    fn queue_edits_after_a_write_reuse_the_queue_and_later_updates_keep_the_written_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("library.json");
+        let (writer, errors) = LibraryWriter::new(Store { path: path.clone() });
+        let mut library = Library::new();
+        library
+            .queue
+            .replace((0..3).map(|i| track(&format!("song-{i}"))).collect(), 0);
+        writer.save(&library);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while Arc::strong_count(&library.queue.tracks) > 1 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the writer kept the written queue"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let songs = library.queue.tracks.as_ptr();
+        library.queue.remove(1);
+        assert_eq!(
+            library.queue.tracks.as_ptr(),
+            songs,
+            "editing a written queue copied every song"
+        );
+        library.volume = 23.;
+        writer.save_preferences(&library);
+        drop(writer);
+        assert!(errors.is_empty());
+        let saved: Library = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.volume, 23.);
+        let ids: Vec<_> = saved.queue.tracks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["song-0", "song-1", "song-2"]);
+    }
+
+    #[test]
+    fn partial_saves_read_the_library_file_at_most_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("library.json");
+        let mut library = Library::new();
+        library
+            .queue
+            .replace(vec![track("first"), track("second")], 0);
+        Store { path: path.clone() }.save(&library).unwrap();
+        let (written, saved) = std::sync::mpsc::channel();
+        let unreadable = path.clone();
+        let (writer, errors) =
+            LibraryWriter::with_save(Store { path: path.clone() }, move |store, library| {
+                store.save(library)?;
+                // Any later read of the file fails, so a save that reads it never arrives.
+                fs::write(&unreadable, b"unreadable")?;
+                let ids = library.queue.tracks.iter().map(|t| t.id.clone());
+                written.send((library.volume, ids.collect::<Vec<_>>()))?;
+                Ok(())
+            });
+        let next_save = || {
+            saved
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("a partial save read the library file again")
+        };
+        for volume in [1., 2., 3.] {
+            library.volume = volume;
+            writer.save_preferences(&library);
+            assert_eq!(next_save(), (volume, vec!["first".into(), "second".into()]));
+        }
+        library.queue.tracks_mut().push(track("third"));
+        writer.save(&library);
+        assert_eq!(next_save().1, ["first", "second", "third"]);
+        library.queue.tracks_mut()[0].title = "Edited without a save".into();
+        library.volume = 4.;
+        writer.save_preferences(&library);
+        assert_eq!(
+            next_save(),
+            (4., vec!["first".into(), "second".into(), "third".into()])
+        );
+        drop(writer);
+        assert!(errors.is_empty());
     }
 
     #[test]
