@@ -514,6 +514,9 @@ impl Music {
                                 Route::Search(search) => search.scope,
                                 _ => SearchScope::Catalog,
                             };
+                            // The web's keyboard use starts only with Tab, not typing, so
+                            // the results of a typed search leave focus on the window.
+                            view.keyboard_in_use = false;
                             view.navigate(Route::Search(Search::new(query.clone(), scope)), cx);
                             window.focus(&view.focus, cx);
                         }

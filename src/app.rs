@@ -142,7 +142,8 @@ pub struct Music {
     /// A key went down since the last mouse press, the web's "keyboard in use".
     keyboard_in_use: bool,
     /// Like the web, a page reached while the keyboard is in use takes focus to its
-    /// first control once it has drawn.
+    /// first control, or search results to the start of their first result, once it
+    /// has drawn.
     focus_page: bool,
     /// The card a shelf arrow pressed from the keyboard brought in, to focus once drawn.
     card_focus: Option<usize>,
