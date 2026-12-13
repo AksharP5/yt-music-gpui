@@ -619,7 +619,7 @@ fn manual_update_check_reuses_in_flight_automatic_request_and_surfaces_timeout()
 #[ignore = "requires a native window and isolated guest data"]
 fn linux_home_self_update_ui_states_and_fallback() -> anyhow::Result<()> {
     use crate::app::SettingsSection::About;
-    use crate::updates::{InstallKind, InstallOutcome, ReleaseInfo, UpdateStatus, Version};
+    use crate::updates::{InstallKind, ReleaseInfo, UpdateStatus, Version};
     use std::time::Duration;
 
     check_cache_window(async |mut ui| {
@@ -650,11 +650,7 @@ fn linux_home_self_update_ui_states_and_fallback() -> anyhow::Result<()> {
         // 1. ManualRequired fallback keeps the release link and reason visible
         let fallback_release = release.clone();
         ui.update(|view, _, cx| {
-            view.install_update_with(
-                fallback_release,
-                || InstallOutcome::ManualRequired("gh is missing".into()),
-                cx,
-            );
+            view.install_update_with(fallback_release, || Err("gh is missing".into()), cx);
             assert!(matches!(view.update_status, UpdateStatus::Installing(_)));
         });
         ui.frame().await;
@@ -683,7 +679,7 @@ fn linux_home_self_update_ui_states_and_fallback() -> anyhow::Result<()> {
         // 2. Successful install transitions to ReadyToRestart without quitting or scheduling idle redraws
         let ok_release = release.clone();
         ui.update(|view, _, cx| {
-            view.install_update_with(ok_release, || InstallOutcome::Installed, cx);
+            view.install_update_with(ok_release, || Ok(()), cx);
         });
         for _ in 0..100 {
             if ui.update(|view, _, _| matches!(view.update_status, UpdateStatus::ReadyToRestart(_)))

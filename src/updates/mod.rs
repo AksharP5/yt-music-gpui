@@ -232,14 +232,9 @@ pub enum UpdateStatus {
     Failed(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum InstallOutcome {
-    Installed,
-    ManualRequired(String),
-}
-
 /// Installs an authenticated update for Linux home-folder installations.
-pub fn install_update(version: Version) -> InstallOutcome {
+/// Returns `Err(reason)` when the installation was left untouched and manual update is needed.
+pub fn install_update(version: Version) -> Result<(), String> {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
         linux::install_release(version)
@@ -247,7 +242,7 @@ pub fn install_update(version: Version) -> InstallOutcome {
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
     {
         let _ = version;
-        InstallOutcome::ManualRequired(
+        Err(
             "Automatic installation is only supported for x86_64 Linux home-folder installs."
                 .into(),
         )

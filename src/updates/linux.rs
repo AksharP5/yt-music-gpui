@@ -9,7 +9,7 @@
 //! Never downloads or executes `install.sh`, and never falls back to
 //! checksum-only installation.
 
-use super::{InstallOutcome, Version};
+use super::Version;
 use anyhow::{Context, Result, anyhow, bail};
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
@@ -1473,22 +1473,16 @@ fn install_release_with(
     )
 }
 
-pub fn install_release(version: Version) -> InstallOutcome {
-    let paths = match InstallPaths::from_env() {
-        Ok(paths) => paths,
-        Err(error) => return InstallOutcome::ManualRequired(error.to_string()),
-    };
+pub fn install_release(version: Version) -> std::result::Result<(), String> {
+    let paths = InstallPaths::from_env().map_err(|error| error.to_string())?;
     let path_env = std::env::var_os("PATH");
     let Some(gh_path) = find_safe_tool_on_path("gh", path_env.as_deref()) else {
-        return InstallOutcome::ManualRequired(
+        return Err(
             "Install GitHub CLI (gh) for verified in-app updates, or update from the release page."
                 .into(),
         );
     };
-    let client = match download_client() {
-        Ok(client) => client,
-        Err(error) => return InstallOutcome::ManualRequired(error.to_string()),
-    };
+    let client = download_client().map_err(|error| error.to_string())?;
 
     let verify_prov = |target: &ProvenanceTarget<'_>| verify_provenance_with_gh(&gh_path, target);
     let mut write_file = atomic_write_safe;
@@ -1504,10 +1498,7 @@ pub fn install_release(version: Version) -> InstallOutcome {
         write_file: &mut write_file,
     };
 
-    match install_release_with(&paths, version, &mut hooks) {
-        Ok(()) => InstallOutcome::Installed,
-        Err(error) => InstallOutcome::ManualRequired(error.to_string()),
-    }
+    install_release_with(&paths, version, &mut hooks).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

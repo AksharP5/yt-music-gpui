@@ -227,7 +227,7 @@ impl Music {
     pub(in crate::app) fn install_update_with(
         &mut self,
         release: updates::ReleaseInfo,
-        run_install: impl FnOnce() -> updates::InstallOutcome + Send + 'static,
+        run_install: impl FnOnce() -> Result<(), String> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
         if !self.update_install_kind.supports_self_update()
@@ -244,11 +244,11 @@ impl Music {
                 .await;
             let _ = view.update(cx, |view, cx| {
                 match outcome {
-                    updates::InstallOutcome::Installed => {
+                    Ok(()) => {
                         view.update_dismissed = None;
                         view.update_status = UpdateStatus::ReadyToRestart(release);
                     }
-                    updates::InstallOutcome::ManualRequired(reason) => {
+                    Err(reason) => {
                         view.update_status = UpdateStatus::ManualRequired { release, reason };
                     }
                 }
