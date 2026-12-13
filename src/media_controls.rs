@@ -1,8 +1,8 @@
 //! Desktop media controls: the app publishes now-playing state and receives
 //! commands from media keys and the desktop. Each platform serves them its own
 //! way: Linux uses MPRIS over D-Bus, and macOS uses Now Playing, which serves
-//! the transport and seeking but not volume, rate, repeat or shuffle. Windows
-//! has no backend yet.
+//! the transport and seeking but not volume, rate, repeat or shuffle. Linux also
+//! shows a tray icon for a windowless player. Windows has no backend yet.
 #![cfg_attr(
     not(target_os = "linux"),
     allow(
@@ -21,6 +21,8 @@ use std::{
 
 #[cfg(target_os = "linux")]
 mod mpris;
+#[cfg(target_os = "linux")]
+mod tray;
 #[cfg(target_os = "linux")]
 pub use mpris::raise_running;
 #[cfg(target_os = "linux")]
@@ -172,6 +174,7 @@ struct Published {
     state: State,
     sampled_at: Instant,
     seeked: Option<(u64, i64)>,
+    in_tray: bool,
 }
 
 impl Published {
@@ -225,6 +228,7 @@ impl MediaControls {
                 state: State::default(),
                 sampled_at: Instant::now(),
                 seeked: None,
+                in_tray: false,
             })),
             wake,
             events: receiver,
@@ -284,6 +288,20 @@ impl MediaControls {
         if properties_changed || clock_changed {
             let _ = self.wake.try_send(());
         }
+    }
+
+    /// Shows the app in the desktop's notification area, for a player without a window.
+    pub fn show_in_tray(&self, show: bool) {
+        let mut published = self
+            .published
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if published.in_tray == show {
+            return;
+        }
+        published.in_tray = show;
+        drop(published);
+        let _ = self.wake.try_send(());
     }
 
     /// Call after a confirmed seek, after publishing its resulting state.
