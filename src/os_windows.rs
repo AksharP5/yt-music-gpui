@@ -362,17 +362,19 @@ pub fn instance_mutex(name: &str) -> io::Result<Option<OwnedHandle>> {
 /// Names this app's windows. GPUI gives every app the same window class, and the
 /// title changes with the song, so a second launch finds the window by this instead.
 const APP_WINDOW: windows_sys::core::PCWSTR = windows_sys::w!("yt-music-gpui");
+/// GPUI registers every window it opens under this class.
+const GPUI_WINDOW: windows_sys::core::PCWSTR = windows_sys::w!("Zed::Window");
 
 /// Marks a window this app opened, until `unmark_app_window` before it closes.
 pub fn mark_app_window(window: &impl HasWindowHandle) {
     if let Some(window) = hwnd(window) {
-        mark(window);
+        mark(window, APP_WINDOW);
     }
 }
 
 pub fn unmark_app_window(window: &impl HasWindowHandle) {
     if let Some(window) = hwnd(window) {
-        unmark(window);
+        unmark(window, APP_WINDOW);
     }
 }
 
@@ -384,25 +386,26 @@ fn hwnd(window: &impl HasWindowHandle) -> Option<HWND> {
 }
 
 // A property named by a string holds a reference to its global atom until removed.
-fn mark(window: HWND) {
-    unsafe { SetPropW(window, APP_WINDOW, std::ptr::dangling_mut()) };
+fn mark(window: HWND, property: windows_sys::core::PCWSTR) {
+    unsafe { SetPropW(window, property, std::ptr::dangling_mut()) };
 }
 
-fn unmark(window: HWND) {
-    unsafe { RemovePropW(window, APP_WINDOW) };
+fn unmark(window: HWND, property: windows_sys::core::PCWSTR) {
+    unsafe { RemovePropW(window, property) };
 }
 
-/// The running app's window, open or minimized.
-fn app_window() -> Option<HWND> {
-    // GPUI registers every window it opens under this class.
-    let class = wide(OsStr::new("Zed::Window"));
+/// The first top-level window of `class` that carries `property`, open or minimized.
+fn marked_window(
+    class: windows_sys::core::PCWSTR,
+    property: windows_sys::core::PCWSTR,
+) -> Option<HWND> {
     let mut window = null_mut();
     loop {
-        window = unsafe { FindWindowExW(null_mut(), window, class.as_ptr(), null()) };
+        window = unsafe { FindWindowExW(null_mut(), window, class, null()) };
         if window.is_null() {
             return None;
         }
-        if !unsafe { GetPropW(window, APP_WINDOW) }.is_null() {
+        if !unsafe { GetPropW(window, property) }.is_null() {
             return Some(window);
         }
     }
@@ -410,7 +413,7 @@ fn app_window() -> Option<HWND> {
 
 /// Bring the running app's window to the front, restoring it if minimized.
 pub fn raise_window() -> bool {
-    let Some(window) = app_window() else {
+    let Some(window) = marked_window(GPUI_WINDOW, APP_WINDOW) else {
         return false;
     };
     unsafe {
@@ -793,22 +796,31 @@ mod tests {
         assert!(instance_mutex(&name).unwrap().is_some());
     }
 
+    /// Uses its own window class and property name, so a running app is never found,
+    /// raised or changed, and its windows can't affect the result.
     #[test]
     fn a_second_launch_finds_this_apps_window_whatever_its_title() {
         use windows_sys::Win32::{
-            System::DataExchange::GlobalFindAtomW,
-            System::LibraryLoader::GetModuleHandleW,
+            System::{DataExchange::GlobalFindAtomW, LibraryLoader::GetModuleHandleW},
             UI::WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, WNDCLASSW,
             },
         };
 
+        let mut id = [0_u8; 8];
+        getrandom::fill(&mut id).unwrap();
+        let id: String = id.iter().map(|byte| format!("{byte:02x}")).collect();
+        let class = wide(OsStr::new(&format!("yt-music-gpui-test-window-{id}")));
+        let property = wide(OsStr::new(&format!("yt-music-gpui-test-{id}")));
+        let (class, property) = (class.as_ptr(), property.as_ptr());
+        let find = || marked_window(class, property);
+        let atom = || unsafe { GlobalFindAtomW(property) };
+
         let module = unsafe { GetModuleHandleW(null()) };
-        let class = wide(OsStr::new("Zed::Window"));
         let registration = WNDCLASSW {
             lpfnWndProc: Some(DefWindowProcW),
             hInstance: module,
-            lpszClassName: class.as_ptr(),
+            lpszClassName: class,
             ..Default::default()
         };
         assert_ne!(unsafe { RegisterClassW(&registration) }, 0);
@@ -817,7 +829,7 @@ mod tests {
             let window = unsafe {
                 CreateWindowExW(
                     0,
-                    class.as_ptr(),
+                    class,
                     title.as_ptr(),
                     0,
                     0,
@@ -834,30 +846,27 @@ mod tests {
             window
         };
 
-        let atom = || unsafe { GlobalFindAtomW(APP_WINDOW) };
-        assert_eq!(atom(), 0, "Another process holds the property's atom");
-
         // Another GPUI app, titled as this one is when nothing plays.
         let other = open("YouTube Music");
-        assert_eq!(app_window(), None);
+        assert_eq!(find(), None);
 
-        // Each tray restore opens a window and each close removes its mark.
+        // Each tray restore opens a window, and each close removes its mark.
         for _ in 0..100 {
             let app = open("Song | YouTube Music");
-            mark(app);
-            assert_eq!(app_window(), Some(app));
-            unmark(app);
-            assert_eq!(app_window(), None);
+            mark(app, property);
+            assert_eq!(find(), Some(app));
+            unmark(app, property);
+            assert_eq!(find(), None);
             unsafe { DestroyWindow(app) };
         }
         assert_eq!(atom(), 0, "Closed windows left references to the atom");
 
         // Quitting with the window open destroys it marked; Windows removes the mark.
         let app = open("YouTube Music");
-        mark(app);
-        assert_eq!(app_window(), Some(app));
+        mark(app, property);
+        assert_eq!(find(), Some(app));
         unsafe { DestroyWindow(app) };
-        assert_eq!(app_window(), None);
+        assert_eq!(find(), None);
         assert_eq!(
             atom(),
             0,
