@@ -69,7 +69,7 @@ impl Music {
         shelf: usize,
         index: usize,
         inset: f32,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let layout = self.page_layout(window);
@@ -88,6 +88,7 @@ impl Music {
                 ArtworkShape::Square,
                 true,
                 Some("featured-result"),
+                false,
             ),
             _ => self.art(item.thumbnail(), art_size, item.artwork_shape()),
         };
@@ -103,12 +104,21 @@ impl Music {
             let item = self.rows[id].clone();
             let track = item.track();
             let song = track.is_some_and(|track| !track.details.unavailable);
+            let focus = window
+                .use_keyed_state(("featured-focus", id), cx, |_, cx| {
+                    cx.focus_handle().tab_index(0).tab_stop(true)
+                })
+                .read(cx)
+                .clone();
+            // Keyboard focus anywhere in the row reveals what hovering it does.
+            let focused = window.last_input_was_keyboard() && focus.contains_focused(window, cx);
             let art = self.row_thumbnail(
                 item.thumbnail(),
                 56.,
                 ArtworkShape::Square,
                 track.is_some_and(|track| track.details.wide_thumbnail),
                 Some("featured-row"),
+                focused,
             );
             let art = if song {
                 self.song_play_target("song-art", id, art, cx)
@@ -128,18 +138,24 @@ impl Music {
             // makes room, with no highlight.
             let menu = self
                 .item_row_menu("featured-menu", id, "featured-row", cx)
+                .when(focused, |menu| menu.opacity(1.))
                 .absolute()
                 .top(px(18.))
                 .right_0()
                 .size(px(36.));
             let row = self
-                .item_row(div().id(("featured-related", id)), "featured-row", id, cx)
+                .item_row(
+                    div().id(("featured-related", id)).track_focus(&focus),
+                    "featured-row",
+                    id,
+                    cx,
+                )
                 .relative()
                 .w_full()
                 .h(px(72.))
                 .child(art)
                 .child(
-                    text.mr(px(14.))
+                    text.mr(px(if focused { 36. } else { 14. }))
                         .group_hover("featured-row", |style| style.mr(px(36.))),
                 )
                 .child(menu);
