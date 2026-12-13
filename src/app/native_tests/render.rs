@@ -3750,6 +3750,8 @@ fn header_focus_keeps_the_artist_artwork_visible() -> Result<()> {
 #[ignore = "requires an isolated X11 desktop and ImageMagick to read a song menu's focused action"]
 fn a_focused_menu_action_keeps_the_menu_color() -> Result<()> {
     super::navigation::check_cache_window(async |mut ui| {
+        // The menu opens at the pointer: a fixed spot, not wherever the desktop's pointer rests.
+        ui.hover(point(px(320.), px(120.))).await;
         ui.update(|music, window, cx| {
             music.account = None;
             music.route = Route::Browse(crate::catalog::BrowseLink::new("VLmenu", "Playlist"));
