@@ -94,7 +94,11 @@ pub(in crate::app) fn show_window(music: Entity<Music>, cx: &mut App) {
         music.clone()
     });
     match opened {
-        Ok(_) => cx.activate(true),
+        Ok(_) => {
+            #[cfg(target_os = "macos")]
+            menu_bar::hide(cx);
+            cx.activate(true);
+        }
         Err(error) => eprintln!("Could not open the window: {error:#}"),
     }
 }
@@ -154,6 +158,8 @@ impl Music {
             cx.quit();
             return;
         }
+        #[cfg(target_os = "macos")]
+        menu_bar::show(cx);
         if self.playlist_find.take().is_some() {
             self.rebuild_rows();
         }

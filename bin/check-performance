@@ -44,7 +44,7 @@ def build(root, target, revision, scratch, name):
         # Distinguish the app's Cargo fingerprints without rebuilding shared dependencies.
         # Cargo can otherwise reuse a newer checkout's binary for an older source tree.
         output = subprocess.check_output([
-            "cargo", "rustc", *selection, "--release", "--locked", "--message-format=json-render-diagnostics",
+            "cargo", "rustc", *selection, "--locked", "--message-format=json-render-diagnostics",
             "--", "--cfg", f'ytm_benchmark_revision="{revision}"', *cfg,
         ], cwd=root, env=env, text=True)
         path, = (
@@ -55,12 +55,13 @@ def build(root, target, revision, scratch, name):
         )
         return Path(path)
 
-    size = compile_target(["--bin", "yt-music-gpui"], test=False).stat().st_size
+    size = compile_target(["--bin", "yt-music-gpui", "--release"], test=False).stat().st_size
     tests = scratch / f"{name}-test"
-    shutil.copy2(compile_target(["--tests"], test=True), tests)
+    # The app's own unit tests, built like --release; rustc flags reach only one target.
+    shutil.copy2(compile_target(["--bin", "yt-music-gpui", "--profile", "bench"], test=True), tests)
     # A base from before the marks existed builds the same app and reports no startup times.
     app = scratch / f"{name}-app"
-    shutil.copy2(compile_target(["--bin", "yt-music-gpui"], False, "--cfg", "ytm_perf"), app)
+    shutil.copy2(compile_target(["--bin", "yt-music-gpui", "--release"], False, "--cfg", "ytm_perf"), app)
     return size, tests, app
 
 
