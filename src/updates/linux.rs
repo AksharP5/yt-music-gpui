@@ -9,7 +9,7 @@
 //! Never downloads or executes `install.sh`, and never falls back to
 //! checksum-only installation.
 
-use super::Version;
+use super::{InstallFailure, Version};
 use anyhow::{Context, Result, anyhow, bail};
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
@@ -1121,9 +1121,10 @@ fn check_deno_version(deno_path: &Path, expected_version: &str) -> Result<()> {
             .strip_prefix(&prefix)
             .is_some_and(|rest| rest.starts_with(' '));
     if !matches {
-        bail!(
+        return Err(InstallFailure::RuntimeUpgradeRequired(format!(
             "This release updates the bundled Deno runtime to {expected_version}. Run the installer from the release page."
-        );
+        ))
+        .into());
     }
     Ok(())
 }
@@ -1141,10 +1142,11 @@ fn verify_runtime_pins(
         )
     })?;
     if sha256_hex(&installed_ytdlp) != pins.ytdlp_sha256 {
-        bail!(
+        return Err(InstallFailure::RuntimeUpgradeRequired(format!(
             "This release updates yt-dlp to {}. Run the installer from the release page.",
             pins.ytdlp_version
-        );
+        ))
+        .into());
     }
 
     let private_deno = paths.target("deno")?;
@@ -1473,16 +1475,22 @@ fn install_release_with(
     )
 }
 
-pub fn install_release(version: Version) -> std::result::Result<(), String> {
-    let paths = InstallPaths::from_env().map_err(|error| error.to_string())?;
+fn install_failure(error: anyhow::Error) -> InstallFailure {
+    error
+        .downcast::<InstallFailure>()
+        .unwrap_or_else(|error| InstallFailure::Other(error.to_string()))
+}
+
+pub fn install_release(version: Version) -> std::result::Result<(), InstallFailure> {
+    let paths = InstallPaths::from_env().map_err(install_failure)?;
     let path_env = std::env::var_os("PATH");
     let Some(gh_path) = find_safe_tool_on_path("gh", path_env.as_deref()) else {
-        return Err(
+        return Err(InstallFailure::Other(
             "Install GitHub CLI (gh) for verified in-app updates, or update from the release page."
                 .into(),
-        );
+        ));
     };
-    let client = download_client().map_err(|error| error.to_string())?;
+    let client = download_client().map_err(install_failure)?;
 
     let verify_prov = |target: &ProvenanceTarget<'_>| verify_provenance_with_gh(&gh_path, target);
     let mut write_file = atomic_write_safe;
@@ -1498,7 +1506,7 @@ pub fn install_release(version: Version) -> std::result::Result<(), String> {
         write_file: &mut write_file,
     };
 
-    install_release_with(&paths, version, &mut hooks).map_err(|error| error.to_string())
+    install_release_with(&paths, version, &mut hooks).map_err(install_failure)
 }
 
 #[cfg(test)]
@@ -1848,7 +1856,8 @@ mod tests {
             verify_binary: &verify_staged_binary,
             write_file: &mut write_file,
         };
-        assert!(install_release_with(&paths, v(0, 2, 54), &mut hooks).is_err());
+        let err = install_release_with(&paths, v(0, 2, 54), &mut hooks).unwrap_err();
+        assert!(matches!(install_failure(err), InstallFailure::Other(_)));
         assert_eq!(fs::read(&bin).unwrap(), original_bin);
 
         // 2. Attestation failure (never falls back to checksum-only)
@@ -1870,7 +1879,8 @@ mod tests {
             verify_binary: &verify_staged_binary,
             write_file: &mut write_file,
         };
-        assert!(install_release_with(&paths, v(0, 2, 54), &mut hooks).is_err());
+        let err = install_release_with(&paths, v(0, 2, 54), &mut hooks).unwrap_err();
+        assert!(matches!(install_failure(err), InstallFailure::Other(_)));
         assert_eq!(fs::read(&bin).unwrap(), original_bin);
 
         // 3. Changed yt-dlp pin forces manual installer
@@ -1899,7 +1909,42 @@ mod tests {
             write_file: &mut write_file,
         };
         let err = install_release_with(&paths, v(0, 2, 54), &mut hooks).unwrap_err();
-        assert!(err.to_string().contains("yt-dlp"));
+        assert!(matches!(
+            install_failure(err),
+            InstallFailure::RuntimeUpgradeRequired(reason) if reason.contains("yt-dlp")
+        ));
+        assert_eq!(fs::read(&bin).unwrap(), original_bin);
+
+        // 4. Changed private Deno pin also forces the manual installer
+        let deno_pins = make_pins_json(ytdlp, "2.9.9");
+        let deno_archive = make_valid_archive(
+            new_bin,
+            b"[Desktop Entry]\nExec=yt-music-gpui\n",
+            &deno_pins,
+        );
+        let deno_base = start_fixture_server(fixture_routes(
+            v(0, 2, 54),
+            &deno_archive,
+            None,
+            &commit_sha,
+            &tag_sha,
+        ));
+        let mut hooks = InstallHooks {
+            client: &client,
+            api_base: &format!("{deno_base}/api"),
+            release_download_base: &format!("{deno_base}/dl"),
+            enforce_allowlist: false,
+            path_env: std::env::var_os("PATH"),
+            verify_provenance: &|_| Ok(()),
+            verify_libraries: &|| Ok(()),
+            verify_binary: &verify_staged_binary,
+            write_file: &mut write_file,
+        };
+        let err = install_release_with(&paths, v(0, 2, 54), &mut hooks).unwrap_err();
+        assert!(matches!(
+            install_failure(err),
+            InstallFailure::RuntimeUpgradeRequired(reason) if reason.contains("Deno runtime to 2.9.9")
+        ));
         assert_eq!(fs::read(&bin).unwrap(), original_bin);
     }
 

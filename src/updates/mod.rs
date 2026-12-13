@@ -8,6 +8,7 @@
 pub mod linux;
 
 use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
 use std::{
     fmt,
     path::{Path, PathBuf},
@@ -27,7 +28,7 @@ const MAX_BACKOFF: Duration = Duration::from_secs(6 * 60 * 60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Version {
     pub major: u64,
     pub minor: u64,
@@ -232,9 +233,31 @@ pub enum UpdateStatus {
     Failed(String),
 }
 
+/// Why a self-update left the installation untouched; each carries the reason shown to the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstallFailure {
+    /// The release pins a helper runtime only `install.sh` can upgrade, so retrying cannot succeed.
+    #[cfg_attr(
+        not(all(target_os = "linux", target_arch = "x86_64")),
+        allow(dead_code, reason = "only the Linux self-updater checks runtime pins")
+    )]
+    RuntimeUpgradeRequired(String),
+    Other(String),
+}
+
+impl fmt::Display for InstallFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RuntimeUpgradeRequired(reason) | Self::Other(reason) => f.write_str(reason),
+        }
+    }
+}
+
+impl std::error::Error for InstallFailure {}
+
 /// Installs an authenticated update for Linux home-folder installations.
-/// Returns `Err(reason)` when the installation was left untouched and manual update is needed.
-pub fn install_update(version: Version) -> Result<(), String> {
+/// Returns `Err` when the installation was left untouched and manual update is needed.
+pub fn install_update(version: Version) -> Result<(), InstallFailure> {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
         linux::install_release(version)
@@ -242,10 +265,10 @@ pub fn install_update(version: Version) -> Result<(), String> {
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
     {
         let _ = version;
-        Err(
+        Err(InstallFailure::Other(
             "Automatic installation is only supported for x86_64 Linux home-folder installs."
                 .into(),
-        )
+        ))
     }
 }
 

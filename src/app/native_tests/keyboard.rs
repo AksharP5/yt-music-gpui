@@ -615,11 +615,29 @@ fn manual_update_check_reuses_in_flight_automatic_request_and_surfaces_timeout()
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+async fn settle(
+    ui: &mut super::NativeWindow<'_>,
+    mut done: impl FnMut(&crate::app::Music) -> bool,
+) {
+    for _ in 0..100 {
+        if ui.update(|view, _, _| done(view)) {
+            return;
+        }
+        ui.cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(10))
+            .await;
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn linux_home_self_update_ui_states_and_fallback() -> anyhow::Result<()> {
     use crate::app::SettingsSection::About;
-    use crate::updates::{InstallKind, ReleaseInfo, UpdateStatus, Version};
+    use crate::updates::{
+        CheckOutcome, InstallFailure, InstallKind, ReleaseInfo, UpdateStatus, Version,
+    };
     use std::time::Duration;
 
     check_cache_window(async |mut ui| {
@@ -650,21 +668,18 @@ fn linux_home_self_update_ui_states_and_fallback() -> anyhow::Result<()> {
         // 1. ManualRequired fallback keeps the release link and reason visible
         let fallback_release = release.clone();
         ui.update(|view, _, cx| {
-            view.install_update_with(fallback_release, || Err("gh is missing".into()), cx);
+            view.install_update_with(
+                fallback_release,
+                || Err(InstallFailure::Other("gh is missing".into())),
+                cx,
+            );
             assert!(matches!(view.update_status, UpdateStatus::Installing(_)));
         });
         ui.frame().await;
-        for _ in 0..100 {
-            if ui.update(|view, _, _| {
-                matches!(view.update_status, UpdateStatus::ManualRequired { .. })
-            }) {
-                break;
-            }
-            ui.cx
-                .background_executor()
-                .timer(Duration::from_millis(10))
-                .await;
-        }
+        settle(&mut ui, |view| {
+            !matches!(view.update_status, UpdateStatus::Installing(_))
+        })
+        .await;
         ui.update(|view, _, _| {
             assert_eq!(
                 view.update_status,
@@ -673,26 +688,84 @@ fn linux_home_self_update_ui_states_and_fallback() -> anyhow::Result<()> {
                     reason: "gh is missing".into(),
                 }
             );
+            assert_eq!(view.library.installer_required_update, None);
         });
         ui.frame().await;
+
+        // 1b. A runtime pin only the installer can upgrade is remembered for this release,
+        // and a later check of it, including after a restart, offers Open release, not Install
+        let pin_reason =
+            "This release updates yt-dlp to 2026.11.23. Run the installer from the release page.";
+        let pin_release = release.clone();
+        ui.update(|view, _, cx| {
+            view.install_update_with(
+                pin_release,
+                move || Err(InstallFailure::RuntimeUpgradeRequired(pin_reason.into())),
+                cx,
+            );
+        });
+        settle(&mut ui, |view| {
+            !matches!(view.update_status, UpdateStatus::Installing(_))
+        })
+        .await;
+        let pin_failure = UpdateStatus::ManualRequired {
+            release: release.clone(),
+            reason: pin_reason.into(),
+        };
+        ui.update(|view, _, _| {
+            assert_eq!(view.update_status, pin_failure);
+            assert_eq!(
+                view.library.installer_required_update,
+                Some(release.version)
+            );
+        });
+
+        let check = async |ui: &mut super::NativeWindow<'_>, found: &ReleaseInfo| {
+            let found = found.clone();
+            ui.update(|view, _, cx| {
+                view.check_for_updates_with(false, move || CheckOutcome::Available(found), cx);
+            });
+            settle(ui, |view| view.update_check_in_flight.is_none()).await;
+            ui.update(|view, _, _| view.update_status.clone())
+        };
+        assert_eq!(
+            check(&mut ui, &release).await,
+            pin_failure,
+            "a recheck keeps the detailed reason"
+        );
+        ui.update(|view, _, _| view.update_status = UpdateStatus::Idle);
+        let UpdateStatus::ManualRequired {
+            release: restarted,
+            reason,
+        } = check(&mut ui, &release).await
+        else {
+            panic!("a restart must not offer Install for a release that needs the installer");
+        };
+        assert_eq!(restarted, release);
+        assert!(reason.contains("Run the installer"), "{reason}");
+
+        let newer = ReleaseInfo {
+            version: Version {
+                major: 9,
+                minor: 2,
+                patch: 0,
+            },
+            url: "https://github.com/AksharP5/yt-music-gpui/releases/tag/v9.2.0".into(),
+        };
+        assert_eq!(check(&mut ui, &newer).await, UpdateStatus::Available(newer));
 
         // 2. Successful install transitions to ReadyToRestart without quitting or scheduling idle redraws
         let ok_release = release.clone();
         ui.update(|view, _, cx| {
             view.install_update_with(ok_release, || Ok(()), cx);
         });
-        for _ in 0..100 {
-            if ui.update(|view, _, _| matches!(view.update_status, UpdateStatus::ReadyToRestart(_)))
-            {
-                break;
-            }
-            ui.cx
-                .background_executor()
-                .timer(Duration::from_millis(10))
-                .await;
-        }
+        settle(&mut ui, |view| {
+            !matches!(view.update_status, UpdateStatus::Installing(_))
+        })
+        .await;
         ui.update(|view, _, cx| {
             assert_eq!(view.update_status, UpdateStatus::ReadyToRestart(release));
+            assert_eq!(view.library.installer_required_update, None);
             view.overlay = None;
             cx.notify();
         });
