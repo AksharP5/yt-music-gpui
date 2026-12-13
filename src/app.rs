@@ -307,13 +307,16 @@ pub struct Music {
     /// The player bar's Like and Dislike pair, empty while it is hidden.
     rating_bounds: Rc<Cell<Bounds<Pixels>>>,
     volume_bounds: Rc<Cell<Bounds<Pixels>>>,
-    /// The window showing Music. Music outlives it: on macOS and Linux, closing the
-    /// window keeps playing, and the next window shows the same state.
+    /// The window showing Music. Music outlives it: closing the window can keep
+    /// playing, and the next window shows the same state.
     window_handle: Option<AnyWindowHandle>,
     /// Where the last window was, for the next one.
     window_bounds: Option<WindowBounds>,
     /// Quits a windowless app that has stopped playing; see `lifecycle`.
     idle_quit: Option<Task<()>>,
+    /// Keeps a windowless player reachable on Windows; see `lifecycle`.
+    #[cfg(windows)]
+    notification_icon: Option<crate::notification_area::NotificationIcon>,
     update_install_kind: InstallKind,
     update_status: UpdateStatus,
     update_dismissed: Option<updates::Version>,

@@ -432,6 +432,8 @@ impl Music {
             window_handle: None,
             window_bounds: None,
             idle_quit: None,
+            #[cfg(windows)]
+            notification_icon: None,
             update_install_kind: InstallKind::detect(),
             update_status: UpdateStatus::Idle,
             update_dismissed: None,

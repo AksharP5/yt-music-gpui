@@ -15,6 +15,8 @@ mod latest_worker;
 mod library;
 mod listening;
 mod media_controls;
+#[cfg(windows)]
+mod notification_area;
 #[cfg_attr(windows, path = "os_windows.rs")]
 mod os;
 #[cfg(ytm_perf)]
@@ -154,7 +156,9 @@ fn main() {
                 return;
             }
             #[cfg(windows)]
-            if auth::instance_running(&error) && os::raise_window("YouTube Music") {
+            if auth::instance_running(&error)
+                && (os::raise_window("YouTube Music") || notification_area::show_running())
+            {
                 return;
             }
             eprintln!("{error:#}");

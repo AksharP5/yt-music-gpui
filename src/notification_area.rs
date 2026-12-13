@@ -1,0 +1,330 @@
+//! The Windows notification area icon that keeps a windowless player reachable.
+//! Its hidden window belongs to GPUI's thread, so GPUI's message loop delivers
+//! the icon's clicks and the shell's messages without another thread.
+
+use std::{io, ptr::null};
+use windows_sys::{
+    Win32::{
+        Foundation::{
+            ERROR_CLASS_ALREADY_EXISTS, FALSE, GetLastError, HWND, LPARAM, LRESULT, WPARAM,
+        },
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{
+            Shell::{
+                NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+                NIM_SETVERSION, NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
+                Shell_NotifyIconW,
+            },
+            WindowsAndMessaging::{
+                AllowSetForegroundWindow, AppendMenuW, CreateIcon, CreatePopupMenu,
+                CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow,
+                FindWindowW, GWLP_USERDATA, GetSystemMetrics, GetWindowLongPtrW,
+                GetWindowThreadProcessId, MF_STRING, PostMessageW, RegisterClassW,
+                RegisterWindowMessageW, SM_CXSMICON, SM_MENUDROPALIGNMENT, SetForegroundWindow,
+                SetMenuDefaultItem, SetWindowLongPtrW, TPM_LEFTALIGN, TPM_RETURNCMD,
+                TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP, WM_CLOSE,
+                WM_CONTEXTMENU, WM_NULL, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+            },
+        },
+    },
+    w,
+};
+
+const CLASS: windows_sys::core::PCWSTR = w!("yt-music-gpui::NotificationIcon");
+/// Posted by a second launch to open the window.
+const SHOW: u32 = WM_APP;
+const ICON_MESSAGE: u32 = WM_APP + 1;
+const KEY_SELECT: u32 = NIN_SELECT | NINF_KEY;
+const SHOW_ITEM: usize = 1;
+const QUIT_ITEM: usize = 2;
+
+#[derive(Debug, PartialEq)]
+pub enum Request {
+    Show,
+    Quit,
+}
+
+/// The icon's pixel size: the shell draws it at the small icon size.
+pub fn size() -> u32 {
+    let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
+    u32::try_from(size)
+        .ok()
+        .filter(|size| *size > 0)
+        .unwrap_or(16)
+}
+
+/// Removed from the notification area when dropped.
+pub struct NotificationIcon {
+    window: HWND,
+    state: Box<State>,
+}
+
+struct State {
+    data: NOTIFYICONDATAW,
+    taskbar_created: u32,
+    requests: async_channel::Sender<Request>,
+}
+
+impl NotificationIcon {
+    /// Adds a square icon from straight-alpha BGRA pixels, `size` on each side.
+    /// Fails when there is no notification area to add it to.
+    pub fn add(
+        size: u32,
+        bgra: &[u8],
+        requests: async_channel::Sender<Request>,
+    ) -> io::Result<Self> {
+        let module = unsafe { GetModuleHandleW(null()) };
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(procedure),
+            hInstance: module,
+            lpszClassName: CLASS,
+            ..Default::default()
+        };
+        if unsafe { RegisterClassW(&class) } == 0
+            && unsafe { GetLastError() } != ERROR_CLASS_ALREADY_EXISTS
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let side = i32::try_from(size).map_err(io::Error::other)?;
+        if bgra.len() != size as usize * size as usize * 4 {
+            return Err(io::Error::other("The icon's pixels do not match its size"));
+        }
+        // The alpha channel decides transparency; the mask only has to exist.
+        let mask = vec![0_u8; size.div_ceil(16) as usize * 2 * size as usize];
+        let image = unsafe { CreateIcon(module, side, side, 1, 32, mask.as_ptr(), bgra.as_ptr()) };
+        if image.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let mut data = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            uID: 1,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP,
+            uCallbackMessage: ICON_MESSAGE,
+            hIcon: image,
+            ..Default::default()
+        };
+        data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+        for (tip, unit) in data.szTip.iter_mut().zip("YouTube Music".encode_utf16()) {
+            *tip = unit;
+        }
+        let mut icon = Self {
+            window: std::ptr::null_mut(),
+            state: Box::new(State {
+                data,
+                taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
+                requests,
+            }),
+        };
+        // A hidden top-level window, not a message-only one: only top-level
+        // windows hear the shell announce a restarted taskbar.
+        icon.window = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                CLASS,
+                null(),
+                WS_OVERLAPPED,
+                0,
+                0,
+                0,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                module,
+                null(),
+            )
+        };
+        if icon.window.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        icon.state.data.hWnd = icon.window;
+        unsafe {
+            SetWindowLongPtrW(
+                icon.window,
+                GWLP_USERDATA,
+                (&raw const *icon.state) as isize,
+            )
+        };
+        if !icon.state.register() {
+            return Err(io::Error::other(
+                "Windows has no notification area to show the icon in",
+            ));
+        }
+        Ok(icon)
+    }
+}
+
+impl Drop for NotificationIcon {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.window.is_null() {
+                Shell_NotifyIconW(NIM_DELETE, &self.state.data);
+                DestroyWindow(self.window);
+            }
+            DestroyIcon(self.state.data.hIcon);
+        }
+    }
+}
+
+impl State {
+    fn register(&self) -> bool {
+        unsafe {
+            Shell_NotifyIconW(NIM_ADD, &self.data) != FALSE
+                && Shell_NotifyIconW(NIM_SETVERSION, &self.data) != FALSE
+        }
+    }
+
+    fn request(&self, request: Request) {
+        let _ = self.requests.try_send(request);
+    }
+
+    fn menu(&self, window: HWND, x: i32, y: i32) {
+        let menu = unsafe { CreatePopupMenu() };
+        if menu.is_null() {
+            return;
+        }
+        let align = if unsafe { GetSystemMetrics(SM_MENUDROPALIGNMENT) } != 0 {
+            TPM_RIGHTALIGN
+        } else {
+            TPM_LEFTALIGN
+        };
+        let item = unsafe {
+            AppendMenuW(menu, MF_STRING, SHOW_ITEM, w!("Show"));
+            AppendMenuW(menu, MF_STRING, QUIT_ITEM, w!("Quit"));
+            SetMenuDefaultItem(menu, SHOW_ITEM as u32, FALSE as u32);
+            // Without the foreground, the menu stays open after a click elsewhere.
+            SetForegroundWindow(window);
+            let item = TrackPopupMenuEx(
+                menu,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON | align,
+                x,
+                y,
+                window,
+                null(),
+            );
+            PostMessageW(window, WM_NULL, 0, 0);
+            DestroyMenu(menu);
+            item
+        };
+        match item as usize {
+            SHOW_ITEM => self.request(Request::Show),
+            QUIT_ITEM => self.request(Request::Quit),
+            _ => {}
+        }
+    }
+}
+
+unsafe extern "system" fn procedure(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let state = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *const State;
+    // Set right after the window is created; the state outlives the window.
+    let Some(state) = (unsafe { state.as_ref() }) else {
+        return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+    };
+    match message {
+        ICON_MESSAGE => match (lparam & 0xffff) as u32 {
+            NIN_SELECT | KEY_SELECT => state.request(Request::Show),
+            WM_CONTEXTMENU => {
+                // Version 4 puts the anchor's screen coordinates in wparam.
+                let x = (wparam & 0xffff) as u16 as i16;
+                let y = ((wparam >> 16) & 0xffff) as u16 as i16;
+                state.menu(window, x.into(), y.into());
+            }
+            _ => {}
+        },
+        SHOW => state.request(Request::Show),
+        // Closing the hidden window, as taskkill does, must not orphan the player.
+        WM_CLOSE => state.request(Request::Quit),
+        message if message == state.taskbar_created && message != 0 => {
+            // A restarted shell has forgotten the icon. After a DPI change it may not have.
+            let shown =
+                state.register() || unsafe { Shell_NotifyIconW(NIM_MODIFY, &state.data) } != FALSE;
+            if !shown {
+                state.request(Request::Quit);
+            }
+        }
+        _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
+    }
+    0
+}
+
+/// Opens the window of a running, windowless app, as a second launch does.
+pub fn show_running() -> bool {
+    let window = unsafe { FindWindowW(CLASS, null()) };
+    if window.is_null() {
+        return false;
+    }
+    let mut process = 0;
+    unsafe {
+        GetWindowThreadProcessId(window, &mut process);
+        // This launch may bring a window forward; let the running app do it instead.
+        AllowSetForegroundWindow(process);
+        PostMessageW(window, SHOW, 0, 0) != FALSE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, SendMessageW,
+    };
+
+    fn dispatch_pending() {
+        let mut message = MSG::default();
+        while unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != FALSE
+        {
+            unsafe { DispatchMessageW(&message) };
+        }
+    }
+
+    /// The real shell when this session has a taskbar; otherwise the fallback
+    /// that makes closing the window quit.
+    #[test]
+    fn the_icon_reaches_the_player_until_it_is_removed() {
+        let (requests, received) = async_channel::unbounded();
+        let size = size();
+        let pixels = vec![255; size as usize * size as usize * 4];
+        let taskbar = unsafe { FindWindowW(w!("Shell_TrayWnd"), null()) };
+        let icon = match NotificationIcon::add(size, &pixels, requests) {
+            Ok(icon) => icon,
+            Err(error) => {
+                assert!(
+                    taskbar.is_null(),
+                    "A session with a taskbar refused the icon: {error}"
+                );
+                assert!(
+                    !show_running(),
+                    "A refused icon left its window for a second launch"
+                );
+                return;
+            }
+        };
+
+        assert!(show_running());
+        dispatch_pending();
+        assert_eq!(received.try_recv(), Ok(Request::Show));
+
+        // A restarted shell has forgotten the icon, and it comes back.
+        unsafe { Shell_NotifyIconW(NIM_DELETE, &icon.state.data) };
+        unsafe { SendMessageW(icon.window, icon.state.taskbar_created, 0, 0) };
+        assert!(received.try_recv().is_err());
+        assert_ne!(
+            unsafe { Shell_NotifyIconW(NIM_MODIFY, &icon.state.data) },
+            FALSE
+        );
+
+        // A shell that still shows the icon, as after a DPI change, keeps the player.
+        unsafe { SendMessageW(icon.window, icon.state.taskbar_created, 0, 0) };
+        assert!(received.try_recv().is_err());
+
+        unsafe { SendMessageW(icon.window, WM_CLOSE, 0, 0) };
+        assert_eq!(received.try_recv(), Ok(Request::Quit));
+
+        drop(icon);
+        assert!(!show_running());
+    }
+}

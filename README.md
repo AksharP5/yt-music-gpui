@@ -104,7 +104,7 @@ On macOS, closing the window keeps the music playing. Click the Dock icon to ope
 
 On Linux, closing the window keeps the music playing if desktop media controls (MPRIS) are available. Media keys still work. Launch the app again to bring the window back. If nothing is playing or desktop controls are unavailable, closing the window quits the app. While the window is closed, the app quits if it loses the connection to the desktop or goes 30 minutes without playback.
 
-On Windows, closing the window quits.
+On Windows, closing the window while music plays keeps it playing from an icon in the notification area. Click the icon to bring the window back, or right-click it and choose **Quit**. Otherwise, closing the window quits.
 
 Escape clears playlist Find and shows all loaded songs. Closing the window while playback continues also clears the filter.
 
