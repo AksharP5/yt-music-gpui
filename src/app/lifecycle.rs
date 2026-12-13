@@ -1,12 +1,12 @@
 //! The app's window and process lifetime. Music lives on the app, not its window. On macOS
 //! closing the window never quits, and the Dock opens it again. On Linux music keeps playing
 //! if a second launch can reopen the window through MPRIS Raise, and a tray icon, where the
-//! desktop has a tray, shows the window or quits. Windows has
-//! no tray or media controls to reach a windowless app, so closing there quits.
+//! desktop has a tray, shows the window or quits. On Windows music keeps playing behind an
+//! icon in the notification area, which opens the window again.
 
 use super::*;
 
-/// How long a windowless Linux app waits without playing before it quits.
+/// How long a windowless app waits without playing before it quits.
 #[cfg(not(test))]
 const IDLE_QUIT: Duration = Duration::from_secs(30 * 60);
 #[cfg(test)]
@@ -140,7 +140,12 @@ impl Music {
         self.drag = None;
         self.video_click = None;
         self.video_fullscreen = false;
-        if cfg!(windows) || (cfg!(target_os = "linux") && !self.is_playing()) {
+        if cfg!(target_os = "linux") && !self.is_playing() {
+            cx.quit();
+            return;
+        }
+        #[cfg(windows)]
+        if !self.is_playing() || !self.add_notification_icon(cx) {
             cx.quit();
             return;
         }
@@ -154,17 +159,20 @@ impl Music {
         self.transport().status == media_controls::PlaybackStatus::Playing
     }
 
-    /// A windowless Linux player needs MPRIS to reopen. With controls available, each
-    /// playback change restarts the idle wait.
+    /// A windowless Linux player needs MPRIS to reopen; a windowless Windows player has
+    /// its notification area icon. Each playback change restarts the idle wait.
     pub(in crate::app) fn update_background_lifetime(&mut self, cx: &mut Context<Self>) {
-        if !cfg!(target_os = "linux") || self.window_handle.is_some() {
+        if !cfg!(any(target_os = "linux", windows)) || self.window_handle.is_some() {
             return;
         }
-        let Some(controls) = &self.media_controls else {
-            cx.quit();
-            return;
-        };
-        controls.show_in_tray(true);
+        #[cfg(target_os = "linux")]
+        {
+            let Some(controls) = &self.media_controls else {
+                cx.quit();
+                return;
+            };
+            controls.show_in_tray(true);
+        }
         if self.is_playing() {
             self.idle_quit = None;
             return;
@@ -173,5 +181,56 @@ impl Music {
             cx.background_executor().timer(IDLE_QUIT).await;
             cx.update(|cx| cx.quit());
         }));
+    }
+}
+
+#[cfg(windows)]
+impl Music {
+    /// Adds the icon that keeps the windowless player reachable. False when it can't be
+    /// shown, as without a taskbar, so closing quits instead of hiding the player.
+    fn add_notification_icon(&mut self, cx: &mut Context<Self>) -> bool {
+        use crate::notification_area::{self, NotificationIcon, Request};
+
+        let side = notification_area::size();
+        let renderer = cx.svg_renderer();
+        let image = renderer
+            .parse_svg(include_bytes!("../../packaging/yt-music-gpui.svg"))
+            .and_then(|svg| {
+                let pixels = DevicePixels(side as i32);
+                renderer.render_parsed(&svg, SvgSize::ExactSize(size(pixels, pixels)))
+            });
+        let (requests, received) = async_channel::unbounded();
+        let icon = image.map_err(anyhow::Error::from).and_then(|image| {
+            let pixels = image.as_bytes(0).unwrap_or_default();
+            Ok(NotificationIcon::add(side, pixels, requests)?)
+        });
+        match icon {
+            Ok(icon) => self.notification_icon = Some(icon),
+            Err(error) => {
+                eprintln!("Could not add the notification area icon: {error:#}");
+                return false;
+            }
+        }
+        // Ends when the icon goes, which drops its sender.
+        cx.spawn(async move |music, cx| {
+            while let Ok(request) = received.recv().await {
+                match request {
+                    Request::Show => {
+                        let Some(music) = music.upgrade() else { break };
+                        cx.update(|cx| {
+                            show_window(music.clone(), cx);
+                            music.update(cx, |music, _| {
+                                if music.window_handle.is_some() {
+                                    music.notification_icon = None;
+                                }
+                            });
+                        });
+                    }
+                    Request::Quit => cx.update(|cx| cx.quit()),
+                }
+            }
+        })
+        .detach();
+        true
     }
 }
