@@ -1189,11 +1189,39 @@ impl Music {
                     .child(notice.clone()),
             );
         }
-        if let UpdateStatus::Available(release) = &self.update_status
-            && self.update_dismissed != Some(release.version)
-        {
-            let version = release.version;
-            let url = release.url.clone();
+        let banner = match &self.update_status {
+            UpdateStatus::Available(release) if self.update_dismissed != Some(release.version) => {
+                Some((
+                    release.version,
+                    format!("Version {} is available.", release.version),
+                    if self.update_install_kind.supports_self_update() {
+                        Some(("Install update", Some(release.clone()), None))
+                    } else {
+                        Some(("Open release", None, Some(release.url.clone())))
+                    },
+                ))
+            }
+            UpdateStatus::ReadyToRestart(release)
+                if self.update_dismissed != Some(release.version) =>
+            {
+                Some((
+                    release.version,
+                    format!("Version {} is installed.", release.version),
+                    Some(("Restart to update", None, None)),
+                ))
+            }
+            UpdateStatus::ManualRequired { release, .. }
+                if self.update_dismissed != Some(release.version) =>
+            {
+                Some((
+                    release.version,
+                    format!("Version {} is available.", release.version),
+                    Some(("Open release", None, Some(release.url.clone()))),
+                ))
+            }
+            _ => None,
+        };
+        if let Some((version, text, action)) = banner {
             content = content.child(
                 div()
                     .mx(px(inset))
@@ -1205,26 +1233,32 @@ impl Music {
                     .gap(px(16.))
                     .text_size(px(14.))
                     .text_color(self.theme.text)
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(format!("Version {version} is available.")),
-                    )
-                    .child(
-                        div()
-                            .id("open-update-release")
-                            .keyboard_control(self.theme)
-                            .flex_shrink_0()
-                            .px(px(8.))
-                            .py(px(4.))
-                            .rounded(px(3.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(0x3ea6ff))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(gpui::white().opacity(0.08)))
-                            .on_click(move |_, _, cx| cx.open_url(&url))
-                            .child("Open release"),
-                    )
+                    .child(div().flex_1().child(text))
+                    .when_some(action, |row, (label, install_release, open_url)| {
+                        row.child(
+                            div()
+                                .id("open-update-release")
+                                .keyboard_control(self.theme)
+                                .flex_shrink_0()
+                                .px(px(8.))
+                                .py(px(4.))
+                                .rounded(px(3.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(0x3ea6ff))
+                                .cursor_pointer()
+                                .hover(|style| style.bg(gpui::white().opacity(0.08)))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    if let Some(release) = &install_release {
+                                        view.install_update(release.clone(), cx);
+                                    } else if let Some(url) = &open_url {
+                                        cx.open_url(url);
+                                    } else {
+                                        view.restart_to_update(cx);
+                                    }
+                                }))
+                                .child(label),
+                        )
+                    })
                     .child(
                         button("dismiss-update", "close", "Dismiss", self.theme)
                             .flex_shrink_0()

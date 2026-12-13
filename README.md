@@ -74,7 +74,9 @@ On macOS you can sign in for your library, playlists and history, and play audio
 
 ### Updates
 
-Installed builds check GitHub Releases for newer stable versions in the background and show a banner with a link to the release when one is available. You can check manually or turn automatic checks off in **Settings → About**. Development builds run from a Cargo `target` directory check only when you trigger them manually.
+Installed builds check GitHub Releases for newer stable versions in the background and show a banner when one is available. You can check manually or turn automatic checks off in **Settings → About**. Development builds run from a Cargo `target` directory check only when you trigger them manually.
+
+On x86_64 Linux home-folder installs created with `install.sh`, **Settings → About** can also install verified updates directly (with a separate **Install updates automatically** opt-in toggle, off by default). Before replacing any files, the updater checks the release archive's SHA-256 checksum, verifies its signed GitHub build provenance attestation against the release tag's commit using an isolated unauthenticated `gh attestation verify` run, confirms that runtime helper pins and required shared libraries still match, preserves user-modified files, and updates atomically with rollback. Updates never restart automatically or interrupt playback; click **Restart to update** when ready. If `gh` is unavailable, verification fails, or a release updates `yt-dlp`, Deno, or system libraries, the app leaves the installation untouched and offers **Open release** instead. macOS, Windows, and Linux system package installs remain notify-only.
 
 ## Sign in
 

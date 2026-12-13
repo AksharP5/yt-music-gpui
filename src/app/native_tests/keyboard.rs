@@ -614,6 +614,107 @@ fn manual_update_check_reuses_in_flight_automatic_request_and_surfaces_timeout()
     result
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn linux_home_self_update_ui_states_and_fallback() -> anyhow::Result<()> {
+    use crate::app::SettingsSection::About;
+    use crate::updates::{InstallKind, InstallOutcome, ReleaseInfo, UpdateStatus, Version};
+    use std::time::Duration;
+
+    check_cache_window(async |mut ui| {
+        let release = ReleaseInfo {
+            version: Version {
+                major: 9,
+                minor: 1,
+                patch: 0,
+            },
+            url: "https://github.com/AksharP5/yt-music-gpui/releases/tag/v9.1.0".into(),
+        };
+        ui.update(|view, window, cx| {
+            view.update_install_kind = InstallKind::LinuxHome;
+            assert!(
+                !view.library.auto_install_updates,
+                "automatic update installation must default off"
+            );
+            view.set_auto_install_updates(true, cx);
+            assert!(view.library.auto_install_updates);
+            view.open_overlay(Overlay::Settings, window, cx);
+            view.settings_section = About;
+            view.settings_listed = false;
+            view.update_status = UpdateStatus::Available(release.clone());
+            cx.notify();
+        });
+        ui.frame().await;
+
+        // 1. ManualRequired fallback keeps the release link and reason visible
+        let fallback_release = release.clone();
+        ui.update(|view, _, cx| {
+            view.install_update_with(
+                fallback_release,
+                || InstallOutcome::ManualRequired("gh is missing".into()),
+                cx,
+            );
+            assert!(matches!(view.update_status, UpdateStatus::Installing(_)));
+        });
+        ui.frame().await;
+        for _ in 0..100 {
+            if ui.update(|view, _, _| {
+                matches!(view.update_status, UpdateStatus::ManualRequired { .. })
+            }) {
+                break;
+            }
+            ui.cx
+                .background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+        ui.update(|view, _, _| {
+            assert_eq!(
+                view.update_status,
+                UpdateStatus::ManualRequired {
+                    release: release.clone(),
+                    reason: "gh is missing".into(),
+                }
+            );
+        });
+        ui.frame().await;
+
+        // 2. Successful install transitions to ReadyToRestart without quitting or scheduling idle redraws
+        let ok_release = release.clone();
+        ui.update(|view, _, cx| {
+            view.install_update_with(ok_release, || InstallOutcome::Installed, cx);
+        });
+        for _ in 0..100 {
+            if ui.update(|view, _, _| matches!(view.update_status, UpdateStatus::ReadyToRestart(_)))
+            {
+                break;
+            }
+            ui.cx
+                .background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+        ui.update(|view, _, cx| {
+            assert_eq!(view.update_status, UpdateStatus::ReadyToRestart(release));
+            view.overlay = None;
+            cx.notify();
+        });
+        ui.frame().await;
+
+        let renders_before = ui.update(|view, _, _| view.renders);
+        ui.cx
+            .background_executor()
+            .timer(Duration::from_millis(300))
+            .await;
+        assert_eq!(
+            ui.update(|view, _, _| view.renders),
+            renders_before,
+            "ready-to-restart banner must not schedule idle redraws"
+        );
+    })
+}
+
 mod focus_return {
     use super::super::navigation::{check_cache_window, reply};
     use super::super::render::{key, wait_for_presented_frame};

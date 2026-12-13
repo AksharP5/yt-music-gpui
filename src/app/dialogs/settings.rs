@@ -130,6 +130,9 @@ impl Music {
         fetch: impl FnOnce() -> updates::CheckOutcome + Send + 'static,
         cx: &mut Context<Self>,
     ) {
+        if matches!(self.update_status, UpdateStatus::Installing(_)) {
+            return;
+        }
         if let Some(mode) = &mut self.update_check_in_flight {
             if manual && *mode != crate::app::UpdateCheckMode::Manual {
                 *mode = crate::app::UpdateCheckMode::Manual;
@@ -154,17 +157,38 @@ impl Music {
             let _ = view.update(cx, |view, cx| {
                 let manual =
                     view.update_check_in_flight.take() == Some(crate::app::UpdateCheckMode::Manual);
+                let mut auto_install = None;
                 let retry_after = match outcome {
                     updates::CheckOutcome::UpToDate => {
                         view.update_failures = 0;
-                        view.update_status = UpdateStatus::UpToDate {
-                            checked: updates::Version::current(),
-                        };
+                        if !matches!(
+                            view.update_status,
+                            UpdateStatus::Installing(_) | UpdateStatus::ReadyToRestart(_)
+                        ) {
+                            view.update_status = UpdateStatus::UpToDate {
+                                checked: updates::Version::current(),
+                            };
+                        }
                         None
                     }
                     updates::CheckOutcome::Available(release) => {
                         view.update_failures = 0;
-                        view.update_status = UpdateStatus::Available(release);
+                        let already_staged = matches!(
+                            &view.update_status,
+                            UpdateStatus::ReadyToRestart(installed) if release.version <= installed.version
+                        ) || matches!(
+                            &view.update_status,
+                            UpdateStatus::Installing(installing) if release.version <= installing.version
+                        );
+                        if !already_staged {
+                            if view.library.auto_install_updates
+                                && view.update_install_kind.supports_self_update()
+                                && updates::auto_checks_enabled()
+                            {
+                                auto_install = Some(release.clone());
+                            }
+                            view.update_status = UpdateStatus::Available(release);
+                        }
                         None
                     }
                     updates::CheckOutcome::Failed(error) => {
@@ -175,6 +199,9 @@ impl Music {
                         error.retry_after
                     }
                 };
+                if let Some(release) = auto_install {
+                    view.install_update(release, cx);
+                }
                 if view.library.check_updates
                     && view.update_install_kind.auto_check_supported()
                     && updates::auto_checks_enabled()
@@ -186,6 +213,78 @@ impl Music {
             });
         })
         .detach();
+    }
+
+    pub(in crate::app) fn install_update(
+        &mut self,
+        release: updates::ReleaseInfo,
+        cx: &mut Context<Self>,
+    ) {
+        let version = release.version;
+        self.install_update_with(release, move || updates::install_update(version), cx);
+    }
+
+    pub(in crate::app) fn install_update_with(
+        &mut self,
+        release: updates::ReleaseInfo,
+        run_install: impl FnOnce() -> updates::InstallOutcome + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.update_install_kind.supports_self_update()
+            || matches!(self.update_status, UpdateStatus::Installing(_))
+        {
+            return;
+        }
+        self.update_status = UpdateStatus::Installing(release.clone());
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move { run_install() })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                match outcome {
+                    updates::InstallOutcome::Installed => {
+                        view.update_dismissed = None;
+                        view.update_status = UpdateStatus::ReadyToRestart(release);
+                    }
+                    updates::InstallOutcome::ManualRequired(reason) => {
+                        view.update_status = UpdateStatus::ManualRequired { release, reason };
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(in crate::app) fn restart_to_update(&mut self, cx: &mut Context<Self>) {
+        let Some(binary) = updates::home_install_binary() else {
+            return;
+        };
+        updates::request_relaunch(binary);
+        cx.quit();
+    }
+
+    pub(in crate::app) fn set_auto_install_updates(
+        &mut self,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.library.auto_install_updates == enabled {
+            return;
+        }
+        self.library.auto_install_updates = enabled;
+        self.save_preferences();
+        if enabled
+            && self.update_install_kind.supports_self_update()
+            && updates::auto_checks_enabled()
+            && let UpdateStatus::Available(release) = &self.update_status
+        {
+            let release = release.clone();
+            self.install_update(release, cx);
+        }
+        cx.notify();
     }
 
     pub(in crate::app) fn set_check_updates(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -403,7 +502,15 @@ impl Music {
                     .child(self.setting_row("Playback speed", SettingMenu::Speed, cx));
             }
             SettingsSection::About => {
-                let (update_summary, action_label, release_url) = match &self.update_status {
+                enum AboutUpdateAction {
+                    Check,
+                    Busy,
+                    Install(updates::ReleaseInfo),
+                    OpenUrl(String),
+                    Restart,
+                }
+                let self_update = self.update_install_kind.supports_self_update();
+                let (update_summary, action_label, update_action) = match &self.update_status {
                     UpdateStatus::Idle => (
                         if self.update_install_kind == InstallKind::Development {
                             "Automatic checks are paused on development builds.".into()
@@ -411,22 +518,58 @@ impl Music {
                             "Check GitHub Releases for newer versions.".into()
                         },
                         "Check for updates",
-                        None,
+                        AboutUpdateAction::Check,
                     ),
-                    UpdateStatus::Checking => ("Checking for updates…".into(), "Checking…", None),
+                    UpdateStatus::Checking => (
+                        "Checking for updates…".into(),
+                        "Checking…",
+                        AboutUpdateAction::Busy,
+                    ),
                     UpdateStatus::UpToDate { checked } => (
                         format!("Up to date (version {checked})."),
                         "Check for updates",
-                        None,
+                        AboutUpdateAction::Check,
                     ),
-                    UpdateStatus::Available(release) => (
-                        format!("Version {} is available.", release.version),
+                    UpdateStatus::Available(release) => {
+                        if self_update {
+                            (
+                                format!("Version {} is available.", release.version),
+                                "Install update",
+                                AboutUpdateAction::Install(release.clone()),
+                            )
+                        } else {
+                            (
+                                format!("Version {} is available.", release.version),
+                                "Open release",
+                                AboutUpdateAction::OpenUrl(release.url.clone()),
+                            )
+                        }
+                    }
+                    UpdateStatus::Installing(release) => (
+                        format!("Installing version {}…", release.version),
+                        "Installing…",
+                        AboutUpdateAction::Busy,
+                    ),
+                    UpdateStatus::ReadyToRestart(release) => (
+                        format!(
+                            "Version {} is installed. Restart to apply.",
+                            release.version
+                        ),
+                        "Restart to update",
+                        AboutUpdateAction::Restart,
+                    ),
+                    UpdateStatus::ManualRequired { release, reason } => (
+                        reason.clone(),
                         "Open release",
-                        Some(release.url.clone()),
+                        AboutUpdateAction::OpenUrl(release.url.clone()),
                     ),
-                    UpdateStatus::Failed(message) => (message.clone(), "Check for updates", None),
+                    UpdateStatus::Failed(message) => (
+                        message.clone(),
+                        "Check for updates",
+                        AboutUpdateAction::Check,
+                    ),
                 };
-                let checking = matches!(self.update_status, UpdateStatus::Checking);
+                let busy = matches!(update_action, AboutUpdateAction::Busy);
                 let action = div()
                     .id("update-action")
                     .keyboard_control_on(self.theme, rgb(DIALOG_SURFACE))
@@ -436,21 +579,19 @@ impl Music {
                     .rounded(px(3.))
                     .text_size(px(14.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(if checking {
-                        rgb(0x909090)
-                    } else {
-                        rgb(0x3ea6ff)
-                    })
-                    .when(!checking, |control| {
+                    .text_color(if busy { rgb(0x909090) } else { rgb(0x3ea6ff) })
+                    .when(!busy, |control| {
                         control
                             .cursor_pointer()
                             .hover(|style| style.bg(gpui::white().opacity(0.08)))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                if let Some(url) = &release_url {
-                                    cx.open_url(url);
-                                } else {
-                                    view.check_for_updates(true, cx);
+                            .on_click(cx.listener(move |view, _, _, cx| match &update_action {
+                                AboutUpdateAction::Check => view.check_for_updates(true, cx),
+                                AboutUpdateAction::Install(release) => {
+                                    view.install_update(release.clone(), cx);
                                 }
+                                AboutUpdateAction::OpenUrl(url) => cx.open_url(url),
+                                AboutUpdateAction::Restart => view.restart_to_update(cx),
+                                AboutUpdateAction::Busy => {}
                             }))
                     })
                     .child(action_label);
@@ -514,6 +655,37 @@ impl Music {
                                 )),
                             ),
                     )
+                    .when(self_update, |content| {
+                        content.child(
+                            settings_row()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(20.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(px(16.))
+                                        .child("Install updates automatically"),
+                                )
+                                .child(
+                                    toggle_switch(
+                                        "auto-install-updates-setting",
+                                        self.library.auto_install_updates,
+                                        self.theme,
+                                    )
+                                    .on_click(cx.listener(
+                                        |view, _, _, cx| {
+                                            view.set_auto_install_updates(
+                                                !view.library.auto_install_updates,
+                                                cx,
+                                            )
+                                        },
+                                    )),
+                                ),
+                        )
+                    })
                     .child(
                         about_row("Project website", "github.com/AksharP5/yt-music-gpui")
                             .id("music-project")
