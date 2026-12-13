@@ -131,15 +131,18 @@ impl Render for MusicContent {
 }
 
 impl Music {
-    fn mouse_history(
+    /// Mouse Back and Forward close a More menu and still navigate, as on the web. A dialog
+    /// keeps them from leaving the page under it.
+    pub(super) fn mouse_history(
         &mut self,
         event: &MouseDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.overlay.is_none()
+        if self.overlay.as_ref().is_none_or(Overlay::is_more_menu)
             && let MouseButton::Navigate(direction) = event.button
         {
+            self.close_overlay(window, cx);
             self.navigate_history(direction, cx);
         }
     }
@@ -528,6 +531,7 @@ impl Render for Music {
         let covers = self.player_page.video_covers.clone();
         let dimmed = self.player_page.video_dimmed.clone();
         let view = cx.weak_entity();
+        let more_menu = self.overlay.as_ref().is_some_and(Overlay::is_more_menu);
         let overlay = overlay.map(|overlay| {
             div()
                 // Runs once the dialog or menu inside has reported where it covers the video.
@@ -547,7 +551,11 @@ impl Render for Music {
                 .tab_stop(false)
                 .absolute()
                 .inset_0()
-                .occlude()
+                // A More menu blocks only the page's scrolling; dialogs block everything.
+                .when(more_menu, |layer| {
+                    layer.on_scroll(|_, _, cx| cx.stop_propagation())
+                })
+                .when(!more_menu, |layer| layer.occlude())
                 .child(overlay)
         });
         let selection = self.selection_bar(player_height, width, cx);
