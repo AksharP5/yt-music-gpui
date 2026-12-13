@@ -279,6 +279,9 @@ pub struct Music {
     /// The category Up or Down last moved focus to. Shift+Tab from the section returns
     /// there, as on the web; Tab into the list lands on the selected section.
     settings_category_stop: Option<SettingsSection>,
+    /// About's update action, its two toggles and Project website, so Tab can bring the
+    /// focused one into view.
+    about_controls: [FocusHandle; 4],
     overlay_anchor: Option<Point<Pixels>>,
     /// The "More options" button whose menu is open, so the menu can align to it.
     overlay_button: Option<Bounds<Pixels>>,
