@@ -55,6 +55,9 @@ pub struct Library {
     pub check_updates: bool,
     /// Whether verified Linux home-folder updates install automatically in the background.
     pub auto_install_updates: bool,
+    /// A release whose runtime pins need the installer, so automatic installs skip it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installer_required_update: Option<crate::updates::Version>,
 }
 
 impl Default for Library {
@@ -78,6 +81,7 @@ impl Default for Library {
             captions: false,
             check_updates: true,
             auto_install_updates: false,
+            installer_required_update: None,
         }
     }
 }
@@ -459,6 +463,7 @@ struct Preferences {
     captions: bool,
     check_updates: bool,
     auto_install_updates: bool,
+    installer_required_update: Option<crate::updates::Version>,
 }
 
 impl From<&Library> for Preferences {
@@ -476,6 +481,7 @@ impl From<&Library> for Preferences {
             captions: library.captions,
             check_updates: library.check_updates,
             auto_install_updates: library.auto_install_updates,
+            installer_required_update: library.installer_required_update,
         }
     }
 }
@@ -494,6 +500,7 @@ impl Preferences {
         library.captions = self.captions;
         library.check_updates = self.check_updates;
         library.auto_install_updates = self.auto_install_updates;
+        library.installer_required_update = self.installer_required_update;
     }
 }
 
@@ -1414,6 +1421,8 @@ mod tests {
 
         library.check_updates = false;
         library.auto_install_updates = true;
+        let installer_required = crate::updates::Version::parse_semver("0.2.54");
+        library.installer_required_update = installer_required;
         let (writer, _) = LibraryWriter::new(store);
         writer.save_preferences(&library);
         drop(writer);
@@ -1421,5 +1430,6 @@ mod tests {
         let (_, reloaded) = Store::open(path).unwrap();
         assert!(!reloaded.check_updates);
         assert!(reloaded.auto_install_updates);
+        assert_eq!(reloaded.installer_required_update, installer_required);
     }
 }

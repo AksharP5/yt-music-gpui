@@ -16,6 +16,9 @@ pub(in crate::app) enum SettingMenu {
 }
 
 const DIALOG_SURFACE: u32 = 0x333333;
+/// Shown after a restart for a release whose earlier install found helpers only the installer upgrades.
+const INSTALLER_REQUIRED_REASON: &str =
+    "This release updates its bundled helpers. Run the installer from the release page.";
 
 const SECTIONS: [(SettingsSection, &str); 3] = [
     (SettingsSection::General, "General"),
@@ -180,7 +183,19 @@ impl Music {
                             &view.update_status,
                             UpdateStatus::Installing(installing) if release.version <= installing.version
                         );
-                        if !already_staged {
+                        let installer_required = view.update_install_kind.supports_self_update()
+                            && view.library.installer_required_update == Some(release.version);
+                        if !already_staged && installer_required {
+                            let reason = match &view.update_status {
+                                UpdateStatus::ManualRequired { release: failed, reason }
+                                    if failed.version == release.version =>
+                                {
+                                    reason.clone()
+                                }
+                                _ => INSTALLER_REQUIRED_REASON.into(),
+                            };
+                            view.update_status = UpdateStatus::ManualRequired { release, reason };
+                        } else if !already_staged {
                             if view.library.auto_install_updates
                                 && view.update_install_kind.supports_self_update()
                                 && updates::auto_checks_enabled()
@@ -227,7 +242,7 @@ impl Music {
     pub(in crate::app) fn install_update_with(
         &mut self,
         release: updates::ReleaseInfo,
-        run_install: impl FnOnce() -> Result<(), String> + Send + 'static,
+        run_install: impl FnOnce() -> Result<(), updates::InstallFailure> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
         if !self.update_install_kind.supports_self_update()
@@ -243,13 +258,29 @@ impl Music {
                 .spawn(async move { run_install() })
                 .await;
             let _ = view.update(cx, |view, cx| {
+                let installer_required = match &outcome {
+                    Ok(()) => None,
+                    Err(updates::InstallFailure::RuntimeUpgradeRequired(_)) => {
+                        Some(release.version)
+                    }
+                    Err(updates::InstallFailure::Other(_)) => {
+                        view.library.installer_required_update
+                    }
+                };
+                if view.library.installer_required_update != installer_required {
+                    view.library.installer_required_update = installer_required;
+                    view.save_preferences();
+                }
                 match outcome {
                     Ok(()) => {
                         view.update_dismissed = None;
                         view.update_status = UpdateStatus::ReadyToRestart(release);
                     }
-                    Err(reason) => {
-                        view.update_status = UpdateStatus::ManualRequired { release, reason };
+                    Err(failure) => {
+                        view.update_status = UpdateStatus::ManualRequired {
+                            release,
+                            reason: failure.to_string(),
+                        };
                     }
                 }
                 cx.notify();
