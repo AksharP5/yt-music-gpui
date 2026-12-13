@@ -282,6 +282,30 @@ async fn compact_retry_position(
     })
 }
 
+/// The Settings section list and section, and the About update text and its action.
+#[derive(Default)]
+struct SettingsLayout {
+    panes: Vec<Bounds<Pixels>>,
+    update_row: Vec<Bounds<Pixels>>,
+}
+impl Global for SettingsLayout {}
+
+pub(in crate::app) fn observe_settings_panes(panes: gpui::Div) -> gpui::Div {
+    panes.on_children_prepainted(|children, _, cx| {
+        if cx.has_global::<SettingsLayout>() {
+            cx.global_mut::<SettingsLayout>().panes = children;
+        }
+    })
+}
+
+pub(in crate::app) fn observe_update_row(row: gpui::Div) -> gpui::Div {
+    row.on_children_prepainted(|children, _, cx| {
+        if cx.has_global::<SettingsLayout>() {
+            cx.global_mut::<SettingsLayout>().update_row = children;
+        }
+    })
+}
+
 #[derive(Default)]
 struct HomeChips {
     scroll: ScrollHandle,
@@ -1664,5 +1688,60 @@ fn country_menu_opens_eight_pixels_under_the_chip_edge() -> anyhow::Result<()> {
             Some(left),
             "the menu's edge lines up with the chip's"
         );
+    })
+}
+
+/// Failed installs often explain themselves with long paths. The reason wraps under the summary
+/// instead of squeezing the section list or pushing Open release out of the window.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn a_long_update_failure_keeps_settings_sections_and_open_release_in_place() -> anyhow::Result<()> {
+    use crate::app::SettingsSection::About;
+    use crate::updates::{InstallKind, ReleaseInfo, UpdateStatus, Version};
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            cx.set_global(SettingsLayout::default());
+            view.update_install_kind = InstallKind::LinuxHome;
+            view.open_overlay(Overlay::Settings, win, cx);
+            view.settings_section = About;
+            view.settings_listed = false;
+            view.update_status = UpdateStatus::ManualRequired {
+                release: ReleaseInfo {
+                    version: Version {
+                        major: 9,
+                        minor: 1,
+                        patch: 0,
+                    },
+                    url: "https://github.com/AksharP5/yt-music-gpui/releases/tag/v9.1.0".into(),
+                },
+                reason: "Could not create temp file in \
+                         /home/a-rather-long-user-name/.local/share/licenses/yt-music-gpui/\
+                         LICENSE-APACHE.yt-music-update-0123456789abcdef"
+                    .into(),
+            };
+            cx.notify();
+        });
+        for (width, height) in [(1320., 850.), (850., 680.), (360., 480.)] {
+            ui.update(|_, win, _| win.resize(size(px(width), px(height))));
+            ui.frame().await;
+            ui.update(|_, win, cx| {
+                let SettingsLayout { panes, update_row } = cx.global::<SettingsLayout>();
+                let section = *panes.last().unwrap();
+                if width >= 616. {
+                    assert_eq!(panes[0].size.width, px(234.), "section list at {width}");
+                }
+                let [text, action] = update_row[..] else {
+                    panic!("the Updates row has text and an action: {update_row:?}");
+                };
+                let viewport = Bounds::new(point(px(0.), px(0.)), win.viewport_size());
+                assert!(
+                    text.right() < action.left()
+                        && action.is_contained_within(&section)
+                        && section.is_contained_within(&viewport),
+                    "Open release clipped at {width}: text {text:?}, action {action:?}, section {section:?}"
+                );
+            });
+        }
     })
 }
