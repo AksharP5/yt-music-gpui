@@ -121,21 +121,39 @@ impl Music {
     }
 
     pub(in crate::app) fn check_for_updates(&mut self, manual: bool, cx: &mut Context<Self>) {
-        if self.update_check_in_flight {
+        self.check_for_updates_with(manual, updates::check_latest, cx);
+    }
+
+    pub(in crate::app) fn check_for_updates_with(
+        &mut self,
+        manual: bool,
+        fetch: impl FnOnce() -> updates::CheckOutcome + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(mode) = &mut self.update_check_in_flight {
+            if manual && *mode != crate::app::UpdateCheckMode::Manual {
+                *mode = crate::app::UpdateCheckMode::Manual;
+                self.update_status = UpdateStatus::Checking;
+                self.update_dismissed = None;
+                cx.notify();
+            }
             return;
         }
-        self.update_check_in_flight = true;
+        self.update_check_in_flight = Some(if manual {
+            crate::app::UpdateCheckMode::Manual
+        } else {
+            crate::app::UpdateCheckMode::Automatic
+        });
         if manual {
             self.update_status = UpdateStatus::Checking;
+            self.update_dismissed = None;
             cx.notify();
         }
         cx.spawn(async move |view, cx| {
-            let outcome = cx
-                .background_executor()
-                .spawn(async { updates::check_latest() })
-                .await;
+            let outcome = cx.background_executor().spawn(async move { fetch() }).await;
             let _ = view.update(cx, |view, cx| {
-                view.update_check_in_flight = false;
+                let manual =
+                    view.update_check_in_flight.take() == Some(crate::app::UpdateCheckMode::Manual);
                 let retry_after = match outcome {
                     updates::CheckOutcome::UpToDate => {
                         view.update_failures = 0;

@@ -300,7 +300,25 @@ pub fn check_latest() -> CheckOutcome {
     check_latest_from(client, LATEST_URL, Version::current())
 }
 
+#[cfg(test)]
+pub(crate) fn check_latest_from(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    current: Version,
+) -> CheckOutcome {
+    check_latest_from_impl(client, url, current)
+}
+
+#[cfg(not(test))]
 fn check_latest_from(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    current: Version,
+) -> CheckOutcome {
+    check_latest_from_impl(client, url, current)
+}
+
+fn check_latest_from_impl(
     client: &reqwest::blocking::Client,
     url: &str,
     current: Version,

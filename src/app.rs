@@ -105,6 +105,12 @@ pub enum Startup {
     Guest,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpdateCheckMode {
+    Automatic,
+    Manual,
+}
+
 pub struct Music {
     #[cfg(test)]
     renders: usize,
@@ -311,7 +317,7 @@ pub struct Music {
     update_status: UpdateStatus,
     update_dismissed: Option<updates::Version>,
     update_failures: u32,
-    update_check_in_flight: bool,
+    update_check_in_flight: Option<UpdateCheckMode>,
     update_timer: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }

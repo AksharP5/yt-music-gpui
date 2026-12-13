@@ -472,6 +472,143 @@ fn about_update_toggle_and_banner_stay_idle() -> anyhow::Result<()> {
     })
 }
 
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn manual_update_check_reuses_in_flight_automatic_request_and_surfaces_timeout()
+-> anyhow::Result<()> {
+    use crate::app::SettingsSection::About;
+    use crate::updates::{CheckOutcome, UpdateStatus, Version, check_latest_from};
+    use std::net::TcpListener;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    };
+    use std::time::Duration;
+
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let url = format!("http://{}/releases/latest", listener.local_addr()?);
+    let requests = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (accepted_tx, accepted_rx) = mpsc::channel();
+    let server_requests = Arc::clone(&requests);
+    let server_stop = Arc::clone(&stop);
+    let server = std::thread::spawn(move || {
+        let mut held = Vec::new();
+        while !server_stop.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    if server_requests.fetch_add(1, Ordering::SeqCst) == 0 {
+                        let _ = accepted_tx.send(());
+                    }
+                    held.push(stream);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let client = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_millis(250))
+        .build()?;
+
+    let cleanup_stop = Arc::clone(&stop);
+    let result = check_cache_window(async move |mut ui| {
+        let auto_url = url.clone();
+        let auto_client = client.clone();
+        ui.update(|view, _, cx| {
+            view.check_for_updates_with(
+                false,
+                move || check_latest_from(&auto_client, &auto_url, Version::current()),
+                cx,
+            );
+        });
+        let mut accepted = false;
+        for _ in 0..200 {
+            if accepted_rx.try_recv().is_ok() {
+                accepted = true;
+                break;
+            }
+            ui.cx
+                .background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+        assert!(
+            accepted,
+            "automatic update check should reach the release endpoint"
+        );
+        ui.update(|view, window, cx| {
+            assert_eq!(view.update_status, UpdateStatus::Idle);
+            view.open_overlay(Overlay::Settings, window, cx);
+            view.settings_section = About;
+            view.settings_listed = false;
+            cx.notify();
+        });
+        ui.frame().await;
+
+        let extra_calls = Arc::new(AtomicUsize::new(0));
+        let extra_calls_clone = Arc::clone(&extra_calls);
+        ui.update(|view, _, cx| {
+            view.check_for_updates(true, cx);
+            assert_eq!(
+                view.update_status,
+                UpdateStatus::Checking,
+                "manual click must show Checking… while reusing an automatic check"
+            );
+            view.check_for_updates_with(
+                true,
+                move || {
+                    extra_calls_clone.fetch_add(1, Ordering::SeqCst);
+                    CheckOutcome::UpToDate
+                },
+                cx,
+            );
+        });
+        ui.frame().await;
+
+        let mut finished = false;
+        for _ in 0..200 {
+            if ui.update(|view, _, _| view.update_check_in_flight.is_none()) {
+                finished = true;
+                break;
+            }
+            ui.cx
+                .background_executor()
+                .timer(Duration::from_millis(15))
+                .await;
+        }
+        assert!(
+            finished,
+            "in-flight update check should time out and finish"
+        );
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            1,
+            "manual check must reuse the single in-flight request"
+        );
+        assert_eq!(extra_calls.load(Ordering::SeqCst), 0);
+        ui.update(|view, _, _| {
+            assert_eq!(
+                view.update_status,
+                UpdateStatus::Failed("Update check timed out.".into()),
+                "timeout from reused automatic check must surface to the user"
+            );
+        });
+        ui.frame().await;
+    });
+
+    cleanup_stop.store(true, Ordering::SeqCst);
+    let _ = server.join();
+    result
+}
+
 mod focus_return {
     use super::super::navigation::{check_cache_window, reply};
     use super::super::render::{key, wait_for_presented_frame};

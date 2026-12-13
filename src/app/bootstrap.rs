@@ -436,7 +436,7 @@ impl Music {
             update_status: UpdateStatus::Idle,
             update_dismissed: None,
             update_failures: 0,
-            update_check_in_flight: false,
+            update_check_in_flight: None,
             update_timer: None,
             _subscriptions: Vec::new(),
         };
