@@ -739,7 +739,7 @@ impl Music {
         group: &'static str,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        self.menu_button((name, index), cx, move |view, window, cx| {
+        self.row_menu_button((name, index), cx, move |view, window, cx| {
             view.open_item_menu(index, window, cx);
         })
         .opacity(0.)
@@ -1757,7 +1757,7 @@ impl Music {
         });
         let menu_like = like_focus.clone();
         let menu = self
-            .menu_button(("track-menu", index), cx, move |view, window, cx| {
+            .row_menu_button(("track-menu", index), cx, move |view, window, cx| {
                 view.open_track_menu(menu_track.clone(), Some(index), window, cx);
                 view.menu_tab_target = menu_like.clone();
             })

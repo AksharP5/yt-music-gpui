@@ -1,6 +1,7 @@
 //! Shared artwork, icons, buttons, sliders, and time formatting.
 
 use super::*;
+use crate::app::player_bar::hover_fill;
 
 pub(in crate::app) fn text_link_hover(
     id: impl Into<ElementId>,
@@ -1116,9 +1117,31 @@ impl Music {
         cx: &Context<Self>,
         open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
+        self.hinted_menu_button(id, self.theme.text, self.theme.raised, cx, open)
+    }
+
+    /// [`Self::menu_button`] on a list row, drawn as the web's row menus: #f1f1f1 dots, and
+    /// a translucent white hover fill that lets a tinted row backdrop show through.
+    pub(in crate::app) fn row_menu_button(
+        &self,
+        id: impl Into<ElementId>,
+        cx: &Context<Self>,
+        open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        self.hinted_menu_button(id, rgb(0xf1f1f1).into(), hover_fill(), cx, open)
+    }
+
+    fn hinted_menu_button(
+        &self,
+        id: impl Into<ElementId>,
+        dots: Hsla,
+        hover: Hsla,
+        cx: &Context<Self>,
+        open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
         let menu_open = self.overlay.as_ref().is_some_and(Overlay::is_more_menu);
         let theme = self.theme;
-        self.menu_trigger(id, theme.raised, cx, open)
+        self.more_trigger(id, dots, hover, cx, open)
             .when(!menu_open, |button| button.hint("More options", theme))
     }
 
@@ -1130,10 +1153,21 @@ impl Music {
         cx: &Context<Self>,
         open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
+        self.more_trigger(id, self.theme.text, hover, cx, open)
+    }
+
+    fn more_trigger(
+        &self,
+        id: impl Into<ElementId>,
+        dots: Hsla,
+        hover: Hsla,
+        cx: &Context<Self>,
+        open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let measured = bounds.clone();
         let theme = self.theme;
-        shape_button(id, icon("more", 24., theme.text), hover, theme)
+        shape_button(id, icon("more", 24., dots), hover, theme)
             .child(
                 canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
                     .absolute()

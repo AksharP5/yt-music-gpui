@@ -3909,53 +3909,9 @@ fn a_focused_song_row_button_shows_its_whole_focus_ring() -> Result<()> {
 #[test]
 #[ignore = "requires an isolated X11 desktop and ImageMagick to read the top result's focus ring"]
 fn a_focused_top_result_shows_its_ring_inside_the_card() -> Result<()> {
-    use crate::app::ListRow;
-    use crate::catalog::{Item, ShelfLayout};
-
     super::navigation::check_cache_window(async |mut ui| {
         let window = ui.window;
-        let mut page = crate::app::sync::tests::page(1, false);
-        let artist = crate::catalog::parse_page(&serde_json::json!({"contents":[{"musicCardShelfRenderer":{
-            "title":{"runs":[{"text":"Daft Punk","navigationEndpoint":{"browseEndpoint":{"browseId":"UCartist"}}}]},
-            "subtitle":{"simpleText":"Artist • 67.4M monthly audience"},
-            "buttons":[{"buttonRenderer":{"icon":{"iconType":"MUSIC_SHUFFLE"},"command":{"watchPlaylistEndpoint":{"playlistId":"RDAOshuffle"}}}}]
-        }}]}), "Top result").unwrap().shelves.remove(0).items.remove(0);
-        assert!(matches!(&artist, Item::Collection(_)));
-        page.shelves[0].items.insert(0, artist);
-        page.shelves[0].layout = ShelfLayout::Featured;
-        ui.update(|music, window, cx| {
-            window.resize(size(px(1280.), px(800.)));
-            music.account = None;
-            music.route = Route::Search(crate::app::Search::new(
-                "daft punk",
-                crate::search::SearchScope::Catalog,
-            ));
-            music.page = page;
-            music.rebuild_rows();
-            window.focus(&music.focus, cx);
-            cx.notify();
-        });
-        ui.frame().await;
-        // The top result's line in the page list, in device pixels.
-        let (left, top, right, bottom) = ui.update(|music, window, _| {
-            let row = music
-                .list_rows
-                .iter()
-                .position(|row| matches!(row, ListRow::Featured { .. }))
-                .unwrap();
-            let card = music
-                .detail_list
-                .state
-                .bounds_for_item(row + usize::from(music.detail_list.inline_header))
-                .unwrap();
-            let device = |n: gpui::Pixels| (f32::from(n) * window.scale_factor()) as u32;
-            (
-                device(card.left()),
-                device(card.top()),
-                device(card.right()),
-                device(card.bottom()),
-            )
-        });
+        let (left, top, right, bottom) = show_top_result_with_a_song(&mut ui).await;
         let shot = |window: WindowHandle<Music>, cx: &mut AsyncApp| {
             window
                 .update(cx, |_, window, _| capture(window, "top-result-focus"))
@@ -3979,6 +3935,99 @@ fn a_focused_top_result_shows_its_ring_inside_the_card() -> Result<()> {
             }
         }
         panic!("Focusing the top result card drew no visible ring");
+    })
+}
+
+/// A guest search for "daft punk" whose top result card holds one related song, at
+/// 1280x800. Returns the card's line in the page list, in device pixels.
+async fn show_top_result_with_a_song(ui: &mut NativeWindow<'_>) -> (u32, u32, u32, u32) {
+    use crate::app::ListRow;
+    use crate::catalog::{Item, ShelfLayout};
+
+    let mut page = crate::app::sync::tests::page(1, false);
+    let artist = crate::catalog::parse_page(&serde_json::json!({"contents":[{"musicCardShelfRenderer":{
+        "title":{"runs":[{"text":"Daft Punk","navigationEndpoint":{"browseEndpoint":{"browseId":"UCartist"}}}]},
+        "subtitle":{"simpleText":"Artist • 67.4M monthly audience"},
+        "buttons":[{"buttonRenderer":{"icon":{"iconType":"MUSIC_SHUFFLE"},"command":{"watchPlaylistEndpoint":{"playlistId":"RDAOshuffle"}}}}]
+    }}]}), "Top result").unwrap().shelves.remove(0).items.remove(0);
+    assert!(matches!(&artist, Item::Collection(_)));
+    page.shelves[0].items.insert(0, artist);
+    page.shelves[0].layout = ShelfLayout::Featured;
+    ui.update(|music, window, cx| {
+        window.resize(size(px(1280.), px(800.)));
+        music.account = None;
+        music.route = Route::Search(crate::app::Search::new(
+            "daft punk",
+            crate::search::SearchScope::Catalog,
+        ));
+        music.page = page;
+        music.rebuild_rows();
+        window.focus(&music.focus, cx);
+        cx.notify();
+    });
+    ui.frame().await;
+    ui.update(|music, window, _| {
+        let row = music
+            .list_rows
+            .iter()
+            .position(|row| matches!(row, ListRow::Featured { .. }))
+            .unwrap();
+        let card = music
+            .detail_list
+            .state
+            .bounds_for_item(row + usize::from(music.detail_list.inline_header))
+            .unwrap();
+        let device = |n: gpui::Pixels| (f32::from(n) * window.scale_factor()) as u32;
+        (
+            device(card.left()),
+            device(card.top()),
+            device(card.right()),
+            device(card.bottom()),
+        )
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated X11 desktop and ImageMagick to read the hovered row menu"]
+fn a_hovered_row_more_lets_the_top_result_card_show_through() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        let (_, top, _, _) = show_top_result_with_a_song(&mut ui).await;
+        let scale = ui.update(|_, window, _| window.scale_factor());
+        let device = |n: f32| (n * scale) as u32;
+        let logical = |x: u32, y: u32| point(px(x as f32 / scale), px(y as f32 / scale));
+        ui.hover(point(px(1.), px(70.))).await;
+        let rest = capture_frame(ui.window, ui.cx, "row-more-rest");
+        // The related song sits under the card's heading, between x 775 and 1190.
+        ui.hover(logical(device(950.), top + device(77.))).await;
+        let row = capture_frame(ui.window, ui.cx, "row-more-row-hover");
+        let (dot_left, dot_top, dot_right, dot_bottom) = new_ring_bounds(
+            &rest,
+            &row,
+            (device(1100.), top, device(1200.), top + device(140.)),
+        )
+        .expect("Hovering the related song must reveal its More button");
+        let (x, y) = ((dot_left + dot_right) / 2, (dot_top + dot_bottom) / 2);
+        ui.hover(logical(x, y)).await;
+        let hovered = capture_frame(ui.window, ui.cx, "row-more-hover");
+        // The web fills it with white at 20% over the card, not a fixed gray.
+        let fill = (x - device(12.), y);
+        let card = rest.get_pixel(fill.0, fill.1)[0] as f32;
+        let expected = (255. * 0.2 + card * 0.8) as u8;
+        let actual = hovered.get_pixel(fill.0, fill.1)[0];
+        assert!(
+            actual.abs_diff(expected) <= 1,
+            "A hovered row More must blend 20% white over the card ({card}): \
+             expected {expected}, drew {actual}"
+        );
+        let brightest = (dot_left..=dot_right)
+            .flat_map(|x| (dot_top..=dot_bottom).map(move |y| (x, y)))
+            .map(|(x, y)| hovered.get_pixel(x, y)[0])
+            .max();
+        assert_eq!(
+            brightest,
+            Some(0xf1),
+            "Row More dots are #f1f1f1, as on the web"
+        );
     })
 }
 
