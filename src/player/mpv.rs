@@ -240,13 +240,17 @@ impl MpvCore {
             c"ytdl",
             c"load-auto-profiles",
             c"load-commands",
-            c"load-console",
             c"load-context-menu",
             c"load-positioning",
             c"load-select",
             c"load-stats-overlay",
         ] {
             core.set_optional(name, c"no")?;
+        }
+        // mpv 0.39 and older call this switch load-osd-console. Newer releases
+        // warn that the old name is deprecated, so set it only as a fallback.
+        if !core.set_optional(c"load-console", c"no")? {
+            core.set_optional(c"load-osd-console", c"no")?;
         }
         // Captions as the web draws them over video: white Roboto on a 75%
         // black box per line, 2% above the bottom, sized to 16/360 of the
@@ -283,8 +287,9 @@ impl MpvCore {
         Ok(core)
     }
 
-    /// Set an option that older mpv releases may not have.
-    fn set_optional(&self, name: &CStr, value: &CStr) -> Result<()> {
+    /// Set an option that older mpv releases may not have, and report whether
+    /// this one has it.
+    fn set_optional(&self, name: &CStr, value: &CStr) -> Result<bool> {
         let result = unsafe {
             (self.api.set_option_string)(self.handle.as_ptr(), name.as_ptr(), value.as_ptr())
         };
@@ -293,7 +298,7 @@ impl MpvCore {
             "Could not set mpv startup option {} ({result})",
             name.to_string_lossy()
         );
-        Ok(())
+        Ok(result >= 0)
     }
 
     fn set_option(&self, name: &CStr, value: &str) -> Result<()> {

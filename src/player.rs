@@ -2094,6 +2094,23 @@ os.kill(os.getpid(), signal.SIGSTOP)
                 "{version}: volume-gain {gain}"
             );
         }
+        // Each built-in script runs its own Lua VM, and the player has no use
+        // for any of them. Releases name their switches differently, so ask
+        // this player's mpv: it refuses a message to a script it didn't start.
+        for script in [
+            "osc",
+            "ytdl_hook",
+            "stats",
+            "console",
+            "auto_profiles",
+            "select",
+            "positioning",
+            "commands",
+            "context_menu",
+        ] {
+            let reply = request(json!(["script-message-to", script, "ping"]));
+            assert_ne!(reply["error"], "success", "{version} started {script}");
+        }
         let loudness = if levelled { "applied" } else { "unsupported" };
         eprintln!("{version}: start, pause, title and append applied; loudness {loudness}");
     }
