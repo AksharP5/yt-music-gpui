@@ -711,6 +711,82 @@ fn linux_home_self_update_ui_states_and_fallback() -> anyhow::Result<()> {
     })
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn home_update_banner_keeps_its_place_while_installing() -> anyhow::Result<()> {
+    use crate::updates::{InstallKind, ReleaseInfo, UpdateStatus, Version};
+    use std::{sync::mpsc, time::Duration};
+
+    check_cache_window(async |mut ui| {
+        let release = ReleaseInfo {
+            version: Version {
+                major: 9,
+                minor: 2,
+                patch: 0,
+            },
+            url: "https://github.com/AksharP5/yt-music-gpui/releases/tag/v9.2.0".into(),
+        };
+        ui.update(|view, _, cx| {
+            view.update_install_kind = InstallKind::LinuxHome;
+            view.update_status = UpdateStatus::Available(release.clone());
+            cx.notify();
+        });
+        ui.frame().await;
+        let page_top = |view: &crate::app::Music| view.detail_list.state.viewport_bounds().top();
+        let available_top = ui.update(|view, _, _| page_top(view));
+
+        let (finish, finished) = mpsc::channel::<()>();
+        let install_release = release.clone();
+        ui.update(|view, _, cx| {
+            view.install_update_with(
+                install_release,
+                move || {
+                    let _ = finished.recv();
+                    Ok(())
+                },
+                cx,
+            );
+        });
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(matches!(view.update_status, UpdateStatus::Installing(_)));
+            assert_eq!(
+                page_top(view),
+                available_top,
+                "the banner must keep its place while the update installs"
+            );
+        });
+        let renders_before = ui.update(|view, _, _| view.renders);
+        ui.cx
+            .background_executor()
+            .timer(Duration::from_millis(300))
+            .await;
+        assert_eq!(
+            ui.update(|view, _, _| view.renders),
+            renders_before,
+            "the installing banner must not schedule idle redraws"
+        );
+
+        finish.send(()).unwrap();
+        for _ in 0..100 {
+            if ui.update(|view, _, _| matches!(view.update_status, UpdateStatus::ReadyToRestart(_)))
+            {
+                break;
+            }
+            ui.cx
+                .background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert_eq!(view.update_status, UpdateStatus::ReadyToRestart(release));
+            assert_eq!(page_top(view), available_top);
+        });
+    })
+}
+
 mod focus_return {
     use super::super::navigation::{check_cache_window, reply};
     use super::super::render::{key, wait_for_presented_frame};

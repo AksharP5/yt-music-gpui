@@ -1220,16 +1220,29 @@ impl Music {
                     .child(notice.clone()),
             );
         }
+        enum BannerAction {
+            Install(updates::ReleaseInfo),
+            OpenUrl(String),
+            Restart,
+            Busy,
+        }
         let banner = match &self.update_status {
             UpdateStatus::Available(release) if self.update_dismissed != Some(release.version) => {
                 Some((
                     release.version,
                     format!("Version {} is available.", release.version),
                     if self.update_install_kind.supports_self_update() {
-                        Some(("Install update", Some(release.clone()), None))
+                        Some(("Install update", BannerAction::Install(release.clone())))
                     } else {
-                        Some(("Open release", None, Some(release.url.clone())))
+                        Some(("Open release", BannerAction::OpenUrl(release.url.clone())))
                     },
+                ))
+            }
+            UpdateStatus::Installing(release) if self.update_dismissed != Some(release.version) => {
+                Some((
+                    release.version,
+                    format!("Installing version {}…", release.version),
+                    Some(("Installing…", BannerAction::Busy)),
                 ))
             }
             UpdateStatus::ReadyToRestart(release)
@@ -1238,7 +1251,7 @@ impl Music {
                 Some((
                     release.version,
                     format!("Version {} is installed.", release.version),
-                    Some(("Restart to update", None, None)),
+                    Some(("Restart to update", BannerAction::Restart)),
                 ))
             }
             UpdateStatus::ManualRequired { release, .. }
@@ -1247,7 +1260,7 @@ impl Music {
                 Some((
                     release.version,
                     format!("Version {} is available.", release.version),
-                    Some(("Open release", None, Some(release.url.clone()))),
+                    Some(("Open release", BannerAction::OpenUrl(release.url.clone()))),
                 ))
             }
             _ => None,
@@ -1265,7 +1278,8 @@ impl Music {
                     .text_size(px(14.))
                     .text_color(self.theme.text)
                     .child(div().flex_1().child(text))
-                    .when_some(action, |row, (label, install_release, open_url)| {
+                    .when_some(action, |row, (label, action)| {
+                        let busy = matches!(action, BannerAction::Busy);
                         row.child(
                             div()
                                 .id("open-update-release")
@@ -1275,18 +1289,22 @@ impl Music {
                                 .py(px(4.))
                                 .rounded(px(3.))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(0x3ea6ff))
-                                .cursor_pointer()
-                                .hover(|style| style.bg(gpui::white().opacity(0.08)))
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    if let Some(release) = &install_release {
-                                        view.install_update(release.clone(), cx);
-                                    } else if let Some(url) = &open_url {
-                                        cx.open_url(url);
-                                    } else {
-                                        view.restart_to_update(cx);
-                                    }
-                                }))
+                                .text_color(if busy { rgb(0x909090) } else { rgb(0x3ea6ff) })
+                                .when(!busy, |control| {
+                                    control
+                                        .cursor_pointer()
+                                        .hover(|style| style.bg(gpui::white().opacity(0.08)))
+                                        .on_click(cx.listener(
+                                            move |view, _, _, cx| match &action {
+                                                BannerAction::Install(release) => {
+                                                    view.install_update(release.clone(), cx);
+                                                }
+                                                BannerAction::OpenUrl(url) => cx.open_url(url),
+                                                BannerAction::Restart => view.restart_to_update(cx),
+                                                BannerAction::Busy => {}
+                                            },
+                                        ))
+                                })
                                 .child(label),
                         )
                     })
