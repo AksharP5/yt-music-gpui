@@ -1,7 +1,8 @@
 //! The app's window and process lifetime. Music lives on the app, not its window. On macOS
 //! closing the window never quits, and the Dock opens it again. On Linux music keeps playing
-//! if a second launch can reopen the window through MPRIS Raise. On Windows music keeps
-//! playing behind an icon in the notification area, which opens the window again.
+//! if a second launch can reopen the window through MPRIS Raise, and a tray icon, where the
+//! desktop has a tray, shows the window or quits. On Windows music keeps playing behind an
+//! icon in the notification area, which opens the window again.
 
 use super::*;
 
@@ -164,9 +165,13 @@ impl Music {
         if !cfg!(any(target_os = "linux", windows)) || self.window_handle.is_some() {
             return;
         }
-        if cfg!(target_os = "linux") && self.media_controls.is_none() {
-            cx.quit();
-            return;
+        #[cfg(target_os = "linux")]
+        {
+            let Some(controls) = &self.media_controls else {
+                cx.quit();
+                return;
+            };
+            controls.show_in_tray(true);
         }
         if self.is_playing() {
             self.idle_quit = None;
