@@ -23,6 +23,7 @@ use crate::{
     song_text::{self, Content as SongText, Query as TextQuery},
     theme::Theme,
     track_state,
+    updates::{self, InstallKind, UpdateStatus},
     watch::{MediaPair, QueueChip, Watch, WatchContinuation, WatchMode, WatchPage},
 };
 use gpui::{prelude::*, *};
@@ -306,6 +307,12 @@ pub struct Music {
     window_bounds: Option<WindowBounds>,
     /// Quits a windowless app that has stopped playing; see `lifecycle`.
     idle_quit: Option<Task<()>>,
+    update_install_kind: InstallKind,
+    update_status: UpdateStatus,
+    update_dismissed: Option<updates::Version>,
+    update_failures: u32,
+    update_check_in_flight: bool,
+    update_timer: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 

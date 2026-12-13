@@ -1189,6 +1189,52 @@ impl Music {
                     .child(notice.clone()),
             );
         }
+        if let UpdateStatus::Available(release) = &self.update_status
+            && self.update_dismissed != Some(release.version)
+        {
+            let version = release.version;
+            let url = release.url.clone();
+            content = content.child(
+                div()
+                    .mx(px(inset))
+                    .mb(px(16.))
+                    .min_w_0()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(16.))
+                    .text_size(px(14.))
+                    .text_color(self.theme.text)
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(format!("Version {version} is available.")),
+                    )
+                    .child(
+                        div()
+                            .id("open-update-release")
+                            .keyboard_control(self.theme)
+                            .flex_shrink_0()
+                            .px(px(8.))
+                            .py(px(4.))
+                            .rounded(px(3.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(0x3ea6ff))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(gpui::white().opacity(0.08)))
+                            .on_click(move |_, _, cx| cx.open_url(&url))
+                            .child("Open release"),
+                    )
+                    .child(
+                        button("dismiss-update", "close", "Dismiss", self.theme)
+                            .flex_shrink_0()
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.update_dismissed = Some(version);
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
         // Like the web, a page with nothing to show yet stays empty under the
         // loading bar.
         if self.page_blank() {

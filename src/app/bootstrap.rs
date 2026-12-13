@@ -432,12 +432,24 @@ impl Music {
             window_handle: None,
             window_bounds: None,
             idle_quit: None,
+            update_install_kind: InstallKind::detect(),
+            update_status: UpdateStatus::Idle,
+            update_dismissed: None,
+            update_failures: 0,
+            update_check_in_flight: false,
+            update_timer: None,
             _subscriptions: Vec::new(),
         };
         view.listening.restored = restored;
         view.bind_window(window, cx);
         view.load_current_details(cx);
         view.notify_playback(cx);
+        if view.library.check_updates
+            && view.update_install_kind.auto_check_supported()
+            && updates::auto_checks_enabled()
+        {
+            view.schedule_update_check(updates::INITIAL_DELAY, cx);
+        }
         if startup != Startup::Restore || !auth::ACCOUNT_LOGIN_ENABLED {
             view.request(Query::Home, cx);
         }

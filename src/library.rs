@@ -51,6 +51,8 @@ pub struct Library {
     pub video_quality: VideoQuality,
     /// Whether captions show over videos that have them, as the web's CC button sets.
     pub captions: bool,
+    /// Whether the app checks GitHub Releases for newer stable versions in the background.
+    pub check_updates: bool,
 }
 
 impl Default for Library {
@@ -72,6 +74,7 @@ impl Default for Library {
             video: false,
             video_quality: VideoQuality::default(),
             captions: false,
+            check_updates: true,
         }
     }
 }
@@ -451,6 +454,7 @@ struct Preferences {
     video: bool,
     video_quality: VideoQuality,
     captions: bool,
+    check_updates: bool,
 }
 
 impl From<&Library> for Preferences {
@@ -466,6 +470,7 @@ impl From<&Library> for Preferences {
             video: library.video,
             video_quality: library.video_quality,
             captions: library.captions,
+            check_updates: library.check_updates,
         }
     }
 }
@@ -482,6 +487,7 @@ impl Preferences {
         library.video = self.video;
         library.video_quality = self.video_quality;
         library.captions = self.captions;
+        library.check_updates = self.check_updates;
     }
 }
 
@@ -1388,5 +1394,23 @@ mod tests {
             .collect();
         ids.sort();
         assert_eq!(ids, (0..20).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn check_updates_defaults_on_and_persists_through_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.json");
+        fs::write(&path, r#"{"volume":50}"#).unwrap();
+
+        let (store, mut library) = Store::open(path.clone()).unwrap();
+        assert!(library.check_updates);
+
+        library.check_updates = false;
+        let (writer, _) = LibraryWriter::new(store);
+        writer.save_preferences(&library);
+        drop(writer);
+
+        let (_, reloaded) = Store::open(path).unwrap();
+        assert!(!reloaded.check_updates);
     }
 }

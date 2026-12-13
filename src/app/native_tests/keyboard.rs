@@ -391,7 +391,11 @@ fn settings_categories_are_one_tab_stop_moved_with_arrows() -> anyhow::Result<()
             (&["shift-tab"][..], Some(Playback), General),
             (&["up", "up"][..], Some(About), General),
             (&["enter"][..], Some(About), About),
-            (&["down", "tab", "tab", "tab"][..], Some(About), About),
+            (
+                &["down", "tab", "tab", "tab", "tab", "tab"][..],
+                Some(About),
+                About,
+            ),
         ] {
             for name in keys {
                 ui.key(name).await;
@@ -412,6 +416,59 @@ fn settings_categories_are_one_tab_stop_moved_with_arrows() -> anyhow::Result<()
             assert!(matches!(view.overlay, Some(Overlay::Settings)));
             assert_eq!(view.settings_section, General);
         });
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn about_update_toggle_and_banner_stay_idle() -> anyhow::Result<()> {
+    use crate::app::SettingsSection::About;
+    use crate::updates::{ReleaseInfo, UpdateStatus, Version};
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            view.open_overlay(Overlay::Settings, window, cx);
+            view.settings_section = About;
+            view.settings_listed = false;
+            view.update_status = UpdateStatus::Available(ReleaseInfo {
+                version: Version {
+                    major: 9,
+                    minor: 0,
+                    patch: 0,
+                },
+                url: "https://github.com/AksharP5/yt-music-gpui/releases/tag/v9.0.0".into(),
+            });
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|view, _, cx| {
+            assert!(view.library.check_updates);
+            view.set_check_updates(false, cx);
+            assert!(!view.library.check_updates);
+            assert!(view.update_timer.is_none());
+            view.overlay = None;
+            cx.notify();
+        });
+        ui.frame().await;
+        let renders_before = ui.update(|view, _, _| view.renders);
+        ui.cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(300))
+            .await;
+        assert_eq!(
+            ui.update(|view, _, _| view.renders),
+            renders_before,
+            "update banner should not schedule idle redraws"
+        );
+        ui.update(|view, _, cx| {
+            view.update_dismissed = Some(Version {
+                major: 9,
+                minor: 0,
+                patch: 0,
+            });
+            cx.notify();
+        });
+        ui.frame().await;
     })
 }
 

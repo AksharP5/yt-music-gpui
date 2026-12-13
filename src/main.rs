@@ -29,6 +29,7 @@ mod shutdown;
 mod song_text;
 mod theme;
 mod track_state;
+mod updates;
 #[cfg_attr(windows, path = "video_unsupported.rs")]
 mod video;
 mod watch;
