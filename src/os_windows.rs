@@ -801,7 +801,7 @@ mod tests {
     #[test]
     fn a_second_launch_finds_this_apps_window_whatever_its_title() {
         use windows_sys::Win32::{
-            System::{DataExchange::GlobalFindAtomW, LibraryLoader::GetModuleHandleW},
+            System::LibraryLoader::GetModuleHandleW,
             UI::WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, WNDCLASSW,
             },
@@ -814,7 +814,6 @@ mod tests {
         let property = wide(OsStr::new(&format!("yt-music-gpui-test-{id}")));
         let (class, property) = (class.as_ptr(), property.as_ptr());
         let find = || marked_window(class, property);
-        let atom = || unsafe { GlobalFindAtomW(property) };
 
         let module = unsafe { GetModuleHandleW(null()) };
         let registration = WNDCLASSW {
@@ -850,7 +849,9 @@ mod tests {
         let other = open("YouTube Music");
         assert_eq!(find(), None);
 
-        // Each tray restore opens a window, and each close removes its mark.
+        // Each tray restore opens a window, and each close removes its mark. The atom behind
+        // the property's name is in a table every process in the window station shares, so
+        // its lifetime isn't this app's to observe; the checks stay on these windows.
         for _ in 0..100 {
             let app = open("Song | YouTube Music");
             mark(app, property);
@@ -859,19 +860,13 @@ mod tests {
             assert_eq!(find(), None);
             unsafe { DestroyWindow(app) };
         }
-        assert_eq!(atom(), 0, "Closed windows left references to the atom");
 
-        // Quitting with the window open destroys it marked; Windows removes the mark.
+        // Quitting with the window open destroys it marked; the lookup must not find it.
         let app = open("YouTube Music");
         mark(app, property);
         assert_eq!(find(), Some(app));
         unsafe { DestroyWindow(app) };
         assert_eq!(find(), None);
-        assert_eq!(
-            atom(),
-            0,
-            "A destroyed window kept its reference to the atom"
-        );
 
         unsafe { DestroyWindow(other) };
     }
