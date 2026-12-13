@@ -391,7 +391,11 @@ fn settings_categories_are_one_tab_stop_moved_with_arrows() -> anyhow::Result<()
             (&["shift-tab"][..], Some(Playback), General),
             (&["up", "up"][..], Some(About), General),
             (&["enter"][..], Some(About), About),
-            (&["down", "tab", "tab", "tab"][..], Some(About), About),
+            (
+                &["down", "tab", "tab", "tab", "tab", "tab"][..],
+                Some(About),
+                About,
+            ),
         ] {
             for name in keys {
                 ui.key(name).await;
@@ -413,6 +417,201 @@ fn settings_categories_are_one_tab_stop_moved_with_arrows() -> anyhow::Result<()
             assert_eq!(view.settings_section, General);
         });
     })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn about_update_toggle_and_banner_stay_idle() -> anyhow::Result<()> {
+    use crate::app::SettingsSection::About;
+    use crate::updates::{ReleaseInfo, UpdateStatus, Version};
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            view.open_overlay(Overlay::Settings, window, cx);
+            view.settings_section = About;
+            view.settings_listed = false;
+            view.update_status = UpdateStatus::Available(ReleaseInfo {
+                version: Version {
+                    major: 9,
+                    minor: 0,
+                    patch: 0,
+                },
+                url: "https://github.com/AksharP5/yt-music-gpui/releases/tag/v9.0.0".into(),
+            });
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|view, _, cx| {
+            assert!(view.library.check_updates);
+            view.set_check_updates(false, cx);
+            assert!(!view.library.check_updates);
+            assert!(view.update_timer.is_none());
+            view.overlay = None;
+            cx.notify();
+        });
+        ui.frame().await;
+        let renders_before = ui.update(|view, _, _| view.renders);
+        ui.cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(300))
+            .await;
+        assert_eq!(
+            ui.update(|view, _, _| view.renders),
+            renders_before,
+            "update banner should not schedule idle redraws"
+        );
+        ui.update(|view, _, cx| {
+            view.update_dismissed = Some(Version {
+                major: 9,
+                minor: 0,
+                patch: 0,
+            });
+            cx.notify();
+        });
+        ui.frame().await;
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn manual_update_check_reuses_in_flight_automatic_request_and_surfaces_timeout()
+-> anyhow::Result<()> {
+    use crate::app::SettingsSection::About;
+    use crate::updates::{CheckOutcome, UpdateStatus, Version, check_latest_from};
+    use std::net::TcpListener;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    };
+    use std::time::Duration;
+
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let url = format!("http://{}/releases/latest", listener.local_addr()?);
+    let requests = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (accepted_tx, accepted_rx) = mpsc::channel();
+    let server_requests = Arc::clone(&requests);
+    let server_stop = Arc::clone(&stop);
+    let server = std::thread::spawn(move || {
+        let mut held = Vec::new();
+        while !server_stop.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    if server_requests.fetch_add(1, Ordering::SeqCst) == 0 {
+                        let _ = accepted_tx.send(());
+                    }
+                    held.push(stream);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let client = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_millis(800))
+        .build()?;
+
+    let cleanup_stop = Arc::clone(&stop);
+    let result = check_cache_window(async move |mut ui| {
+        ui.update(|view, window, cx| {
+            view.open_overlay(Overlay::Settings, window, cx);
+            view.settings_section = About;
+            view.settings_listed = false;
+            cx.notify();
+        });
+        ui.frame().await;
+
+        let auto_url = url.clone();
+        let auto_client = client.clone();
+        ui.update(|view, _, cx| {
+            view.check_for_updates_with(
+                false,
+                move || check_latest_from(&auto_client, &auto_url, Version::current()),
+                cx,
+            );
+        });
+        let mut accepted = false;
+        for _ in 0..200 {
+            if accepted_rx.try_recv().is_ok() {
+                accepted = true;
+                break;
+            }
+            ui.cx
+                .background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+        assert!(
+            accepted,
+            "automatic update check should reach the release endpoint"
+        );
+
+        let extra_calls = Arc::new(AtomicUsize::new(0));
+        let extra_calls_clone = Arc::clone(&extra_calls);
+        ui.update(|view, _, cx| {
+            assert!(
+                view.update_check_in_flight.is_some(),
+                "automatic update check must still be in flight before manual click"
+            );
+            assert_eq!(view.update_status, UpdateStatus::Idle);
+            view.check_for_updates(true, cx);
+            assert_eq!(
+                view.update_status,
+                UpdateStatus::Checking,
+                "manual click must show Checking… while reusing an automatic check"
+            );
+            view.check_for_updates_with(
+                true,
+                move || {
+                    extra_calls_clone.fetch_add(1, Ordering::SeqCst);
+                    CheckOutcome::UpToDate
+                },
+                cx,
+            );
+        });
+        ui.frame().await;
+
+        let mut finished = false;
+        for _ in 0..300 {
+            if ui.update(|view, _, _| view.update_check_in_flight.is_none()) {
+                finished = true;
+                break;
+            }
+            ui.cx
+                .background_executor()
+                .timer(Duration::from_millis(15))
+                .await;
+        }
+        assert!(
+            finished,
+            "in-flight update check should time out and finish"
+        );
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            1,
+            "manual check must reuse the single in-flight request"
+        );
+        assert_eq!(extra_calls.load(Ordering::SeqCst), 0);
+        ui.update(|view, _, _| {
+            assert_eq!(
+                view.update_status,
+                UpdateStatus::Failed("Update check timed out.".into()),
+                "timeout from reused automatic check must surface to the user"
+            );
+        });
+        ui.frame().await;
+    });
+
+    cleanup_stop.store(true, Ordering::SeqCst);
+    let _ = server.join();
+    result
 }
 
 mod focus_return {
