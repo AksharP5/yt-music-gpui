@@ -170,16 +170,30 @@ impl State {
     }
 }
 
+/// What the player's clock has shown since playback last started, resumed or
+/// jumped. After a load, mpv reports the start position, then holds it until
+/// audio output starts, which can take the output's whole latency.
+#[derive(Clone, Copy, PartialEq)]
+enum Clock {
+    Waiting,
+    Sampled,
+    Moving,
+}
+
 struct Published {
     state: State,
     sampled_at: Instant,
+    clock: Clock,
     seeked: Option<(u64, i64)>,
     in_tray: bool,
 }
 
 impl Published {
     fn position_at(&self, now: Instant) -> i64 {
-        let elapsed = if self.state.advancing && self.state.playback == PlaybackStatus::Playing {
+        let elapsed = if self.state.advancing
+            && self.clock == Clock::Moving
+            && self.state.playback == PlaybackStatus::Playing
+        {
             now.saturating_duration_since(self.sampled_at).as_secs_f64()
                 * f64::from(self.state.rate)
         } else {
@@ -227,6 +241,7 @@ impl MediaControls {
             published: Arc::new(Mutex::new(Published {
                 state: State::default(),
                 sampled_at: Instant::now(),
+                clock: Clock::Waiting,
                 seeked: None,
                 in_tray: false,
             })),
@@ -250,6 +265,12 @@ impl MediaControls {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if published.state.track_id == Some(track_id) && published.state.position != seconds {
+            published.clock =
+                if published.clock != Clock::Waiting && seconds > published.state.position {
+                    Clock::Moving
+                } else {
+                    Clock::Sampled
+                };
             published.state.position = seconds;
             published.sampled_at = Instant::now();
         }
@@ -282,6 +303,7 @@ impl MediaControls {
             || old.track_id != state.track_id
         {
             published.sampled_at = Instant::now();
+            published.clock = Clock::Waiting;
         }
         published.state = state;
         drop(published);
@@ -361,8 +383,12 @@ mod tests {
         let (mpris, _, updates) = MediaControls::unserved();
         let mut state = playing();
         state.rate = PlaybackSpeed::try_from(1.5).unwrap();
+        state.position = 9.95;
         mpris.publish(state.clone());
         updates.try_recv().unwrap();
+        mpris.position_sample(7, 9.98);
+        mpris.position_sample(7, 10.);
+        state.position = 10.;
         let sampled_at = mpris.published.lock().unwrap().sampled_at;
         assert_eq!(
             mpris
@@ -398,11 +424,42 @@ mod tests {
         state.playback = PlaybackStatus::Playing;
         state.advancing = true;
         mpris.publish(state);
+        mpris.position_sample(7, 11.02);
+        mpris.position_sample(7, 11.05);
         let published = mpris.published.lock().unwrap();
         assert_eq!(
             published.position_at(published.sampled_at + Duration::from_secs(60)),
             60_000_000
         );
+    }
+
+    #[test]
+    fn position_holds_until_the_player_clock_moves_after_a_start_or_jump() {
+        let (mpris, _, _) = MediaControls::unserved();
+        let position = |mpris: &MediaControls, after: f64| {
+            let published = mpris.published.lock().unwrap();
+            published.position_at(published.sampled_at + Duration::from_secs_f64(after))
+        };
+        let mut state = playing();
+        state.position = 0.;
+        mpris.publish(state.clone());
+        // mpv reports where the new file starts, then holds it while audio output fills.
+        mpris.position_sample(7, 0.001);
+        assert_eq!(position(&mpris, 1.5), 1_000);
+        mpris.position_sample(7, 0.002);
+        assert_eq!(position(&mpris, 1.5), 1_502_000);
+        // Metadata, volume and capability updates during playback keep the running clock.
+        state.position = 0.002;
+        state.volume = 30.;
+        mpris.publish(state.clone());
+        assert_eq!(position(&mpris, 1.5), 1_502_000);
+        // A seek, resume or saved position waits for the clock again.
+        state.position = 28.;
+        mpris.publish(state.clone());
+        mpris.position_sample(7, 28.001);
+        assert_eq!(position(&mpris, 1.), 28_001_000);
+        mpris.position_sample(7, 28.06);
+        assert_eq!(position(&mpris, 1.), 29_060_000);
     }
 
     #[test]
