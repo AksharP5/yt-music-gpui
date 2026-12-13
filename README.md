@@ -100,7 +100,7 @@ For shortcuts marked CTRL/CMD, use Command on macOS and Ctrl on Linux or Windows
 
 On macOS, CMD + h hides the app, CMD + m minimizes the window and CMD + w closes it, as in the menu bar.
 
-On macOS, closing the window keeps the music playing. Click the Dock icon to open the window again, or press CMD + q to quit.
+On macOS, closing the window keeps the music playing and adds a menu bar icon with Show and Quit. Click the Dock icon to open the window again, or press CMD + q to quit.
 
 On Linux, closing the window keeps the music playing if desktop media controls (MPRIS) are available. Media keys still work. Launch the app again to bring the window back. If nothing is playing or desktop controls are unavailable, closing the window quits the app. While the window is closed, the app quits if it loses the connection to the desktop or goes 30 minutes without playback.
 

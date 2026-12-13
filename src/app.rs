@@ -47,6 +47,8 @@ mod header;
 mod interaction;
 mod library_actions;
 mod lifecycle;
+#[cfg(target_os = "macos")]
+mod menu_bar;
 mod navigation;
 mod pages;
 mod playback;
