@@ -273,6 +273,12 @@ mod tests {
         DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, SendMessageW,
     };
 
+    /// Writes past libtest's output capture, so CI logs show which case ran.
+    fn log(case: &str) {
+        use std::io::Write;
+        let _ = writeln!(io::stderr(), "notification_area: {case}");
+    }
+
     fn dispatch_pending() {
         let mut message = MSG::default();
         while unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != FALSE
@@ -289,6 +295,11 @@ mod tests {
         let size = size();
         let pixels = vec![255; size as usize * size as usize * 4];
         let taskbar = unsafe { FindWindowW(w!("Shell_TrayWnd"), null()) };
+        log(if taskbar.is_null() {
+            "no taskbar in this session, so the icon must be refused"
+        } else {
+            "taskbar present, so the icon must work with the shell"
+        });
         let icon = match NotificationIcon::add(size, &pixels, requests) {
             Ok(icon) => icon,
             Err(error) => {
