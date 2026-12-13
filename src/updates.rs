@@ -146,16 +146,24 @@ fn classify_exe(
     is_linux: bool,
     is_macos: bool,
 ) -> InstallKind {
-    if is_dev_build_path(exe) {
+    // On Linux, replacing a running executable leaves ` (deleted)` on `/proc/self/exe`.
+    let normalized = is_linux
+        .then(|| exe.to_str()?.strip_suffix(" (deleted)"))
+        .flatten()
+        .map(Path::new)
+        .unwrap_or(exe);
+    if is_dev_build_path(normalized) {
         return InstallKind::Development;
     }
     if is_linux {
-        if has_manifest && home.is_some_and(|home| exe == home.join(".local/bin/yt-music-gpui")) {
+        if has_manifest
+            && home.is_some_and(|home| normalized == home.join(".local/bin/yt-music-gpui"))
+        {
             return InstallKind::LinuxHome;
         }
-        if exe.starts_with("/usr/bin")
-            || exe.starts_with("/usr/local/bin")
-            || exe.starts_with("/opt")
+        if normalized.starts_with("/usr/bin")
+            || normalized.starts_with("/usr/local/bin")
+            || normalized.starts_with("/opt")
         {
             return InstallKind::Package;
         }
@@ -516,6 +524,16 @@ mod tests {
                 false
             ),
             InstallKind::Other
+        );
+        assert_eq!(
+            classify_exe(
+                Path::new("/home/akshar/.local/bin/yt-music-gpui (deleted)"),
+                Some(home),
+                true,
+                true,
+                false
+            ),
+            InstallKind::LinuxHome
         );
         assert_eq!(
             classify_exe(
