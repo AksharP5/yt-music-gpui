@@ -506,6 +506,8 @@ impl Music {
     /// What Music keeps per window: its listeners, video surface, close handler and focus.
     fn bind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.window_handle = Some(window.window_handle());
+        #[cfg(windows)]
+        crate::os::mark_app_window(window);
         self.window_title = "YouTube Music".into();
         self.video_transparent = false;
         self.player_slide = None;

@@ -1,6 +1,7 @@
 //! Windows versions of the primitives in os.rs, with the same interface.
 
 use anyhow::{Context, Result};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     ffi::OsStr,
     fs::File,
@@ -23,7 +24,7 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{
         ERROR_ALREADY_EXISTS, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED, FALSE,
-        GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, TRUE, WAIT_FAILED,
+        GENERIC_READ, GENERIC_WRITE, HANDLE, HWND, INVALID_HANDLE_VALUE, TRUE, WAIT_FAILED,
         WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
     Storage::FileSystem::{
@@ -43,7 +44,10 @@ use windows_sys::Win32::{
             WaitForSingleObject,
         },
     },
-    UI::WindowsAndMessaging::{FindWindowW, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow},
+    UI::WindowsAndMessaging::{
+        FindWindowExW, GetPropW, IsIconic, RemovePropW, SW_RESTORE, SetForegroundWindow, SetPropW,
+        ShowWindow,
+    },
 };
 
 /// Windows Error Reporting must not copy credentials from the heap into a
@@ -355,15 +359,63 @@ pub fn instance_mutex(name: &str) -> io::Result<Option<OwnedHandle>> {
     Ok((!existed).then_some(mutex))
 }
 
-/// Bring the running app's window to the front, restoring it if minimized.
-pub fn raise_window(title: &str) -> bool {
-    // GPUI registers every window it opens under this class.
-    let class = wide(OsStr::new("Zed::Window"));
-    let title = wide(OsStr::new(title));
-    let window = unsafe { FindWindowW(class.as_ptr(), title.as_ptr()) };
-    if window.is_null() {
-        return false;
+/// Names this app's windows. GPUI gives every app the same window class, and the
+/// title changes with the song, so a second launch finds the window by this instead.
+const APP_WINDOW: windows_sys::core::PCWSTR = windows_sys::w!("yt-music-gpui");
+/// GPUI registers every window it opens under this class.
+const GPUI_WINDOW: windows_sys::core::PCWSTR = windows_sys::w!("Zed::Window");
+
+/// Marks a window this app opened, until `unmark_app_window` before it closes.
+pub fn mark_app_window(window: &impl HasWindowHandle) {
+    if let Some(window) = hwnd(window) {
+        mark(window, APP_WINDOW);
     }
+}
+
+pub fn unmark_app_window(window: &impl HasWindowHandle) {
+    if let Some(window) = hwnd(window) {
+        unmark(window, APP_WINDOW);
+    }
+}
+
+fn hwnd(window: &impl HasWindowHandle) -> Option<HWND> {
+    match window.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as HWND),
+        _ => None,
+    }
+}
+
+// A property named by a string holds a reference to its global atom until removed.
+fn mark(window: HWND, property: windows_sys::core::PCWSTR) {
+    unsafe { SetPropW(window, property, std::ptr::dangling_mut()) };
+}
+
+fn unmark(window: HWND, property: windows_sys::core::PCWSTR) {
+    unsafe { RemovePropW(window, property) };
+}
+
+/// The first top-level window of `class` that carries `property`, open or minimized.
+fn marked_window(
+    class: windows_sys::core::PCWSTR,
+    property: windows_sys::core::PCWSTR,
+) -> Option<HWND> {
+    let mut window = null_mut();
+    loop {
+        window = unsafe { FindWindowExW(null_mut(), window, class, null()) };
+        if window.is_null() {
+            return None;
+        }
+        if !unsafe { GetPropW(window, property) }.is_null() {
+            return Some(window);
+        }
+    }
+}
+
+/// Bring the running app's window to the front, restoring it if minimized.
+pub fn raise_window() -> bool {
+    let Some(window) = marked_window(GPUI_WINDOW, APP_WINDOW) else {
+        return false;
+    };
     unsafe {
         if IsIconic(window) != FALSE {
             ShowWindow(window, SW_RESTORE);
@@ -742,5 +794,85 @@ mod tests {
         assert!(instance_mutex(&name).unwrap().is_none());
         drop(first);
         assert!(instance_mutex(&name).unwrap().is_some());
+    }
+
+    /// Uses its own window class and property name, so a running app is never found,
+    /// raised or changed, and its windows can't affect the result.
+    #[test]
+    fn a_second_launch_finds_this_apps_window_whatever_its_title() {
+        use windows_sys::Win32::{
+            System::{DataExchange::GlobalFindAtomW, LibraryLoader::GetModuleHandleW},
+            UI::WindowsAndMessaging::{
+                CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, WNDCLASSW,
+            },
+        };
+
+        let mut id = [0_u8; 8];
+        getrandom::fill(&mut id).unwrap();
+        let id: String = id.iter().map(|byte| format!("{byte:02x}")).collect();
+        let class = wide(OsStr::new(&format!("yt-music-gpui-test-window-{id}")));
+        let property = wide(OsStr::new(&format!("yt-music-gpui-test-{id}")));
+        let (class, property) = (class.as_ptr(), property.as_ptr());
+        let find = || marked_window(class, property);
+        let atom = || unsafe { GlobalFindAtomW(property) };
+
+        let module = unsafe { GetModuleHandleW(null()) };
+        let registration = WNDCLASSW {
+            lpfnWndProc: Some(DefWindowProcW),
+            hInstance: module,
+            lpszClassName: class,
+            ..Default::default()
+        };
+        assert_ne!(unsafe { RegisterClassW(&registration) }, 0);
+        let open = |title: &str| {
+            let title = wide(OsStr::new(title));
+            let window = unsafe {
+                CreateWindowExW(
+                    0,
+                    class,
+                    title.as_ptr(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    null_mut(),
+                    null_mut(),
+                    module,
+                    null(),
+                )
+            };
+            assert!(!window.is_null());
+            window
+        };
+
+        // Another GPUI app, titled as this one is when nothing plays.
+        let other = open("YouTube Music");
+        assert_eq!(find(), None);
+
+        // Each tray restore opens a window, and each close removes its mark.
+        for _ in 0..100 {
+            let app = open("Song | YouTube Music");
+            mark(app, property);
+            assert_eq!(find(), Some(app));
+            unmark(app, property);
+            assert_eq!(find(), None);
+            unsafe { DestroyWindow(app) };
+        }
+        assert_eq!(atom(), 0, "Closed windows left references to the atom");
+
+        // Quitting with the window open destroys it marked; Windows removes the mark.
+        let app = open("YouTube Music");
+        mark(app, property);
+        assert_eq!(find(), Some(app));
+        unsafe { DestroyWindow(app) };
+        assert_eq!(find(), None);
+        assert_eq!(
+            atom(),
+            0,
+            "A destroyed window kept its reference to the atom"
+        );
+
+        unsafe { DestroyWindow(other) };
     }
 }

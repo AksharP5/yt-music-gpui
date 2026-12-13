@@ -157,7 +157,7 @@ fn main() {
             }
             #[cfg(windows)]
             if auth::instance_running(&error)
-                && (os::raise_window("YouTube Music") || notification_area::show_running())
+                && (os::raise_window() || notification_area::show_running())
             {
                 return;
             }
