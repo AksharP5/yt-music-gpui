@@ -1877,15 +1877,20 @@ fn menu_bounds(target: MenuTarget, menu: Size<Pixels>, viewport: Size<Pixels>) -
             same(point(b.right() + gap, b.bottom() - h)),
             same(point(b.left() - gap - w, b.bottom() - h)),
         ],
-        MenuTarget::Pointer(p) => vec![
-            same(point(p.x + gap, p.y)),
-            same(point(p.x - gap - w, p.y)),
-            // Above and to the right, the web draws the menu 8 px further up and left.
-            (point(p.x + gap, p.y - h), point(p.x, p.y - gap - h)),
-            same(point(p.x - gap - w, p.y - h)),
-            same(point(p.x - w / 2., p.y + gap)),
-            same(point(p.x - w / 2., p.y - gap - h)),
-        ],
+        MenuTarget::Pointer(p) => {
+            // The web sees the pointer in whole pixels. Between pixels, float error and a
+            // sub-pixel overflow would break the ties it breaks by order.
+            let p = point(p.x.round(), p.y.round());
+            vec![
+                same(point(p.x + gap, p.y)),
+                same(point(p.x - gap - w, p.y)),
+                // Above and to the right, the web draws the menu 8 px further up and left.
+                (point(p.x + gap, p.y - h), point(p.x, p.y - gap - h)),
+                same(point(p.x - gap - w, p.y - h)),
+                same(point(p.x - w / 2., p.y + gap)),
+                same(point(p.x - w / 2., p.y - gap - h)),
+            ]
+        }
     };
     let window = Bounds::new(Point::default(), viewport);
     let hidden = |origin: Point<Pixels>| {
@@ -2262,6 +2267,28 @@ mod tests {
         assert_eq!(place(pointer(650., 330.), 10.), (658., 330., 362.));
         assert_eq!(place(pointer(650., 360.), 10.), (650., 0., 352.));
         assert_eq!(place(pointer(1150., 300.), 10.), (900., 300., 392.));
+    }
+
+    /// Measured on music.youtube.com in a 1280x800 window, with the pointer positions the
+    /// app's X11 window reported for the same right-clicks.
+    #[test]
+    fn a_right_click_between_pixels_opens_the_menu_where_the_web_does() {
+        let viewport = size(px(1280.), px(800.));
+        let menu = size(px(MENU_WIDTH), px(418.));
+        let place = |x: f32, y: f32| {
+            let placed = menu_bounds(MenuTarget::Pointer(point(px(x), px(y))), menu, viewport);
+            [placed.origin.x, placed.origin.y, placed.size.height].map(f32::from)
+        };
+
+        // Room on the right: to the right of the pointer, up to the window's edge.
+        assert_eq!(place(900.01373, 160.00244), [908., 160., 418.]);
+        assert_eq!(place(1030.0168, 312.0048), [1038., 312., 418.]);
+        // No room on the right: to the left.
+        assert_eq!(place(1100.0168, 312.0048), [850., 312., 418.]);
+        // Near the bottom: above and to the right.
+        assert_eq!(place(900.01373, 770.0118), [900., 344., 418.]);
+        // As much room above as below: below, cut to the window.
+        assert_eq!(place(900.01373, 400.0024), [908., 400., 400.]);
     }
 
     /// Measured on music.youtube.com in a 360x480 window, too narrow for a 242 px menu
