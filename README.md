@@ -12,7 +12,16 @@ A fast, native YouTube Music client for Linux and macOS, built with Rust and GPU
 - Responsive down to a 360x480 window, with keyboard shortcuts and system media controls (MPRIS on Linux, Now Playing in Control Center on macOS).
 - Volume levelled between songs like the YouTube Music website (needs mpv 0.38 or newer).
 
-On [commit `f6f71f2`](https://github.com/AksharP5/yt-music-gpui/commit/f6f71f2177c5338abb0dc7d5db68b08c0b5c838d), clicking an unprepared song in Up next took a median of 154 ms to start playback (124-261 ms across 24 clicks in three warm guest sessions, measured via [MPRIS](https://github.com/AksharP5/yt-music-gpui/pull/34)), using a median of 270 MiB PSS and 7.1% of one CPU core on an Ubuntu 24.04 software-rendered VM. See the [profiling recipe](CONTRIBUTING.md#profiling-a-packaged-build).
+Measured on real hardware, an Arch Linux desktop (Intel Core i5-14400F, NVIDIA RTX 5060, Hyprland on Wayland), with a release build of [commit `b0b6de9`](https://github.com/AksharP5/yt-music-gpui/commit/b0b6de9bd2fd5a064e9803b6a3c00289887ece55) in guest mode with a fresh profile:
+
+| Action | Median | Runs |
+| --- | ---: | ---: |
+| Launch to first frame | 549 ms | 7 |
+| Launch to Home with shelves, live from YouTube Music | 590 ms | 7 |
+| Play the restored queue's song, about 5 s after Home | 151 ms | 5 |
+| Next song, after 15 s of playback | 51 ms | 5 |
+
+Launch times run from starting the process to the app's frame marks (built with `--cfg ytm_perf`, see [Performance checks](CONTRIBUTING.md#performance-checks)), after one warm-up launch; artwork can still be loading at Home. Play and Next were sent over MPRIS and timed until mpv's playback clock advanced, with silent output, so they measure playback start, not audible sound, at mpv's roughly 50 ms reporting granularity.
 
 This is an independent client using YouTube Music's unofficial API. YouTube changes can break playback or account features.
 
