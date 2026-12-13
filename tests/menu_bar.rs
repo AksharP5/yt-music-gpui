@@ -101,10 +101,8 @@ mod app {
                 .timer(Duration::from_millis(10))
                 .await;
         }
-        check(
-            icon(cx).is_none() && item.statusBar().is_none(),
-            "Show leaves the icon in the menu bar",
-        );
+        // AppKit keeps an item's statusBar after removeStatusItem, so the global is the signal.
+        check(icon(cx).is_none(), "Show leaves the icon in the menu bar");
 
         cx.update(menu_bar::show);
         let Some(again) = icon(cx) else {
