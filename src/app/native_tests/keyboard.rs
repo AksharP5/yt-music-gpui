@@ -515,11 +515,19 @@ fn manual_update_check_reuses_in_flight_automatic_request_and_surfaces_timeout()
     let client = reqwest::blocking::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(2))
-        .timeout(Duration::from_millis(250))
+        .timeout(Duration::from_millis(800))
         .build()?;
 
     let cleanup_stop = Arc::clone(&stop);
     let result = check_cache_window(async move |mut ui| {
+        ui.update(|view, window, cx| {
+            view.open_overlay(Overlay::Settings, window, cx);
+            view.settings_section = About;
+            view.settings_listed = false;
+            cx.notify();
+        });
+        ui.frame().await;
+
         let auto_url = url.clone();
         let auto_client = client.clone();
         ui.update(|view, _, cx| {
@@ -544,18 +552,15 @@ fn manual_update_check_reuses_in_flight_automatic_request_and_surfaces_timeout()
             accepted,
             "automatic update check should reach the release endpoint"
         );
-        ui.update(|view, window, cx| {
-            assert_eq!(view.update_status, UpdateStatus::Idle);
-            view.open_overlay(Overlay::Settings, window, cx);
-            view.settings_section = About;
-            view.settings_listed = false;
-            cx.notify();
-        });
-        ui.frame().await;
 
         let extra_calls = Arc::new(AtomicUsize::new(0));
         let extra_calls_clone = Arc::clone(&extra_calls);
         ui.update(|view, _, cx| {
+            assert!(
+                view.update_check_in_flight.is_some(),
+                "automatic update check must still be in flight before manual click"
+            );
+            assert_eq!(view.update_status, UpdateStatus::Idle);
             view.check_for_updates(true, cx);
             assert_eq!(
                 view.update_status,
@@ -574,7 +579,7 @@ fn manual_update_check_reuses_in_flight_automatic_request_and_surfaces_timeout()
         ui.frame().await;
 
         let mut finished = false;
-        for _ in 0..200 {
+        for _ in 0..300 {
             if ui.update(|view, _, _| view.update_check_in_flight.is_none()) {
                 finished = true;
                 break;
