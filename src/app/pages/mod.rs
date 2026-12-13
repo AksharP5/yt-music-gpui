@@ -215,6 +215,19 @@ impl DetailList {
         }
     }
 
+    /// Focuses the item itself rather than a control in it, so the next Tab reaches its
+    /// first control. GPUI's list keeps drawing the item while it holds focus.
+    fn focus_item(&self, item: usize, window: &mut Window, cx: &mut App) {
+        if let Some(Some(focus)) = self.focus.get(item) {
+            window.focus(focus, cx);
+        }
+    }
+
+    /// Whether the item itself, not a control in it, holds keyboard focus.
+    fn item_focused(&self, item: usize, window: &Window) -> bool {
+        matches!(self.focus.get(item), Some(Some(focus)) if focus.is_focused(window))
+    }
+
     /// The item holding keyboard focus.
     pub(in crate::app) fn focused_item(&self, window: &Window, cx: &App) -> Option<usize> {
         let focused = window.focused(cx)?;
@@ -811,18 +824,36 @@ impl Music {
             ListRow::Featured { shelf, first } => {
                 self.featured_result(shelf, first, inset, window, cx)
             }
-            ListRow::Heading(shelf) => div()
-                .h(px(64.))
-                .px(px(inset))
-                .flex()
-                .items_center()
-                .text_size(px(24.))
-                .when(self.history_groups(), |heading| {
-                    heading.line_height(px(32.))
-                })
-                .font_weight(FontWeight::BOLD)
-                .child(self.page.shelves[shelf].title.clone())
-                .into_any_element(),
+            ListRow::Heading(shelf) => {
+                // A search page opened from the keyboard focuses the heading over its
+                // results, as the web does, though the heading isn't a Tab stop.
+                let item = index + usize::from(self.detail_list.inline_header);
+                let focused =
+                    window.last_input_was_keyboard() && self.detail_list.item_focused(item, window);
+                div()
+                    .h(px(64.))
+                    .px(px(inset))
+                    .flex()
+                    .items_center()
+                    .text_size(px(24.))
+                    .when(self.history_groups(), |heading| {
+                        heading.line_height(px(32.))
+                    })
+                    .font_weight(FontWeight::BOLD)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(32.))
+                            .flex()
+                            .items_center()
+                            .when(focused, |title| {
+                                title.shadow(focus_ring_shadows(self.theme, self.theme.bg))
+                            })
+                            .child(self.page.shelves[shelf].title.clone()),
+                    )
+                    .into_any_element()
+            }
             ListRow::Item(track_index) => {
                 if self.route.is_podcast_show()
                     && let Some(track) = self.rows[track_index].track().cloned()
@@ -1276,13 +1307,30 @@ impl Music {
         }
         // The web focuses the first control of a page that loads while the keyboard is in
         // use. The control is the first Tab stop after the page's start once it has drawn.
-        if self.focus_page && !self.page_loading() && !search {
+        // Search results start past their chips: the web focuses the heading over the
+        // first result, or with none leaves Tab's starting point there, so the next Tab
+        // reaches the first result.
+        if self.focus_page && !self.page_loading() {
             self.focus_page = false;
-            let start = self.page_start.clone();
-            window.defer(cx, move |window, cx| {
-                window.focus(&start, cx);
-                window.focus_next(cx);
-            });
+            if search {
+                if let Some(first) = self
+                    .list_rows
+                    .iter()
+                    .position(|row| !matches!(row, ListRow::Heading(_)))
+                {
+                    let start = first.saturating_sub(1);
+                    cx.defer_in(window, move |view, window, cx| {
+                        let item = start + usize::from(view.detail_list.inline_header);
+                        view.detail_list.focus_item(item, window, cx);
+                    });
+                }
+            } else {
+                let start = self.page_start.clone();
+                window.defer(cx, move |window, cx| {
+                    window.focus(&start, cx);
+                    window.focus_next(cx);
+                });
+            }
         }
         let (header_width, list_width, cover) = layout.collection_columns();
         // Stacked pages scroll from anywhere in the page, like the web's document: the
