@@ -408,6 +408,7 @@ impl Music {
             settings_listed: true,
             settings_categories: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             settings_category_stop: None,
+            about_controls: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             overlay_anchor: None,
             overlay_button: None,
             overlay_focus: cx.focus_handle(),

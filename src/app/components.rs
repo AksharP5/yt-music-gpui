@@ -293,8 +293,8 @@ impl RenderOnce for ChipRow {
     }
 }
 
-/// Room kept around a chip for its keyboard focus ring, which reaches 2px outside it.
-const FOCUS_RING: Pixels = px(4.);
+/// Room kept around a control for its keyboard focus ring, which reaches 2px outside it.
+pub(in crate::app) const FOCUS_RING: Pixels = px(4.);
 
 /// Scroll the least that shows a chip with its whole focus ring. `scroll_to_item`
 /// stops with the chip flush against the strip's edge, which clips the ring.

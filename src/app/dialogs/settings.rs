@@ -317,6 +317,40 @@ impl Music {
             .find(|section| self.settings_categories[*section as usize].is_focused(window))
     }
 
+    /// Scrolls About the least that shows the row of its focused control and the whole ring.
+    pub(super) fn reveal_about_control(&self, window: &Window) {
+        let Some(control) = self
+            .about_controls
+            .iter()
+            .position(|handle| handle.is_focused(window))
+        else {
+            return;
+        };
+        // Rows: version, Updates, the two toggles, Project website. The install toggle shows
+        // only where the app can install updates itself.
+        let self_update = self.update_install_kind.supports_self_update();
+        let row = control + 1 - usize::from(control == 3 && !self_update);
+        let scroll = &self.overlay_scroll;
+        let Some(bounds) = scroll.bounds_for_item(row) else {
+            return;
+        };
+        let bounds = bounds.dilate(FOCUS_RING);
+        let view = scroll.bounds();
+        let offset = scroll.offset();
+        let (top, bottom) = (bounds.top() + offset.y, bounds.bottom() + offset.y);
+        let shift = if top < view.top() {
+            view.top() - top
+        } else if bottom > view.bottom() {
+            (view.bottom() - bottom).max(view.top() - top)
+        } else {
+            return;
+        };
+        scroll.set_offset(point(
+            offset.x,
+            (offset.y + shift).clamp(-scroll.max_offset().y, px(0.)),
+        ));
+    }
+
     /// Up and Down move focus round the category list without selecting, as on the web.
     pub(in crate::app) fn step_settings_category(
         &mut self,
@@ -577,6 +611,7 @@ impl Music {
                 let busy = matches!(update_action, AboutUpdateAction::Busy);
                 let action = div()
                     .id("update-action")
+                    .track_focus(&self.about_controls[0])
                     .keyboard_control_on(self.theme, rgb(DIALOG_SURFACE))
                     .flex_shrink_0()
                     .px(px(12.))
@@ -657,6 +692,7 @@ impl Music {
                                     self.library.check_updates,
                                     self.theme,
                                 )
+                                .track_focus(&self.about_controls[1])
                                 .on_click(cx.listener(
                                     |view, _, _, cx| {
                                         view.set_check_updates(!view.library.check_updates, cx)
@@ -684,6 +720,7 @@ impl Music {
                                         self.library.auto_install_updates,
                                         self.theme,
                                     )
+                                    .track_focus(&self.about_controls[2])
                                     .on_click(cx.listener(
                                         |view, _, _, cx| {
                                             view.set_auto_install_updates(
@@ -698,6 +735,7 @@ impl Music {
                     .child(
                         about_row("Project website", "github.com/AksharP5/yt-music-gpui")
                             .id("music-project")
+                            .track_focus(&self.about_controls[3])
                             .keyboard_control_on(self.theme, rgb(DIALOG_SURFACE))
                             .cursor_pointer()
                             .on_click(|_, _, cx| {

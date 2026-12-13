@@ -787,6 +787,145 @@ fn home_update_banner_keeps_its_place_while_installing() -> anyhow::Result<()> {
     })
 }
 
+/// Tab onto an About control past the fold scrolls the section to show it, as a browser does,
+/// with its whole focus ring, and the wheel still scrolls away from it afterwards.
+#[test]
+#[ignore = "requires X11 pixel capture and isolated guest data"]
+fn tab_brings_each_about_control_into_view() -> anyhow::Result<()> {
+    use crate::app::SettingsSection::About;
+    use crate::updates::{InstallKind, ReleaseInfo, UpdateStatus, Version};
+    use gpui::{ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, px, size};
+
+    check_cache_window(async |mut ui| {
+        let release = ReleaseInfo {
+            version: Version {
+                major: 9,
+                minor: 1,
+                patch: 0,
+            },
+            url: "https://github.com/AksharP5/yt-music-gpui/releases/tag/v9.1.0".into(),
+        };
+        let failed = UpdateStatus::ManualRequired {
+            release: release.clone(),
+            reason: "Install manifest path mismatch for LICENSE, or XDG_DATA_HOME changed \
+                     since installation"
+                .into(),
+        };
+        for (width, height, status) in [
+            (360., 480., UpdateStatus::Available(release.clone())),
+            (850., 680., failed),
+        ] {
+            ui.update(|view, window, cx| {
+                window.resize(size(px(width), px(height)));
+                view.update_install_kind = InstallKind::LinuxHome;
+                view.open_overlay(Overlay::Settings, window, cx);
+                view.settings_section = About;
+                view.settings_listed = false;
+                view.update_status = status;
+                cx.notify();
+            });
+            ui.frame().await;
+            // Rows: version, Updates, two toggles, Project website.
+            let row = |view: &crate::app::Music, row: usize| {
+                let scroll = &view.overlay_scroll;
+                (
+                    scroll.bounds_for_item(row).unwrap() + scroll.offset(),
+                    scroll.bounds(),
+                )
+            };
+            ui.update(|view, _, _| {
+                let (website, shown) = row(view, 4);
+                assert!(
+                    website.bottom() > shown.bottom(),
+                    "Project website must start below the fold at {width}"
+                );
+            });
+            let mut reached = [false; 4];
+            for _ in 0..12 {
+                ui.key("tab").await;
+                ui.frame().await;
+                ui.update(|view, window, _| {
+                    let Some(control) = view
+                        .about_controls
+                        .iter()
+                        .position(|handle| handle.is_focused(window))
+                    else {
+                        return;
+                    };
+                    reached[control] = true;
+                    // The ring reaches 2px outside its control.
+                    let (focused, shown) = row(view, control + 1);
+                    let ring = focused.dilate(px(2.));
+                    assert!(
+                        ring.top() >= shown.top() - px(0.5)
+                            && ring.bottom() <= shown.bottom() + px(0.5),
+                        "control {control} or its ring out of view at {width}: {ring:?} in {shown:?}"
+                    );
+                    if control != 3 {
+                        return;
+                    }
+                    // Project website is its whole row, so its ring's blue band runs along
+                    // the row's top and bottom edges.
+                    let image = super::render::capture(window, &format!("about-website-{width}"));
+                    let scale = window.scale_factor();
+                    let device = |n: gpui::Pixels| (f32::from(n) * scale).round() as i64;
+                    let (left, right) = (device(focused.left()) + 4, device(focused.right()) - 4);
+                    let blue = |x: i64, y: i64| {
+                        let [r, g, b, _] = image.get_pixel(x as u32, y as u32).0;
+                        r.abs_diff(0x3e) < 40 && g.abs_diff(0xa6) < 40 && b > 215
+                    };
+                    let edge = |y: gpui::Pixels| {
+                        (device(y) - 2..=device(y) + 2).any(|y| {
+                            y >= 0
+                                && y < i64::from(image.height())
+                                && (left..right).filter(|&x| blue(x, y)).count() as i64 * 10
+                                    >= (right - left) * 9
+                        })
+                    };
+                    assert!(
+                        edge(focused.top()) && edge(focused.bottom()),
+                        "Project website's ring must show its top and bottom edges at {width}"
+                    );
+                });
+            }
+            assert_eq!(reached, [true; 4], "Tab must reach every About control");
+            for _ in 0..8 {
+                ui.key("shift-tab").await;
+                ui.frame().await;
+                if ui.update(|view, window, _| view.about_controls[0].is_focused(window)) {
+                    break;
+                }
+            }
+            let (offset, center) = ui.update(|view, window, _| {
+                assert!(view.about_controls[0].is_focused(window));
+                let (action, shown) = row(view, 1);
+                assert!(
+                    action.top() >= shown.top() - px(0.5) && action.bottom() <= shown.bottom(),
+                    "Shift+Tab must bring the update action back into view at {width}"
+                );
+                (view.overlay_scroll.offset().y, shown.center())
+            });
+            let wheel = if offset < px(0.) { 80. } else { -80. };
+            ui.dispatch([PlatformInput::Scroll(ScrollEvent {
+                position: center,
+                delta: ScrollDelta::Pixels(point(px(0.), px(wheel))),
+                modifiers: Default::default(),
+                touch_phase: TouchPhase::Moved,
+                source: ScrollSource::Pointer,
+            })]);
+            ui.frame().await;
+            ui.frame().await;
+            ui.update(|view, _, _| {
+                assert_ne!(
+                    view.overlay_scroll.offset().y,
+                    offset,
+                    "the wheel must still scroll the section at {width}"
+                );
+            });
+        }
+    })
+}
+
 mod focus_return {
     use super::super::navigation::{check_cache_window, reply};
     use super::super::render::{key, wait_for_presented_frame};

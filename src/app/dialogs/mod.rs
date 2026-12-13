@@ -526,6 +526,10 @@ impl Music {
             index.map_or(0, |index| (index + 1) % controls.len())
         };
         window.focus(&controls[next], cx);
+        if matches!(self.overlay, Some(Overlay::Settings)) {
+            self.reveal_about_control(window);
+            cx.notify();
+        }
         let to_category = self.focused_settings_category(window);
         if to_category.is_some() || (backward && from_category.is_some()) {
             self.settings_category_stop = to_category;
