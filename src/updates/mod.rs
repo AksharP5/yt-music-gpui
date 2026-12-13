@@ -239,7 +239,7 @@ pub enum InstallFailure {
     /// The release pins a helper runtime only `install.sh` can upgrade, so retrying cannot succeed.
     #[cfg_attr(
         not(all(target_os = "linux", target_arch = "x86_64")),
-        allow(dead_code, reason = "only the Linux self-updater checks runtime pins")
+        expect(dead_code, reason = "only the Linux self-updater checks runtime pins")
     )]
     RuntimeUpgradeRequired(String),
     Other(String),
