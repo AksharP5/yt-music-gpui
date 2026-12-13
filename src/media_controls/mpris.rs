@@ -1,6 +1,6 @@
 //! MPRIS over the D-Bus session bus.
 
-use super::{Event, PlaybackStatus, Published, State};
+use super::{Event, PlaybackStatus, Published, State, tray::Tray};
 use crate::{library::Repeat, player::PlaybackSpeed};
 use anyhow::Result;
 use std::{
@@ -99,6 +99,7 @@ pub(super) fn serve(
         .serve_at(PATH, AppPlayer(player))?
         .name(NAME)?
         .build()?;
+    let tray_events = events.clone();
     let bus = connection.inner().clone();
     let _disconnect = connection.inner().executor().spawn(
         async move {
@@ -111,12 +112,26 @@ pub(super) fn serve(
         },
         "MPRIS disconnect",
     );
+    let mut tray = None;
     let mut previous = properties(&State::default());
     while updates.recv().is_ok() {
-        let (state, seeked) = {
+        let (state, seeked, in_tray) = {
             let mut published = published.lock().unwrap_or_else(PoisonError::into_inner);
-            (published.state.clone(), published.seeked.take())
+            (
+                published.state.clone(),
+                published.seeked.take(),
+                published.in_tray,
+            )
         };
+        if in_tray != tray.is_some() {
+            tray = in_tray
+                .then(|| Tray::show(tray_events.clone()))
+                .transpose()
+                .unwrap_or_else(|error| {
+                    eprintln!("Could not show the tray icon: {error}");
+                    None
+                });
+        }
         let properties = properties(&state);
         let changed: HashMap<_, _> = properties
             .iter()

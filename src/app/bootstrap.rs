@@ -432,6 +432,8 @@ impl Music {
             window_handle: None,
             window_bounds: None,
             idle_quit: None,
+            #[cfg(windows)]
+            notification_icon: None,
             update_install_kind: InstallKind::detect(),
             update_status: UpdateStatus::Idle,
             update_dismissed: None,
@@ -508,6 +510,9 @@ impl Music {
         self.video_transparent = false;
         self.player_slide = None;
         self.idle_quit = None;
+        if let Some(controls) = &self.media_controls {
+            controls.show_in_tray(false);
+        }
         self.artwork.set_scale(window.scale_factor());
         self.video = self
             .player

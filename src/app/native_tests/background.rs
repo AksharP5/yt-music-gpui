@@ -1,4 +1,4 @@
-//! Closing the window keeps playing on Linux, and MPRIS Raise opens it again.
+//! Closing the window keeps playing on Linux, and MPRIS Raise or the tray icon opens it again.
 use crate::{
     app::{CatalogRequests, Music, Playback, Route, Startup, lifecycle},
     library::Repeat,
@@ -10,6 +10,7 @@ use anyhow::{Result, ensure};
 use gpui::{App, AppContext, AsyncApp, Entity, Task, WindowHandle};
 use std::{
     cell::Cell,
+    collections::HashMap,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -237,6 +238,160 @@ fn reopening_a_playlist_after_find_shows_all_songs() -> Result<()> {
             })
         },
     )
+}
+
+/// The desktop's tray host, which hears every item that registers.
+struct TrayHost(async_channel::Sender<String>);
+
+#[zbus::interface(name = "org.kde.StatusNotifierWatcher")]
+impl TrayHost {
+    fn register_status_notifier_item(&self, service: String) {
+        self.0.try_send(service).unwrap();
+    }
+}
+
+/// Owns the tray host's name on the session bus until dropped.
+fn start_tray_host() -> (zbus::blocking::Connection, async_channel::Receiver<String>) {
+    let (registered, registrations) = async_channel::unbounded();
+    let host = zbus::blocking::connection::Builder::session()
+        .unwrap()
+        .serve_at("/StatusNotifierWatcher", TrayHost(registered))
+        .unwrap()
+        .name("org.kde.StatusNotifierWatcher")
+        .unwrap()
+        .build()
+        .unwrap();
+    (host, registrations)
+}
+
+fn tray(name: &str, path: &'static str, interface: &'static str) -> zbus::blocking::Proxy<'static> {
+    let connection = zbus::blocking::Connection::session().unwrap();
+    zbus::blocking::proxy::Builder::<zbus::blocking::Proxy<'static>>::new(&connection)
+        .destination(name.to_owned())
+        .unwrap()
+        .path(path)
+        .unwrap()
+        .interface(interface)
+        .unwrap()
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()
+        .unwrap()
+}
+
+fn click_tray_menu(name: &str, label: &str) {
+    use zbus::zvariant::{OwnedValue, Value};
+    let menu = tray(name, "/MenuBar", "com.canonical.dbusmenu");
+    type Layout = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
+    let (_, (_, _, children)): (u32, Layout) = menu
+        .call("GetLayout", &(0, -1, Vec::<&str>::new()))
+        .unwrap();
+    let items: Vec<(i32, String)> = children
+        .iter()
+        .map(|child| {
+            let Value::Structure(item) = &**child else {
+                panic!("A menu item is a structure, not {child:?}")
+            };
+            let (Value::I32(id), Value::Dict(properties)) = (&item.fields()[0], &item.fields()[1])
+            else {
+                panic!("Unexpected menu item {item:?}")
+            };
+            (
+                *id,
+                properties.get::<&str, String>(&"label").unwrap().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        items
+            .iter()
+            .map(|(_, label)| label.as_str())
+            .collect::<Vec<_>>(),
+        ["Show", "Quit"]
+    );
+    let id = items.iter().find(|(_, item)| item == label).unwrap().0;
+    let _: () = menu
+        .call("Event", &(id, "clicked", Value::from(""), 0_u32))
+        .unwrap();
+}
+
+fn has_owner(name: &str) -> bool {
+    let connection = zbus::blocking::Connection::session().unwrap();
+    zbus::blocking::fdo::DBusProxy::new(&connection)
+        .unwrap()
+        .name_has_owner(name.try_into().unwrap())
+        .unwrap()
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "requires an isolated native desktop, private D-Bus and libmpv; local streams and null audio"]
+fn the_tray_icon_brings_back_the_window_and_quits() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().to_owned();
+    expect_quit("Quitting from the tray", move |cx, armed| {
+        let (host, registrations) = start_tray_host();
+        let window = open(cx, &path);
+        cx.spawn(async move |cx| {
+            let music = window.entity(cx).unwrap();
+            until(cx, "the first song playing", |cx| {
+                playing(&music, cx, SONGS[0])
+            })
+            .await;
+            assert!(
+                registrations.is_empty(),
+                "The tray shows the app only without a window"
+            );
+            close_while_playing(window, cx).await;
+            let item = registrations.recv().await.unwrap();
+            assert_eq!(
+                item,
+                format!("org.kde.StatusNotifierItem-{}-1", std::process::id())
+            );
+            // Hosts read the item's properties all at once.
+            let mut icon: HashMap<String, zbus::zvariant::OwnedValue> = tray(
+                &item,
+                "/StatusNotifierItem",
+                "org.freedesktop.DBus.Properties",
+            )
+            .call("GetAll", &("org.kde.StatusNotifierItem",))
+            .unwrap();
+            assert_eq!(
+                String::try_from(icon.remove("IconName").unwrap()).unwrap(),
+                "yt-music-gpui"
+            );
+            assert!(
+                !bool::try_from(icon.remove("ItemIsMenu").unwrap()).unwrap(),
+                "A left click shows the window instead of the menu"
+            );
+            let pixmaps: Vec<(i32, i32, Vec<u8>)> =
+                icon.remove("IconPixmap").unwrap().try_into().unwrap();
+            assert!(!pixmaps.is_empty());
+            for (width, height, argb) in pixmaps {
+                assert_eq!(argb.len(), (width * height * 4) as usize);
+                assert!(argb.chunks(4).any(|pixel| pixel[0] == 255));
+            }
+
+            // A restarted tray host hears from the item again.
+            drop(host);
+            let (_host, registrations) = start_tray_host();
+            assert_eq!(registrations.recv().await.unwrap(), item);
+
+            click_tray_menu(&item, "Show");
+            until(cx, "the window reopened from the tray", |cx| {
+                cx.update(|cx| cx.windows().len() == 1)
+            })
+            .await;
+            let reopened = cx.update(|cx| cx.windows()[0].downcast::<Music>()).unwrap();
+            assert_eq!(reopened.entity(cx).unwrap(), music);
+            until(cx, "the tray icon removed", |_| !has_owner(&item)).await;
+
+            close_while_playing(reopened, cx).await;
+            assert_eq!(registrations.recv().await.unwrap(), item);
+            armed.set(Some(Instant::now()));
+            click_tray_menu(&item, "Quit");
+        })
+    })
+    .map(drop)
 }
 
 /// Runs the app until it quits by itself, which must happen after `check` arms it and

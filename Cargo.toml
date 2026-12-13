@@ -30,6 +30,9 @@ sha1 = "0.10"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 flate2 = "1"
+# Already built for GPUI and zbus.
+futures-lite = "2"
+resvg = { version = "0.46", default-features = false }
 sha2 = "0.10"
 zbus = "=5.19.0"
 
@@ -58,14 +61,17 @@ security-framework-sys = { version = "2", default-features = false }
 libloading = "0.8"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_ErrorReporting",
     "Win32_System_IO",
     "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
     "Win32_System_Pipes",
     "Win32_System_Threading",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
