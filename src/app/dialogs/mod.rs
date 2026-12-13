@@ -802,17 +802,27 @@ impl Music {
         dismiss: fn(&mut Self, &mut Window, &mut Context<Self>),
         cx: &Context<Self>,
     ) -> Div {
-        Self::dismiss_layer(dismiss, cx).occlude().child(
-            anchored()
-                .anchor(anchor)
-                .position(position)
-                .snap_to_window_with_margin(margin)
-                .child(
-                    div()
-                        .on_children_prepainted(self.covers_video())
-                        .child(body),
-                ),
-        )
+        Self::dismiss_layer(dismiss, cx)
+            .occlude()
+            .child(self.anchored_body(position, anchor, margin, body))
+    }
+
+    fn anchored_body(
+        &self,
+        position: Point<Pixels>,
+        anchor: Anchor,
+        margin: Pixels,
+        body: impl IntoElement,
+    ) -> Anchored {
+        anchored()
+            .anchor(anchor)
+            .position(position)
+            .snap_to_window_with_margin(margin)
+            .child(
+                div()
+                    .on_children_prepainted(self.covers_video())
+                    .child(body),
+            )
     }
 
     fn dismiss_action(
@@ -1013,9 +1023,22 @@ impl Music {
                     .text_color(self.theme.muted)
                     .child(subtitle.to_owned())
             }))
-            .children(actions);
-        self.anchored_menu(place.origin, px(0.), body, Self::close_overlay, cx)
+            .children(actions)
+            // As on the web, a More menu leaves the page live: a press outside closes it and
+            // still reaches what it landed on, and the page keeps its hover.
+            .occlude()
+            .on_mouse_down_out(cx.listener(|view, _, window, cx| view.close_overlay(window, cx)))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(Self::mouse_history),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(Self::mouse_history),
+            );
+        div()
             .id("menu-focus")
+            .child(self.anchored_body(place.origin, Anchor::TopLeft, px(0.), body))
             .into_any_element()
     }
 

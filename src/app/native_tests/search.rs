@@ -566,6 +566,93 @@ fn clicking_the_selected_search_filter_keeps_it_until_clear() -> anyhow::Result<
     })
 }
 
+/// As on the web, a filter or Back chosen from the keyboard leaves the next Tab on the first
+/// result, instead of starting again at the guide button, while the results of a typed search
+/// leave focus on the window.
+#[test]
+#[ignore = "requires an isolated native window"]
+fn keyboard_filter_and_back_tab_to_the_first_result() -> anyhow::Result<()> {
+    use super::navigation::reply;
+    use crate::app::ListRow;
+    use crate::app::sync::tests::page;
+
+    check_cache_window(async |mut ui| {
+        ui.update(|music, window, cx| {
+            music.account = None;
+            music.clear_account_state(cx);
+            window.focus(&music.search.focus_handle(cx), cx);
+            music
+                .search
+                .update(cx, |search, cx| search.set_query("tes".into(), cx));
+        });
+        ui.key("t").await;
+        ui.key("enter").await;
+        ui.update(|music, _, cx| {
+            reply(music, page(2, false), cx);
+        });
+        ui.frame().await;
+        ui.frame().await;
+        ui.update(|music, window, _| {
+            assert!(
+                music.focus.is_focused(window),
+                "a typed search leaves focus on the window"
+            );
+            assert!(matches!(
+                music.list_rows[..2],
+                [ListRow::Heading(_), ListRow::Item(0)]
+            ));
+        });
+        // The list holds the chips, the results' heading, then the first result.
+        let first_result = 2;
+
+        ui.update(|music, window, cx| window.focus(&music.page_start, cx));
+        ui.key("tab").await;
+        ui.update(|music, window, cx| {
+            assert_eq!(
+                music.detail_list.focused_item(window, cx),
+                Some(0),
+                "a filter chip"
+            );
+        });
+        ui.key("enter").await;
+        ui.update(|music, _, cx| {
+            assert!(matches!(destination(music), Route::Search(search) if search.filter != SearchFilter::All));
+            reply(music, page(2, false), cx);
+        });
+        ui.frame().await;
+        ui.frame().await;
+        ui.update(|music, window, cx| {
+            assert_eq!(
+                music.detail_list.focused_item(window, cx),
+                Some(first_result - 1),
+                "the filter focuses the heading over its results"
+            );
+        });
+        ui.key("tab").await;
+        ui.update(|music, window, cx| {
+            assert_eq!(
+                music.detail_list.focused_item(window, cx),
+                Some(first_result)
+            );
+        });
+
+        ui.key("alt-left").await;
+        ui.frame().await;
+        ui.frame().await;
+        ui.update(|music, _, _| {
+            assert!(matches!(destination(music), Route::Search(search) if search.filter == SearchFilter::All));
+        });
+        ui.key("tab").await;
+        ui.update(|music, window, cx| {
+            assert!(!music.guide_toggle.is_focused(window));
+            assert_eq!(
+                music.detail_list.focused_item(window, cx),
+                Some(first_result)
+            );
+        });
+    })
+}
+
 #[test]
 #[ignore = "requires an isolated native window"]
 fn composition_selects_within_the_marked_text() -> anyhow::Result<()> {

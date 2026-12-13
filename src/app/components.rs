@@ -159,24 +159,25 @@ pub(crate) trait KeyboardControl: StatefulInteractiveElement + Styled + Sized {
         surface: Hsla,
         update: impl FnOnce(StyleRefinement) -> StyleRefinement,
     ) -> Self {
-        self.focus_visible(move |style| {
-            // Chrome's focus ring, which the web uses for links and buttons: a 2px
-            // #3ea6ff band centered on the edge with a 1px white line outside it.
-            // Shadows leave inline text and control sizes unchanged, and the inner
-            // half stays visible when an ancestor clips the outer ring. GPUI fills
-            // outer shadows edge to edge, so the surface behind the control covers
-            // the blue under a transparent control.
-            let blue: Hsla = rgb(0x3ea6ff).into();
-            update(style).shadow(vec![
-                BoxShadow::new(px(0.), px(0.), theme.text).spread_radius(px(2.)),
-                BoxShadow::new(px(0.), px(0.), blue).spread_radius(px(1.)),
-                BoxShadow::new(px(0.), px(0.), surface),
-                BoxShadow::new(px(0.), px(0.), blue)
-                    .spread_radius(px(1.))
-                    .inset(),
-            ])
-        })
+        self.focus_visible(move |style| update(style).shadow(focus_ring_shadows(theme, surface)))
     }
+}
+
+/// Chrome's focus ring, which the web uses for links and buttons: a 2px #3ea6ff band
+/// centered on the edge with a 1px white line outside it. Shadows leave inline text and
+/// control sizes unchanged, and the inner half stays visible when an ancestor clips the
+/// outer ring. GPUI fills outer shadows edge to edge, so the surface behind the control
+/// covers the blue under a transparent control.
+pub(in crate::app) fn focus_ring_shadows(theme: Theme, surface: Hsla) -> Vec<BoxShadow> {
+    let blue: Hsla = rgb(0x3ea6ff).into();
+    vec![
+        BoxShadow::new(px(0.), px(0.), theme.text).spread_radius(px(2.)),
+        BoxShadow::new(px(0.), px(0.), blue).spread_radius(px(1.)),
+        BoxShadow::new(px(0.), px(0.), surface),
+        BoxShadow::new(px(0.), px(0.), blue)
+            .spread_radius(px(1.))
+            .inset(),
+    ]
 }
 
 impl<T: StatefulInteractiveElement + Styled> KeyboardControl for T {}

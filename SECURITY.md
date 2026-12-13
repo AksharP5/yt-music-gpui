@@ -19,6 +19,7 @@ You'll get a reply within a week. Fixes land on `main`; there are no maintained 
 - When the browser holds its cookie database locked, the app reads a copy instead. On Linux the copy is in `$XDG_RUNTIME_DIR`, and sign-in stops unless that directory is RAM-backed. macOS has no RAM-backed folder, so the copy goes to a new folder only you can open in your per-user temporary directory and is deleted as soon as it is read. If the app crashes during that read, the `yt-music-session-*` folder stays in the temporary directory until macOS clears it. Firefox and Zen keep that database unencrypted in your home folder anyway; Chromium-family values stay encrypted in the copy.
 - Signing out removes the saved session from the keyring and deletes the session file. Switching accounts replaces it.
 - An empty `account-saved` file in the app's data folder records that the keyring holds an account, so a keyring that can't be read is reported only to people who signed in. It holds no account data, and signing out removes it.
+- Automatic update checks send a read-only HTTPS request to `github.com/AksharP5/yt-music-gpui/releases/latest` without following redirects and without cookies or account data, validating that the redirect points to a stable `vX.Y.Z` tag in this repository. Automatic checks can be turned off in **Settings → About**.
 
 In scope: anything that exposes, persists or sends the session somewhere other than YouTube; local privilege or file-permission problems; code execution through crafted service responses. Out of scope: YouTube's own services, and anything that requires an already-compromised user account on your machine.
 
@@ -41,6 +42,15 @@ The app removes inherited Python import-path overrides from its yt-dlp commands.
 Signed-in and some guest playback runs YouTube's player JavaScript through Deno with yt-dlp's flags, which grant no file, process, network or environment permissions; only Deno's own cache and storage area are writable. This is Deno's permission sandbox, not an operating-system sandbox: a bug in Deno's JavaScript engine could give that code your user's access. Keep a system Deno updated; the private copy updates when you re-run the installer.
 
 The installer refuses root, asks before running any package command with sudo, rejects archive paths and links, and anchors destination writes to checked directory descriptors. The app only prefers private tools whose file and parent directories through `HOME` belong to the current user and are not writable by group or others. This does not defend against root or another process already running as your user. Uninstall checks its manifest and file hashes; it keeps modified files, library data, settings and saved accounts.
+
+### In-app Linux home-folder updates
+
+On x86_64 Linux installs created in your home folder with `install.sh`, the app can install newer stable releases directly from **Settings → About** or via the separate opt-in **Install updates automatically** toggle (off by default). It never downloads or runs `install.sh`, never invokes `sudo`, and never falls back to checksum-only installation:
+
+- Resolves the exact `vX.Y.Z` tag through GitHub's git-ref API (peeling annotated tags to the exact commit SHA) and downloads the tarball, `.sha256`, and Sigstore attestation bundle over HTTPS with a strict GitHub host allowlist and no cookies or credentials.
+- Verifies both the archive's SHA-256 checksum and its signed SLSA build provenance attestation via `gh attestation verify` running with an isolated temporary configuration and no credentials, pinning `--repo`, `--signer-workflow`, `--source-ref`, `--source-digest`, `--deny-self-hosted-runners`, and the GitHub Actions OIDC issuer, and checking the verified subject digest in the JSON output.
+- Unpacks the archive in Rust without following links or path segments, checks `runtime-pins.json` against the installed `yt-dlp` hash and Deno version, checks required shared libraries, and verifies the staged binary's `--version` output before replacing anything.
+- Requires a valid `install-manifest.json`, safe user-owned non-group/world-writable directories (`O_NOFOLLOW`), and an unmodified installed binary. User-modified non-binary files are preserved, replacements follow the installer's two-phase `previous_sha256` atomic write protocol with rollback on error, and restarts happen only when you click **Restart to update**. If verification or runtime checks fail, the installation stays untouched and the app offers **Open release**.
 
 ## Packages
 

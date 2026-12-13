@@ -23,6 +23,7 @@ use crate::{
     song_text::{self, Content as SongText, Query as TextQuery},
     theme::Theme,
     track_state,
+    updates::{self, InstallKind, UpdateStatus},
     watch::{MediaPair, QueueChip, Watch, WatchContinuation, WatchMode, WatchPage},
 };
 use gpui::{prelude::*, *};
@@ -104,6 +105,12 @@ pub enum Startup {
     Guest,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpdateCheckMode {
+    Automatic,
+    Manual,
+}
+
 pub struct Music {
     #[cfg(test)]
     renders: usize,
@@ -142,7 +149,8 @@ pub struct Music {
     /// A key went down since the last mouse press, the web's "keyboard in use".
     keyboard_in_use: bool,
     /// Like the web, a page reached while the keyboard is in use takes focus to its
-    /// first control once it has drawn.
+    /// first control, or search results to the start of their first result, once it
+    /// has drawn.
     focus_page: bool,
     /// The card a shelf arrow pressed from the keyboard brought in, to focus once drawn.
     card_focus: Option<usize>,
@@ -306,6 +314,12 @@ pub struct Music {
     window_bounds: Option<WindowBounds>,
     /// Quits a windowless app that has stopped playing; see `lifecycle`.
     idle_quit: Option<Task<()>>,
+    update_install_kind: InstallKind,
+    update_status: UpdateStatus,
+    update_dismissed: Option<updates::Version>,
+    update_failures: u32,
+    update_check_in_flight: Option<UpdateCheckMode>,
+    update_timer: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
