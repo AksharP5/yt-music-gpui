@@ -69,7 +69,9 @@ To upgrade, replace the app from a newer `.dmg`. To remove it, move it to the Tr
 
 ### Updates
 
-Installed builds check GitHub Releases for newer stable versions and show a banner when one is available (configurable in **Settings > About**). On x86_64 Linux home-folder installs created with `install.sh`, you can install verified updates in-app (or opt in to automatic installs) when `gh` is installed; updates verify both SHA-256 and signed GitHub build provenance, leave your install untouched and offer **Open release** if verification fails or helper pins change, and only apply on **Restart to update**. macOS, Windows and Linux system packages are notify-only. See [SECURITY.md](SECURITY.md) for details.
+Installed builds check GitHub Releases for newer stable versions and show a banner when one is available (configurable in **Settings > About**). Version 0.2.53 and earlier can't check, so upgrade from them once the way you installed them.
+
+On x86_64 Linux home-folder installs created with `install.sh`, you can install verified updates in-app (automatic installs are opt-in and off by default). This needs `gh` 2.68.0 or newer on your `PATH`, the first version with the verification options the updater uses; Ubuntu 24.04 and Debian 13 package older versions. Updates verify both SHA-256 and signed GitHub build provenance, with no checksum-only fallback. If `gh` is unavailable, verification fails or a release changes helpers or system libraries, your install stays untouched and **Open release** appears; run `install.sh` again to upgrade. The new version starts when you click **Restart to update** or next open the app. macOS, Windows and Linux system packages are notify-only. See [SECURITY.md](SECURITY.md) for details.
 
 ## Sign in
 
