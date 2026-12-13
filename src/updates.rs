@@ -107,23 +107,21 @@ impl InstallKind {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn has_safe_home_manifest(home: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
     let manifest = home.join(".local/share/yt-music-gpui/install-manifest.json");
     let Ok(meta) = std::fs::symlink_metadata(&manifest) else {
         return false;
     };
-    if !meta.file_type().is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        meta.uid() == unsafe { libc::geteuid() } && (meta.mode() & 0o022 == 0)
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
+    meta.file_type().is_file()
+        && meta.uid() == unsafe { libc::geteuid() }
+        && (meta.mode() & 0o022 == 0)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn has_safe_home_manifest(_home: &Path) -> bool {
+    false
 }
 
 fn is_dev_build_path(exe: &Path) -> bool {
