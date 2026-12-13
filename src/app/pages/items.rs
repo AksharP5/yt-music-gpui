@@ -275,7 +275,8 @@ fn row_title(title: impl IntoElement, text: &str, size: f32, gap: f32, theme: Th
 }
 
 impl Music {
-    /// A row thumbnail that swaps to a play glyph while its row is hovered.
+    /// A row thumbnail that swaps to a play glyph while its row is hovered, or
+    /// while it holds keyboard focus when `focused` is set, as on the web.
     /// Video and episode frames keep 16:9 instead of being cropped square.
     pub(in crate::app) fn row_thumbnail(
         &mut self,
@@ -284,6 +285,7 @@ impl Music {
         shape: ArtworkShape,
         wide: bool,
         group: Option<&'static str>,
+        focused: bool,
     ) -> AnyElement {
         let height = if wide { edge * 9. / 16. } else { edge };
         let image = url.and_then(|url| self.artwork.get(url, size(px(edge), px(height))));
@@ -319,7 +321,10 @@ impl Music {
         };
         frame
             .child(art)
-            .children(group.map(|group| self.play_scrim(group, radius)))
+            .children(group.map(|group| {
+                self.play_scrim(group, radius)
+                    .when(focused, |scrim| scrim.visible())
+            }))
             .into_any_element()
     }
 
@@ -932,6 +937,7 @@ impl Music {
                 item.artwork_shape(),
                 item.track().is_some_and(|t| t.details.wide_thumbnail),
                 has_play.then_some("music-row"),
+                false,
             );
             let song = item.track().is_some_and(|track| !track.details.unavailable);
             let art = if song {
@@ -1409,6 +1415,12 @@ impl Music {
         } else {
             "music-row"
         };
+        let focus = window.use_keyed_state(("song-focus", index), cx, |_, cx| {
+            cx.focus_handle().tab_index(0).tab_stop(true)
+        });
+        let focus = focus.read(cx);
+        let keyboard_controls =
+            !unavailable && window.last_input_was_keyboard() && focus.contains_focused(window, cx);
         let art = if style == RowStyle::Album {
             div()
                 // Below 616px the web narrows the track number column to 32px.
@@ -1423,12 +1435,13 @@ impl Music {
                 .when(!active, |d| {
                     d.child(
                         div()
+                            .when(keyboard_controls, |d| d.invisible())
                             .group_hover("music-row", |d| d.invisible())
                             .child((index + 1).to_string()),
                     )
                     .child(
                         div()
-                            .invisible()
+                            .when(!keyboard_controls, |d| d.invisible())
                             .group_hover("music-row", |d| d.visible())
                             .absolute()
                             .child(icon("play", 24., self.theme.text)),
@@ -1463,6 +1476,7 @@ impl Music {
                     item.artwork_shape(),
                     wide,
                     (!active).then_some(if channel { "channel-row" } else { group }),
+                    keyboard_controls && !channel,
                 )
             }
         };
@@ -1513,12 +1527,6 @@ impl Music {
             }
             (_, None) => (self.collection_subtitle_runs(&item), None),
         };
-        let focus = window.use_keyed_state(("song-focus", index), cx, |_, cx| {
-            cx.focus_handle().tab_index(0).tab_stop(true)
-        });
-        let focus = focus.read(cx);
-        let keyboard_controls =
-            !unavailable && window.last_input_was_keyboard() && focus.contains_focused(window, cx);
         // Album and playlist songs can be selected, like the web's.
         let selectable =
             !unavailable && (song_table || matches!(style, RowStyle::Album | RowStyle::Playlist));
@@ -1739,7 +1747,8 @@ impl Music {
         let Some(track) = track.cloned() else {
             row = row.child(
                 self.item_row_menu("collection-menu", index, "music-row", cx)
-                    .size(px(36.)),
+                    .size(px(36.))
+                    .when(keyboard_controls, |menu| menu.opacity(1.)),
             );
             return wrap_row(row).into_any_element();
         };

@@ -326,6 +326,7 @@ impl Music {
             ArtworkShape::Square,
             track.details.wide_thumbnail,
             Some("suggestion-row"),
+            false,
         );
         div()
             .id(("suggestion-row", index))

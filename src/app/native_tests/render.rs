@@ -3907,6 +3907,131 @@ fn a_focused_song_row_button_shows_its_whole_focus_ring() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires an isolated X11 desktop and ImageMagick to read search row actions"]
+fn a_keyboard_focused_search_row_shows_its_play_glyph_and_more_button() -> Result<()> {
+    use serde_json::json;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let window = ui.window;
+        ui.update(|music, window, cx| {
+            music.account = None;
+            music.route = Route::Search(crate::app::Search::new(
+                "test",
+                crate::search::SearchScope::Catalog,
+            ));
+            music.page = crate::app::sync::tests::page(1, false);
+            music.page.shelves[0].items.insert(
+                0,
+                crate::catalog::Item::Collection(
+                    serde_json::from_value(json!({
+                        "id": "MPREb_synthetic", "title": "Synthetic album", "subtitle": "Album"
+                    }))
+                    .unwrap(),
+                ),
+            );
+            music.rebuild_rows();
+            window.focus(&music.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        let shot = |window: WindowHandle<Music>, cx: &mut AsyncApp| {
+            window
+                .update(cx, |_, window, _| capture(window, "search-row-actions"))
+                .unwrap()
+        };
+        // White pixels in an area: the play glyph and More's dots. The thumbnail
+        // placeholder is grey and the row's text sits outside both areas.
+        let white = |image: &image::RgbaImage, (left, top, right, bottom): (u32, u32, u32, u32)| {
+            (top..bottom)
+                .flat_map(|y| (left..right).map(move |x| (x, y)))
+                .filter(|&(x, y)| image.get_pixel(x, y).0[..3].iter().all(|&c| c > 230))
+                .count()
+        };
+        // The album's line in the page list, in device pixels, with room for its ring.
+        let item = ui.update(|music, window, _| {
+            let row = music
+                .list_rows
+                .iter()
+                .position(|row| matches!(row, crate::app::ListRow::Item(_)))
+                .unwrap();
+            let item = music
+                .detail_list
+                .state
+                .bounds_for_item(row + usize::from(music.detail_list.inline_header))
+                .unwrap();
+            let device = |n: gpui::Pixels| (f32::from(n) * window.scale_factor()) as u32;
+            (
+                device(item.left()),
+                device(item.top()).saturating_sub(8),
+                device(item.right()),
+                device(item.bottom()) + 8,
+            )
+        });
+        let mut previous = shot(window, ui.cx);
+        let mut unfocused = previous.clone();
+        let mut row = None;
+        for _ in 0..60 {
+            ui.key("tab").await;
+            let image = shot(window, ui.cx);
+            let ring = new_ring_bounds(&previous, &image, item);
+            if let Some((left, top, right, bottom)) = ring
+                && right - left > 400
+            {
+                row = Some((left, top, right, bottom));
+                unfocused = previous;
+                previous = image;
+                break;
+            }
+            previous = image;
+        }
+        let (left, top, right, bottom) = row.expect("No Tab stop focused the album's row");
+        let scale = ui.update(|_, window, _| window.scale_factor());
+        let device = |n: f32| (n * scale).round() as u32;
+        // Inside the ring: the 56px thumbnail 8px in, and the 36px More button 8px from the end.
+        let art = (
+            left + device(12.),
+            top + device(16.),
+            left + device(60.),
+            bottom - device(16.),
+        );
+        let more = (
+            right - device(40.),
+            top + device(24.),
+            right - device(12.),
+            bottom - device(24.),
+        );
+        assert_eq!(
+            white(&unfocused, art),
+            0,
+            "An unfocused row shows its artwork"
+        );
+        assert_eq!(white(&unfocused, more), 0, "An unfocused row hides More");
+        assert!(
+            white(&previous, art) > 0,
+            "Keyboard focus must show the play glyph over the art"
+        );
+        assert!(
+            white(&previous, more) > 0,
+            "Keyboard focus must show the row's More button"
+        );
+        // Tab leaves the row through its More button, after which it looks unfocused again.
+        for _ in 0..4 {
+            ui.key("tab").await;
+            let image = shot(window, ui.cx);
+            if white(&image, art) == 0 {
+                assert_eq!(
+                    white(&image, more),
+                    0,
+                    "More must hide once focus leaves the row"
+                );
+                return;
+            }
+        }
+        panic!("The play glyph stayed after focus left the row");
+    })
+}
+
+#[test]
 #[ignore = "requires an isolated X11 desktop and ImageMagick to read the top result's focus ring"]
 fn a_focused_top_result_shows_its_ring_inside_the_card() -> Result<()> {
     super::navigation::check_cache_window(async |mut ui| {

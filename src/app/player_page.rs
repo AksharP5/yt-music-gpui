@@ -1574,6 +1574,7 @@ impl Music {
             ArtworkShape::Square,
             wide,
             Some("related-row"),
+            false,
         );
         let target = item.clone();
         let menu_target = item.clone();
