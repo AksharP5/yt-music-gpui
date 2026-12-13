@@ -41,8 +41,8 @@ define_class!(
 );
 
 /// Menu items hold their target weakly, so this keeps it alive with the icon.
-struct MenuBarItem {
-    item: Retained<NSStatusItem>,
+pub(in crate::app) struct MenuBarItem {
+    pub(in crate::app) item: Retained<NSStatusItem>,
     _target: Retained<Target>,
 }
 
