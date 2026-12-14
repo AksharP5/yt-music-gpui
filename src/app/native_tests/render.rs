@@ -1411,6 +1411,46 @@ fn home_song_mixes_rows_rate_songs_on_hover() -> Result<()> {
     })
 }
 
+/// From the keyboard the pointer can rest anywhere, so a guest's Dislike prompt hangs below
+/// the row's Like and Dislike, where the web puts it, rather than at the pointer.
+#[test]
+#[ignore = "requires an isolated native window and isolated guest data"]
+fn keyboard_dislike_prompt_hangs_below_the_rating_buttons() -> Result<()> {
+    use crate::app::SignInPrompt;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let mut page = crate::app::sync::tests::page(2, false);
+        page.shelves[0].title = "Song mixes".into();
+        resize_for_render(&mut ui, (1280., 800.), |music, _, _| {
+            set_responsive_page(music, Route::Home, page, false);
+        });
+        ui.frame().await;
+        // The first row spans x 346..782 and y 178..226. Its Like starts at x 647.5 and
+        // Dislike ends at y 220.
+        ui.hover(point(px(600.), px(202.))).await;
+        ui.click(point(px(665.), px(202.)), gpui::MouseButton::Left);
+        ui.frame().await;
+        ui.hover(point(px(1200.), px(700.))).await;
+        ui.key("tab").await;
+        ui.key("enter").await;
+        ui.update(|music, _, _| {
+            assert!(
+                matches!(
+                    music.overlay,
+                    Some(Overlay::SignInPrompt(SignInPrompt::Dislike))
+                ),
+                "Enter on Dislike asks a guest to sign in"
+            );
+            assert_eq!(
+                music.overlay_anchor,
+                Some(point(px(647.5), px(220.))),
+                "the prompt hangs below Like and Dislike, not at the pointer"
+            );
+            assert!(music.library.queue.current().is_none(), "nothing plays");
+        });
+    })
+}
+
 #[test]
 #[ignore = "requires an isolated native window; synthetic artist response only"]
 fn narrow_top_songs_truncate_each_byline_column() -> Result<()> {

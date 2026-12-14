@@ -936,9 +936,17 @@ impl Music {
             self.theme,
         )
         .size(px(36.))
-        .on_click(cx.listener(move |view, _, window, cx| {
+        .on_click(cx.listener(move |view, click: &ClickEvent, window, cx| {
             cx.stop_propagation();
             view.toggle_dislike(&dislike_track, window, cx);
+            // The web hangs a guest's sign-in prompt below the Like and Dislike pair. From
+            // the keyboard the pointer may be anywhere, so anchor to the pair instead.
+            if let ClickEvent::Keyboard(key) = click
+                && matches!(view.overlay, Some(Overlay::SignInPrompt(_)))
+            {
+                let pair_left = key.bounds.left() - px(36. + 2.5);
+                view.overlay_anchor = Some(point(pair_left, key.bounds.bottom()));
+            }
         }));
         (like, dislike)
     }
