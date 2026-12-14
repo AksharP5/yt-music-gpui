@@ -5,6 +5,9 @@
 //! icon in the notification area, which opens the window again.
 
 use super::*;
+use anyhow::Context as _;
+use serde::{Deserialize, Serialize};
+use std::{fs, path::Path};
 
 /// How long a windowless app waits without playing before it quits.
 #[cfg(not(test))]
@@ -97,11 +100,24 @@ pub(in crate::app) fn open(
 ) -> anyhow::Result<WindowHandle<Music>> {
     // The close rules below decide when to quit, on every platform.
     cx.set_quit_mode(QuitMode::Explicit);
-    let window = cx.open_window(window_options(centered(cx)), |window, cx| {
-        cx.new(|cx| build(window, cx))
+    let (display_id, bounds) = saved_window(cx).unwrap_or_else(|| (None, centered(cx)));
+    let window = cx.open_window(window_options(display_id, bounds), |window, cx| {
+        cx.new(|cx| {
+            let mut music = build(window, cx);
+            music.window_bounds = Some(bounds);
+            music
+        })
     })?;
     cx.set_global(Running(window.entity(cx)?));
     cx.on_app_quit(|cx| {
+        if let Some(Running(music)) = cx.try_global::<Running>()
+            && let Some(window) = music.read(cx).window_handle
+        {
+            let bounds = music.read(cx).window_bounds;
+            let _ = window.update(cx, |_, window, cx| {
+                save_window(window, restorable_bounds(window, bounds), cx)
+            });
+        }
         if cx.has_global::<Running>() {
             cx.remove_global::<Running>();
         }
@@ -126,22 +142,172 @@ pub(in crate::app) fn open(
     Ok(window)
 }
 
+const WINDOW_FILE: &str = "window.json";
+
+/// The phone layout below 616 px is checked against the web down to 360 px. On macOS the
+/// window buttons in the header need room beside it.
+#[cfg(not(target_os = "macos"))]
+pub(in crate::app) const WINDOW_MIN_SIZE: Size<Pixels> = size(px(360.), px(480.));
+#[cfg(target_os = "macos")]
+pub(in crate::app) const WINDOW_MIN_SIZE: Size<Pixels> =
+    size(px(360. + WINDOW_BUTTONS_WIDTH), px(480.));
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub(in crate::app) struct SavedWindow {
+    pub display: Option<String>,
+    pub bounds: Bounds<Pixels>,
+    pub maximized: bool,
+}
+
+impl SavedWindow {
+    fn window_bounds(&self, bounds: Bounds<Pixels>) -> WindowBounds {
+        if self.maximized {
+            WindowBounds::Maximized(bounds)
+        } else {
+            WindowBounds::Windowed(bounds)
+        }
+    }
+}
+
+pub(in crate::app) struct Screen {
+    pub id: DisplayId,
+    pub uuid: String,
+    pub bounds: Bounds<Pixels>,
+    pub visible_bounds: Bounds<Pixels>,
+}
+
+/// The saved window on its display, sized to fit it, or `None` when that display is
+/// gone or the window's center is off it.
+pub(in crate::app) fn reopened_window(
+    saved: &SavedWindow,
+    screens: &[Screen],
+) -> Option<(DisplayId, WindowBounds)> {
+    let screen = screens
+        .iter()
+        .find(|screen| saved.display.as_ref() == Some(&screen.uuid))?;
+    let size = saved
+        .bounds
+        .size
+        .min(&screen.visible_bounds.size)
+        .max(&WINDOW_MIN_SIZE);
+    let bounds = Bounds::new(saved.bounds.origin, size);
+    screen
+        .bounds
+        .contains(&bounds.center())
+        .then(|| (screen.id, saved.window_bounds(bounds)))
+}
+
+fn saved_window(cx: &App) -> Option<(Option<DisplayId>, WindowBounds)> {
+    let saved = read_saved_window(&crate::dirs::data()?)?;
+    // Wayland ignores a window's position, and X11 reports it inconsistently.
+    if cfg!(target_os = "linux") {
+        let bounds = Bounds::centered(None, saved.bounds.size.max(&WINDOW_MIN_SIZE), cx);
+        return Some((None, saved.window_bounds(bounds)));
+    }
+    let screens: Vec<Screen> = cx
+        .displays()
+        .iter()
+        .filter_map(|display| {
+            Some(Screen {
+                id: display.id(),
+                uuid: display.uuid().ok()?.to_string(),
+                bounds: display.bounds(),
+                visible_bounds: display.visible_bounds(),
+            })
+        })
+        .collect();
+    reopened_window(&saved, &screens).map(|(id, bounds)| (Some(id), bounds))
+}
+
+fn save_window(window: &Window, bounds: WindowBounds, cx: &App) {
+    let saved = SavedWindow {
+        display: window
+            .display(cx)
+            .and_then(|display| display.uuid().ok())
+            .map(|uuid| uuid.to_string()),
+        bounds: bounds.get_bounds(),
+        maximized: matches!(bounds, WindowBounds::Maximized(_)),
+    };
+    let written = crate::dirs::data()
+        .context("Could not find your user data directory")
+        .and_then(|directory| write_saved_window(&directory, &saved));
+    if let Err(error) = written {
+        eprintln!("Could not remember where the window was: {error:#}");
+    }
+}
+
+pub(in crate::app) fn read_saved_window(directory: &Path) -> Option<SavedWindow> {
+    let bytes = fs::read(directory.join(WINDOW_FILE)).ok()?;
+    serde_json::from_slice(&bytes)
+        .inspect_err(|error| eprintln!("Could not read where the window was: {error}"))
+        .ok()
+}
+
+pub(in crate::app) fn write_saved_window(
+    directory: &Path,
+    saved: &SavedWindow,
+) -> anyhow::Result<()> {
+    fs::create_dir_all(directory)?;
+    // tempfile passes the paths directly to Win32 when it persists
+    // the file, so use the extended-length paths on Windows.
+    #[cfg(windows)]
+    let directory = &directory.canonicalize()?;
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    serde_json::to_writer(&mut file, saved)?;
+    file.persist(directory.join(WINDOW_FILE))?;
+    Ok(())
+}
+
+/// Where the window goes back to, given where it last went back to. A maximized or full
+/// screen window keeps the content size it last had as an ordinary window: X11 reports
+/// the frame it fills, and macOS full screen a frame that includes the title bar.
+pub(in crate::app) fn restorable_bounds(
+    window: &Window,
+    last: Option<WindowBounds>,
+) -> WindowBounds {
+    let fullscreen = window.is_fullscreen();
+    let maximized = !fullscreen && window.is_maximized();
+    let bounds = match last {
+        Some(last) if fullscreen || maximized => last.get_bounds(),
+        _ => Bounds::new(
+            window.window_bounds().get_bounds().origin,
+            window.viewport_size(),
+        ),
+    };
+    if maximized {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    }
+}
+
 fn centered(cx: &App) -> WindowBounds {
     WindowBounds::Windowed(Bounds::centered(None, size(px(1320.), px(860.)), cx))
 }
 
-fn window_options(bounds: WindowBounds) -> WindowOptions {
-    WindowOptions {
+fn window_options(display_id: Option<DisplayId>, bounds: WindowBounds) -> WindowOptions {
+    let options = WindowOptions {
         window_bounds: Some(bounds),
-        // The phone layout below 616 px is checked against the web down to 360 px.
-        window_min_size: Some(size(px(360.), px(480.))),
+        display_id,
+        window_min_size: Some(WINDOW_MIN_SIZE),
         titlebar: Some(TitlebarOptions {
             title: Some("YouTube Music".into()),
             ..Default::default()
         }),
         app_id: Some("yt-music-gpui".into()),
         ..Default::default()
-    }
+    };
+    #[cfg(target_os = "macos")]
+    let options = WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            appears_transparent: true,
+            traffic_light_position: Some(WINDOW_BUTTONS_ORIGIN),
+            ..options.titlebar.unwrap_or_default()
+        }),
+        app_owns_titlebar_drag: true,
+        ..options
+    };
+    options
 }
 
 /// Raises the window, or opens a new one where the last one closed.
@@ -151,7 +317,7 @@ pub(in crate::app) fn show_window(music: Entity<Music>, cx: &mut App) {
         return;
     }
     let bounds = music.read(cx).window_bounds.unwrap_or_else(|| centered(cx));
-    let opened = cx.open_window(window_options(bounds), |window, cx| {
+    let opened = cx.open_window(window_options(None, bounds), |window, cx| {
         music.update(cx, |music, cx| music.attach_window(window, cx));
         music.clone()
     });
@@ -171,15 +337,9 @@ pub(in crate::app) fn window_should_close(window: &mut Window, cx: &mut App) -> 
         return true;
     };
     let close = music.update(cx, |music, cx| {
-        // A window closed from fullscreen opens again beside the others. macOS reports
-        // the frame with its title bar but opens windows by their content size.
-        music.window_bounds = Some(match window.window_bounds() {
-            WindowBounds::Windowed(bounds) => {
-                WindowBounds::Windowed(Bounds::new(bounds.origin, window.viewport_size()))
-            }
-            WindowBounds::Fullscreen(bounds) => WindowBounds::Windowed(bounds),
-            bounds => bounds,
-        });
+        let bounds = restorable_bounds(window, music.window_bounds);
+        music.window_bounds = Some(bounds);
+        save_window(window, bounds, cx);
         music
             .video
             .as_ref()

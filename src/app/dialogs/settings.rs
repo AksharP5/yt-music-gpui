@@ -823,16 +823,18 @@ impl Music {
                     );
             }
         }
+        let viewport = window.viewport_size();
+        // The web's sizes include its 1px border.
+        let width = px(if viewport.width >= px(936.) {
+            902.
+        } else {
+            570.
+        })
+        .min(viewport.width - px(46.));
         let body = overlay_surface()
-            // The web's sizes include its 1px border.
-            .w(px(if window.viewport_size().width >= px(936.) {
-                902.
-            } else {
-                570.
-            }))
-            .max_w(window.viewport_size().width - px(46.))
+            .w(width)
             .h(px(585.))
-            .max_h(window.viewport_size().height - px(48.))
+            .max_h(viewport.height - self.dialog_margin(viewport, width, px(24.)) * 2.)
             .flex()
             .flex_col()
             .rounded(px(3.))

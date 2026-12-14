@@ -103,10 +103,12 @@ impl Music {
                         div()
                             .h(px(HEADER_HEIGHT))
                             .flex_shrink_0()
-                            .px(px(16.))
+                            .pl(px(16. + self.window_buttons))
+                            .pr(px(16.))
                             .flex()
                             .items_center()
                             .gap(px(12.))
+                            .map(|row| header::window_drag_area(row, cx))
                             .child(
                                 icon_button(
                                     "guide-close",

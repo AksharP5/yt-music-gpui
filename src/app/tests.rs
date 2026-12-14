@@ -343,6 +343,31 @@ fn header_search_field_starts_where_the_web_puts_it() {
 }
 
 #[test]
+fn window_buttons_move_the_search_field_only_where_it_would_crowd_the_logo() {
+    use super::header::{search_field_left, search_left};
+
+    let buttons = 72.;
+    let closest_to_logo = search_left(1150., true, false);
+    for width in 936..=2400 {
+        let width = width as f32;
+        for (compact, search) in [(false, false), (false, true), (true, false), (true, true)] {
+            if compact && !search && width < 1150. {
+                continue;
+            }
+            let web = search_left(width, compact, search);
+            let case = format!("{width}px, guide collapsed: {compact}, search: {search}");
+            assert_eq!(search_field_left(width, compact, search, 0.), web, "{case}");
+            let field = search_field_left(width, compact, search, buttons);
+            if web >= buttons + closest_to_logo {
+                assert_eq!(field, web, "{case}");
+            } else {
+                assert_eq!(field, buttons + closest_to_logo, "{case}");
+            }
+        }
+    }
+}
+
+#[test]
 fn page_refresh_keeps_the_pending_sidebar_and_rejects_older_pages() {
     let mut requests = CatalogRequests::new();
     requests.request(Query::Home, 0, 0, 0, None).unwrap();
@@ -680,4 +705,109 @@ fn the_restored_position_applies_once_and_only_to_its_song() {
     listening.restored = Some(restored());
     assert_eq!(listening.take_restored(Some(&track("stopped"))), Some(42.));
     assert_eq!(listening.take_restored(Some(&track("stopped"))), None);
+}
+
+#[test]
+fn the_window_reopens_on_its_display_sized_to_fit_or_centered_without_it() {
+    use super::lifecycle::{SavedWindow, Screen, reopened_window};
+    use gpui::{Bounds, DisplayId, WindowBounds, point, size};
+
+    let laptop = Screen {
+        id: DisplayId::new(1),
+        uuid: "laptop".into(),
+        bounds: Bounds::new(point(px(0.), px(0.)), size(px(1512.), px(982.))),
+        visible_bounds: Bounds::new(point(px(0.), px(33.)), size(px(1512.), px(949.))),
+    };
+    let monitor = Screen {
+        id: DisplayId::new(2),
+        uuid: "monitor".into(),
+        bounds: Bounds::new(point(px(0.), px(0.)), size(px(3840.), px(2160.))),
+        visible_bounds: Bounds::new(point(px(0.), px(25.)), size(px(3840.), px(2135.))),
+    };
+    let saved = |display: &str, x: f32, width: f32, height: f32, maximized| SavedWindow {
+        display: Some(display.into()),
+        bounds: Bounds::new(point(px(x), px(90.)), size(px(width), px(height))),
+        maximized,
+    };
+    let at = |x: f32, width: f32, height: f32| {
+        Bounds::new(point(px(x), px(90.)), size(px(width), px(height)))
+    };
+    let screens = [laptop, monitor];
+
+    assert_eq!(
+        reopened_window(&saved("monitor", 2500., 1100., 720., false), &screens),
+        Some((
+            DisplayId::new(2),
+            WindowBounds::Windowed(at(2500., 1100., 720.))
+        ))
+    );
+    assert_eq!(
+        reopened_window(&saved("laptop", 140., 1100., 720., true), &screens),
+        Some((
+            DisplayId::new(1),
+            WindowBounds::Maximized(at(140., 1100., 720.))
+        ))
+    );
+    assert_eq!(
+        reopened_window(&saved("laptop", 0., 2400., 1300., false), &screens),
+        Some((
+            DisplayId::new(1),
+            WindowBounds::Windowed(at(0., 1512., 949.))
+        ))
+    );
+    // A window opens at the size it is given, below its resize minimum too, so a saved
+    // size below it comes back at the minimum: wider on macOS for the window buttons.
+    let minimum = if cfg!(target_os = "macos") {
+        432.
+    } else {
+        360.
+    };
+    assert_eq!(
+        reopened_window(&saved("laptop", 140., 200., 100., false), &screens),
+        Some((
+            DisplayId::new(1),
+            WindowBounds::Windowed(at(140., minimum, 480.))
+        ))
+    );
+    assert_eq!(
+        reopened_window(&saved("laptop", 140., 200., 700., false), &screens),
+        Some((
+            DisplayId::new(1),
+            WindowBounds::Windowed(at(140., minimum, 700.))
+        ))
+    );
+    assert_eq!(
+        reopened_window(&saved("unplugged", 140., 1100., 720., false), &screens),
+        None
+    );
+    assert_eq!(
+        reopened_window(&saved("laptop", 2500., 1100., 720., false), &screens),
+        None
+    );
+    let unknown_display = SavedWindow {
+        display: None,
+        ..saved("laptop", 140., 1100., 720., false)
+    };
+    assert_eq!(reopened_window(&unknown_display, &screens), None);
+}
+
+#[test]
+fn the_saved_window_survives_a_restart_and_a_missing_or_damaged_record_is_ignored() {
+    use super::lifecycle::{SavedWindow, read_saved_window, write_saved_window};
+    use gpui::{Bounds, point, size};
+
+    let directory = tempfile::tempdir().unwrap();
+    let directory = directory.path().join("new");
+    assert_eq!(read_saved_window(&directory), None);
+
+    let saved = SavedWindow {
+        display: Some("monitor".into()),
+        bounds: Bounds::new(point(px(140.), px(90.)), size(px(1100.), px(720.))),
+        maximized: true,
+    };
+    write_saved_window(&directory, &saved).unwrap();
+    assert_eq!(read_saved_window(&directory), Some(saved));
+
+    std::fs::write(directory.join("window.json"), "{").unwrap();
+    assert_eq!(read_saved_window(&directory), None);
 }

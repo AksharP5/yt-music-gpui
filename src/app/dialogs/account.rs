@@ -338,7 +338,8 @@ impl Music {
             };
             // The spacer covers the button, so the anchor's flip to fit lands the prompt
             // just above it.
-            return Self::dismiss_layer(Self::close_overlay, cx)
+            return self
+                .dismiss_layer(Self::close_overlay, cx)
                 .occlude()
                 .child(
                     anchored().position(point(left, button.top())).child(
