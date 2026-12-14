@@ -269,6 +269,23 @@ impl Music {
         div().size_full().relative().child(page).into_any_element()
     }
 
+    #[cfg(target_os = "macos")]
+    pub(in crate::app) fn track_window_buttons(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let buttons = if window.is_fullscreen() {
+            0.
+        } else {
+            WINDOW_BUTTONS_WIDTH
+        };
+        if self.window_buttons != buttons {
+            self.window_buttons = buttons;
+            cx.notify();
+        }
+    }
+
     pub(in crate::app) fn sidebar_width(&self, width: f32) -> f32 {
         if width < MINI_GUIDE_FROM {
             0.
@@ -554,6 +571,11 @@ impl Render for Music {
                 // A More menu blocks only the page's scrolling; dialogs block everything.
                 .when(more_menu, |layer| {
                     layer.on_scroll(|_, _, cx| cx.stop_propagation())
+                })
+                // Clear of the header, where the layer taking focus would stop a press from
+                // moving the window on macOS.
+                .when(more_menu && self.window_buttons > 0., |layer| {
+                    layer.top(px(HEADER_HEIGHT))
                 })
                 .when(!more_menu, |layer| layer.occlude())
                 .child(overlay)

@@ -32,6 +32,68 @@ pub fn reopen(cx: &mut App) {
     }
 }
 
+/// What the menu bar and the Dock menu ask of the app, with or without its window.
+#[cfg(target_os = "macos")]
+pub enum MenuCommand {
+    About,
+    CheckForUpdates,
+    Settings,
+    PlayPause,
+    Next,
+    Previous,
+    VolumeUp,
+    VolumeDown,
+    Shuffle,
+    Repeat,
+}
+
+#[cfg(target_os = "macos")]
+pub fn menu_command(command: MenuCommand, cx: &mut App) {
+    let Some(Running(music)) = cx.try_global::<Running>() else {
+        return;
+    };
+    let music = music.clone();
+    match command {
+        MenuCommand::About => open_settings(music, SettingsSection::About, false, cx),
+        MenuCommand::CheckForUpdates => open_settings(music, SettingsSection::About, true, cx),
+        MenuCommand::Settings => open_settings(music, SettingsSection::General, false, cx),
+        MenuCommand::PlayPause => music.update(cx, |music, cx| music.toggle_play(cx)),
+        MenuCommand::Next => music.update(cx, |music, cx| music.skip_next(cx)),
+        MenuCommand::Previous => music.update(cx, |music, cx| music.previous(cx)),
+        MenuCommand::VolumeUp => music.update(cx, |music, cx| music.step_volume(10., cx)),
+        MenuCommand::VolumeDown => music.update(cx, |music, cx| music.step_volume(-10., cx)),
+        MenuCommand::Shuffle => music.update(cx, |music, cx| music.shuffle_queue(cx)),
+        MenuCommand::Repeat => music.update(cx, |music, cx| music.cycle_repeat(cx)),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn open_settings(music: Entity<Music>, section: SettingsSection, check: bool, cx: &mut App) {
+    cx.defer(move |cx| {
+        show_window(music.clone(), cx);
+        let Some(window) = music.read(cx).window_handle else {
+            return;
+        };
+        let opened = window.update(cx, |_, window, cx| {
+            music.update(cx, |music, cx| {
+                music.open_overlay(Overlay::Settings, window, cx);
+                music.settings_section = section;
+                music.settings_listed = section == SettingsSection::General;
+                let checkable = matches!(
+                    music.update_status,
+                    UpdateStatus::Idle | UpdateStatus::UpToDate { .. } | UpdateStatus::Failed(_)
+                );
+                if check && checkable {
+                    music.check_for_updates(true, cx);
+                }
+            });
+        });
+        if let Err(error) = opened {
+            eprintln!("Could not open Settings: {error:#}");
+        }
+    });
+}
+
 pub(in crate::app) fn open(
     cx: &mut App,
     build: impl FnOnce(&mut Window, &mut Context<Music>) -> Music,
@@ -219,7 +281,7 @@ fn centered(cx: &App) -> WindowBounds {
 }
 
 fn window_options(display_id: Option<DisplayId>, bounds: WindowBounds) -> WindowOptions {
-    WindowOptions {
+    let options = WindowOptions {
         window_bounds: Some(bounds),
         display_id,
         window_min_size: Some(WINDOW_MIN_SIZE),
@@ -229,7 +291,23 @@ fn window_options(display_id: Option<DisplayId>, bounds: WindowBounds) -> Window
         }),
         app_id: Some("yt-music-gpui".into()),
         ..Default::default()
-    }
+    };
+    #[cfg(target_os = "macos")]
+    let options = WindowOptions {
+        // macOS adds room for the window buttons.
+        window_min_size: Some(size(
+            WINDOW_MIN_SIZE.width + px(WINDOW_BUTTONS_WIDTH),
+            WINDOW_MIN_SIZE.height,
+        )),
+        titlebar: Some(TitlebarOptions {
+            appears_transparent: true,
+            traffic_light_position: Some(WINDOW_BUTTONS_ORIGIN),
+            ..options.titlebar.unwrap_or_default()
+        }),
+        app_owns_titlebar_drag: true,
+        ..options
+    };
+    options
 }
 
 /// Raises the window, or opens a new one where the last one closed.

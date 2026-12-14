@@ -343,6 +343,31 @@ fn header_search_field_starts_where_the_web_puts_it() {
 }
 
 #[test]
+fn window_buttons_move_the_search_field_only_where_it_would_crowd_the_logo() {
+    use super::header::{search_field_left, search_left};
+
+    let buttons = 72.;
+    let closest_to_logo = search_left(1150., true, false);
+    for width in 936..=2400 {
+        let width = width as f32;
+        for (compact, search) in [(false, false), (false, true), (true, false), (true, true)] {
+            if compact && !search && width < 1150. {
+                continue;
+            }
+            let web = search_left(width, compact, search);
+            let case = format!("{width}px, guide collapsed: {compact}, search: {search}");
+            assert_eq!(search_field_left(width, compact, search, 0.), web, "{case}");
+            let field = search_field_left(width, compact, search, buttons);
+            if web >= buttons + closest_to_logo {
+                assert_eq!(field, web, "{case}");
+            } else {
+                assert_eq!(field, buttons + closest_to_logo, "{case}");
+            }
+        }
+    }
+}
+
+#[test]
 fn page_refresh_keeps_the_pending_sidebar_and_rejects_older_pages() {
     let mut requests = CatalogRequests::new();
     requests.request(Query::Home, 0, 0, 0, None).unwrap();

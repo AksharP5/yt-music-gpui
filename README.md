@@ -9,7 +9,7 @@ A fast, native YouTube Music client for Linux and macOS, built with Rust and GPU
 - Player page with Up next, synced timed lyrics, credits, comments and related music.
 - Sign in with your browser session to use your YouTube Music library, edit playlists and keep history in sync, or browse and play in guest mode.
 - Keeps playing after you close the window (on macOS, click the Dock icon or use the menu bar icon's Show and Quit; on Linux with MPRIS, launch again or use the system tray icon's Show and Quit; on Windows, click the notification area icon) and picks up where you left off after a restart.
-- Responsive down to a 360x480 window, with keyboard shortcuts and system media controls (MPRIS on Linux, Now Playing in Control Center on macOS).
+- Responsive down to a 360x480 window (432x480 on macOS, where the window buttons sit in the header), with keyboard shortcuts and system media controls (MPRIS on Linux, Now Playing in Control Center on macOS).
 - Volume levelled between songs like the YouTube Music website (needs mpv 0.38 or newer).
 
 Measured on real hardware, an Arch Linux desktop (Intel Core i5-14400F, NVIDIA RTX 5060, Hyprland on Wayland), with a release build of [commit `b0b6de9`](https://github.com/AksharP5/yt-music-gpui/commit/b0b6de9bd2fd5a064e9803b6a3c00289887ece55) in guest mode with a fresh profile:
@@ -88,7 +88,7 @@ The browser can close afterwards. Start with `--guest` to skip the saved account
 
 ## Keyboard shortcuts
 
-Press `?` in the app for this list. `ESC` closes dialogs, fullscreen or search. For `CTRL/CMD`, use Command on macOS and Ctrl on Linux or Windows.
+Press `?` in the app for this list. `ESC` closes dialogs, fullscreen or search. For `CTRL/CMD`, use Command on macOS and Ctrl on Linux or Windows. On macOS, Command + up or down arrow also changes the volume outside text fields, Command + , opens Settings, and Control + Command + F enters or leaves full screen.
 
 ### Playback
 

@@ -387,6 +387,9 @@ impl Music {
             fullscreen_reply_by: None,
             video_transparent: false,
             window_title: "YouTube Music".into(),
+            window_buttons: 0.,
+            #[cfg(target_os = "macos")]
+            window_drag: false,
             video_error: None,
             video_click: None,
             active_id: None,
@@ -617,6 +620,10 @@ impl Music {
             view.artwork.set_scale(window.scale_factor());
             view.window_bounds = Some(lifecycle::restorable_bounds(window, view.window_bounds));
         });
+        #[cfg(target_os = "macos")]
+        let window_buttons = cx.observe_window_bounds(window, Self::track_window_buttons);
+        #[cfg(target_os = "macos")]
+        self.track_window_buttons(window, cx);
         self._subscriptions = vec![
             subscription,
             activation,
@@ -624,6 +631,8 @@ impl Music {
             visibility,
             focus_lost,
             rescale,
+            #[cfg(target_os = "macos")]
+            window_buttons,
         ];
         window.focus(&self.focus, cx);
     }

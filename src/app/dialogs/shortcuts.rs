@@ -99,7 +99,14 @@ impl Music {
             .id("overlay-body")
             .w(px(sheet))
             .max_w(relative(if stacked { 1. } else { 0.95 }))
-            .max_h(viewport.height - px(48.))
+            .max_h(
+                viewport.height
+                    - self.dialog_margin(
+                        viewport,
+                        px(sheet).min(viewport.width * if stacked { 1. } else { 0.95 }),
+                        px(24.),
+                    ) * 2.,
+            )
             .overflow_y_scroll()
             .track_scroll(&self.overlay_scroll)
             .p(px(24.))
