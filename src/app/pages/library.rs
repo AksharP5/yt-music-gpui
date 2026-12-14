@@ -109,16 +109,16 @@ impl Music {
     }
 
     /// Whether this empty page should show the web's signed-out sign-in prompt
-    /// instead of a local heading, filter chips, or plain empty message.
+    /// instead of a local heading or plain empty message. Guests save albums,
+    /// playlists and podcasts locally, so only those filters promise a local save;
+    /// following an artist needs an account.
     pub(in crate::app) fn guest_empty_prompt(&self) -> bool {
         if self.account.is_some() || !self.rows.is_empty() {
             return false;
         }
         match self.route {
-            Route::Recent | Route::Library(Section::History) => true,
-            Route::Saved | Route::Library(_) => {
-                guest_collections(&self.library.saved).next().is_none()
-            }
+            Route::Recent | Route::Library(Section::History | Section::Artists) => true,
+            Route::Saved => guest_collections(&self.library.saved).next().is_none(),
             _ => false,
         }
     }
