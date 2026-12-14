@@ -416,6 +416,7 @@ pub(super) fn is_safe_executable(path: &Path) -> bool {
     is_reg && owner_ok && not_writable && executable
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(super) fn find_safe_tool_on_path(tool_name: &str, path_env: Option<&OsStr>) -> Option<PathBuf> {
     std::env::split_paths(path_env?)
         .filter(|dir| dir.is_absolute())
