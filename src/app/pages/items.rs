@@ -1366,7 +1366,7 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let item = self.rows[index].clone();
+        let item = self.row_at(index).clone();
         if let Item::Navigation(link) = item {
             return self
                 .navigation(link, ("browse-link", index), cx)

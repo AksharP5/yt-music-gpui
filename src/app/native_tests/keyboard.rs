@@ -3094,7 +3094,7 @@ fn tab_carries_on_from_a_focused_row_that_scrolled_away() -> anyhow::Result<()> 
             let ListRow::Item(next) = view.list_rows[source + 1] else {
                 panic!("the following row must be a song");
             };
-            view.rows[next].title().to_owned()
+            view.row_at(next).title().to_owned()
         });
         keys(&["tab"], ui.cx).await;
         ui.key("enter").await;

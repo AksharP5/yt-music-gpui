@@ -249,7 +249,7 @@ impl PlaylistModel {
 
     fn check_rows(&self, view: &Music, step: impl std::fmt::Debug) {
         assert_eq!(view.rows.len(), self.rows.len(), "{step:?}: row count");
-        for (index, (&row, item)) in self.rows.iter().zip(&view.rows).enumerate() {
+        for (index, (&row, item)) in self.rows.iter().zip(view.row_items()).enumerate() {
             let crate::catalog::Item::Track(track) = item else {
                 panic!("{step:?}: expected a track at row {index}");
             };
@@ -758,7 +758,7 @@ fn playlist_edits_coalesce_while_one_readback_is_loading() -> Result<()> {
             fresh.shelves[0].items.drain(..3);
             deliver(view, latest, Ok(fresh), cx);
             assert_eq!(view.rows.len(), 1);
-            assert_eq!(view.rows[0].id(), "00000000003");
+            assert_eq!(view.row_at(0).id(), "00000000003");
         });
     })
 }
@@ -779,7 +779,7 @@ fn playlist_reload_retains_a_move_until_its_order_is_visible() -> Result<()> {
             "A visibly old order cannot cancel the move readback"
         );
         assert_eq!(
-            view.rows[0].id(),
+            view.row_at(0).id(),
             "00000000002",
             "Reload must retain the acknowledged order"
         );
@@ -787,7 +787,7 @@ fn playlist_reload_retains_a_move_until_its_order_is_visible() -> Result<()> {
         fresh.shelves[0].items.rotate_right(1);
         deliver(view, metadata, Ok(fresh), cx);
         deliver(view, guide_read, Ok(guide("alpha", "3 tracks")), cx);
-        assert_eq!(view.rows[0].id(), "00000000002");
+        assert_eq!(view.row_at(0).id(), "00000000002");
         assert!(view.error.is_none());
 
         view.navigate(Route::Browse(BrowseLink::new("VLbeta", "Beta")), cx);
@@ -818,7 +818,7 @@ fn playlist_reload_retains_a_move_until_its_order_is_visible() -> Result<()> {
             "Retaining order must preserve a newer library edit"
         );
         assert_eq!(
-            view.rows.iter().map(|row| row.id()).collect::<Vec<_>>(),
+            view.row_items().map(|row| row.id()).collect::<Vec<_>>(),
             ["00000000001", "00000000002", "00000000000", "00000000000"],
             "A retained order includes a newer acknowledged append"
         );
@@ -832,7 +832,7 @@ fn playlist_reload_retains_a_move_until_its_order_is_visible() -> Result<()> {
         deliver(view, latest, Ok(fresh), cx);
         deliver(view, guide_read, Ok(guide("beta", "3 tracks")), cx);
         assert_eq!(
-            view.rows.iter().map(|row| row.id()).collect::<Vec<_>>(),
+            view.row_items().map(|row| row.id()).collect::<Vec<_>>(),
             ["00000000001", "00000000002", "00000000000", "00000000000"],
             "Coalesced moves retain their final order rather than replaying intermediate commands"
         );
@@ -942,8 +942,8 @@ fn playlist_move_across_a_page_boundary_keeps_the_displaced_song() -> Result<()>
             100,
             "A first-page refresh must keep the displaced last song of that page"
         );
-        assert_eq!(view.rows[49].id(), "00000000050");
-        assert_eq!(view.rows[50].id(), "00000000049");
+        assert_eq!(view.row_at(49).id(), "00000000050");
+        assert_eq!(view.row_at(50).id(), "00000000049");
     })
 }
 
@@ -969,7 +969,7 @@ fn playlist_move_revalidation_keeps_loaded_page_boundaries() -> Result<()> {
             100,
             "Revalidating the first page must keep the second loaded page"
         );
-        assert_eq!(view.rows[50].id(), "00000000050");
+        assert_eq!(view.row_at(50).id(), "00000000050");
         assert!(view.page.continuation.is_some());
     })
 }
@@ -997,8 +997,7 @@ fn playlist_reload_cannot_settle_a_move_beyond_its_first_page() -> Result<()> {
             "A short reply must retain the loaded order that includes the acknowledged move"
         );
         let index_of = |id: &str| {
-            view.rows
-                .iter()
+            view.row_items()
                 .position(|row| row.id() == id)
                 .unwrap_or_else(|| panic!("Reload lost track {id}"))
         };
@@ -1124,12 +1123,12 @@ fn playlist_reopening_during_a_move_does_not_capture_loading_rows() -> Result<()
             let metadata = view.catalog_requests.pending.try_recv().unwrap();
             deliver(view, browse, Ok(playlist(3, false, "3 tracks")), cx);
             assert_eq!(view.rows.len(), 3, "An acknowledgment during reopening must not replace valid rows with the loading placeholder");
-            assert_eq!(view.rows[0].id(), "00000000002");
+            assert_eq!(view.row_at(0).id(), "00000000002");
             let mut fresh = playlist(3, false, "3 tracks");
             fresh.shelves[0].items.rotate_right(1);
             deliver(view, metadata, Ok(fresh), cx);
             assert_eq!(view.rows.len(), 3);
-            assert_eq!(view.rows[0].id(), "00000000002");
+            assert_eq!(view.row_at(0).id(), "00000000002");
         });
         ui.frame().await;
         super::render::capture_frame(window, ui.cx, "playlist-reopened-after-move");
@@ -1307,7 +1306,7 @@ fn playlist_reload_cannot_settle_an_edit_acknowledged_after_it_started() -> Resu
                     let reload = if reflects_move { fresh.clone() } else { server };
                     deliver(view, page_read, Ok(reload), cx);
                     assert_eq!(
-                        row_ids(&view.rows),
+                        row_ids(&view.row_items().cloned().collect::<Vec<_>>()),
                         row_ids(&fresh.shelves[0].items),
                         "Reload lost the confirmed order or a server row in {id}"
                     );
@@ -1967,7 +1966,7 @@ fn playlist_edits_refresh_details_without_replacing_loaded_songs() -> Result<()>
         ui.update(|view, window, cx| {
             let before = view.detail_list.state.logical_scroll_top();
             assert_eq!(before.item_ix, 401);
-            let anchor = view.rows[400].id().to_owned();
+            let anchor = view.row_at(400).id().to_owned();
             view.request(Query::Revalidate(Box::new(Query::SidebarPlaylists)), cx);
             let older_guide = view.catalog_requests.pending.try_recv().unwrap();
             confirm(view, window, remove_row("synthetic", 0), cx);
@@ -1976,7 +1975,7 @@ fn playlist_edits_refresh_details_without_replacing_loaded_songs() -> Result<()>
             fresh.header = playlist_header("499 tracks", None);
             deliver(view, job, Ok(fresh), cx);
             assert_eq!(view.rows.len(), 499, "Refreshing details must retain all loaded songs");
-            assert_eq!(view.rows[399].id(), anchor);
+            assert_eq!(view.row_at(399).id(), anchor);
             assert_eq!(view.page.header.as_ref().unwrap().stats, "499 tracks");
             assert!(view.page.continuation.is_some());
             let after = view.detail_list.state.logical_scroll_top();
@@ -2166,7 +2165,7 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 let job = view.catalog_requests.pending.try_recv().expect("Reload follows the fresh continuation to find the visible occurrence");
                 assert!(matches!(job.query,Query::More { ref token,.. } if token.token()=="fresh-page-2"));
                 view.catalog_result(CatalogResult::fixture(job, Ok(response(&[("Songs",(50..500).rev().collect())],Some("fresh-tail"),true))), cx);
-                assert_eq!(view.rows[0].id(),format!("{:011}",900));
+                assert_eq!(view.row_at(0).id(),format!("{:011}",900));
                 assert!(matches!(view.overlay,Some(Overlay::Track { index:Some(99),.. })),"Menu follows the occurrence after the server reorder");
                 assert!(view.sync.page_reload.is_none());
                 view.overlay = None;
@@ -2175,10 +2174,10 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 view.key_down(&event,window,cx);
                 let job = std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok()).collect::<Vec<_>>().into_iter().find(|job| job.query.target()==CatalogTarget::Page).unwrap();
                 let mut fresh = response(&[("Songs",(50..500).rev().collect())],None,true);
-                fresh.shelves[0].items.insert(0,view.rows[0].clone());
+                fresh.shelves[0].items.insert(0,view.row_at(0).clone());
                 view.catalog_result(CatalogResult::fixture(job, Ok(fresh)), cx);
                 assert_eq!(view.rows.len(),451);
-                assert_eq!(view.rows[50].id(),format!("{:011}",450));
+                assert_eq!(view.row_at(50).id(),format!("{:011}",450));
                 assert!(view.page.continuation.is_none());
                 cx.notify();
             }).unwrap();
@@ -2301,7 +2300,7 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 view.catalog_result(CatalogResult::fixture(job, Ok(response(&[("Today",vec![2,0]),("Yesterday",vec![4])],Some("fresh"),false))), cx);
                 let display = view.list_rows.iter().map(|row| match row {
                     crate::app::ListRow::Heading(index)=>view.page.shelves[*index].title.clone(),
-                    crate::app::ListRow::Item(index)=>view.rows[*index].id().to_owned(),
+                    crate::app::ListRow::Item(index)=>view.row_at(*index).id().to_owned(),
                     _=>panic!("Unexpected History row")
                 }).collect::<Vec<_>>();
                 assert_eq!(display,vec!["Today".into(),format!("{:011}",2),format!("{:011}",0),"Yesterday".into(),format!("{:011}",4),format!("{:011}",5),"Last week".into(),format!("{:011}",3)]);

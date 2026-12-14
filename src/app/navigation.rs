@@ -703,7 +703,7 @@ impl Music {
 
     /// The page the row at `index` opens, unless it plays instead.
     pub(in crate::app) fn row_route(&self, index: usize) -> Option<Route> {
-        self.rows.get(index).and_then(Route::of_item)
+        self.row_item(index).and_then(Route::of_item)
     }
 
     /// Where a link to `route` goes. A guest's Liked Music is the local list of liked songs.
@@ -933,6 +933,18 @@ impl Music {
         }
     }
 
+    pub(in crate::app) fn row_item(&self, row: usize) -> Option<&Item> {
+        self.rows.get(&self.page.shelves, row)
+    }
+
+    pub(in crate::app) fn row_at(&self, row: usize) -> &Item {
+        self.rows.at(&self.page.shelves, row)
+    }
+
+    pub(in crate::app) fn row_items(&self) -> impl Iterator<Item = &Item> {
+        self.rows.iter(&self.page.shelves)
+    }
+
     pub(in crate::app) fn rebuild_rows(&mut self) {
         #[cfg(test)]
         {
@@ -942,7 +954,7 @@ impl Music {
         self.list_rows.clear();
         self.append_rows(0);
         if let Some(Overlay::Track { track, index, .. }) = &mut self.overlay {
-            *index = self.rows.iter().position(|item| matches!(item, Item::Track(current) if current.id == track.id && current.details.set_video_id == track.details.set_video_id));
+            *index = self.rows.iter(&self.page.shelves).position(|item| matches!(item, Item::Track(current) if current.id == track.id && current.details.set_video_id == track.details.set_video_id));
         }
         if self.route.is_home() || matches!(self.route, Route::Explore) {
             self.detail_list.state.remeasure();
@@ -961,14 +973,16 @@ impl Music {
         let start = self.playlist_rows_end();
         self.list_rows.truncate(start);
         self.shelf_heights.truncate(first_shelf);
+        self.rows.truncate(first_shelf);
         let sectioned = self.page.header.is_some();
         let podcast_show = self.route.is_podcast_show();
         let browse_sections = self.browse_sections();
         let search_all =
             matches!(&self.route, Route::Search(search) if search.filter == SearchFilter::All);
         for (index, shelf) in self.page.shelves.iter().enumerate().skip(first_shelf) {
+            let first = self.rows.len();
+            self.rows.push(shelf);
             if self.history_groups() {
-                self.rows.extend(shelf.items.iter().cloned());
                 continue;
             }
             let featured = search_all && shelf.layout == ShelfLayout::Featured;
@@ -989,18 +1003,17 @@ impl Music {
                 }
                 self.list_rows.push(ListRow::Featured {
                     shelf: index,
-                    first: self.rows.len(),
+                    first,
                 });
             } else if carousel {
                 self.list_rows.push(ListRow::Shelf(index));
             } else if !shelf.title.is_empty() {
                 self.list_rows.push(ListRow::Heading(index));
             }
-            for (item_index, item) in shelf.items.iter().enumerate() {
+            for item_index in 0..shelf.items.len() {
                 if !carousel && !(featured && item_index <= 3) {
-                    self.list_rows.push(ListRow::Item(self.rows.len()));
+                    self.list_rows.push(ListRow::Item(first + item_index));
                 }
-                self.rows.push(item.clone());
             }
             if sectioned && !carousel && matches!(shelf.more, Some(ShelfMore::Browse(_))) {
                 self.list_rows.push(ListRow::More(index));
@@ -1042,7 +1055,7 @@ impl Music {
             }
         }
         if let Some(find) = self.playlist_find.as_ref().filter(|find| find.filtering()) {
-            self.list_rows = find.filtered_rows(&self.rows);
+            self.list_rows = find.filtered_rows(self.row_items());
             return 0;
         }
         self.append_suggestion_rows();

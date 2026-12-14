@@ -313,7 +313,7 @@ impl Music {
                 title: "Home".into(),
                 ..Default::default()
             },
-            rows: Vec::new(),
+            rows: pages::Rows::default(),
             list_rows: Vec::new(),
             suggestions: None,
             shelf_scroll: HashMap::new(),

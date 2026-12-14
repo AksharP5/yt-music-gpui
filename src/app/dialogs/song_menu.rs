@@ -316,8 +316,12 @@ impl Music {
         let playlist = match (&self.route, index) {
             (Route::Browse(link), Some(index)) if self.page.editable => Some(PlaylistMenuRow {
                 id: link.id.clone(),
-                moves: playlist_move_targets(&self.rows, index, self.page.continuation.is_some())
-                    .map(|target| target.map(|before| before.map(str::to_owned))),
+                moves: playlist_move_targets(
+                    &self.row_items().collect::<Vec<_>>(),
+                    index,
+                    self.page.continuation.is_some(),
+                )
+                .map(|target| target.map(|before| before.map(str::to_owned))),
             }),
             _ => None,
         };

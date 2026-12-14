@@ -753,7 +753,7 @@ impl Music {
             self.navigate(route, cx);
             return;
         }
-        let Some(Item::Track(track)) = self.rows.get(index).cloned() else {
+        let Some(Item::Track(track)) = self.row_item(index).cloned() else {
             return;
         };
         if track.details.unavailable {

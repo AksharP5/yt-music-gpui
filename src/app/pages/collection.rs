@@ -27,9 +27,11 @@ struct EpisodeLinkFocus {
 }
 
 impl PlaylistFind {
-    pub(in crate::app) fn filtered_rows(&self, items: &[Item]) -> Vec<ListRow> {
+    pub(in crate::app) fn filtered_rows<'a>(
+        &self,
+        items: impl Iterator<Item = &'a Item>,
+    ) -> Vec<ListRow> {
         let mut rows: Vec<_> = items
-            .iter()
             .enumerate()
             .filter(|(_, item)| find_matches(&self.query, item))
             .map(|(index, _)| ListRow::Item(index))
@@ -96,8 +98,10 @@ impl Music {
                             && find.query != query
                         {
                             find.query = query;
-                            if find.filtering() {
-                                view.list_rows = find.filtered_rows(&view.rows);
+                            if let Some(find) =
+                                view.playlist_find.as_ref().filter(|find| find.filtering())
+                            {
+                                view.list_rows = find.filtered_rows(view.row_items());
                                 view.detail_list.reset_rows(view.list_rows.len());
                             } else {
                                 view.rebuild_rows();
@@ -215,7 +219,8 @@ impl Music {
     pub(super) fn page_episode(&self) -> Option<&Track> {
         if let Route::Browse(link) = &self.route
             && link.id.starts_with("MPED")
-            && let [Item::Track(track)] = self.rows.as_slice()
+            && self.rows.len() == 1
+            && let Some(Item::Track(track)) = self.row_item(0)
             && track.details.episode.is_some()
         {
             Some(track)
@@ -378,7 +383,7 @@ impl Music {
         let text_size = layout.text_size();
         let header = self.page.header.clone();
         let title = self.page.title.clone();
-        let has_tracks = self.rows.iter().any(|item| matches!(item, Item::Track(_)));
+        let has_tracks = self.row_items().any(|item| matches!(item, Item::Track(_)));
         let collection = self.page_collection();
         let episode = self.page_episode().cloned();
         let podcast = self.route.is_podcast_show();
@@ -765,7 +770,8 @@ impl Music {
                 .size(px(36.))
                 .bg(self.theme.panel),
             );
-        } else if let [Item::Track(track)] = self.rows.as_slice()
+        } else if self.rows.len() == 1
+            && let Some(Item::Track(track)) = self.row_item(0)
             && track
                 .details
                 .episode
@@ -1017,7 +1023,8 @@ impl Music {
         let Some(ListRow::Item(index)) = self.list_rows.get(next / EPISODE_CONTROLS) else {
             return false;
         };
-        if !self.rows[*index]
+        if !self
+            .row_at(*index)
             .track()
             .is_some_and(|track| track.details.episode.is_some())
         {
@@ -1115,7 +1122,7 @@ impl Music {
     /// its country menu. Explore's pages have no play button on the web.
     pub(in crate::app) fn browse_heading(&mut self, inset: f32, cx: &mut Context<Self>) -> Div {
         let play = !matches!(self.route, Route::Browse(_))
-            && self.rows.iter().any(|item| matches!(item, Item::Track(_)));
+            && self.row_items().any(|item| matches!(item, Item::Track(_)));
         let country = self
             .page
             .countries
