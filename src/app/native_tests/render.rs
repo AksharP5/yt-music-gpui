@@ -3474,6 +3474,54 @@ fn timed_lyrics_follow_the_playing_line_until_the_user_scrolls() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires an isolated native window"]
+fn the_playing_song_in_related_pauses_and_resumes_in_place() -> Result<()> {
+    use crate::player::record_play_requests;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let (player, play_requests) = record_play_requests();
+        resize_for_render(&mut ui, (1240., 700.), |music, _, cx| {
+            super::isolate_playback(music);
+            music.account = None;
+            music.player = Some(player);
+            let related = crate::app::sync::tests::page(3, false);
+            let tracks = related.tracks();
+            music.library.queue.replace(tracks.clone(), 1);
+            music.active_id = Some(42);
+            music.playback = crate::app::Playback::Loaded {
+                paused: false,
+                buffering: false,
+            };
+            music.position = 23.;
+            music.now_playing = Some(crate::watch::Watch {
+                related: Some("MPTRrelated".into()),
+                ..watch_without_panels(tracks[1].clone())
+            });
+            music.player_open = true;
+            music.select_player_tab(PlayerTab::Related, cx);
+            music.show_related("MPTRrelated", related, cx);
+        });
+        ui.frame().await;
+        // The playing song is the shelf's second row: 48px rows 16px apart, art 8px in.
+        let art = ui.update(|music, _, _| {
+            let carousel = music.related_carousel(0);
+            point(carousel.left() + px(32.), carousel.top() + px(88.))
+        });
+        ui.hover(art).await;
+        for paused in [true, false] {
+            ui.click(art, gpui::MouseButton::Left);
+            ui.frame().await;
+            ui.update(|music, _, _| {
+                assert_eq!(music.playback.is_paused(), paused);
+                assert_eq!(music.position, 23.);
+                assert!(music.player_open);
+                assert!(play_requests().is_empty(), "The song must not restart");
+            });
+        }
+    })
+}
+
+#[test]
 #[ignore = "requires an isolated native window; synthetic lyrics only"]
 fn unavailable_lyrics_do_not_redraw_on_position_samples() -> Result<()> {
     use crate::song_text::{Lyrics, LyricsText, TimedLine};

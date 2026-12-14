@@ -298,6 +298,34 @@ impl Music {
         })
     }
 
+    /// Show `page` as the loaded Related tab for `id`, the current song's Related browse ID.
+    #[cfg(all(test, unix))]
+    pub(in crate::app) fn show_related(
+        &mut self,
+        id: &str,
+        page: crate::catalog::Page,
+        cx: &mut Context<Self>,
+    ) {
+        self.player_page.related = Some(Details {
+            id: id.into(),
+            session: None,
+            request: 0,
+            result: None,
+        });
+        let event = song_text::Event {
+            id: 0,
+            result: Ok(SongText::Related(Box::new(page))),
+            session_rejected: false,
+        };
+        self.player_details_loaded(event, cx);
+    }
+
+    /// Where a Related shelf's carousel was laid out on the last frame.
+    #[cfg(all(test, unix))]
+    pub(in crate::app) fn related_carousel(&self, shelf: usize) -> Bounds<Pixels> {
+        self.player_page.related_controls[shelf].0.bounds()
+    }
+
     pub(in crate::app) fn select_player_tab(&mut self, tab: PlayerTab, cx: &mut Context<Self>) {
         if self.player_page.tab != tab {
             self.cancel_queue_drag();
@@ -1573,14 +1601,25 @@ impl Music {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let wide = matches!(item, Item::Track(track) if track.details.wide_thumbnail);
+        let active = self.active_id.is_some()
+            && matches!(item, Item::Track(track) if self
+                .library
+                .queue
+                .current()
+                .is_some_and(|current| track.matches_playback(current)));
         let art = self.row_thumbnail(
             item.thumbnail(),
             48.,
             ArtworkShape::Square,
             wide,
-            Some("related-row"),
+            (!active).then_some("related-row"),
             false,
         );
+        let art = if active {
+            self.current_song_button(art, true, cx)
+        } else {
+            art
+        };
         let target = item.clone();
         let menu_target = item.clone();
         let byline = match item {
@@ -1615,6 +1654,7 @@ impl Music {
             .items_center()
             .gap(px(16.))
             .rounded(px(4.))
+            .when(active, |row| row.bg(gpui::white().opacity(0.1)))
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Right,
