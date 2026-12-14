@@ -1118,4 +1118,10 @@ impl Music {
         self.notify_playback(cx);
         true
     }
+
+    pub(in crate::app) fn step_volume(&mut self, step: f64, cx: &mut Context<Self>) {
+        if self.set_volume(self.library.volume + step, cx) {
+            self.save_preferences();
+        }
+    }
 }
