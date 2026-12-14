@@ -26,6 +26,7 @@ actions!(
         Repeat,
         Minimize,
         Zoom,
+        ToggleFullScreen,
         CloseWindow,
         OpenReadme,
         ReportIssue,
@@ -49,6 +50,9 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &Repeat, cx| menu_command(MenuCommand::Repeat, cx));
     cx.on_action(|_: &Minimize, cx| with_window(cx, |window, _| window.minimize_window()));
     cx.on_action(|_: &Zoom, cx| with_window(cx, |window, _| window.zoom_window()));
+    cx.on_action(|_: &ToggleFullScreen, cx| {
+        with_window(cx, |window, _| window.toggle_fullscreen())
+    });
     // As its close button does: the app keeps playing, and the Dock opens it again.
     cx.on_action(|_: &CloseWindow, cx| with_window(cx, crate::app::close_window));
     cx.on_action(|_: &OpenReadme, cx| cx.open_url(README_URL));
@@ -120,6 +124,7 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-up", VolumeUp, Some("Music")),
         KeyBinding::new("cmd-down", VolumeDown, Some("Music")),
         KeyBinding::new("cmd-m", Minimize, None),
+        KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
         KeyBinding::new("cmd-w", CloseWindow, None),
     ]
 }
@@ -163,6 +168,7 @@ mod tests {
             ("cmd-up", "app_menu::VolumeUp"),
             ("cmd-down", "app_menu::VolumeDown"),
             ("cmd-m", "app_menu::Minimize"),
+            ("ctrl-cmd-f", "app_menu::ToggleFullScreen"),
             ("cmd-w", "app_menu::CloseWindow"),
         ] {
             assert_eq!(
