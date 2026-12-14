@@ -432,7 +432,18 @@ impl Music {
             .child(
                 div()
                     .id(("setting-value", kind as usize))
-                    .keyboard_control_on(self.theme, rgb(DIALOG_SURFACE))
+                    .tab_index(0)
+                    // The value and chevron touch the field's edges, so the usual ring sits
+                    // 2px outside it instead of straddling the edge and covering them.
+                    .focus_visible(|style| {
+                        style.shadow(vec![
+                            BoxShadow::new(px(0.), px(0.), self.theme.text).spread_radius(px(5.)),
+                            BoxShadow::new(px(0.), px(0.), rgb(0x3ea6ff).into())
+                                .spread_radius(px(4.)),
+                            BoxShadow::new(px(0.), px(0.), rgb(DIALOG_SURFACE).into())
+                                .spread_radius(px(2.)),
+                        ])
+                    })
                     .relative()
                     .flex_1()
                     .h(px(42.))

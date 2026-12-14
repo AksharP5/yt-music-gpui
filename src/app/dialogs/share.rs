@@ -10,6 +10,8 @@ pub(in crate::app) struct Share {
     link: Entity<SearchInput>,
     /// Start at's time field, for songs and videos.
     start: Option<Entity<SearchInput>>,
+    /// The Start at checkbox and its label, one control.
+    start_toggle: FocusHandle,
     /// Whole seconds that Start at adds to a song or video link.
     seconds: u64,
     start_at: bool,
@@ -141,6 +143,7 @@ impl Music {
             url,
             link,
             start,
+            start_toggle: cx.focus_handle().tab_stop(true),
             seconds,
             start_at: false,
         };
@@ -216,12 +219,30 @@ impl Music {
                     })),
             );
         let start_at = share.start.as_ref().map(|start| {
+            // As on the web, keyboard focus shows as a halo round the checkbox, not a ring over the label.
+            let halo = (window.last_input_was_keyboard() && share.start_toggle.is_focused(window))
+                .then(|| {
+                    div()
+                        .absolute()
+                        .top(px(-17.))
+                        .left(px(-17.))
+                        .size(px(54.))
+                        .rounded_full()
+                        .bg(Hsla::from(if share.start_at {
+                            rgb(0x3ea6ff)
+                        } else {
+                            rgb(0xf1f1f1)
+                        })
+                        .opacity(0.15))
+                });
             let checkbox = div()
+                .relative()
                 .size(px(20.))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(px(2.))
+                .children(halo)
                 .map(|checkbox| {
                     if share.start_at {
                         checkbox
@@ -265,7 +286,8 @@ impl Music {
                 .child(
                     div()
                         .id("share-start-at")
-                        .keyboard_control_on(theme, surface)
+                        .track_focus(&share.start_toggle)
+                        .tab_index(0)
                         .flex()
                         .items_center()
                         .gap(px(16.))
