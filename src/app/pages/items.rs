@@ -895,6 +895,89 @@ impl Music {
         full_text(line, full, self.theme)
     }
 
+    /// A song's Like and Dislike buttons, as every song row shows them.
+    fn rating_buttons(
+        &self,
+        track: &Track,
+        index: usize,
+        cx: &Context<Self>,
+    ) -> (Stateful<Div>, Stateful<Div>) {
+        let liked = self.is_liked(track);
+        let like_track = track.clone();
+        let like = button(
+            ("like", index),
+            if liked { "thumb-up-filled" } else { "thumb-up" },
+            if liked {
+                "Remove from liked music"
+            } else {
+                "Like song"
+            },
+            self.theme,
+        )
+        .size(px(36.))
+        .on_click(cx.listener(move |view, _, _, cx| {
+            cx.stop_propagation();
+            view.toggle_like(&like_track, cx);
+        }));
+        let disliked = is_disliked(&self.ratings, track);
+        let dislike_track = track.clone();
+        let dislike = button(
+            ("dislike", index),
+            if disliked {
+                "thumb-down-filled"
+            } else {
+                "thumb-down"
+            },
+            if disliked {
+                "Remove dislike"
+            } else {
+                "Dislike song"
+            },
+            self.theme,
+        )
+        .size(px(36.))
+        .on_click(cx.listener(move |view, _, window, cx| {
+            cx.stop_propagation();
+            view.toggle_dislike(&dislike_track, window, cx);
+        }));
+        (like, dislike)
+    }
+
+    /// A shelf song row's Like, Dislike and More, which the web shows on hover or while
+    /// the row holds keyboard focus, taking the title's room only then.
+    fn song_row_controls(
+        &self,
+        track: &Track,
+        id: usize,
+        keyboard_controls: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        const WIDTH: f32 = 36. + 2.5 + 36. + 16. + 36. + 8.;
+        let (like, dislike) = self.rating_buttons(track, id, cx);
+        let menu = self
+            .item_row_menu("quick-menu", id, "music-row", cx)
+            .size(px(36.))
+            .opacity(1.);
+        div()
+            .id(("quick-controls", id))
+            .flex_shrink_0()
+            .h(px(36.))
+            .overflow_hidden()
+            .w(px(if keyboard_controls { WIDTH } else { 0. }))
+            .group_hover("music-row", |style| style.w(px(WIDTH)))
+            .child(
+                div()
+                    .w(px(WIDTH))
+                    .pr(px(8.))
+                    .flex()
+                    .items_center()
+                    .child(like)
+                    .child(dislike.ml(px(2.5)))
+                    .child(menu.ml(px(16.))),
+            )
+            .into_any_element()
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "shelves and grids pass each card's item, position, width and layouts separately"
@@ -985,8 +1068,43 @@ impl Music {
                     cx,
                 ),
             };
+            let rated = item
+                .track()
+                .filter(|track| !track.details.unavailable)
+                .cloned();
+            let focus = rated.is_some().then(|| {
+                window
+                    .use_keyed_state(("quick-pick-focus", id), cx, |_, cx| {
+                        cx.focus_handle().tab_index(0).tab_stop(true)
+                    })
+                    .read(cx)
+                    .clone()
+            });
+            let keyboard_controls = window.last_input_was_keyboard()
+                && focus
+                    .as_ref()
+                    .is_some_and(|focus| focus.contains_focused(window, cx));
+            let controls = match rated {
+                Some(track) => self.song_row_controls(&track, id, keyboard_controls, cx),
+                // The web gives titles the menu's room until the row is hovered.
+                None => self
+                    .item_row_menu("quick-menu", id, "music-row", cx)
+                    .w_0()
+                    .group_hover("music-row", |style| style.opacity(1.).w(px(40.)))
+                    .menu_focus_style(self.theme, self.quiet_menu_button, |style| {
+                        style.opacity(1.).w(px(40.))
+                    })
+                    .into_any_element(),
+            };
             let row = self
-                .item_row(div().id(("quick-pick", id)), "music-row", id, cx)
+                .item_row(
+                    div()
+                        .id(("quick-pick", id))
+                        .when_some(focus.as_ref(), |row, focus| row.track_focus(focus)),
+                    "music-row",
+                    id,
+                    cx,
+                )
                 .when(title_route.is_some(), |row| row.tab_stop(false))
                 .w(px(width))
                 .h(px(row_height))
@@ -995,15 +1113,7 @@ impl Music {
                 .when(active, |row| row.bg(gpui::white().opacity(0.1)))
                 .child(self.ranked(art, item.rank(), text_size))
                 .child(text)
-                .child(
-                    // The web gives titles the menu's room until the row is hovered.
-                    self.item_row_menu("quick-menu", id, "music-row", cx)
-                        .w_0()
-                        .group_hover("music-row", |style| style.opacity(1.).w(px(40.)))
-                        .menu_focus_style(self.theme, self.quiet_menu_button, |style| {
-                            style.opacity(1.).w(px(40.))
-                        }),
-                );
+                .child(controls);
             if song {
                 return self.song_row_click(row, id, cx).into_any_element();
             }
@@ -1791,45 +1901,8 @@ impl Music {
                 }));
             row = row.child(div().flex_shrink_0().flex().items_center().child(controls));
         } else {
-            let liked = self.is_liked(&track);
-            let like_track = track.clone();
-            let dislike_track = track.clone();
-            let like = button(
-                ("like", index),
-                if liked { "thumb-up-filled" } else { "thumb-up" },
-                if liked {
-                    "Remove from liked music"
-                } else {
-                    "Like song"
-                },
-                self.theme,
-            )
-            .size(px(36.))
-            .when_some(like_focus, |like, focus| like.track_focus(&focus))
-            .on_click(cx.listener(move |view, _, _, cx| {
-                cx.stop_propagation();
-                view.toggle_like(&like_track, cx);
-            }));
-            let disliked = is_disliked(&self.ratings, &track);
-            let dislike = button(
-                ("dislike", index),
-                if disliked {
-                    "thumb-down-filled"
-                } else {
-                    "thumb-down"
-                },
-                if disliked {
-                    "Remove dislike"
-                } else {
-                    "Dislike song"
-                },
-                self.theme,
-            )
-            .size(px(36.))
-            .on_click(cx.listener(move |view, _, window, cx| {
-                cx.stop_propagation();
-                view.toggle_dislike(&dislike_track, window, cx);
-            }));
+            let (like, dislike) = self.rating_buttons(&track, index, cx);
+            let like = like.when_some(like_focus, |like, focus| like.track_focus(&focus));
             if artist_table && !song_table {
                 // The table leaves the controls their own space at the row's end.
                 let controls = div()
