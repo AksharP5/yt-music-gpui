@@ -617,7 +617,8 @@ impl Music {
         let focus_lost = cx.on_focus_lost(window, Self::restore_keyboard_focus);
         // A display change rescales the window and redraws every view.
         let rescale = cx.observe_window_bounds(window, |view, window, _| {
-            view.artwork.set_scale(window.scale_factor())
+            view.artwork.set_scale(window.scale_factor());
+            view.window_bounds = Some(lifecycle::restorable_bounds(window, view.window_bounds));
         });
         #[cfg(target_os = "macos")]
         let window_buttons = cx.observe_window_bounds(window, Self::track_window_buttons);
