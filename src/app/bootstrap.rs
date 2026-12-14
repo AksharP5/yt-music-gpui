@@ -452,6 +452,9 @@ impl Music {
         view.bind_window(window, cx);
         view.load_current_details(cx);
         view.notify_playback(cx);
+        if let Some(version) = updates::unfinished_update() {
+            view.show_unfinished_update(version);
+        }
         if view.library.check_updates
             && view.update_install_kind.auto_check_supported()
             && updates::auto_checks_enabled()

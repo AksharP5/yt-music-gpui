@@ -47,7 +47,8 @@ const MAX_REDIRECTS: usize = 5;
 const MAX_TAG_PEELS: usize = 4;
 const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DOWNLOAD_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
-const SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const BINARY_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
 const MAX_METADATA_BYTES: usize = 2_000_000;
 
@@ -87,11 +88,33 @@ pub(super) fn stat_fd(fd: i32) -> io::Result<libc::stat> {
     Ok(info)
 }
 
-fn is_safe_dir_stat(info: &libc::stat, euid: u32) -> bool {
+fn is_safe_dir_stat(info: &libc::stat, euid: u32, path: &Path) -> bool {
     let uid_ok = info.st_uid == 0 || info.st_uid == euid;
-    let writable_by_others = (info.st_mode & 0o022) != 0;
+    let group_writable = (info.st_mode & 0o020) != 0 && !admin_may_write(info.st_gid, path);
+    let writable_by_others = group_writable || (info.st_mode & 0o002) != 0;
     let sticky_root = info.st_uid == 0 && (info.st_mode & libc::S_ISVTX) != 0;
     uid_ok && (!writable_by_others || sticky_root)
+}
+
+/// Where Homebrew installs on Apple silicon and Intel Macs.
+#[cfg(target_os = "macos")]
+pub(super) const HOMEBREW_PREFIXES: [&str; 2] = ["/opt/homebrew", "/usr/local"];
+
+/// Homebrew makes its folders writable by the `admin` group, whose members can already act as
+/// root, so inside Homebrew's prefixes a folder only that group can also change still counts.
+/// Paths reach here component by component without following links.
+#[cfg(target_os = "macos")]
+fn admin_may_write(gid: libc::gid_t, path: &Path) -> bool {
+    const MACOS_ADMIN_GID: libc::gid_t = 80;
+    gid == MACOS_ADMIN_GID
+        && HOMEBREW_PREFIXES
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn admin_may_write(_gid: libc::gid_t, _path: &Path) -> bool {
+    false
 }
 
 /// Anchors every read and atomic write to a checked directory descriptor.
@@ -154,7 +177,7 @@ pub(super) fn open_safe_dir(path: &Path, create: bool) -> Result<OwnedFd> {
                 }
                 fd = unsafe { OwnedFd::from_raw_fd(child_fd) };
                 let info = stat_fd(fd.as_raw_fd())?;
-                if !is_safe_dir_stat(&info, euid) {
+                if !is_safe_dir_stat(&info, euid, &current) {
                     bail!(
                         "Unsafe install directory permissions or owner: {}",
                         current.display()
@@ -181,6 +204,15 @@ pub(super) fn download_client() -> Result<&'static reqwest::blocking::Client> {
         })
         .as_ref()
         .map_err(|message| anyhow!("{message}"))
+}
+
+/// Gives the macOS disk image time to arrive at 100 KB/s, and other files the usual limit.
+fn download_timeout(max_bytes: usize) -> Duration {
+    if cfg!(target_os = "macos") {
+        DOWNLOAD_REQUEST_TIMEOUT.max(Duration::from_secs(max_bytes as u64 / 100_000))
+    } else {
+        DOWNLOAD_REQUEST_TIMEOUT
+    }
 }
 
 fn validate_allowed_url(url: &reqwest::Url) -> Result<()> {
@@ -218,7 +250,7 @@ fn download_bytes(
         if enforce_allowlist {
             validate_allowed_url(&url)?;
         }
-        let mut request = client.get(url.clone());
+        let mut request = client.get(url.clone()).timeout(download_timeout(max_bytes));
         if let Some(accept) = accept {
             request = request.header(reqwest::header::ACCEPT, accept);
         }
@@ -384,11 +416,109 @@ pub(super) fn is_safe_executable(path: &Path) -> bool {
     is_reg && owner_ok && not_writable && executable
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(super) fn find_safe_tool_on_path(tool_name: &str, path_env: Option<&OsStr>) -> Option<PathBuf> {
     std::env::split_paths(path_env?)
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(tool_name))
         .find(|candidate| is_safe_executable(candidate))
+}
+
+fn is_mise_shim(path: &Path) -> Option<PathBuf> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_symlink() {
+        return None;
+    }
+    let resolved = fs::canonicalize(path).ok()?;
+    let is_mise = resolved
+        .file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| name == "mise");
+    (is_mise && is_safe_executable(&resolved)).then_some(resolved)
+}
+
+fn resolve_mise_tool(
+    mise_path: &Path,
+    tool_name: &str,
+    path_env: Option<&OsStr>,
+) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)?;
+    if !home.is_absolute() {
+        return None;
+    }
+    let mut command = Command::new(mise_path);
+    command
+        .env_clear()
+        .current_dir(&home)
+        .env("HOME", &home)
+        .env("MISE_YES", "0")
+        .env("NO_COLOR", "1");
+    if let Some(path_env) = path_env {
+        command.env("PATH", path_env);
+    }
+    for var in [
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+        "MISE_CONFIG_DIR",
+        "MISE_DATA_DIR",
+        "MISE_STATE_DIR",
+        "MISE_CACHE_DIR",
+    ] {
+        if let Some(value) = std::env::var_os(var)
+            && !value.is_empty()
+        {
+            command.env(var, value);
+        }
+    }
+    command.arg("which").arg(tool_name);
+    let output = run_command_with_timeout(command, BINARY_CHECK_TIMEOUT).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let line = std::str::from_utf8(&output.stdout)
+        .ok()?
+        .lines()
+        .next()?
+        .trim();
+    if line.is_empty() {
+        return None;
+    }
+    let resolved = PathBuf::from(line);
+    if !resolved.is_absolute()
+        || !is_safe_executable(&resolved)
+        || is_mise_shim(&resolved).is_some()
+    {
+        return None;
+    }
+    Some(resolved)
+}
+
+/// Finds a trusted `gh` executable on `PATH`.
+///
+/// Prefers a direct binary over a `mise` shim. When only a `mise` shim is on
+/// `PATH` (for example in a desktop launcher session), resolves the underlying
+/// `gh` binary first so provenance verification can still run `gh` with an
+/// isolated temporary `HOME` and `XDG_CONFIG_HOME` without triggering `mise`
+/// config trust errors.
+pub(super) fn find_safe_gh(path_env: Option<&OsStr>) -> Option<PathBuf> {
+    let mut mise_shim = None;
+    for dir in std::env::split_paths(path_env?).filter(|dir| dir.is_absolute()) {
+        let candidate = dir.join("gh");
+        if !is_safe_executable(&candidate) {
+            continue;
+        }
+        if let Some(mise_path) = is_mise_shim(&candidate) {
+            mise_shim.get_or_insert(mise_path);
+            continue;
+        }
+        return Some(candidate);
+    }
+    let mise_path = mise_shim?;
+    resolve_mise_tool(&mise_path, "gh", path_env)
 }
 
 pub(super) fn run_command_with_timeout(
@@ -684,6 +814,47 @@ pub(super) fn install_failure(error: anyhow::Error) -> InstallFailure {
 mod tests {
     use super::*;
 
+    fn dir(uid: u32, gid: libc::gid_t, mode: libc::mode_t) -> libc::stat {
+        let mut info: libc::stat = unsafe { std::mem::zeroed() };
+        info.st_uid = uid;
+        info.st_gid = gid;
+        info.st_mode = libc::S_IFDIR | mode;
+        info
+    }
+
+    #[test]
+    fn only_the_owner_and_root_may_change_trusted_folders() {
+        let me = 501;
+        let bin = Path::new("/Users/me/bin");
+        assert!(is_safe_dir_stat(&dir(me, 20, 0o755), me, bin));
+        assert!(is_safe_dir_stat(&dir(0, 0, 0o755), me, bin));
+        assert!(!is_safe_dir_stat(&dir(502, 20, 0o755), me, bin));
+        assert!(!is_safe_dir_stat(&dir(me, 20, 0o775), me, bin));
+        assert!(is_safe_dir_stat(&dir(0, 0, 0o1777), me, bin));
+        let homebrew = Path::new("/opt/homebrew/bin");
+        assert!(!is_safe_dir_stat(&dir(me, 80, 0o777), me, homebrew));
+        assert!(!is_safe_dir_stat(&dir(502, 80, 0o775), me, homebrew));
+        assert!(!is_safe_dir_stat(&dir(me, 20, 0o775), me, homebrew));
+        assert!(!is_safe_dir_stat(&dir(me, 80, 0o775), me, bin));
+        assert!(!is_safe_dir_stat(
+            &dir(me, 80, 0o775),
+            me,
+            Path::new("/opt/homebrewx/bin")
+        ));
+        for prefix in [
+            "/opt/homebrew",
+            "/opt/homebrew/bin",
+            "/usr/local",
+            "/usr/local/bin",
+        ] {
+            assert_eq!(
+                is_safe_dir_stat(&dir(me, 80, 0o775), me, Path::new(prefix)),
+                cfg!(target_os = "macos"),
+                "admin-writable folders count only inside Homebrew's prefixes on macOS"
+            );
+        }
+    }
+
     #[test]
     fn verifies_provenance_json_fields_strictly() {
         let ver = Version::parse_semver("0.2.54").unwrap();
@@ -712,5 +883,56 @@ mod tests {
             verify_attestation_output_json(wrong_digest.as_bytes(), ver, &commit, name, &sha)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn find_safe_gh_resolves_mise_shim_and_prefers_direct_binary() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        // macOS temporary folders sit behind the /var link, which the safe-folder walk refuses.
+        let root_path = root.path().canonicalize().unwrap();
+
+        let mise_dir = root_path.join("mise-bin");
+        let shims_dir = root_path.join("shims");
+        let real_dir = root_path.join("real-gh");
+        let direct_dir = root_path.join("direct-gh");
+        for dir in [&mise_dir, &shims_dir, &real_dir, &direct_dir] {
+            fs::create_dir_all(dir).unwrap();
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let real_gh = real_dir.join("gh");
+        fs::write(&real_gh, "#!/bin/sh\necho real\n").unwrap();
+        fs::set_permissions(&real_gh, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let direct_gh = direct_dir.join("gh");
+        fs::write(&direct_gh, "#!/bin/sh\necho direct\n").unwrap();
+        fs::set_permissions(&direct_gh, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mise_bin = mise_dir.join("mise");
+        let mise_script = format!(
+            "#!/bin/sh\nif [ \"$1\" = which ] && [ \"$2\" = gh ]; then printf '%s\\n' '{}'; else exit 1; fi\n",
+            real_gh.display()
+        );
+        fs::write(&mise_bin, mise_script).unwrap();
+        fs::set_permissions(&mise_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let shim_gh = shims_dir.join("gh");
+        symlink(&mise_bin, &shim_gh).unwrap();
+
+        // 1. Direct non-shim binary later on PATH wins over an earlier mise shim.
+        let both = std::env::join_paths([&shims_dir, &direct_dir]).unwrap();
+        assert_eq!(find_safe_gh(Some(both.as_os_str())), Some(direct_gh));
+
+        // 2. When only a mise shim is on PATH, resolve to the underlying gh binary.
+        let only_shim = std::env::join_paths([&shims_dir]).unwrap();
+        assert_eq!(find_safe_gh(Some(only_shim.as_os_str())), Some(real_gh));
+
+        // 3. Refuse a mise-resolved gh inside a group-writable directory.
+        fs::set_permissions(&real_dir, fs::Permissions::from_mode(0o775)).unwrap();
+        assert_eq!(find_safe_gh(Some(only_shim.as_os_str())), None);
+        fs::set_permissions(&real_dir, fs::Permissions::from_mode(0o755)).unwrap();
     }
 }

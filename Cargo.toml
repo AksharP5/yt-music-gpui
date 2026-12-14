@@ -56,6 +56,7 @@ objc2-media-player = { version = "0.3", default-features = false, features = [
 core-foundation = "0.10"
 security-framework = { version = "3", default-features = false }
 security-framework-sys = { version = "2", default-features = false }
+sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 libloading = "0.8"

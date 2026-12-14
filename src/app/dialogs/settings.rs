@@ -17,8 +17,13 @@ pub(in crate::app) enum SettingMenu {
 
 const DIALOG_SURFACE: u32 = 0x333333;
 /// Shown after a restart for a release whose earlier install found helpers only the installer upgrades.
+#[cfg(not(target_os = "macos"))]
 const INSTALLER_REQUIRED_REASON: &str =
     "This release updates its bundled helpers. Run the installer from the release page.";
+/// On macOS a release is remembered only when its copy couldn't replace the app at quit.
+#[cfg(target_os = "macos")]
+const INSTALLER_REQUIRED_REASON: &str =
+    "The new version couldn't replace this app, which is unchanged. Update from the release page.";
 
 const SECTIONS: [(SettingsSection, &str); 3] = [
     (SettingsSection::General, "General"),
@@ -155,8 +160,19 @@ impl Music {
             self.update_dismissed = None;
             cx.notify();
         }
+        let self_update = self.update_install_kind.supports_self_update();
         cx.spawn(async move |view, cx| {
-            let outcome = cx.background_executor().spawn(async move { fetch() }).await;
+            let (outcome, blocker) = cx
+                .background_executor()
+                .spawn(async move {
+                    let outcome = fetch();
+                    let available = matches!(outcome, updates::CheckOutcome::Available(_));
+                    let blocker = (self_update && available)
+                        .then(updates::install_blocker)
+                        .flatten();
+                    (outcome, blocker)
+                })
+                .await;
             let _ = view.update(cx, |view, cx| {
                 let manual =
                     view.update_check_in_flight.take() == Some(crate::app::UpdateCheckMode::Manual);
@@ -194,6 +210,8 @@ impl Music {
                                 }
                                 _ => INSTALLER_REQUIRED_REASON.into(),
                             };
+                            view.update_status = UpdateStatus::ManualRequired { release, reason };
+                        } else if !already_staged && let Some(reason) = blocker {
                             view.update_status = UpdateStatus::ManualRequired { release, reason };
                         } else if !already_staged {
                             if view.library.auto_install_updates
@@ -289,12 +307,31 @@ impl Music {
         .detach();
     }
 
-    pub(in crate::app) fn restart_to_update(&mut self, cx: &mut Context<Self>) {
-        let Some(binary) = updates::home_install_binary() else {
-            return;
+    /// Offers the release page for an update whose copy didn't replace the app as it quit, and
+    /// stops automatic installs from downloading that release again.
+    pub(in crate::app) fn show_unfinished_update(&mut self, version: updates::Version) {
+        self.library.installer_required_update = Some(version);
+        self.save_preferences();
+        self.update_status = UpdateStatus::ManualRequired {
+            release: updates::ReleaseInfo {
+                version,
+                url: version.release_url(),
+            },
+            reason: INSTALLER_REQUIRED_REASON.into(),
         };
-        updates::request_relaunch(binary);
-        cx.quit();
+    }
+
+    pub(in crate::app) fn restart_to_update(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        cx.restart();
+        #[cfg(not(target_os = "macos"))]
+        {
+            let Some(binary) = updates::home_install_binary() else {
+                return;
+            };
+            updates::request_relaunch(binary);
+            cx.quit();
+        }
     }
 
     pub(in crate::app) fn set_auto_install_updates(

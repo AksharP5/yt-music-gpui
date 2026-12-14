@@ -55,9 +55,10 @@ pub struct Library {
     pub captions: bool,
     /// Whether the app checks GitHub Releases for newer stable versions in the background.
     pub check_updates: bool,
-    /// Whether verified Linux home-folder updates install automatically in the background.
+    /// Whether verified updates install automatically in the background where the app can update itself.
     pub auto_install_updates: bool,
-    /// A release whose runtime pins need the installer, so automatic installs skip it.
+    /// A release the app can't install itself, so automatic installs skip it: its runtime pins
+    /// need the installer, or on macOS its copy couldn't replace the app.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub installer_required_update: Option<crate::updates::Version>,
 }

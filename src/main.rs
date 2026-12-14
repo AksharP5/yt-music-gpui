@@ -176,6 +176,12 @@ fn main() {
     let home = app::HomePrefetch::start(startup);
     let application = gpui_platform::application().with_assets(assets::Assets);
     #[cfg(target_os = "macos")]
+    let application = application.with_restart_arguments(if startup == app::Startup::Guest {
+        vec!["--guest".into()]
+    } else {
+        Vec::new()
+    });
+    #[cfg(target_os = "macos")]
     application.on_reopen(app::reopen);
     application.run(move |cx: &mut App| {
         if let Err(error) = assets::load_fonts(cx) {
@@ -184,6 +190,12 @@ fn main() {
         input::init(cx);
         #[cfg(target_os = "macos")]
         app_menu::init(cx);
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        cx.on_app_quit(|_| {
+            updates::finish_staged_update();
+            async {}
+        })
+        .detach();
         if let Err(error) = shutdown_on_signal(cx) {
             eprintln!("Could not install shutdown signal handlers: {error}");
             std::process::exit(1);
@@ -195,7 +207,7 @@ fn main() {
     });
     drop(_library_lock);
     drop(_instance);
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     if let Some(exe) = updates::take_relaunch() {
         use std::os::unix::process::CommandExt;
         let mut command = std::process::Command::new(&exe);
