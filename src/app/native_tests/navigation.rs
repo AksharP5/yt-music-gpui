@@ -1148,6 +1148,7 @@ fn skipping_to_an_unprepared_song_offline_keeps_the_offline_page_and_retry() -> 
                 crate::player::PlayerEvent::Error {
                     track_id: None,
                     message: crate::player::CONNECTION_FAILED.into(),
+                    lookup_failed: false,
                 },
                 cx,
             );

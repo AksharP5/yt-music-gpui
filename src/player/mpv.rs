@@ -880,6 +880,7 @@ impl PlaybackState {
                             let _ = events.send_blocking(PlayerEvent::Error {
                                 track_id: Some(track_id),
                                 message: message.into(),
+                                lookup_failed: false,
                             });
                         }
                         _ => {}
@@ -1040,6 +1041,7 @@ impl PlaybackState {
                 track_id: Some(id),
                 message: "mpv could not load this track. Try another track or update yt-dlp."
                     .into(),
+                lookup_failed: false,
             });
         }
         false
@@ -1280,9 +1282,12 @@ pub(super) mod tests {
                     seconds: 60.,
                     no_audio_output: lost,
                 } if loaded => assert_eq!(lost, no_audio_output),
+                // mpv's own failures, including its "could not provide this stream",
+                // are never a failed lookup.
                 PlayerEvent::Error {
                     track_id: Some(1),
                     message,
+                    lookup_failed: false,
                 } if !loaded => assert_eq!(
                     message == crate::player::NO_AUDIO_OUTPUT,
                     no_audio_output,

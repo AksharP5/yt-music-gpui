@@ -254,6 +254,8 @@ pub struct Music {
     video_click: Option<Task<()>>,
     active_id: Option<u64>,
     interruption_retry: Option<(u64, f64)>,
+    /// The stream reopened because mpv lost the audio output.
+    audio_output_reopen: Option<u64>,
     /// The first page has loaded, so playback lookups no longer compete with startup.
     startup_settled: bool,
     history_track: Option<u64>,

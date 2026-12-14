@@ -286,6 +286,8 @@ pub enum PlayerEvent {
     Error {
         track_id: Option<u64>,
         message: String,
+        /// The stream lookup returned nothing and named no cause, so mpv never got the song.
+        lookup_failed: bool,
     },
     /// YouTube asks a guest to sign in to confirm their age.
     AgeRestricted {
@@ -395,6 +397,7 @@ impl Player {
                     let _ = events.send_blocking(PlayerEvent::Error {
                         track_id: None,
                         message: format!("{error:#}"),
+                        lookup_failed: false,
                     });
                 }
             })?;
@@ -1001,7 +1004,9 @@ pub(crate) mod tests {
                     {
                         return start.elapsed();
                     }
-                    PlayerEvent::Error { track_id, message } => {
+                    PlayerEvent::Error {
+                        track_id, message, ..
+                    } => {
                         panic!("track {track_id:?}: {message}")
                     }
                     _ => {}
@@ -1028,7 +1033,9 @@ pub(crate) mod tests {
             assert!(Instant::now() < deadline, "next stream did not prepare");
             match event(&player, deadline) {
                 PlayerEvent::Prepared { video_id } if video_id == "csILUDfmtqM" => break,
-                PlayerEvent::Error { track_id, message } => panic!("track {track_id:?}: {message}"),
+                PlayerEvent::Error {
+                    track_id, message, ..
+                } => panic!("track {track_id:?}: {message}"),
                 _ => {}
             }
         }
@@ -1100,7 +1107,9 @@ pub(crate) mod tests {
                 {
                     positioned = true
                 }
-                PlayerEvent::Error { track_id, message } => panic!("track {track_id:?}: {message}"),
+                PlayerEvent::Error {
+                    track_id, message, ..
+                } => panic!("track {track_id:?}: {message}"),
                 _ => {}
             }
             if started && seekable && positioned {
