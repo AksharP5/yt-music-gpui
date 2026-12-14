@@ -14,8 +14,10 @@ impl Music {
     pub(in crate::app) fn credits_dialog(
         &mut self,
         content: Option<&Result<SongText, String>>,
+        window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let viewport = window.viewport_size();
         let muted = gpui::white().opacity(0.7);
         let credits = match content {
             Some(Ok(SongText::Credits(credits))) => Some(credits),
@@ -25,7 +27,10 @@ impl Music {
         let mut body = overlay_surface()
             .id("overlay-body")
             .w(px(WIDTH))
-            .max_h(relative(0.9))
+            .max_h(
+                viewport.height
+                    - self.dialog_margin(viewport, px(WIDTH), viewport.height * 0.05) * 2.,
+            )
             .overflow_y_scroll()
             .track_scroll(&self.overlay_scroll)
             .px(px(24.))

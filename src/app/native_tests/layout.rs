@@ -306,6 +306,98 @@ pub(in crate::app) fn observe_update_row(row: gpui::Div) -> gpui::Div {
     })
 }
 
+/// The bounds of the open dialog.
+#[derive(Default)]
+struct DialogLayout(Option<Bounds<Pixels>>);
+impl Global for DialogLayout {}
+
+pub(in crate::app) fn record_dialog(children: &[Bounds<Pixels>], cx: &mut App) {
+    if cx.has_global::<DialogLayout>() {
+        cx.global_mut::<DialogLayout>().0 = children.last().copied();
+    }
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn dialogs_keep_clear_of_the_macos_window_buttons_only_where_they_would_meet() -> anyhow::Result<()>
+{
+    // Where AppKit draws the window buttons, measured on macOS: x 20 to 74, y 25 to 41.
+    let buttons = Bounds::from_corners(point(px(20.), px(25.)), point(px(74.), px(41.)));
+    // The header corner around them, which a dialog keeps clear of on macOS.
+    let corner = Bounds::from_corners(point(px(0.), px(0.)), point(px(80.), px(48.)));
+    let long = "A long description line.\n".repeat(80);
+    check_cache_window(async move |mut ui| {
+        ui.update(|_, _, cx| cx.set_global(DialogLayout::default()));
+        let dialogs = [
+            ("Settings", Overlay::Settings),
+            ("Help", Overlay::Help),
+            ("Sign in", Overlay::SignIn { error: None }),
+            (
+                "Description",
+                Overlay::Description {
+                    text: long.clone(),
+                    links: Vec::new(),
+                },
+            ),
+            (
+                "Delete playlist",
+                Overlay::DeletePlaylist {
+                    id: "PL1".into(),
+                    title: "A playlist".into(),
+                },
+            ),
+        ];
+        let sizes = [
+            (432., 480.),
+            (432., 900.),
+            (615., 480.),
+            (616., 560.),
+            (935., 600.),
+            (936., 600.),
+            (1100., 640.),
+            (1320., 480.),
+            (1320., 860.),
+        ];
+        for (width, height) in sizes {
+            ui.update(|_, win, _| win.resize(size(px(width), px(height))));
+            ui.frame().await;
+            for (name, dialog) in &dialogs {
+                let mut placed = [None; 2];
+                for (slot, inset) in placed.iter_mut().zip([0., 72.]) {
+                    ui.update(|view, win, cx| {
+                        cx.global_mut::<DialogLayout>().0 = None;
+                        view.window_buttons = inset;
+                        view.open_overlay(dialog.clone(), win, cx);
+                        cx.notify();
+                    });
+                    ui.frame().await;
+                    ui.frame().await;
+                    *slot = ui.update(|view, win, cx| {
+                        view.close_overlay(win, cx);
+                        cx.global::<DialogLayout>().0
+                    });
+                    ui.frame().await;
+                }
+                let case = format!("{name} at {width}x{height}");
+                let [Some(plain), Some(mac)] = placed else {
+                    panic!("{case} was not drawn: {placed:?}");
+                };
+                assert!(
+                    !mac.intersects(&buttons),
+                    "{case} meets the window buttons: {mac:?}"
+                );
+                if !plain.intersects(&corner) {
+                    assert_eq!(mac, plain, "{case} moved though it was clear of them");
+                }
+            }
+        }
+        ui.update(|view, _, cx| {
+            view.window_buttons = 0.;
+            cx.notify();
+        });
+    })
+}
+
 #[derive(Default)]
 struct HomeChips {
     scroll: ScrollHandle,
