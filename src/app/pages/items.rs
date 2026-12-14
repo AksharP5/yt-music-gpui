@@ -692,10 +692,10 @@ impl Music {
         )
     }
 
-    fn current_song_button(
+    pub(in crate::app) fn current_song_button(
         &self,
         art: AnyElement,
-        style: RowStyle,
+        scrim: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
         let playing = self.transport().status == media_controls::PlaybackStatus::Playing;
@@ -706,9 +706,7 @@ impl Music {
             .flex()
             .items_center()
             .justify_center()
-            .when(style != RowStyle::Album, |d| {
-                d.rounded(px(4.)).bg(rgba(THUMBNAIL_SCRIM))
-            });
+            .when(scrim, |d| d.rounded(px(4.)).bg(rgba(THUMBNAIL_SCRIM)));
         let overlay = if playing {
             overlay
                 .child(glyph("volume").group_hover("current-song", |d| d.invisible()))
@@ -1483,7 +1481,7 @@ impl Music {
         let art = if !song {
             art
         } else if active {
-            self.current_song_button(art, style, cx)
+            self.current_song_button(art, style != RowStyle::Album, cx)
         } else {
             let id = if style == RowStyle::Album {
                 "song-number"
