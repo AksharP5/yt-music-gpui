@@ -928,7 +928,12 @@ impl Music {
             } else {
                 "thumb-down"
             },
-            if disliked {
+            // A guest's Dislike opens its sign-in prompt over the button. GPUI keeps a
+            // tooltip showing while the still pointer rests on a covered control, so the
+            // button gives its tooltip up while the prompt is open.
+            if matches!(self.overlay, Some(Overlay::SignInPrompt(_))) {
+                ""
+            } else if disliked {
                 "Remove dislike"
             } else {
                 "Dislike song"
