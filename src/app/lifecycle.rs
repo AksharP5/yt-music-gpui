@@ -40,14 +40,21 @@ pub(in crate::app) fn open(
     cx.set_quit_mode(QuitMode::Explicit);
     let (display_id, bounds) = saved_window(cx).unwrap_or_else(|| (None, centered(cx)));
     let window = cx.open_window(window_options(display_id, bounds), |window, cx| {
-        cx.new(|cx| build(window, cx))
+        cx.new(|cx| {
+            let mut music = build(window, cx);
+            music.window_bounds = Some(bounds);
+            music
+        })
     })?;
     cx.set_global(Running(window.entity(cx)?));
     cx.on_app_quit(|cx| {
         if let Some(Running(music)) = cx.try_global::<Running>()
             && let Some(window) = music.read(cx).window_handle
         {
-            let _ = window.update(cx, |_, window, cx| save_window(window, cx));
+            let bounds = music.read(cx).window_bounds;
+            let _ = window.update(cx, |_, window, cx| {
+                save_window(window, restorable_bounds(window, bounds), cx)
+            });
         }
         if cx.has_global::<Running>() {
             cx.remove_global::<Running>();
@@ -145,8 +152,7 @@ fn saved_window(cx: &App) -> Option<(Option<DisplayId>, WindowBounds)> {
     reopened_window(&saved, &screens).map(|(id, bounds)| (Some(id), bounds))
 }
 
-fn save_window(window: &Window, cx: &App) {
-    let bounds = restorable_bounds(window);
+fn save_window(window: &Window, bounds: WindowBounds, cx: &App) {
     let saved = SavedWindow {
         display: window
             .display(cx)
@@ -185,14 +191,26 @@ pub(in crate::app) fn write_saved_window(
     Ok(())
 }
 
-fn restorable_bounds(window: &Window) -> WindowBounds {
-    // macOS reports the frame with its title bar but opens windows by their content size.
-    match window.window_bounds() {
-        WindowBounds::Windowed(bounds) => {
-            WindowBounds::Windowed(Bounds::new(bounds.origin, window.viewport_size()))
-        }
-        WindowBounds::Fullscreen(bounds) => WindowBounds::Windowed(bounds),
-        bounds => bounds,
+/// Where the window goes back to, given where it last went back to. A maximized or full
+/// screen window keeps the content size it last had as an ordinary window: X11 reports
+/// the frame it fills, and macOS full screen a frame that includes the title bar.
+pub(in crate::app) fn restorable_bounds(
+    window: &Window,
+    last: Option<WindowBounds>,
+) -> WindowBounds {
+    let fullscreen = window.is_fullscreen();
+    let maximized = !fullscreen && window.is_maximized();
+    let bounds = match last {
+        Some(last) if fullscreen || maximized => last.get_bounds(),
+        _ => Bounds::new(
+            window.window_bounds().get_bounds().origin,
+            window.viewport_size(),
+        ),
+    };
+    if maximized {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
     }
 }
 
@@ -241,8 +259,9 @@ pub(in crate::app) fn window_should_close(window: &mut Window, cx: &mut App) -> 
         return true;
     };
     let close = music.update(cx, |music, cx| {
-        music.window_bounds = Some(restorable_bounds(window));
-        save_window(window, cx);
+        let bounds = restorable_bounds(window, music.window_bounds);
+        music.window_bounds = Some(bounds);
+        save_window(window, bounds, cx);
         music
             .video
             .as_ref()
