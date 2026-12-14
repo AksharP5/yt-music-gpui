@@ -1607,34 +1607,31 @@ impl Music {
                         div()
                             .w(px(columns * 0.4))
                             .flex_shrink_0()
-                            .truncate()
+                            .flex()
+                            .items_center()
                             .font_weight(FontWeight::MEDIUM)
-                            .map(|column| {
+                            .child(div().flex_1().min_w_0().truncate().map(|column| {
                                 if song {
                                     column.child(self.song_title(index, shown.clone(), cx))
                                 } else {
                                     column.child(shown.clone())
                                 }
+                            }))
+                            // The web ends the title column with its badge, a column gap
+                            // before the artist.
+                            .when(explicit, |column| {
+                                column.child(div().flex_shrink_0().pl(px(16.)).child(icon(
+                                    "explicit",
+                                    16.,
+                                    self.theme.muted,
+                                )))
                             }),
                         title,
                         self.theme,
                     ))
                     .child(column(artist))
                     .child(column(plays.map(CreditRun::Plain).into_iter().collect()))
-                    .child(column(album))
-                    .relative()
-                    .when(explicit, |columns_row| {
-                        columns_row.child(
-                            div()
-                                .absolute()
-                                .left(px(columns * 0.4))
-                                .top_0()
-                                .h_full()
-                                .flex()
-                                .items_center()
-                                .child(icon("explicit", 16., self.theme.muted)),
-                        )
-                    }),
+                    .child(column(album)),
             )
         } else {
             let heading = if let Some(episode) =
