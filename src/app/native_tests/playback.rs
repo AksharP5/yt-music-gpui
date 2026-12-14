@@ -809,7 +809,14 @@ fn interrupted_streams_reopen_after_progress_but_not_in_place() -> Result<()> {
                         cx,
                     );
                 }
-                view.player_event(PlayerEvent::StreamInterrupted { track_id, seconds }, cx);
+                view.player_event(
+                    PlayerEvent::StreamInterrupted {
+                        track_id,
+                        seconds,
+                        no_audio_output: false,
+                    },
+                    cx,
+                );
                 if reopened {
                     assert_eq!(requests(), [(seconds, false)], "drop at {seconds}s");
                     assert_eq!(view.error, None);
@@ -823,6 +830,58 @@ fn interrupted_streams_reopen_after_progress_but_not_in_place() -> Result<()> {
                     assert_eq!(requests(), [(seconds, false)], "Play resumes the song");
                 }
             }
+        });
+    })
+}
+
+/// Losing the audio output mid-song keeps the usual reopen, then says why if it fails again.
+#[test]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn losing_the_audio_output_reopens_once_then_names_the_output() -> Result<()> {
+    use crate::player::{NO_AUDIO_OUTPUT, PlayerEvent, record_play_requests};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.account_operation = None;
+            let (player, requests) = record_play_requests();
+            view.player = Some(player);
+            let songs = crate::queue_source::tests::watch(&["aaaaaaaaaaa"], None, None).queue;
+            view.library.queue.replace(songs, 0);
+            view.toggle_play(cx);
+            let lose_output = |view: &mut Music, cx: &mut gpui::Context<Music>, seconds| {
+                let track_id = view.active_id.unwrap();
+                view.player_event(
+                    PlayerEvent::Started {
+                        track_id,
+                        paused: false,
+                        captions: false,
+                    },
+                    cx,
+                );
+                view.player_event(
+                    PlayerEvent::StreamInterrupted {
+                        track_id,
+                        seconds,
+                        no_audio_output: true,
+                    },
+                    cx,
+                );
+            };
+            requests();
+            lose_output(view, cx, 90.);
+            assert_eq!(requests(), [(90., false)], "The song reopens once");
+            assert_eq!(view.error, None);
+            lose_output(view, cx, 90.);
+            assert_eq!(requests(), []);
+            assert_eq!(view.error.as_deref(), Some(NO_AUDIO_OUTPUT));
+            view.toggle_play(cx);
+            assert_eq!(
+                requests(),
+                [(90., false)],
+                "Play resumes where the song stopped"
+            );
         });
     })
 }
@@ -860,6 +919,7 @@ fn seeking_during_a_reopen_keeps_the_retry_guard() -> Result<()> {
                 PlayerEvent::StreamInterrupted {
                     track_id,
                     seconds: 600.,
+                    no_audio_output: false,
                 },
                 cx,
             );
@@ -870,6 +930,7 @@ fn seeking_during_a_reopen_keeps_the_retry_guard() -> Result<()> {
                 PlayerEvent::StreamInterrupted {
                     track_id,
                     seconds: 305.,
+                    no_audio_output: false,
                 },
                 cx,
             );
