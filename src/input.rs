@@ -59,6 +59,8 @@ actions!(
         LineRight,
         SelectLineLeft,
         SelectLineRight,
+        TextStart,
+        TextEnd,
         ShowCharacterPalette,
         Paste,
         Cut,
@@ -124,7 +126,7 @@ pub fn init(cx: &mut App) {
     cx.bind_keys(bindings());
 }
 
-fn bindings() -> Vec<KeyBinding> {
+pub(crate) fn bindings() -> Vec<KeyBinding> {
     let mut bindings = vec![
         KeyBinding::new("backspace", Backspace, Some("SearchInput")),
         KeyBinding::new("delete", Delete, Some("SearchInput")),
@@ -180,6 +182,8 @@ fn bindings() -> Vec<KeyBinding> {
             KeyBinding::new("cmd-shift-left", SelectLineLeft, Some("SearchInput")),
             KeyBinding::new("cmd-shift-right", SelectLineRight, Some("SearchInput")),
             KeyBinding::new("cmd-backspace", DeleteToStart, Some("SearchInput")),
+            KeyBinding::new("cmd-up", TextStart, Some("SearchInput")),
+            KeyBinding::new("cmd-down", TextEnd, Some("SearchInput")),
         ]);
     }
     bindings
@@ -378,6 +382,14 @@ impl SearchInput {
 
     fn end(&mut self, _: &End, _: &mut Window, cx: &mut Context<Self>) {
         self.move_to(self.row_end(), cx);
+    }
+
+    fn text_start(&mut self, _: &TextStart, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(0, cx);
+    }
+
+    fn text_end(&mut self, _: &TextEnd, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.content.len(), cx);
     }
 
     fn select_home(&mut self, _: &SelectHome, _: &mut Window, cx: &mut Context<Self>) {
@@ -1554,6 +1566,8 @@ impl Render for SearchInput {
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
+            .on_action(cx.listener(Self::text_start))
+            .on_action(cx.listener(Self::text_end))
             .on_action(cx.listener(Self::select_home))
             .on_action(cx.listener(Self::select_end))
             .on_action(cx.listener(Self::line_left))
@@ -1934,6 +1948,8 @@ mod tests {
             ("cmd-shift-left", "SelectLineLeft"),
             ("cmd-shift-right", "SelectLineRight"),
             ("cmd-backspace", "DeleteToStart"),
+            ("cmd-up", "TextStart"),
+            ("cmd-down", "TextEnd"),
         ] {
             assert_eq!(
                 action(keys, &field),
