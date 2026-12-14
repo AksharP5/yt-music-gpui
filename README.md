@@ -88,7 +88,7 @@ The browser can close afterwards. Start with `--guest` to skip the saved account
 
 ## Keyboard shortcuts
 
-Press `?` in the app for this list. `ESC` closes dialogs, fullscreen or search. For `CTRL/CMD`, use Command on macOS and Ctrl on Linux or Windows. On macOS, Command + up or down arrow also changes the volume outside text fields, and Command + , opens Settings.
+Press `?` in the app for this list. `ESC` closes dialogs, fullscreen or search. For `CTRL/CMD`, use Command on macOS and Ctrl on Linux or Windows. On macOS, Command + up or down arrow also changes the volume outside text fields, Command + , opens Settings, and Control + Command + F enters or leaves full screen.
 
 ### Playback
 
