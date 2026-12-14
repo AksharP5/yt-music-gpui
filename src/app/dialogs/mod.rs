@@ -964,12 +964,14 @@ impl Music {
             Overlay::Description { text, links } => {
                 self.description_dialog(text, links, window, cx)
             }
-            Overlay::Chapters(track) => self.chapters_dialog(track, cx),
+            Overlay::Chapters(track) => self.chapters_dialog(track, window, cx),
             Overlay::AlreadyAdded { tracks, error, .. } => {
-                self.already_added_dialog(tracks.len(), error.as_deref(), cx)
+                self.already_added_dialog(tracks.len(), error.as_deref(), window, cx)
             }
-            Overlay::NoKeyring(session) => self.no_keyring_dialog(session, cx),
-            Overlay::DeletePlaylist { id, title } => self.delete_playlist_dialog(id, title, cx),
+            Overlay::NoKeyring(session) => self.no_keyring_dialog(session, window, cx),
+            Overlay::DeletePlaylist { id, title } => {
+                self.delete_playlist_dialog(id, title, window, cx)
+            }
             Overlay::Track {
                 track,
                 index,
@@ -1027,11 +1029,14 @@ impl Music {
             )
     }
 
-    fn dialog_body(&self, title: &str, cx: &Context<Self>) -> Stateful<Div> {
+    fn dialog_body(&self, title: &str, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
+        let viewport = window.viewport_size();
+        let width = px(480.).min(viewport.width * 0.9);
+        let margin = self.dialog_margin(viewport, width, viewport.height * 0.05);
         self.overlay_frame()
-            .max_h(relative(0.9))
+            .max_h(viewport.height - margin * 2.)
             .track_scroll(&self.overlay_scroll)
-            .w(px(480.))
+            .w(width)
             .p(px(28.))
             .rounded(px(12.))
             .child(self.overlay_header(title, false, cx))
@@ -1226,8 +1231,8 @@ impl Music {
         self.backdrop(body.into_any_element(), cx)
     }
 
-    fn chapters_dialog(&self, track: &Track, cx: &Context<Self>) -> AnyElement {
-        let body = self.dialog_body("Chapters", cx).child(
+    fn chapters_dialog(&self, track: &Track, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let body = self.dialog_body("Chapters", window, cx).child(
             div()
                 .mb(px(18.))
                 .text_size(px(18.))
@@ -1272,10 +1277,11 @@ impl Music {
         &self,
         count: usize,
         error: Option<&str>,
+        window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
         let mut body = self
-            .dialog_body("Already added", cx)
+            .dialog_body("Already added", window, cx)
             .child(div().p(px(12.)).child(already_added_text(count)));
         body = body.child(
             self.menu_action("add-anyway", "Add anyway", cx, |view, window, cx| {
@@ -1301,8 +1307,13 @@ impl Music {
         self.backdrop(body.into_any_element(), cx)
     }
 
-    fn no_keyring_dialog(&self, session: &Arc<Session>, cx: &Context<Self>) -> AnyElement {
-        let body = self.dialog_body("No keyring found", cx)
+    fn no_keyring_dialog(
+        &self,
+        session: &Arc<Session>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let body = self.dialog_body("No keyring found", window, cx)
             .child(div().mb(px(12.)).child(
                 "You're signed in until you quit. To stay signed in, install and start a keyring such as GNOME Keyring, then sign in again.",
             ))
@@ -1329,9 +1340,15 @@ impl Music {
         self.backdrop(body.into_any_element(), cx)
     }
 
-    fn delete_playlist_dialog(&self, id: &str, title: &str, cx: &Context<Self>) -> AnyElement {
+    fn delete_playlist_dialog(
+        &self,
+        id: &str,
+        title: &str,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let body = self
-            .dialog_body("Delete playlist?", cx)
+            .dialog_body("Delete playlist?", window, cx)
             .child(div().mb(px(18.)).child(format!(
                 "Delete {title}? This removes the playlist from your YouTube Music account."
             )));

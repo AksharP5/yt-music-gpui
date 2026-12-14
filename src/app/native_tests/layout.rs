@@ -398,6 +398,98 @@ fn dialogs_keep_clear_of_the_macos_window_buttons_only_where_they_would_meet() -
     })
 }
 
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn confirmation_dialogs_fit_narrow_windows() -> anyhow::Result<()> {
+    let buttons = Bounds::from_corners(point(px(20.), px(25.)), point(px(74.), px(41.)));
+    let mut podcast = super::account::track("EP1");
+    podcast.details.episode = Some(Box::new(crate::catalog::EpisodeContext {
+        chapters: (0..40)
+            .map(|index| crate::catalog::Chapter {
+                title: format!("Chapter {index}"),
+                start_seconds: index * 60,
+            })
+            .collect(),
+        ..Default::default()
+    }));
+    check_cache_window(async move |mut ui| {
+        ui.update(|_, _, cx| cx.set_global(DialogLayout::default()));
+        let dialogs = [
+            ("Chapters", Overlay::Chapters(Box::new(podcast.clone()))),
+            (
+                "No keyring",
+                Overlay::NoKeyring(super::account::session("synthetic")),
+            ),
+            (
+                "Delete playlist",
+                Overlay::DeletePlaylist {
+                    id: "PL1".into(),
+                    title: "A playlist".into(),
+                },
+            ),
+            (
+                "Already added",
+                Overlay::AlreadyAdded {
+                    id: "PL1".into(),
+                    tracks: Vec::new(),
+                    error: None,
+                },
+            ),
+        ];
+        for (width, height) in [(360., 480.), (432., 480.), (534., 600.), (1320., 860.)] {
+            ui.update(|_, win, _| win.resize(size(px(width), px(height))));
+            ui.frame().await;
+            for ((name, dialog), inset) in dialogs
+                .iter()
+                .flat_map(|dialog| [(dialog, 0.), (dialog, 72.)])
+            {
+                let case = format!("{name} at {width}x{height} with a {inset} pt button inset");
+                ui.update(|view, win, cx| {
+                    cx.global_mut::<DialogLayout>().0 = None;
+                    view.window_buttons = inset;
+                    view.open_overlay(dialog.clone(), win, cx);
+                    cx.notify();
+                });
+                ui.frame().await;
+                ui.frame().await;
+                let placed = ui.update(|_, _, cx| cx.global::<DialogLayout>().0);
+                let Some(placed) = placed else {
+                    panic!("{case} was not drawn");
+                };
+                if matches!(dialog, Overlay::Chapters(_)) {
+                    ui.update(|view, win, cx| view.close_overlay(win, cx));
+                } else {
+                    // Its dismiss action is the last 48 px row above the dialog's 28 px padding.
+                    ui.click(
+                        point(placed.center().x, placed.bottom() - px(28. + 24.)),
+                        MouseButton::Left,
+                    );
+                }
+                ui.frame().await;
+                ui.update(|view, _, _| {
+                    assert!(view.overlay.is_none(), "{case}: Cancel did not close it")
+                });
+                let window = Bounds::new(point(px(0.), px(0.)), size(px(width), px(height)));
+                assert!(
+                    placed.is_contained_within(&window),
+                    "{case} runs off the window: {placed:?}"
+                );
+                assert!(
+                    inset == 0. || !placed.intersects(&buttons),
+                    "{case} meets the window buttons: {placed:?}"
+                );
+                if width >= 534. {
+                    assert_eq!(placed.size.width, px(480.), "{case}");
+                }
+            }
+        }
+        ui.update(|view, _, cx| {
+            view.window_buttons = 0.;
+            cx.notify();
+        });
+    })
+}
+
 #[derive(Default)]
 struct HomeChips {
     scroll: ScrollHandle,
