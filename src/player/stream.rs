@@ -14,12 +14,15 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+pub(crate) const CONNECTION_FAILED: &str =
+    "Could not reach YouTube. Check your connection and try again.";
+
 #[derive(Debug)]
 pub(super) struct ConnectionFailed;
 
 impl std::fmt::Display for ConnectionFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Could not reach YouTube. Check your connection and try again.")
+        f.write_str(CONNECTION_FAILED)
     }
 }
 

@@ -720,7 +720,7 @@ impl Music {
         if !matches!(self.network, Network::Offline(_)) {
             return;
         }
-        self.network = Network::BackOnline(Instant::now());
+        self.reconnected();
         if self
             .sync
             .page_error
@@ -730,6 +730,18 @@ impl Music {
             self.reload_current_page(cx);
         }
         cx.notify();
+    }
+
+    /// Messages that only said YouTube could not be reached are out of date once it can
+    /// be. Playback stays as it is, so nothing starts without the user asking.
+    pub(super) fn reconnected(&mut self) {
+        self.network = Network::BackOnline(Instant::now());
+        if self.error.as_deref().is_some_and(pages::only_offline) {
+            self.error = None;
+        }
+        if self.notice.as_deref().is_some_and(pages::only_offline) {
+            self.notice = None;
+        }
     }
 }
 

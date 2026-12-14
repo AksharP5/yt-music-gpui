@@ -423,8 +423,11 @@ impl Music {
                         }
                         // Details for a song waiting for Play load again when it starts.
                         if waited || self.active_id.is_some() {
-                            self.notice =
-                                Some(format!("Playback details are unavailable: {error}"));
+                            self.notice = Some(format!(
+                                "{}{}",
+                                pages::DETAILS_UNAVAILABLE,
+                                pages::error_summary(&error)
+                            ));
                         }
                     }
                 }

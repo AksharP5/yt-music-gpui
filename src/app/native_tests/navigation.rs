@@ -1095,6 +1095,97 @@ fn retry_reloads_explore_after_the_first_request_fails() -> Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn skipping_to_an_unprepared_song_offline_keeps_the_offline_page_and_retry() -> Result<()> {
+    use crate::app::{PlaybackResult, QueueUpdate};
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            win.resize(size(px(900.), px(800.)));
+            super::isolate_playback(view);
+            view.player = None;
+            view.account = None;
+            view.navigate(Route::Explore, cx);
+            let request = take_page_request(view);
+            deliver_page(view, request, Err("Connection refused".into()), cx);
+            // Next while offline: the song's details and its stream both fail to reach YouTube.
+            view.active_id = Some(1);
+            view.playback_result(
+                PlaybackResult::Watch {
+                    id: view.playback_generation.load(Ordering::Relaxed),
+                    account_revision: view.account_revision,
+                    update: QueueUpdate::Preserve,
+                    collection: None,
+                    result: Err(
+                        "Could not reach YouTube Music. Check your connection and try again.: \
+                        error sending request: client error (Connect): tcp connect error: \
+                        Connection refused (os error 111)"
+                            .into(),
+                    ),
+                    session_rejected: false,
+                },
+                cx,
+            );
+            view.player_event(
+                crate::player::PlayerEvent::Error {
+                    track_id: None,
+                    message: crate::player::CONNECTION_FAILED.into(),
+                },
+                cx,
+            );
+            let notice = view.notice.clone().unwrap_or_default();
+            assert!(
+                !notice.contains("error sending request"),
+                "The details notice must not show the raw error chain: {notice}"
+            );
+        });
+        ui.frame().await;
+        let retry = point(px(480.), px(446.));
+        ui.hover(retry).await;
+        ui.click(retry, gpui::MouseButton::Left);
+        ui.update(|view, _, cx| {
+            assert!(
+                view.sync.page_error.is_none(),
+                "Retry must still be on the offline page and reload it"
+            );
+            let request = take_page_request(view);
+            deliver_page(view, request, Err("Connection refused".into()), cx);
+            view.back_online(cx);
+            assert!(
+                view.error.is_none(),
+                "Back Online must clear the playback connection error"
+            );
+            assert!(
+                view.notice.is_none(),
+                "Back Online must clear the details notice"
+            );
+            assert!(
+                view.playback == crate::app::Playback::Stopped,
+                "The connection's return must not start playback"
+            );
+            reply(view, page("Explore recovered", "explore-tail"), cx);
+            assert_eq!(view.page.title, "Explore recovered");
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn back_online_keeps_errors_that_are_not_about_the_connection() -> Result<()> {
+    check_cache(|view, _, cx| {
+        view.account = None;
+        view.navigate(Route::Explore, cx);
+        let request = take_page_request(view);
+        deliver_page(view, request, Err("Connection refused".into()), cx);
+        // A failed save over the lost connection still needs the user's attention.
+        let failed_save = "Could not save cardigan to YouTube Music history: error sending \
+            request: client error (Connect): dns error: failed to lookup address information";
+        view.error = Some(failed_save.into());
+        view.back_online(cx);
+        assert_eq!(view.error.as_deref(), Some(failed_save));
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn back_online_reloads_the_offline_page_without_retry() -> Result<()> {
     check_cache(|view, _, cx| {
         view.account = None;
