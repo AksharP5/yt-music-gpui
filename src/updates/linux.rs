@@ -9,52 +9,31 @@
 //! Never downloads or executes `install.sh`, and never falls back to
 //! checksum-only installation.
 
+use super::release::{
+    GH_REQUIRED, GITHUB_API_BASE, GITHUB_RELEASE_DOWNLOAD_BASE, ProvenanceTarget, ReleaseSource,
+    VerifyProvenanceFn, download_client, find_safe_tool_on_path, install_failure, is_sha256_hex,
+    open_safe_dir, path_to_cstr, run_command_with_timeout, sha256_hex, stat_fd,
+    verify_provenance_with_gh,
+};
 use super::{InstallFailure, Version};
 use anyhow::{Context, Result, anyhow, bail};
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
     ffi::{CString, OsStr, OsString},
     fs,
     io::{self, Read, Write},
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
-    os::unix::ffi::OsStrExt,
     os::unix::fs::PermissionsExt,
-    path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
-    sync::OnceLock,
-    time::{Duration, Instant},
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
 };
 
-const REPO_SLUG: &str = "AksharP5/yt-music-gpui";
-const REPO_URI: &str = "https://github.com/AksharP5/yt-music-gpui";
-const SIGNER_WORKFLOW: &str = "AksharP5/yt-music-gpui/.github/workflows/release.yml";
-const OIDC_ISSUER: &str = "https://token.actions.githubusercontent.com";
-const PREDICATE_TYPE: &str = "https://slsa.dev/provenance/v1";
-const RUNNER_ENV_GITHUB_HOSTED: &str = "github-hosted";
-
-const GITHUB_API_BASE: &str = "https://api.github.com/repos/AksharP5/yt-music-gpui";
-const GITHUB_RELEASE_DOWNLOAD_BASE: &str =
-    "https://github.com/AksharP5/yt-music-gpui/releases/download";
-
-const ALLOWED_DOWNLOAD_HOSTS: &[&str] = &[
-    "github.com",
-    "api.github.com",
-    "objects.githubusercontent.com",
-    "release-assets.githubusercontent.com",
-];
-
-const MAX_REDIRECTS: usize = 5;
-const MAX_TAG_PEELS: usize = 4;
-const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const DOWNLOAD_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
-const SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(30);
 const BINARY_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
 const MAX_ARCHIVE_DOWNLOAD_BYTES: usize = 150_000_000;
-const MAX_METADATA_BYTES: usize = 2_000_000;
 const MAX_ENTRY_BYTES: usize = 200_000_000;
 const MAX_UNPACKED_TOTAL_BYTES: usize = 250_000_000;
 
@@ -212,121 +191,6 @@ fn is_dotted_triple(value: &str) -> bool {
         && [a, b, c]
             .into_iter()
             .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-}
-
-fn is_hex_len(value: &str, expected_len: usize) -> bool {
-    value.len() == expected_len
-        && value
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-fn is_sha256_hex(value: &str) -> bool {
-    is_hex_len(value, 64)
-}
-
-fn is_git_sha_hex(value: &str) -> bool {
-    is_hex_len(value, 40)
-}
-
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{byte:02x}"));
-    }
-    out
-}
-
-fn path_to_cstr(os: &OsStr) -> Result<CString> {
-    CString::new(os.as_bytes()).map_err(|_| anyhow!("Path contains an embedded NUL byte"))
-}
-
-fn stat_fd(fd: i32) -> io::Result<libc::stat> {
-    let mut info: libc::stat = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstat(fd, &mut info) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(info)
-}
-
-fn is_safe_dir_stat(info: &libc::stat, euid: u32) -> bool {
-    let uid_ok = info.st_uid == 0 || info.st_uid == euid;
-    let writable_by_others = (info.st_mode & 0o022) != 0;
-    let sticky_root = info.st_uid == 0 && (info.st_mode & libc::S_ISVTX) != 0;
-    uid_ok && (!writable_by_others || sticky_root)
-}
-
-/// Anchors every read and atomic write to a checked directory descriptor.
-/// `O_NOFOLLOW` rejects redirected parents, and holding the descriptor prevents
-/// concurrent renames from redirecting subsequent file operations.
-fn open_safe_dir(path: &Path, create: bool) -> Result<OwnedFd> {
-    if !path.is_absolute() {
-        bail!("Install directories must be absolute: {}", path.display());
-    }
-    let euid = unsafe { libc::geteuid() };
-    let root = CString::new("/").map_err(|_| anyhow!("invalid root path"))?;
-    let root_fd = unsafe {
-        libc::open(
-            root.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-        )
-    };
-    if root_fd < 0 {
-        return Err(io::Error::last_os_error()).context("Could not open /");
-    }
-    let mut fd = unsafe { OwnedFd::from_raw_fd(root_fd) };
-    let mut current = PathBuf::from("/");
-
-    for component in path.components() {
-        match component {
-            Component::RootDir => continue,
-            Component::CurDir => continue,
-            Component::ParentDir | Component::Prefix(_) => {
-                bail!(
-                    "Install directories must not contain ..: {}",
-                    path.display()
-                );
-            }
-            Component::Normal(part) => {
-                current.push(part);
-                let cname = path_to_cstr(part)?;
-                if create {
-                    let rc = unsafe { libc::mkdirat(fd.as_raw_fd(), cname.as_ptr(), 0o755) };
-                    if rc != 0 {
-                        let error = io::Error::last_os_error();
-                        if error.kind() != io::ErrorKind::AlreadyExists {
-                            return Err(error).with_context(|| {
-                                format!("Could not create directory {}", current.display())
-                            });
-                        }
-                    }
-                }
-                let child_fd = unsafe {
-                    libc::openat(
-                        fd.as_raw_fd(),
-                        cname.as_ptr(),
-                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                    )
-                };
-                if child_fd < 0 {
-                    let error = io::Error::last_os_error();
-                    return Err(error).with_context(|| {
-                        format!("Unsafe or missing directory: {}", current.display())
-                    });
-                }
-                fd = unsafe { OwnedFd::from_raw_fd(child_fd) };
-                let info = stat_fd(fd.as_raw_fd())?;
-                if !is_safe_dir_stat(&info, euid) {
-                    bail!(
-                        "Unsafe install directory permissions or owner: {}",
-                        current.display()
-                    );
-                }
-            }
-        }
-    }
-    Ok(fd)
 }
 
 fn read_safe_file(path: &Path) -> Result<Vec<u8>> {
@@ -525,439 +389,6 @@ fn render_desktop_entry(template: &[u8], executable_path: &Path) -> Result<Vec<u
     Ok(template_str
         .replace("Exec=yt-music-gpui\n", &replacement)
         .into_bytes())
-}
-
-fn download_client() -> Result<&'static reqwest::blocking::Client> {
-    static CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            reqwest::blocking::Client::builder()
-                .https_only(true)
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(DOWNLOAD_CONNECT_TIMEOUT)
-                .timeout(DOWNLOAD_REQUEST_TIMEOUT)
-                .user_agent(format!("yt-music-gpui/{}", env!("CARGO_PKG_VERSION")))
-                .build()
-                .map_err(|error| format!("Could not initialize update download client: {error}"))
-        })
-        .as_ref()
-        .map_err(|message| anyhow!("{message}"))
-}
-
-fn validate_allowed_url(url: &reqwest::Url) -> Result<()> {
-    if url.scheme() != "https" {
-        bail!("Refusing non-HTTPS update URL");
-    }
-    let Some(host) = url.host_str() else {
-        bail!("Update URL is missing a host");
-    };
-    if !ALLOWED_DOWNLOAD_HOSTS.contains(&host) {
-        bail!("Refusing update download from unexpected host: {host}");
-    }
-    Ok(())
-}
-
-fn read_limited<R: Read>(mut reader: R, max_bytes: usize) -> Result<Vec<u8>> {
-    let mut buf = Vec::new();
-    let mut limited = reader.by_ref().take((max_bytes as u64).saturating_add(1));
-    limited.read_to_end(&mut buf)?;
-    if buf.len() > max_bytes {
-        bail!("Downloaded file exceeded size limit ({max_bytes} bytes)");
-    }
-    Ok(buf)
-}
-
-fn download_bytes(
-    client: &reqwest::blocking::Client,
-    initial_url: &str,
-    accept: Option<&str>,
-    max_bytes: usize,
-    enforce_allowlist: bool,
-) -> Result<Vec<u8>> {
-    let mut url = reqwest::Url::parse(initial_url).context("Invalid download URL")?;
-    for _ in 0..=MAX_REDIRECTS {
-        if enforce_allowlist {
-            validate_allowed_url(&url)?;
-        }
-        let mut request = client.get(url.clone());
-        if let Some(accept) = accept {
-            request = request.header(reqwest::header::ACCEPT, accept);
-        }
-        let response = request.send().with_context(|| {
-            format!(
-                "Download request failed for {}",
-                url.host_str().unwrap_or("host")
-            )
-        })?;
-        let status = response.status();
-        if status.is_redirection() {
-            let Some(location) = response
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .and_then(|value| value.to_str().ok())
-            else {
-                bail!("Redirect response missing Location header");
-            };
-            url = url.join(location).context("Invalid redirect URL")?;
-            continue;
-        }
-        if !status.is_success() {
-            bail!(
-                "GitHub returned HTTP {} while downloading update metadata",
-                status.as_u16()
-            );
-        }
-        if let Some(len) = response.content_length()
-            && len > max_bytes as u64
-        {
-            bail!("Update asset exceeds maximum allowed size");
-        }
-        return read_limited(response, max_bytes);
-    }
-    bail!("Too many redirects while downloading update");
-}
-
-#[derive(Deserialize)]
-struct GitRefResponse {
-    object: GitObjectRef,
-}
-
-#[derive(Deserialize)]
-struct GitObjectRef {
-    sha: String,
-    #[serde(rename = "type")]
-    object_type: String,
-}
-
-fn resolve_tag_commit_from(
-    client: &reqwest::blocking::Client,
-    api_base: &str,
-    version: Version,
-    enforce_allowlist: bool,
-) -> Result<String> {
-    let ref_url = format!("{api_base}/git/ref/tags/v{version}");
-    let body = download_bytes(
-        client,
-        &ref_url,
-        Some("application/vnd.github+json"),
-        MAX_METADATA_BYTES,
-        enforce_allowlist,
-    )?;
-    let mut object = serde_json::from_slice::<GitRefResponse>(&body)
-        .context("Invalid GitHub git ref response")?
-        .object;
-    for _ in 0..MAX_TAG_PEELS {
-        if !is_git_sha_hex(&object.sha) {
-            bail!("Invalid git object SHA from GitHub");
-        }
-        if object.object_type == "commit" {
-            return Ok(object.sha);
-        }
-        if object.object_type != "tag" {
-            bail!(
-                "Release tag points to unsupported git object type: {}",
-                object.object_type
-            );
-        }
-        let tag_url = format!("{api_base}/git/tags/{}", object.sha);
-        let tag_body = download_bytes(
-            client,
-            &tag_url,
-            Some("application/vnd.github+json"),
-            MAX_METADATA_BYTES,
-            enforce_allowlist,
-        )?;
-        object = serde_json::from_slice::<GitRefResponse>(&tag_body)
-            .context("Invalid GitHub annotated tag response")?
-            .object;
-    }
-    bail!("Annotated release tag exceeded maximum peeling depth");
-}
-
-fn parse_sha256_file(contents: &[u8], expected_name: &str) -> Result<String> {
-    let text = std::str::from_utf8(contents).context("Release .sha256 file is not UTF-8")?;
-    let mut matches = Vec::new();
-    for line in text.lines() {
-        let mut parts = line.split_whitespace();
-        let (Some(sum), Some(name), None) = (parts.next(), parts.next(), parts.next()) else {
-            continue;
-        };
-        if name == expected_name {
-            matches.push(sum);
-        }
-    }
-    if matches.len() != 1 {
-        bail!("Expected exactly one checksum entry for {expected_name}");
-    }
-    let checksum = matches[0];
-    if !is_sha256_hex(checksum) {
-        bail!("Invalid SHA-256 checksum format in .sha256 file");
-    }
-    Ok(checksum.to_owned())
-}
-
-#[derive(Deserialize)]
-struct AttestationsApiResponse {
-    attestations: Vec<AttestationRecord>,
-}
-
-#[derive(Deserialize)]
-struct AttestationRecord {
-    bundle: serde_json::Value,
-}
-
-fn extract_attestation_jsonl(api_json: &[u8]) -> Result<Vec<u8>> {
-    let parsed: AttestationsApiResponse =
-        serde_json::from_slice(api_json).context("Invalid GitHub attestations response")?;
-    if parsed.attestations.is_empty() {
-        bail!("No signed build provenance attestations were published for this release archive");
-    }
-    let mut out = Vec::new();
-    for record in &parsed.attestations {
-        serde_json::to_writer(&mut out, &record.bundle)?;
-        out.push(b'\n');
-    }
-    Ok(out)
-}
-
-fn is_safe_executable(path: &Path) -> bool {
-    let Some(parent) = path.parent() else {
-        return false;
-    };
-    let Some(name) = path.file_name() else {
-        return false;
-    };
-    let Ok(dir_fd) = open_safe_dir(parent, false) else {
-        return false;
-    };
-    let Ok(cname) = path_to_cstr(name) else {
-        return false;
-    };
-    let mut info: libc::stat = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstatat(dir_fd.as_raw_fd(), cname.as_ptr(), &mut info, 0) } != 0 {
-        return false;
-    }
-    let euid = unsafe { libc::geteuid() };
-    let is_reg = (info.st_mode & libc::S_IFMT) == libc::S_IFREG;
-    let owner_ok = info.st_uid == 0 || info.st_uid == euid;
-    let not_writable = (info.st_mode & 0o022) == 0;
-    let executable = (info.st_mode & 0o111) != 0;
-    is_reg && owner_ok && not_writable && executable
-}
-
-fn find_safe_tool_on_path(tool_name: &str, path_env: Option<&OsStr>) -> Option<PathBuf> {
-    std::env::split_paths(path_env?)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(tool_name))
-        .find(|candidate| is_safe_executable(candidate))
-}
-
-fn run_command_with_timeout(
-    mut command: Command,
-    timeout: Duration,
-) -> Result<std::process::Output> {
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command
-        .spawn()
-        .context("Could not start verification process")?;
-    let mut stdout_pipe = child
-        .stdout
-        .take()
-        .ok_or_else(|| anyhow!("Missing child stdout"))?;
-    let mut stderr_pipe = child
-        .stderr
-        .take()
-        .ok_or_else(|| anyhow!("Missing child stderr"))?;
-    let stdout_thread =
-        std::thread::spawn(move || read_limited(&mut stdout_pipe, MAX_METADATA_BYTES));
-    let stderr_thread =
-        std::thread::spawn(move || read_limited(&mut stderr_pipe, MAX_METADATA_BYTES));
-
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if started.elapsed() >= timeout {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = stdout_thread.join();
-            let _ = stderr_thread.join();
-            bail!("Verification command timed out");
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-
-    let stdout = stdout_thread
-        .join()
-        .map_err(|_| anyhow!("stdout reader panicked"))??;
-    let stderr = stderr_thread
-        .join()
-        .map_err(|_| anyhow!("stderr reader panicked"))??;
-    Ok(std::process::Output {
-        status,
-        stdout,
-        stderr,
-    })
-}
-
-#[derive(Deserialize)]
-struct GhVerifyEntry {
-    #[serde(rename = "verificationResult")]
-    verification_result: GhVerificationResult,
-}
-
-#[derive(Deserialize)]
-struct GhVerificationResult {
-    signature: GhSignature,
-    statement: GhStatement,
-}
-
-#[derive(Deserialize)]
-struct GhSignature {
-    certificate: GhCertificate,
-}
-
-#[derive(Deserialize)]
-struct GhCertificate {
-    issuer: String,
-    #[serde(rename = "runnerEnvironment")]
-    runner_environment: String,
-    #[serde(rename = "sourceRepositoryURI")]
-    source_repository_uri: String,
-    #[serde(rename = "sourceRepositoryRef")]
-    source_repository_ref: String,
-    #[serde(rename = "sourceRepositoryDigest")]
-    source_repository_digest: String,
-    #[serde(rename = "buildSignerURI")]
-    build_signer_uri: String,
-}
-
-#[derive(Deserialize)]
-struct GhStatement {
-    #[serde(rename = "predicateType")]
-    predicate_type: String,
-    subject: Vec<GhSubject>,
-}
-
-#[derive(Deserialize)]
-struct GhSubject {
-    name: String,
-    digest: GhDigest,
-}
-
-#[derive(Deserialize)]
-struct GhDigest {
-    sha256: Option<String>,
-}
-
-fn verify_attestation_output_json(
-    json_bytes: &[u8],
-    version: Version,
-    commit_sha: &str,
-    archive_name: &str,
-    archive_sha256: &str,
-) -> Result<()> {
-    let entries: Vec<GhVerifyEntry> = serde_json::from_slice(json_bytes)
-        .context("Could not parse gh attestation verify JSON output")?;
-    let expected_ref = format!("refs/tags/v{version}");
-    let expected_signer_uri = format!("{REPO_URI}/.github/workflows/release.yml@{expected_ref}");
-    let matched = entries.iter().any(|entry| {
-        let cert = &entry.verification_result.signature.certificate;
-        let stmt = &entry.verification_result.statement;
-        cert.issuer == OIDC_ISSUER
-            && cert.runner_environment == RUNNER_ENV_GITHUB_HOSTED
-            && cert.source_repository_uri == REPO_URI
-            && cert.source_repository_ref == expected_ref
-            && cert.source_repository_digest == commit_sha
-            && cert.build_signer_uri == expected_signer_uri
-            && stmt.predicate_type == PREDICATE_TYPE
-            && stmt.subject.iter().any(|subject| {
-                subject.name == archive_name
-                    && subject.digest.sha256.as_deref() == Some(archive_sha256)
-            })
-    });
-    if !matched {
-        bail!(
-            "Build provenance attestation did not match the release tag, commit, workflow, and archive digest"
-        );
-    }
-    Ok(())
-}
-
-struct ProvenanceTarget<'a> {
-    stage_dir: &'a Path,
-    archive_path: &'a Path,
-    bundle_path: &'a Path,
-    version: Version,
-    commit_sha: &'a str,
-    archive_name: &'a str,
-    archive_sha256: &'a str,
-}
-
-fn verify_provenance_with_gh(gh_path: &Path, target: &ProvenanceTarget<'_>) -> Result<()> {
-    let gh_home = target.stage_dir.join("gh-home");
-    let gh_cfg = target.stage_dir.join("gh-cfg");
-    fs::create_dir_all(&gh_home)?;
-    fs::create_dir_all(&gh_cfg)?;
-    fs::set_permissions(&gh_home, fs::Permissions::from_mode(0o700))?;
-    fs::set_permissions(&gh_cfg, fs::Permissions::from_mode(0o700))?;
-
-    let mut command = Command::new(gh_path);
-    command.env_clear();
-    if let Some(path_env) = std::env::var_os("PATH") {
-        command.env("PATH", path_env);
-    }
-    command
-        .env("HOME", &gh_home)
-        .env("XDG_CONFIG_HOME", &gh_cfg)
-        .env("GH_CONFIG_DIR", &gh_cfg)
-        .env("GH_NO_UPDATE_NOTIFIER", "1")
-        .env("NO_COLOR", "1")
-        .arg("attestation")
-        .arg("verify")
-        .arg(target.archive_path)
-        .arg("--bundle")
-        .arg(target.bundle_path)
-        .arg("--hostname")
-        .arg("github.com")
-        .arg("--repo")
-        .arg(REPO_SLUG)
-        .arg("--signer-workflow")
-        .arg(SIGNER_WORKFLOW)
-        .arg("--source-ref")
-        .arg(format!("refs/tags/v{}", target.version))
-        .arg("--source-digest")
-        .arg(target.commit_sha)
-        .arg("--deny-self-hosted-runners")
-        .arg("--cert-oidc-issuer")
-        .arg(OIDC_ISSUER)
-        .arg("--predicate-type")
-        .arg(PREDICATE_TYPE)
-        .arg("--digest-alg")
-        .arg("sha256")
-        .arg("--format")
-        .arg("json");
-
-    let output = run_command_with_timeout(command, SUBPROCESS_TIMEOUT)?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let detail = stderr
-            .lines()
-            .next()
-            .unwrap_or("attestation verification failed");
-        bail!("Build provenance verification failed: {detail}");
-    }
-    verify_attestation_output_json(
-        &output.stdout,
-        target.version,
-        target.commit_sha,
-        target.archive_name,
-        target.archive_sha256,
-    )
 }
 
 fn parse_tar_octal(field: &[u8]) -> Result<u64> {
@@ -1213,7 +644,6 @@ struct FilePlan {
 }
 
 type WriteFileFn<'a> = &'a mut dyn FnMut(&Path, &[u8], u32) -> Result<()>;
-type VerifyProvenanceFn<'a> = &'a dyn Fn(&ProvenanceTarget<'_>) -> Result<()>;
 type VerifyBinaryFn<'a> = &'a dyn Fn(&Path, &[u8], Version) -> Result<()>;
 
 fn apply_staged_files(
@@ -1395,62 +825,20 @@ fn install_release_with(
         .context("Could not create private staging directory")?;
     fs::set_permissions(stage.path(), fs::Permissions::from_mode(0o700))?;
 
-    let commit_sha = resolve_tag_commit_from(
-        hooks.client,
-        hooks.api_base,
-        version,
-        hooks.enforce_allowlist,
-    )?;
-
-    let archive_name = format!("yt-music-gpui-{version}-x86_64-linux.tar.gz");
-    let archive_url = format!("{}/v{version}/{archive_name}", hooks.release_download_base);
-    let sha_url = format!("{archive_url}.sha256");
-
-    let archive_bytes = download_bytes(
-        hooks.client,
-        &archive_url,
-        None,
-        MAX_ARCHIVE_DOWNLOAD_BYTES,
-        hooks.enforce_allowlist,
-    )?;
-    let sha_bytes = download_bytes(
-        hooks.client,
-        &sha_url,
-        None,
-        MAX_METADATA_BYTES,
-        hooks.enforce_allowlist,
-    )?;
-    let expected_sha256 = parse_sha256_file(&sha_bytes, &archive_name)?;
-    let actual_sha256 = sha256_hex(&archive_bytes);
-    if actual_sha256 != expected_sha256 {
-        bail!("Downloaded release archive failed SHA-256 verification");
-    }
-
-    let attestations_url = format!("{}/attestations/sha256:{actual_sha256}", hooks.api_base);
-    let attestations_json = download_bytes(
-        hooks.client,
-        &attestations_url,
-        Some("application/vnd.github+json"),
-        MAX_METADATA_BYTES,
-        hooks.enforce_allowlist,
-    )?;
-    let bundle_jsonl = extract_attestation_jsonl(&attestations_json)?;
-
-    let archive_path = stage.path().join(&archive_name);
-    let bundle_path = stage.path().join("bundle.jsonl");
-    fs::write(&archive_path, &archive_bytes)?;
-    fs::write(&bundle_path, &bundle_jsonl)?;
-
-    let provenance_target = ProvenanceTarget {
-        stage_dir: stage.path(),
-        archive_path: &archive_path,
-        bundle_path: &bundle_path,
-        version,
-        commit_sha: &commit_sha,
-        archive_name: &archive_name,
-        archive_sha256: &actual_sha256,
+    let source = ReleaseSource {
+        client: hooks.client,
+        api_base: hooks.api_base,
+        download_base: hooks.release_download_base,
+        enforce_allowlist: hooks.enforce_allowlist,
+        verify_provenance: hooks.verify_provenance,
     };
-    (hooks.verify_provenance)(&provenance_target)?;
+    let archive_name = format!("yt-music-gpui-{version}-x86_64-linux.tar.gz");
+    let archive_bytes = source.download_verified(
+        stage.path(),
+        version,
+        &archive_name,
+        MAX_ARCHIVE_DOWNLOAD_BYTES,
+    )?;
 
     let unpacked = unpack_release_tar_gz(&archive_bytes)?;
     let pins_bytes = unpacked
@@ -1475,20 +863,11 @@ fn install_release_with(
     )
 }
 
-fn install_failure(error: anyhow::Error) -> InstallFailure {
-    error
-        .downcast::<InstallFailure>()
-        .unwrap_or_else(|error| InstallFailure::Other(error.to_string()))
-}
-
 pub fn install_release(version: Version) -> std::result::Result<(), InstallFailure> {
     let paths = InstallPaths::from_env().map_err(install_failure)?;
     let path_env = std::env::var_os("PATH");
     let Some(gh_path) = find_safe_tool_on_path("gh", path_env.as_deref()) else {
-        return Err(InstallFailure::Other(
-            "Install GitHub CLI (gh) for verified in-app updates, or update from the release page."
-                .into(),
-        ));
+        return Err(InstallFailure::Other(GH_REQUIRED.into()));
     };
     let client = download_client().map_err(install_failure)?;
 
@@ -1736,36 +1115,6 @@ mod tests {
 
         let incomplete = build_tar_gz(&[("yt-music-gpui", b'0', b"x")]);
         assert!(unpack_release_tar_gz(&incomplete).is_err());
-    }
-
-    #[test]
-    fn verifies_provenance_json_fields_strictly() {
-        let ver = v(0, 2, 54);
-        let commit = "a".repeat(40);
-        let sha = "c".repeat(64);
-        let name = "yt-music-gpui-0.2.54-x86_64-linux.tar.gz";
-        let valid = format!(
-            r#"[{{"verificationResult":{{"signature":{{"certificate":{{"issuer":"{OIDC_ISSUER}","runnerEnvironment":"github-hosted","sourceRepositoryURI":"{REPO_URI}","sourceRepositoryRef":"refs/tags/v0.2.54","sourceRepositoryDigest":"{commit}","buildSignerURI":"{REPO_URI}/.github/workflows/release.yml@refs/tags/v0.2.54"}}}},"statement":{{"predicateType":"{PREDICATE_TYPE}","subject":[{{"name":"{name}","digest":{{"sha256":"{sha}"}}}}]}}}}}}]"#
-        );
-        assert!(verify_attestation_output_json(valid.as_bytes(), ver, &commit, name, &sha).is_ok());
-
-        let self_hosted = valid.replace("github-hosted", "self-hosted");
-        assert!(
-            verify_attestation_output_json(self_hosted.as_bytes(), ver, &commit, name, &sha)
-                .is_err()
-        );
-
-        let wrong_commit = valid.replace(&commit, &"d".repeat(40));
-        assert!(
-            verify_attestation_output_json(wrong_commit.as_bytes(), ver, &commit, name, &sha)
-                .is_err()
-        );
-
-        let wrong_digest = valid.replace(&sha, &"e".repeat(64));
-        assert!(
-            verify_attestation_output_json(wrong_digest.as_bytes(), ver, &commit, name, &sha)
-                .is_err()
-        );
     }
 
     #[test]
