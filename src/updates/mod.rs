@@ -9,7 +9,7 @@ pub mod linux;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod macos;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use macos::{finish_staged_update, remove_leftover_updates};
+pub use macos::finish_staged_update;
 #[cfg(any(
     all(target_os = "linux", target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
@@ -286,6 +286,32 @@ pub fn install_update(version: Version) -> Result<(), InstallFailure> {
             "Automatic installation is only supported for x86_64 Linux home-folder installs and the Apple silicon Mac app."
                 .into(),
         ))
+    }
+}
+
+/// Says why the app can't install updates itself here, so it offers the release page instead.
+/// On Linux, the install itself reports these failures.
+pub fn install_blocker() -> Option<String> {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        macos::install_blocker()
+    }
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    {
+        None
+    }
+}
+
+/// Cleans up what earlier updates left beside the app and returns a release whose staged copy
+/// never replaced it.
+pub fn unfinished_update() -> Option<Version> {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        macos::remove_leftover_updates()
+    }
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    {
+        None
     }
 }
 

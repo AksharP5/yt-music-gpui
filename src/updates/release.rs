@@ -197,9 +197,13 @@ pub(super) fn download_client() -> Result<&'static reqwest::blocking::Client> {
         .map_err(|message| anyhow!("{message}"))
 }
 
-/// Gives a large asset time to arrive at 100 KB/s, and small files the usual limit.
+/// Gives the macOS disk image time to arrive at 100 KB/s, and other files the usual limit.
 fn download_timeout(max_bytes: usize) -> Duration {
-    DOWNLOAD_REQUEST_TIMEOUT.max(Duration::from_secs(max_bytes as u64 / 100_000))
+    if cfg!(target_os = "macos") {
+        DOWNLOAD_REQUEST_TIMEOUT.max(Duration::from_secs(max_bytes as u64 / 100_000))
+    } else {
+        DOWNLOAD_REQUEST_TIMEOUT
+    }
 }
 
 fn validate_allowed_url(url: &reqwest::Url) -> Result<()> {

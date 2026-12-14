@@ -191,14 +191,11 @@ fn main() {
         #[cfg(target_os = "macos")]
         app_menu::init(cx);
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        {
-            updates::remove_leftover_updates();
-            cx.on_app_quit(|_| {
-                updates::finish_staged_update();
-                async {}
-            })
-            .detach();
-        }
+        cx.on_app_quit(|_| {
+            updates::finish_staged_update();
+            async {}
+        })
+        .detach();
         if let Err(error) = shutdown_on_signal(cx) {
             eprintln!("Could not install shutdown signal handlers: {error}");
             std::process::exit(1);

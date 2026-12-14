@@ -37,22 +37,7 @@ struct StagedUpdate {
 static STAGED: Mutex<Option<StagedUpdate>> = Mutex::new(None);
 
 pub fn install_release(version: Version) -> std::result::Result<(), InstallFailure> {
-    let bundle = running_bundle().map_err(release::install_failure)?;
-    let folder = bundle
-        .parent()
-        .ok_or_else(|| InstallFailure::Other("The app has no enclosing folder.".into()))?;
-    if !is_writable(folder) {
-        return Err(InstallFailure::Other(unwritable_folder_message(folder)));
-    }
-    if !can_swap_in(folder) {
-        return Err(InstallFailure::Other(format!(
-            "The disk holding {} can't replace apps in place. Update from the release page.",
-            folder.display()
-        )));
-    }
-    let Some(gh_path) = find_gh() else {
-        return Err(InstallFailure::Other(GH_REQUIRED.into()));
-    };
+    let (bundle, gh_path) = check_can_install()?;
     let client = release::download_client().map_err(release::install_failure)?;
     let verify_provenance =
         |target: &release::ProvenanceTarget<'_>| verify_provenance_with_gh(&gh_path, target);
@@ -74,6 +59,29 @@ pub fn install_release(version: Version) -> std::result::Result<(), InstallFailu
     Ok(())
 }
 
+/// Says why this Mac can't install updates in-app, so the app offers the release page instead.
+pub fn install_blocker() -> Option<String> {
+    check_can_install().err().map(|failure| failure.to_string())
+}
+
+fn check_can_install() -> std::result::Result<(PathBuf, PathBuf), InstallFailure> {
+    let bundle = running_bundle().map_err(release::install_failure)?;
+    let folder = bundle
+        .parent()
+        .ok_or_else(|| InstallFailure::Other("The app has no enclosing folder.".into()))?;
+    if !is_writable(folder) {
+        return Err(InstallFailure::Other(unwritable_folder_message(folder)));
+    }
+    if !can_swap_in(folder) {
+        return Err(InstallFailure::Other(format!(
+            "The disk holding {} can't replace apps in place. Update from the release page.",
+            folder.display()
+        )));
+    }
+    let gh_path = find_gh().ok_or_else(|| InstallFailure::Other(GH_REQUIRED.into()))?;
+    Ok((bundle, gh_path))
+}
+
 /// Swaps a staged update into place. Runs as the app quits or restarts.
 pub fn finish_staged_update() {
     let staged = STAGED
@@ -87,18 +95,34 @@ pub fn finish_staged_update() {
     }
 }
 
-/// Deletes the copies earlier updates moved aside, off the main thread.
-pub fn remove_leftover_updates() {
-    let Ok(bundle) = running_bundle() else {
-        return;
-    };
-    std::thread::spawn(move || {
-        for leftover in leftover_updates(&bundle) {
-            if let Err(error) = fs::remove_dir_all(&leftover) {
-                eprintln!("Could not remove {}: {error}", leftover.display());
-            }
+/// Deletes the copies earlier updates left beside the app, off the main thread. Returns the
+/// newer version whose copy is among them, because that copy never replaced the app.
+pub fn remove_leftover_updates() -> Option<Version> {
+    let bundle = running_bundle().ok()?;
+    let leftovers = leftover_updates(&bundle);
+    let unfinished = unfinished_update(&leftovers, Version::current());
+    if !leftovers.is_empty() {
+        std::thread::spawn(move || remove_leftovers(leftovers));
+    }
+    unfinished
+}
+
+/// A successful swap leaves the old app under the new version's name, so only a copy named
+/// for a version newer than the running one still holds an update that never went in.
+fn unfinished_update(leftovers: &[Leftover], current: Version) -> Option<Version> {
+    leftovers
+        .iter()
+        .filter_map(|leftover| leftover.version)
+        .filter(|version| *version > current)
+        .max()
+}
+
+fn remove_leftovers(leftovers: Vec<Leftover>) {
+    for leftover in leftovers {
+        if let Err(error) = fs::remove_dir_all(&leftover.path) {
+            eprintln!("Could not remove {}: {error}", leftover.path.display());
         }
-    });
+    }
 }
 
 /// Returns the verified new app, copied into a hidden folder beside `bundle`.
@@ -122,8 +146,10 @@ fn stage_app(dmg: &Path, stage: &Path, bundle: &Path, version: Version) -> Resul
     let folder = bundle
         .parent()
         .ok_or_else(|| anyhow!("The app has no enclosing folder"))?;
+    let mut prefix = update_prefix(bundle)?;
+    prefix.push(format!("{version}-"));
     let staged = tempfile::Builder::new()
-        .prefix(&update_prefix(bundle)?)
+        .prefix(&prefix)
         .tempdir_in(folder)
         .context("Could not make room for the new version beside the app")?;
     copy_app(&new_app, staged.path())?;
@@ -193,23 +219,43 @@ fn update_prefix(bundle: &Path) -> Result<OsString> {
     Ok(prefix)
 }
 
-fn leftover_updates(bundle: &Path) -> Vec<PathBuf> {
+#[derive(Debug, PartialEq, Eq)]
+struct Leftover {
+    path: PathBuf,
+    /// The version the copy was staged for; a successful swap leaves the old app in it.
+    version: Option<Version>,
+}
+
+/// Hidden update folders beside `bundle` that this account made, never links or others' folders.
+fn leftover_updates(bundle: &Path) -> Vec<Leftover> {
+    use std::os::unix::fs::MetadataExt;
     let (Some(folder), Ok(prefix)) = (bundle.parent(), update_prefix(bundle)) else {
         return Vec::new();
     };
     let Ok(entries) = fs::read_dir(folder) else {
         return Vec::new();
     };
+    let euid = unsafe { libc::geteuid() };
     entries
         .flatten()
-        .filter(|entry| {
-            entry
-                .file_name()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let rest = name
                 .as_encoded_bytes()
-                .starts_with(prefix.as_encoded_bytes())
-                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+                .strip_prefix(prefix.as_encoded_bytes())?;
+            let meta = fs::symlink_metadata(entry.path()).ok()?;
+            if !meta.is_dir() || meta.uid() != euid {
+                return None;
+            }
+            let version = std::str::from_utf8(rest)
+                .ok()
+                .and_then(|rest| rest.split_once('-'))
+                .and_then(|(version, _)| Version::parse_semver(version));
+            Some(Leftover {
+                path: entry.path(),
+                version,
+            })
         })
-        .map(|entry| entry.path())
         .collect()
 }
 
@@ -356,9 +402,47 @@ mod tests {
 
         swap(&staged, &bundle).unwrap();
         assert!(version_of(&bundle).contains("0.2.55"));
-        assert_eq!(leftover_updates(&bundle), vec![staged.clone()]);
-        fs::remove_dir_all(&staged).unwrap();
+        assert!(version_of(&staged).contains("0.2.54"));
+
+        // The next launch, now running 0.2.55, deletes the old app and reports nothing.
+        let leftovers = leftover_updates(&bundle);
+        assert_eq!(
+            leftovers,
+            vec![Leftover {
+                path: staged.clone(),
+                version: Some(version),
+            }]
+        );
+        assert_eq!(unfinished_update(&leftovers, version), None);
+        remove_leftovers(leftovers);
+        assert!(!staged.exists());
+        assert!(version_of(&bundle).contains("0.2.55"));
+    }
+
+    #[test]
+    fn a_failed_swap_keeps_the_old_app_and_is_reported_on_the_next_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps = dir.path().join("Applications");
+        let bundle = bundle_in(&apps, "0.2.54");
+        let stage = tempfile::tempdir().unwrap();
+        let dmg = disk_image_of("0.2.55", stage.path());
+        let version = Version::parse_semver("0.2.55").unwrap();
+        let staged = stage_app(&dmg, stage.path(), &bundle, version).unwrap();
+
+        fs::set_permissions(&apps, fs::Permissions::from_mode(0o555)).unwrap();
+        let swapped = swap(&staged, &bundle);
+        fs::set_permissions(&apps, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(swapped.is_err());
+        assert!(version_of(&bundle).contains("0.2.54"));
+
+        // The next launch, still 0.2.54, finds the unused 0.2.55 copy.
+        let running = Version::parse_semver("0.2.54").unwrap();
+        let leftovers = leftover_updates(&bundle);
+        assert_eq!(unfinished_update(&leftovers, running), Some(version));
+        remove_leftovers(leftovers);
+        assert!(!staged.exists());
         assert!(leftover_updates(&bundle).is_empty());
+        assert!(version_of(&bundle).contains("0.2.54"));
     }
 
     #[test]
@@ -384,23 +468,45 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bundle = bundle_in(dir.path(), "0.2.55");
         for name in [
-            ".YouTube Music.app.update-a1",
+            ".YouTube Music.app.update-0.2.56-a1",
             ".YouTube Music.app.update-b2",
             "Other.app",
-            ".Other.app.update-c3",
+            ".Other.app.update-0.2.56-c3",
         ] {
             fs::create_dir(dir.path().join(name)).unwrap();
         }
         fs::write(dir.path().join(".YouTube Music.app.update-file"), "").unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(
+            elsewhere.path(),
+            dir.path().join(".YouTube Music.app.update-0.2.57-d4"),
+        )
+        .unwrap();
 
         let mut leftovers = leftover_updates(&bundle);
-        leftovers.sort();
+        leftovers.sort_by(|a, b| a.path.cmp(&b.path));
         assert_eq!(
             leftovers,
             vec![
-                dir.path().join(".YouTube Music.app.update-a1"),
-                dir.path().join(".YouTube Music.app.update-b2"),
+                Leftover {
+                    path: dir.path().join(".YouTube Music.app.update-0.2.56-a1"),
+                    version: Version::parse_semver("0.2.56"),
+                },
+                Leftover {
+                    path: dir.path().join(".YouTube Music.app.update-b2"),
+                    version: None,
+                },
             ]
+        );
+        let running = Version::parse_semver("0.2.55").unwrap();
+        assert_eq!(
+            unfinished_update(&leftovers, running),
+            Version::parse_semver("0.2.56")
+        );
+        remove_leftovers(leftovers);
+        assert!(
+            elsewhere.path().is_dir(),
+            "a linked folder is never followed"
         );
     }
 
