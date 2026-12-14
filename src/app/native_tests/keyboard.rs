@@ -3698,3 +3698,63 @@ fn tab_walks_library_cards_and_liked_songs_below_the_screen() -> anyhow::Result<
         }
     })
 }
+
+/// A Share link too long for a narrow dialog shows its start, as on the web, when the
+/// dialog opens, when Tab reaches it and when Copy selects it; End still reveals the rest.
+/// Tab's selection waits on a focus event that an inactive window, like one in Xvfb
+/// without a window manager, never sends.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn a_long_share_link_shows_its_start() -> anyhow::Result<()> {
+    use gpui::{Focusable, px, size};
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            window.resize(size(px(500.), px(800.)));
+            view.share_track(&super::account::track("M_lVZIpgnjU"), window, cx);
+        });
+        ui.frame().await;
+        let link = |view: &crate::app::Music, window: &gpui::Window, cx: &gpui::App| {
+            let Some(Overlay::Share(share)) = &view.overlay else {
+                panic!("Share is open");
+            };
+            let link = share.link.read(cx);
+            (link.scroll_x(), link.focus_handle(cx).is_focused(window))
+        };
+        assert_eq!(
+            ui.update(|v, w, cx| link(v, w, cx)),
+            (px(0.), false),
+            "on open"
+        );
+        ui.key("tab").await;
+        ui.key("tab").await;
+        assert_eq!(
+            ui.update(|v, w, cx| link(v, w, cx)),
+            (px(0.), true),
+            "after Tab"
+        );
+        ui.key("end").await;
+        assert!(
+            ui.update(|v, w, cx| link(v, w, cx)).0 > px(0.),
+            "End shows the end"
+        );
+        ui.key("home").await;
+        assert_eq!(
+            ui.update(|v, w, cx| link(v, w, cx)).0,
+            px(0.),
+            "Home shows the start"
+        );
+        ui.key("end").await;
+        ui.update(|view, _, cx| {
+            if let Some(Overlay::Share(share)) = &view.overlay {
+                share.link.update(cx, |input, cx| input.select_all_text(cx));
+            }
+        });
+        ui.frame().await;
+        assert_eq!(
+            ui.update(|v, w, cx| link(v, w, cx)).0,
+            px(0.),
+            "Copy's selection shows the start"
+        );
+    })
+}

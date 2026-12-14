@@ -7,7 +7,7 @@ use crate::input::{InputEvent, SearchInput};
 pub(in crate::app) struct Share {
     url: String,
     /// The link, read-only but selectable, as on the web.
-    link: Entity<SearchInput>,
+    pub(in crate::app) link: Entity<SearchInput>,
     /// Start at's time field, for songs and videos.
     start: Option<Entity<SearchInput>>,
     /// The Start at checkbox and its label, one control.
@@ -127,6 +127,32 @@ impl Music {
                     }
                 }),
             ];
+        // As in a browser, reaching the link by keyboard selects it, ready to copy, and
+        // a link that has lost focus shows no selection. Focus listeners run while the
+        // frame is drawn, so each change waits until after it.
+        let selected = link.clone();
+        subscriptions.push(
+            cx.on_focus(&link.focus_handle(cx), window, move |_, window, cx| {
+                if window.last_input_was_keyboard() {
+                    let selected = selected.clone();
+                    cx.defer_in(window, move |_, _, cx| {
+                        selected.update(cx, |input, cx| input.select_all_text(cx))
+                    });
+                }
+            }),
+        );
+        let left = link.clone();
+        subscriptions.push(
+            cx.on_blur(&link.focus_handle(cx), window, move |_, window, cx| {
+                let left = left.clone();
+                cx.defer_in(window, move |_, _, cx| {
+                    left.update(cx, |input, cx| {
+                        let value = input.value().to_owned();
+                        input.set_value(value, cx)
+                    })
+                });
+            }),
+        );
         if let Some(start) = &start {
             subscriptions.push(
                 cx.subscribe_in(start, window, |view, _, event, window, cx| match event {

@@ -245,18 +245,30 @@ impl SearchInput {
     pub fn set_allowed(&mut self, allowed: fn(char) -> bool) {
         self.allowed = allowed;
     }
-    /// Select the whole text, as a browser's `select()` does.
+    /// Select the whole text with the caret at its start, so text too long to fit
+    /// keeps its start in view, as a browser's `select()` does.
     pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
         self.selected_range = 0..self.content.len();
-        self.selection_reversed = false;
+        self.selection_reversed = true;
         cx.notify();
     }
     pub fn value(&self) -> &str {
         &self.content
     }
+    /// How far a single-line field has scrolled its text left.
+    #[cfg(all(test, unix))]
+    pub(crate) fn scroll_x(&self) -> Pixels {
+        self.scroll.x
+    }
     pub fn set_value(&mut self, value: String, cx: &mut Context<Self>) {
         self.content = value.into();
-        self.selected_range = self.content.len()..self.content.len();
+        // A read-only field, like the Share link, shows the start of text too long to fit.
+        let caret = if self.read_only {
+            0
+        } else {
+            self.content.len()
+        };
+        self.selected_range = caret..caret;
         self.selection_reversed = false;
         self.marked_range = None;
         // As in a browser, text the app sets starts a new undo history.
