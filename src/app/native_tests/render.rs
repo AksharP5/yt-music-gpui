@@ -1411,6 +1411,57 @@ fn home_song_mixes_rows_rate_songs_on_hover() -> Result<()> {
     })
 }
 
+/// As in a browser, Tab and Shift+Tab bring a clipped carousel column into view, so
+/// keyboard focus never moves out of sight.
+#[test]
+#[ignore = "requires an isolated native window and isolated guest data"]
+fn tab_keeps_a_song_mixes_column_in_view() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        let mut page = crate::app::sync::tests::page(12, false);
+        page.shelves[0].title = "Song mixes".into();
+        resize_for_render(&mut ui, (1280., 800.), |music, _, _| {
+            set_responsive_page(music, Route::Home, page, false);
+        });
+        ui.frame().await;
+        fn scrolled(
+            music: &mut crate::app::Music,
+            _: &mut Window,
+            _: &mut Context<crate::app::Music>,
+        ) -> f32 {
+            -f32::from(music.shelf_scroll[&0].offset().x)
+        }
+        // The fourth row of the first column spans y 370..418; its Like sits at x 665.
+        ui.hover(point(px(600.), px(394.))).await;
+        ui.click(point(px(665.), px(394.)), gpui::MouseButton::Left);
+        ui.frame().await;
+        ui.hover(point(px(1200.), px(700.))).await;
+        assert_eq!(ui.update(scrolled), 0., "the first column starts in view");
+        // Dislike, More, then the second column's first row.
+        for _ in 0..3 {
+            ui.key("tab").await;
+        }
+        ui.frame().await;
+        let next = ui.update(scrolled);
+        assert!(
+            next > 0.,
+            "Tab onto the clipped second column scrolls it in"
+        );
+        // Left still scrolls the shelf back while focus stays put.
+        ui.key("left").await;
+        ui.frame().await;
+        assert!(ui.update(scrolled) < next, "Left moves the shelf on");
+        for _ in 0..3 {
+            ui.key("shift-tab").await;
+        }
+        ui.frame().await;
+        assert_eq!(
+            ui.update(scrolled),
+            0.,
+            "Shift+Tab back brings the first column in"
+        );
+    })
+}
+
 /// From the keyboard the pointer can rest anywhere, so a guest's Dislike prompt hangs below
 /// the row's Like and Dislike, where the web puts it, rather than at the pointer.
 #[test]
