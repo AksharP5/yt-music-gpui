@@ -69,7 +69,7 @@ To upgrade, install the update in-app (see [Updates](#updates)) or replace the a
 
 ### Updates
 
-Installed builds check GitHub Releases for newer stable versions and show a banner when one is available (configurable in **Settings > About**). Version 0.2.53 and earlier can't check, so upgrade from them once the way you installed them.
+Installed builds check GitHub Releases for newer stable versions and show a banner when one is available (configurable in **Settings > About**). Version 0.2.53 and earlier can't check, so upgrade from them once the way you installed them. On a Mac, 0.2.55 and earlier can't install updates, so replace the app from a newer `.dmg` once.
 
 On x86_64 Linux home-folder installs created with `install.sh`, you can install verified updates in-app (automatic installs are opt-in and off by default). This needs `gh` 2.68.0 or newer on your `PATH`, the first version with the verification options the updater uses; Ubuntu 24.04 and Debian 13 package older versions. Updates verify both SHA-256 and signed GitHub build provenance, with no checksum-only fallback. If `gh` is unavailable, verification fails or a release changes helpers or system libraries, your install stays untouched and **Open release** appears; run `install.sh` again to upgrade. The app remembers a release that changes helpers and keeps offering **Open release** for it. The new version starts when you click **Restart to update** or next open the app. Windows and Linux system packages are notify-only. See [SECURITY.md](SECURITY.md) for details.
 
