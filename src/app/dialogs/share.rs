@@ -127,9 +127,18 @@ impl Music {
                     }
                 }),
             ];
+        // Focus listeners run while the frame is drawn, so what they change waits until
+        // after it, or it shows only at the next repaint. Leaving Start at commits its time
+        // before Tab can select the link it changes.
+        if let Some(start) = &start {
+            subscriptions.push(
+                cx.on_blur(&start.focus_handle(cx), window, |_, window, cx| {
+                    cx.defer_in(window, |view, _, cx| view.commit_share_start(cx))
+                }),
+            );
+        }
         // As in a browser, reaching the link by keyboard selects it, ready to copy, and
-        // a link that has lost focus shows no selection. Focus listeners run while the
-        // frame is drawn, so each change waits until after it.
+        // a link that has lost focus shows no selection.
         let selected = link.clone();
         subscriptions.push(
             cx.on_focus(&link.focus_handle(cx), window, move |_, window, cx| {
@@ -161,9 +170,6 @@ impl Music {
                     InputEvent::Changed => {}
                 }),
             );
-            subscriptions.push(cx.on_blur(&start.focus_handle(cx), window, |view, _, cx| {
-                view.commit_share_start(cx)
-            }));
         }
         let share = Share {
             url,
