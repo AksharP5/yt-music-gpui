@@ -999,7 +999,7 @@ impl Music {
             .child(
                 div()
                     .size_full()
-                    .pl(px(16.))
+                    .pl(px(16. + if sheet { self.window_buttons } else { 0. }))
                     .pr(px(4.))
                     .flex()
                     .items_center()

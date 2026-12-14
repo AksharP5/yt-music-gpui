@@ -774,16 +774,41 @@ impl Music {
     }
 
     fn dismiss_layer(
+        &self,
         dismiss: fn(&mut Self, &mut Window, &mut Context<Self>),
         cx: &Context<Self>,
     ) -> Div {
-        div().absolute().inset_0().on_mouse_down(
+        let layer = div().absolute().inset_0().on_mouse_down(
             MouseButton::Left,
             cx.listener(move |view, _, window, cx| {
                 cx.stop_propagation();
                 dismiss(view, window, cx);
             }),
-        )
+        );
+        // The header is the title bar on macOS, so a press on it still moves the window as
+        // the system title bar does over a dialog. A click that doesn't move dismisses.
+        #[cfg(target_os = "macos")]
+        let layer = layer.when(self.window_buttons > 0., |layer| {
+            layer.child(header::window_drag_area(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(HEADER_HEIGHT))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(move |view, _, window, cx| {
+                            if std::mem::take(&mut view.window_drag) {
+                                dismiss(view, window, cx);
+                            }
+                        }),
+                    ),
+                cx,
+            ))
+        });
+        layer
     }
 
     fn anchored_menu(
@@ -807,7 +832,7 @@ impl Music {
         dismiss: fn(&mut Self, &mut Window, &mut Context<Self>),
         cx: &Context<Self>,
     ) -> Div {
-        Self::dismiss_layer(dismiss, cx)
+        self.dismiss_layer(dismiss, cx)
             .occlude()
             .child(self.anchored_body(position, anchor, margin, body))
     }
@@ -850,13 +875,31 @@ impl Music {
             .on_click(cx.listener(|view, _, window, cx| view.close_overlay(window, cx)))
     }
 
+    /// How far a dialog `width` wide keeps from the top and bottom of the window: `margin`,
+    /// or on macOS, if it would reach the window buttons in the header, enough to clear them.
+    pub(in crate::app) fn dialog_margin(
+        &self,
+        viewport: Size<Pixels>,
+        width: Pixels,
+        margin: Pixels,
+    ) -> Pixels {
+        // AppKit draws the buttons from 20 to 74 pt across and 25 to 41 pt down.
+        let beside_buttons = (viewport.width - width) / 2. >= px(self.window_buttons + 8.);
+        if self.window_buttons == 0. || beside_buttons {
+            return margin;
+        }
+        margin.max(px(48.))
+    }
+
     /// Dims the page, and the video with it, with music.youtube.com's 30% black dialog
     /// backdrop.
     pub(in crate::app) fn backdrop(&self, body: AnyElement, cx: &Context<Self>) -> AnyElement {
         let covers = self.covers_video();
         let dimmed = self.player_page.video_dimmed.clone();
-        Self::dismiss_layer(Self::close_overlay, cx)
+        self.dismiss_layer(Self::close_overlay, cx)
             .on_children_prepainted(move |bounds, window, cx| {
+                #[cfg(all(test, unix))]
+                crate::app::native_tests::layout::record_dialog(&bounds, cx);
                 dimmed.set(true);
                 covers(bounds, window, cx);
             })
@@ -879,7 +922,7 @@ impl Music {
             Overlay::Account => self.account_popup(window, cx),
             Overlay::SongText { content, .. } => {
                 let content = content.clone();
-                self.credits_dialog(content.as_ref(), cx)
+                self.credits_dialog(content.as_ref(), window, cx)
             }
             Overlay::SignIn { error } => self.sign_in_dialog(error.as_deref(), cx),
             Overlay::SignInPrompt(prompt) => self.sign_in_prompt_popover(*prompt, window, cx),
@@ -1137,10 +1180,11 @@ impl Music {
         .inset_0();
         // The web keeps 40 px beside the dialog and 24 px above and below it.
         let viewport = window.viewport_size();
+        let width = (viewport.width - px(80.)).min(px(648.));
         let body = overlay_surface()
             .id("overlay-body")
-            .w((viewport.width - px(80.)).min(px(648.)))
-            .max_h(viewport.height - px(48.))
+            .w(width)
+            .max_h(viewport.height - self.dialog_margin(viewport, width, px(24.)) * 2.)
             .flex()
             .flex_col()
             .rounded(px(12.))
@@ -1490,6 +1534,7 @@ impl Music {
         };
         let choices = self.playlist_picker_choices();
         let count = choices.len();
+        let margin = self.dialog_margin(window.viewport_size(), px(386.), px(16.));
         let viewport: f32 = window.viewport_size().height.into();
         let list_height = (count as f32 * PICKER_ROW + PICKER_LIST_TOP)
             .min((viewport * 0.75 - PICKER_HEADING - PICKER_FOOTER).max(0.));
@@ -1497,7 +1542,7 @@ impl Music {
             .id("overlay-body")
             .relative()
             .w(px(386.))
-            .max_h(px(viewport - 32.))
+            .max_h(px(viewport) - margin * 2.)
             .pb(px(PICKER_FOOTER))
             .flex()
             .flex_col()
