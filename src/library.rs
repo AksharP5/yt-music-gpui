@@ -36,7 +36,9 @@ pub struct Library {
     /// Where the current song stopped when listening last ended, for Play after a restart.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_position: Option<LastPosition>,
-    pub liked: Vec<Track>,
+    /// Shared with save snapshots, which the writer may keep after it writes, so a save
+    /// does not copy unchanged likes and a like toggle copies the list at most once.
+    pub liked: Arc<Vec<Track>>,
     pub recent: Vec<Track>,
     pub saved: Vec<Collection>,
     pub queue: Queue,
@@ -65,7 +67,7 @@ impl Default for Library {
         Self {
             positions: crate::listening::ResumePositions::default(),
             last_position: None,
-            liked: Vec::new(),
+            liked: Arc::default(),
             recent: Vec::new(),
             saved: Vec::new(),
             queue: Queue::default(),
@@ -105,13 +107,14 @@ impl Library {
                 .is_some_and(|track| track.details.episode.is_none())
     }
     pub fn toggle_like(&mut self, track: &Track) {
-        if let Some(i) = self.liked.iter().position(|t| t.id == track.id) {
-            self.liked.remove(i);
+        let liked = Arc::make_mut(&mut self.liked);
+        if let Some(i) = liked.iter().position(|t| t.id == track.id) {
+            liked.remove(i);
         } else {
             // Liked songs hold one copy per song, not the playlist occurrence it was liked from.
             let mut track = track.clone();
             track.details.set_video_id = None;
-            self.liked.insert(0, track);
+            liked.insert(0, track);
         }
     }
     pub fn record_play(&mut self, track: &Track) {
@@ -998,6 +1001,46 @@ mod tests {
         assert_eq!(saved.volume, 39.);
         assert_eq!(saved.queue.index, Some(1));
         assert_eq!(saved.queue.tracks, library.queue.tracks);
+    }
+
+    #[test]
+    fn saves_share_unchanged_likes_and_keep_the_likes_they_were_given() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("library.json");
+        let (started, writing) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let (writer, errors) =
+            LibraryWriter::with_save(Store { path: path.clone() }, move |store, library| {
+                started.send(())?;
+                wait.recv_timeout(std::time::Duration::from_secs(10))?;
+                store.save(library)
+            });
+        let mut library = Library::new();
+        library.toggle_like(&track("first"));
+        writer.save(&library);
+        writing
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(
+            Arc::strong_count(&library.liked),
+            2,
+            "a save copied the likes"
+        );
+        library.toggle_like(&track("second"));
+        release.send(()).unwrap();
+        let liked = |path: &std::path::Path| -> Vec<String> {
+            let saved: Library = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            saved.liked.iter().map(|t| t.id.clone()).collect()
+        };
+        writer.save(&library);
+        writing
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(liked(&path), ["first"]);
+        release.send(()).unwrap();
+        drop(writer);
+        assert!(errors.is_empty());
+        assert_eq!(liked(&path), ["second", "first"]);
     }
 
     #[test]

@@ -2323,7 +2323,7 @@ fn guest_liked_music_menu_queues_only_local_songs() -> anyhow::Result<()> {
             ui.update(|view, _, _| {
                 if view.library.liked.is_empty() {
                     assert_eq!(view.toast.as_ref().unwrap().text, "No songs here yet.");
-                    view.library.liked = songs[2..].to_vec();
+                    view.library.liked = songs[2..].to_vec().into();
                 }
                 assert_eq!(
                     *view.library.queue.tracks,
@@ -3668,7 +3668,7 @@ fn tab_walks_library_cards_and_liked_songs_below_the_screen() -> anyhow::Result<
                     details: Default::default(),
                 })
                 .collect();
-            view.library.liked = page(60, false).tracks();
+            view.library.liked = page(60, false).tracks().into();
         });
         for (route, last) in [(Route::Saved, None), (Route::Liked, Some(30))] {
             ui.update(|view, _, cx| view.navigate(route, cx));

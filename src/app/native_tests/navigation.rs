@@ -844,7 +844,7 @@ fn guest_history_keeps_scroll_positions_without_copying_local_lists() -> Result<
     check_cache(|view, _, cx| {
         view.account = None;
         view.clear_account_state(cx);
-        view.library.liked = page("Songs", "tail").tracks();
+        view.library.liked = page("Songs", "tail").tracks().into();
         view.navigate(Route::Liked, cx);
         view.detail_list.state.scroll_to(gpui::ListOffset {
             item_ix: 30,
@@ -853,7 +853,7 @@ fn guest_history_keeps_scroll_positions_without_copying_local_lists() -> Result<
         view.navigate(Route::Recent, cx);
         assert!(view.back.last().unwrap().page.is_none());
 
-        let removed = view.library.liked.pop().unwrap();
+        let removed = Arc::make_mut(&mut view.library.liked).pop().unwrap();
         view.go_back(cx);
         assert_eq!(view.rows.len(), view.library.liked.len());
         assert_eq!(view.detail_list.state.logical_scroll_top().item_ix, 30);
