@@ -256,8 +256,8 @@ impl SearchInput {
         &self.content
     }
     /// How far a single-line field has scrolled its text left.
-    #[cfg(test)]
-    pub fn scroll_x(&self) -> Pixels {
+    #[cfg(all(test, unix))]
+    pub(crate) fn scroll_x(&self) -> Pixels {
         self.scroll.x
     }
     pub fn set_value(&mut self, value: String, cx: &mut Context<Self>) {
