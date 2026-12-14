@@ -930,16 +930,26 @@ impl Music {
             });
             let title_route = play.as_ref().and_then(|_| self.row_route(id));
             let has_play = ranked_collection.is_none() || play.is_some();
+            let song = item.track().is_some_and(|track| !track.details.unavailable);
+            let active = song
+                && self.active_id.is_some()
+                && item.track().is_some_and(|track| {
+                    self.library
+                        .queue
+                        .current()
+                        .is_some_and(|current| track.matches_playback(current))
+                });
             let art = self.row_thumbnail(
                 item.thumbnail(),
                 art_edge,
                 item.artwork_shape(),
                 item.track().is_some_and(|t| t.details.wide_thumbnail),
-                has_play.then_some("music-row"),
+                (has_play && !active).then_some("music-row"),
                 false,
             );
-            let song = item.track().is_some_and(|track| !track.details.unavailable);
-            let art = if song {
+            let art = if active {
+                self.current_song_button(art, true, cx)
+            } else if song {
                 self.song_play_target("song-art", id, art, cx)
                     .into_any_element()
             } else if let Some(play) = play {
@@ -982,6 +992,7 @@ impl Music {
                 .h(px(row_height))
                 .pl(px(8.))
                 .rounded(px(4.))
+                .when(active, |row| row.bg(gpui::white().opacity(0.1)))
                 .child(self.ranked(art, item.rank(), text_size))
                 .child(text)
                 .child(
