@@ -10,10 +10,10 @@
 //! checksum-only installation.
 
 use super::release::{
-    GH_REQUIRED, GITHUB_API_BASE, GITHUB_RELEASE_DOWNLOAD_BASE, ProvenanceTarget, ReleaseSource,
-    VerifyProvenanceFn, download_client, find_safe_tool_on_path, install_failure,
-    is_safe_executable, is_sha256_hex, open_safe_dir, path_to_cstr, run_command_with_timeout,
-    sha256_hex, stat_fd, verify_provenance_with_gh,
+    BINARY_CHECK_TIMEOUT, GH_REQUIRED, GITHUB_API_BASE, GITHUB_RELEASE_DOWNLOAD_BASE,
+    ProvenanceTarget, ReleaseSource, VerifyProvenanceFn, download_client, find_safe_gh,
+    find_safe_tool_on_path, install_failure, is_sha256_hex, open_safe_dir, path_to_cstr,
+    run_command_with_timeout, sha256_hex, stat_fd, verify_provenance_with_gh,
 };
 use super::{InstallFailure, Version};
 use anyhow::{Context, Result, anyhow, bail};
@@ -28,10 +28,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
-    time::Duration,
 };
-
-const BINARY_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
 const MAX_ARCHIVE_DOWNLOAD_BYTES: usize = 150_000_000;
 const MAX_ENTRY_BYTES: usize = 200_000_000;
@@ -389,103 +386,6 @@ fn render_desktop_entry(template: &[u8], executable_path: &Path) -> Result<Vec<u
     Ok(template_str
         .replace("Exec=yt-music-gpui\n", &replacement)
         .into_bytes())
-}
-
-fn is_mise_shim(path: &Path) -> Option<PathBuf> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    if !meta.file_type().is_symlink() {
-        return None;
-    }
-    let resolved = fs::canonicalize(path).ok()?;
-    let is_mise = resolved
-        .file_name()
-        .and_then(OsStr::to_str)
-        .is_some_and(|name| name == "mise");
-    (is_mise && is_safe_executable(&resolved)).then_some(resolved)
-}
-
-fn resolve_mise_tool(
-    mise_path: &Path,
-    tool_name: &str,
-    path_env: Option<&OsStr>,
-) -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)?;
-    if !home.is_absolute() {
-        return None;
-    }
-    let mut command = Command::new(mise_path);
-    command
-        .env_clear()
-        .current_dir(&home)
-        .env("HOME", &home)
-        .env("MISE_YES", "0")
-        .env("NO_COLOR", "1");
-    if let Some(path_env) = path_env {
-        command.env("PATH", path_env);
-    }
-    for var in [
-        "XDG_CONFIG_HOME",
-        "XDG_DATA_HOME",
-        "XDG_STATE_HOME",
-        "XDG_CACHE_HOME",
-        "MISE_CONFIG_DIR",
-        "MISE_DATA_DIR",
-        "MISE_STATE_DIR",
-        "MISE_CACHE_DIR",
-    ] {
-        if let Some(value) = std::env::var_os(var)
-            && !value.is_empty()
-        {
-            command.env(var, value);
-        }
-    }
-    command.arg("which").arg(tool_name);
-    let output = run_command_with_timeout(command, BINARY_CHECK_TIMEOUT).ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let line = std::str::from_utf8(&output.stdout)
-        .ok()?
-        .lines()
-        .next()?
-        .trim();
-    if line.is_empty() {
-        return None;
-    }
-    let resolved = PathBuf::from(line);
-    if !resolved.is_absolute()
-        || !is_safe_executable(&resolved)
-        || is_mise_shim(&resolved).is_some()
-    {
-        return None;
-    }
-    Some(resolved)
-}
-
-/// Finds a trusted `gh` executable on `PATH`.
-///
-/// Prefers a direct binary over a `mise` shim. When only a `mise` shim is on
-/// `PATH` (for example in a desktop launcher session), resolves the underlying
-/// `gh` binary first so provenance verification can still run `gh` with an
-/// isolated temporary `HOME` and `XDG_CONFIG_HOME` without triggering `mise`
-/// config trust errors.
-fn find_safe_gh(path_env: Option<&OsStr>) -> Option<PathBuf> {
-    let mut mise_shim = None;
-    for dir in std::env::split_paths(path_env?).filter(|dir| dir.is_absolute()) {
-        let candidate = dir.join("gh");
-        if !is_safe_executable(&candidate) {
-            continue;
-        }
-        if let Some(mise_path) = is_mise_shim(&candidate) {
-            mise_shim.get_or_insert(mise_path);
-            continue;
-        }
-        return Some(candidate);
-    }
-    let mise_path = mise_shim?;
-    resolve_mise_tool(&mise_path, "gh", path_env)
 }
 
 fn parse_tar_octal(field: &[u8]) -> Result<u64> {
@@ -992,6 +892,7 @@ mod tests {
     use std::collections::HashMap;
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     fn v(major: u64, minor: u64, patch: u64) -> Version {
         Version {
@@ -1485,55 +1386,6 @@ mod tests {
         fs::set_permissions(bin_dir, fs::Permissions::from_mode(orig_mode | 0o020)).unwrap();
         assert!(open_safe_dir(bin_dir, false).is_err());
         fs::set_permissions(bin_dir, fs::Permissions::from_mode(orig_mode)).unwrap();
-    }
-
-    #[test]
-    fn find_safe_gh_resolves_mise_shim_and_prefers_direct_binary() {
-        use std::os::unix::fs::symlink;
-
-        let root = tempfile::tempdir().unwrap();
-        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
-
-        let mise_dir = root.path().join("mise-bin");
-        let shims_dir = root.path().join("shims");
-        let real_dir = root.path().join("real-gh");
-        let direct_dir = root.path().join("direct-gh");
-        for dir in [&mise_dir, &shims_dir, &real_dir, &direct_dir] {
-            fs::create_dir_all(dir).unwrap();
-            fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-
-        let real_gh = real_dir.join("gh");
-        fs::write(&real_gh, "#!/bin/sh\necho real\n").unwrap();
-        fs::set_permissions(&real_gh, fs::Permissions::from_mode(0o755)).unwrap();
-
-        let direct_gh = direct_dir.join("gh");
-        fs::write(&direct_gh, "#!/bin/sh\necho direct\n").unwrap();
-        fs::set_permissions(&direct_gh, fs::Permissions::from_mode(0o755)).unwrap();
-
-        let mise_bin = mise_dir.join("mise");
-        let mise_script = format!(
-            "#!/bin/sh\nif [ \"$1\" = which ] && [ \"$2\" = gh ]; then printf '%s\\n' '{}'; else exit 1; fi\n",
-            real_gh.display()
-        );
-        fs::write(&mise_bin, mise_script).unwrap();
-        fs::set_permissions(&mise_bin, fs::Permissions::from_mode(0o755)).unwrap();
-
-        let shim_gh = shims_dir.join("gh");
-        symlink(&mise_bin, &shim_gh).unwrap();
-
-        // 1. Direct non-shim binary later on PATH wins over an earlier mise shim.
-        let both = std::env::join_paths([&shims_dir, &direct_dir]).unwrap();
-        assert_eq!(find_safe_gh(Some(both.as_os_str())), Some(direct_gh));
-
-        // 2. When only a mise shim is on PATH, resolve to the underlying gh binary.
-        let only_shim = std::env::join_paths([&shims_dir]).unwrap();
-        assert_eq!(find_safe_gh(Some(only_shim.as_os_str())), Some(real_gh));
-
-        // 3. Refuse a mise-resolved gh inside a group-writable directory.
-        fs::set_permissions(&real_dir, fs::Permissions::from_mode(0o775)).unwrap();
-        assert_eq!(find_safe_gh(Some(only_shim.as_os_str())), None);
-        fs::set_permissions(&real_dir, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[test]

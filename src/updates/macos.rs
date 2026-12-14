@@ -6,13 +6,13 @@
 //! quits, so the running copy never runs on the new release's files.
 
 use super::release::{
-    self, GH_REQUIRED, ReleaseSource, SUBPROCESS_TIMEOUT, find_safe_tool_on_path, path_to_cstr,
-    run_command_with_timeout, verify_provenance_with_gh,
+    self, GH_REQUIRED, HOMEBREW_PREFIXES, ReleaseSource, SUBPROCESS_TIMEOUT, find_safe_gh,
+    path_to_cstr, run_command_with_timeout, verify_provenance_with_gh,
 };
 use super::{InstallFailure, Version};
 use anyhow::{Context, Result, anyhow, bail};
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -26,8 +26,10 @@ const DISK_TIMEOUT: Duration = Duration::from_secs(120);
 const HDIUTIL: &str = "/usr/bin/hdiutil";
 const DITTO: &str = "/usr/bin/ditto";
 const APP_NAME: &str = "YouTube Music.app";
-/// Apps opened from Finder get only the system `PATH`, so look where Homebrew installs too.
-const HOMEBREW_BINS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
+/// The identifier packaging/macos-dmg.py gives the app.
+const BUNDLE_ID: &str = "io.github.aksharp5.yt-music-gpui";
+const STAGE_SUFFIX_LEN: usize = 6;
+const MAX_PLIST_BYTES: u64 = 64 * 1024;
 
 struct StagedUpdate {
     staged: PathBuf,
@@ -112,7 +114,7 @@ pub fn remove_leftover_updates() -> Option<Version> {
 fn unfinished_update(leftovers: &[Leftover], current: Version) -> Option<Version> {
     leftovers
         .iter()
-        .filter_map(|leftover| leftover.version)
+        .map(|leftover| leftover.version)
         .filter(|version| *version > current)
         .max()
 }
@@ -150,6 +152,7 @@ fn stage_app(dmg: &Path, stage: &Path, bundle: &Path, version: Version) -> Resul
     prefix.push(format!("{version}-"));
     let staged = tempfile::Builder::new()
         .prefix(&prefix)
+        .rand_bytes(STAGE_SUFFIX_LEN)
         .tempdir_in(folder)
         .context("Could not make room for the new version beside the app")?;
     copy_app(&new_app, staged.path())?;
@@ -202,11 +205,14 @@ fn can_swap_in(folder: &Path) -> bool {
     matches!((probe(), probe()), (Ok(a), Ok(b)) if swap(a.path(), b.path()).is_ok())
 }
 
+/// Apps opened from Finder get only the system `PATH`, so Homebrew's folders are searched too.
+/// A direct `gh` anywhere wins over a `mise` shim, which is resolved, never run.
 fn find_gh() -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let dirs = std::env::split_paths(&path).chain(HOMEBREW_BINS.map(PathBuf::from));
+    let homebrew = HOMEBREW_PREFIXES.map(|prefix| Path::new(prefix).join("bin"));
+    let dirs = std::env::split_paths(&path).chain(homebrew);
     let search = std::env::join_paths(dirs).ok()?;
-    find_safe_tool_on_path("gh", Some(&search))
+    find_safe_gh(Some(&search))
 }
 
 fn update_prefix(bundle: &Path) -> Result<OsString> {
@@ -223,40 +229,68 @@ fn update_prefix(bundle: &Path) -> Result<OsString> {
 struct Leftover {
     path: PathBuf,
     /// The version the copy was staged for; a successful swap leaves the old app in it.
-    version: Option<Version>,
+    version: Version,
 }
 
-/// Hidden update folders beside `bundle` that this account made, never links or others' folders.
+/// Copies this updater staged beside `bundle`. Each must carry the exact name it gives them, be a
+/// real folder this account owns, and hold only this app's bundle, so anything else stays.
 fn leftover_updates(bundle: &Path) -> Vec<Leftover> {
-    use std::os::unix::fs::MetadataExt;
     let (Some(folder), Ok(prefix)) = (bundle.parent(), update_prefix(bundle)) else {
         return Vec::new();
     };
     let Ok(entries) = fs::read_dir(folder) else {
         return Vec::new();
     };
-    let euid = unsafe { libc::geteuid() };
     entries
         .flatten()
         .filter_map(|entry| {
-            let name = entry.file_name();
-            let rest = name
-                .as_encoded_bytes()
-                .strip_prefix(prefix.as_encoded_bytes())?;
-            let meta = fs::symlink_metadata(entry.path()).ok()?;
-            if !meta.is_dir() || meta.uid() != euid {
-                return None;
-            }
-            let version = std::str::from_utf8(rest)
-                .ok()
-                .and_then(|rest| rest.split_once('-'))
-                .and_then(|(version, _)| Version::parse_semver(version));
-            Some(Leftover {
-                path: entry.path(),
-                version,
-            })
+            let version = staged_version(&entry.file_name(), &prefix)?;
+            let path = entry.path();
+            is_app_copy(&path).then_some(Leftover { path, version })
         })
         .collect()
+}
+
+/// Reads the version from a name of the form `<prefix><version>-<random suffix>`.
+fn staged_version(name: &OsStr, prefix: &OsStr) -> Option<Version> {
+    let rest = name
+        .as_encoded_bytes()
+        .strip_prefix(prefix.as_encoded_bytes())?;
+    let (version, suffix) = std::str::from_utf8(rest).ok()?.rsplit_once('-')?;
+    let random =
+        suffix.len() == STAGE_SUFFIX_LEN && suffix.bytes().all(|b| b.is_ascii_alphanumeric());
+    random.then(|| Version::parse_semver(version)).flatten()
+}
+
+fn is_app_copy(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let euid = unsafe { libc::geteuid() };
+    let owned = |path: &Path, is_kind: fn(&fs::Metadata) -> bool| {
+        fs::symlink_metadata(path).is_ok_and(|meta| is_kind(&meta) && meta.uid() == euid)
+    };
+    let only_contents = fs::read_dir(path).is_ok_and(|entries| {
+        let names: Vec<_> = entries.flatten().map(|entry| entry.file_name()).collect();
+        names.len() == 1 && names[0] == "Contents"
+    });
+    let contents = path.join("Contents");
+    let plist = contents.join("Info.plist");
+    owned(path, fs::Metadata::is_dir)
+        && only_contents
+        && owned(&contents, fs::Metadata::is_dir)
+        && owned(&contents.join("MacOS/yt-music-gpui"), fs::Metadata::is_file)
+        && owned(&plist, |meta| {
+            meta.is_file() && meta.len() <= MAX_PLIST_BYTES
+        })
+        && fs::read_to_string(&plist).is_ok_and(|plist| names_this_app(&plist))
+}
+
+/// Matches the XML Info.plist the release packaging writes.
+fn names_this_app(plist: &str) -> bool {
+    plist
+        .split_once("<key>CFBundleIdentifier</key>")
+        .and_then(|(_, rest)| rest.trim_start().strip_prefix("<string>"))
+        .and_then(|rest| rest.split_once("</string>"))
+        .is_some_and(|(id, _)| id == BUNDLE_ID)
 }
 
 struct MountedImage<'a>(&'a Path);
@@ -350,6 +384,12 @@ mod tests {
 
     fn bundle_in(dir: &Path, version: &str) -> PathBuf {
         let bundle = dir.join(APP_NAME);
+        app_at(&bundle, version, BUNDLE_ID);
+        bundle
+    }
+
+    /// Lays out an app bundle the way packaging/macos-dmg.py does.
+    fn app_at(bundle: &Path, version: &str, id: &str) {
         let macos = bundle.join("Contents/MacOS");
         fs::create_dir_all(&macos).unwrap();
         let binary = macos.join("yt-music-gpui");
@@ -359,7 +399,13 @@ mod tests {
         )
         .unwrap();
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
-        bundle
+        fs::write(
+            bundle.join("Contents/Info.plist"),
+            format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n\t<key>CFBundleExecutable</key>\n\t<string>yt-music-gpui</string>\n\t<key>CFBundleIdentifier</key>\n\t<string>{id}</string>\n\t<key>CFBundleShortVersionString</key>\n\t<string>{version}</string>\n</dict>\n</plist>\n"
+            ),
+        )
+        .unwrap();
     }
 
     fn disk_image_of(version: &str, dir: &Path) -> PathBuf {
@@ -410,7 +456,7 @@ mod tests {
             leftovers,
             vec![Leftover {
                 path: staged.clone(),
-                version: Some(version),
+                version,
             }]
         );
         assert_eq!(unfinished_update(&leftovers, version), None);
@@ -464,39 +510,60 @@ mod tests {
     }
 
     #[test]
-    fn only_hidden_update_folders_of_this_app_count_as_leftovers() {
+    fn cleanup_removes_only_copies_this_updater_staged() {
         let dir = tempfile::tempdir().unwrap();
-        let bundle = bundle_in(dir.path(), "0.2.55");
-        for name in [
-            ".YouTube Music.app.update-0.2.56-a1",
-            ".YouTube Music.app.update-b2",
-            "Other.app",
-            ".Other.app.update-0.2.56-c3",
-        ] {
-            fs::create_dir(dir.path().join(name)).unwrap();
-        }
-        fs::write(dir.path().join(".YouTube Music.app.update-file"), "").unwrap();
-        let elsewhere = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(
-            elsewhere.path(),
-            dir.path().join(".YouTube Music.app.update-0.2.57-d4"),
-        )
-        .unwrap();
+        let folder = dir.path();
+        let bundle = bundle_in(folder, "0.2.55");
+        let staged = folder.join(".YouTube Music.app.update-0.2.56-a1B2c3");
+        app_at(&staged, "0.2.56", BUNDLE_ID);
 
-        let mut leftovers = leftover_updates(&bundle);
-        leftovers.sort_by(|a, b| a.path.cmp(&b.path));
+        // Each kept folder gets a sentinel where it doesn't change what the folder looks like.
+        let sentinel = |path: &Path| {
+            let contents = path.join("Contents");
+            if contents.is_dir() {
+                contents
+            } else {
+                path.to_path_buf()
+            }
+            .join("sentinel")
+        };
+        let mut kept = Vec::new();
+        for (name, id) in [
+            (".YouTube Music.app.update-b2", Some(BUNDLE_ID)),
+            (".YouTube Music.app.update-0.2.57-ab", Some(BUNDLE_ID)),
+            (
+                ".YouTube Music.app.update-0.2.57-Qq1Ww2",
+                Some("com.example.other"),
+            ),
+            (".YouTube Music.app.update-0.2.57-Zz9Yy8", None),
+            (".Other.app.update-0.2.57-Oo7Pp8", Some(BUNDLE_ID)),
+            (".YouTube Music.app.update-0.2.57-Ee3Rr4", Some(BUNDLE_ID)),
+        ] {
+            let path = folder.join(name);
+            match id {
+                Some(id) => app_at(&path, "0.2.57", id),
+                None => fs::create_dir(&path).unwrap(),
+            }
+            fs::write(sentinel(&path), "keep").unwrap();
+            kept.push(path);
+        }
+        let extra = folder.join(".YouTube Music.app.update-0.2.57-Ee3Rr4/notes.txt");
+        fs::write(&extra, "keep").unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let target = elsewhere.path().join("YouTube Music.app");
+        app_at(&target, "0.2.57", BUNDLE_ID);
+        let link = folder.join(".YouTube Music.app.update-0.2.57-Ll5Kk6");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let file = folder.join(".YouTube Music.app.update-0.2.57-Ff4Gg5");
+        fs::write(&file, "keep").unwrap();
+
+        let leftovers = leftover_updates(&bundle);
         assert_eq!(
             leftovers,
-            vec![
-                Leftover {
-                    path: dir.path().join(".YouTube Music.app.update-0.2.56-a1"),
-                    version: Version::parse_semver("0.2.56"),
-                },
-                Leftover {
-                    path: dir.path().join(".YouTube Music.app.update-b2"),
-                    version: None,
-                },
-            ]
+            vec![Leftover {
+                path: staged.clone(),
+                version: Version::parse_semver("0.2.56").unwrap(),
+            }]
         );
         let running = Version::parse_semver("0.2.55").unwrap();
         assert_eq!(
@@ -504,10 +571,19 @@ mod tests {
             Version::parse_semver("0.2.56")
         );
         remove_leftovers(leftovers);
+
+        assert!(!staged.exists());
+        for path in &kept {
+            assert!(sentinel(path).is_file(), "{} was touched", path.display());
+        }
+        assert!(extra.is_file());
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
         assert!(
-            elsewhere.path().is_dir(),
-            "a linked folder is never followed"
+            target.join("Contents/Info.plist").is_file(),
+            "a link is never followed"
         );
+        assert!(file.is_file());
+        assert!(version_of(&bundle).contains("0.2.55"));
     }
 
     #[test]
