@@ -1354,7 +1354,7 @@ fn genre_row_reserves_space_for_the_album_link() -> Result<()> {
             cx.notify();
         });
         ui.frame().await;
-        let album_position = point(px(475.), px(252.));
+        let album_position = point(px(420.), px(252.));
         ui.hover(album_position).await;
         ui.click(album_position, gpui::MouseButton::Left);
         ui.update(|music, _, _| {
@@ -1362,6 +1362,51 @@ fn genre_row_reserves_space_for_the_album_link() -> Result<()> {
                 &music.pending_navigation,
                 Some(PendingNavigation::Opening(Route::Browse(link))) if link.id == album.id
             ));
+        });
+    })
+}
+
+/// As on the web, hovering a Home Song mixes row shows Like and Dislike beside More.
+/// They rate the song without playing it: a guest's Like is kept locally and Dislike
+/// asks them to sign in.
+#[test]
+#[ignore = "requires an isolated native window; synthetic Home response only"]
+fn home_song_mixes_rows_rate_songs_on_hover() -> Result<()> {
+    use crate::app::SignInPrompt;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let mut page = crate::app::sync::tests::page(2, false);
+        page.shelves[0].title = "Song mixes".into();
+        let track = page.tracks().remove(0);
+        resize_for_render(&mut ui, (1280., 800.), |music, _, _| {
+            set_responsive_page(music, Route::Home, page, false);
+        });
+        ui.frame().await;
+        // The first row spans x 346..782 and y 178..226; its controls end 8px in.
+        ui.hover(point(px(600.), px(202.))).await;
+        ui.click(point(px(665.), px(202.)), gpui::MouseButton::Left);
+        ui.frame().await;
+        ui.update(|music, _, _| {
+            assert!(music.is_liked(&track), "Like must like the hovered song");
+            assert!(
+                music.library.queue.current().is_none(),
+                "Like must not play it"
+            );
+        });
+        ui.click(point(px(704.), px(202.)), gpui::MouseButton::Left);
+        ui.frame().await;
+        ui.update(|music, _, _| {
+            assert!(
+                matches!(
+                    music.overlay,
+                    Some(Overlay::SignInPrompt(SignInPrompt::Dislike))
+                ),
+                "A guest's Dislike asks them to sign in"
+            );
+            assert!(
+                music.library.queue.current().is_none(),
+                "Dislike must not play it"
+            );
         });
     })
 }
