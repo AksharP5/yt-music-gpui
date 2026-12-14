@@ -1432,6 +1432,81 @@ fn narrow_top_songs_truncate_each_byline_column() -> Result<()> {
     })
 }
 
+/// A wide Top songs row ends its title column with the explicit badge, a column gap
+/// before the artist, as on the web. A long title stops short of the badge.
+#[test]
+#[ignore = "requires an isolated native window; synthetic artist response only"]
+fn top_songs_explicit_badge_keeps_a_gap_on_both_sides() -> Result<()> {
+    use crate::catalog::{BrowseLink, Shelf, ShelfLayout};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let column = |text: &str| serde_json::json!({"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":text}]}}});
+        let row = serde_json::json!({"musicResponsiveListItemRenderer":{
+            "playlistItemData":{"videoId":"abcdefghijk"},
+            "badges":[{"musicInlineBadgeRenderer":{"icon":{"iconType":"MUSIC_EXPLICIT_BADGE"}}}],
+            "flexColumns":[
+                column(&"Paranoid Android ".repeat(6)),
+                column("Radiohead"),
+                column("2.4B plays"),
+                column("Pablo Honey"),
+            ]
+        }});
+        let mut page = crate::app::sync::tests::page(1, false);
+        page.title = "Artist".into();
+        page.header = crate::catalog::parse_page(
+            &serde_json::json!({"header": {"musicImmersiveHeaderRenderer": {
+                "title": {"runs": [{"text": "Artist"}]}
+            }}, "contents": []}),
+            "Artist",
+        )
+        .unwrap()
+        .header;
+        page.shelves = vec![Shelf {
+            title: "Top songs".into(),
+            layout: ShelfLayout::Songs,
+            items: vec![crate::catalog::parse_item(&row).unwrap()],
+            ..Default::default()
+        }];
+        resize_for_render(&mut ui, (1280., 800.), |music, _, _| {
+            set_responsive_page(
+                music,
+                Route::Browse(BrowseLink::new("UCtopSongs", "Artist")),
+                page,
+                true,
+            );
+        });
+        ui.frame().await;
+        ui.frame().await;
+        ui.hover(point(px(1.), px(400.))).await;
+        let row = ui.update(|music, _, _| {
+            let list = &music.detail_list.state;
+            list.bounds_for_item(list.item_count() - 1).unwrap()
+        });
+        let image = capture_frame(ui.window, ui.cx, "top-songs-explicit");
+        let (top, bottom) = (f32::from(row.top()) as u32, f32::from(row.bottom()) as u32);
+        let lit =
+            |x: u32| (top..bottom).any(|y| image.get_pixel(x, y).0[..3].iter().all(|&c| c > 90));
+        // Runs of drawn columns split at gaps wider than a word space: the art, the title,
+        // the badge, the artist.
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        for x in (f32::from(row.left()) as u32..f32::from(row.right()) as u32).filter(|&x| lit(x)) {
+            match runs.last_mut() {
+                Some(run) if x - run.1 < 8 => run.1 = x,
+                _ => runs.push((x, x)),
+            }
+        }
+        let [_, title, badge, artist, ..] = runs[..] else {
+            panic!("expected art, title, badge and artist runs, got {runs:?}");
+        };
+        assert!(
+            (11..=16).contains(&(badge.1 - badge.0))
+                && badge.0 - title.1 >= 12
+                && artist.0 - badge.1 >= 12,
+            "the badge needs a column gap before and after it: {runs:?}"
+        );
+    })
+}
+
 /// A guest's Library adds History beside Sign in. At the 360px minimum window the whole
 /// pill still fits, as it does on Home.
 #[test]
