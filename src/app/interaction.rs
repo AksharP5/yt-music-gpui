@@ -449,16 +449,8 @@ impl Music {
             ("left", true) | ("h", false) => self.seek_by(-10., cx),
             ("l", true) => self.seek_by(1., cx),
             ("h", true) => self.seek_by(-1., cx),
-            ("=", false) => {
-                if self.set_volume(self.library.volume + 10., cx) {
-                    self.save_preferences();
-                }
-            }
-            ("-", false) => {
-                if self.set_volume(self.library.volume - 10., cx) {
-                    self.save_preferences();
-                }
-            }
+            ("=", false) => self.step_volume(10., cx),
+            ("-", false) => self.step_volume(-10., cx),
             ("m", false) => self.toggle_mute(cx),
             ("r", false) => self.cycle_repeat(cx),
             ("s", false) => self.shuffle_queue(cx),

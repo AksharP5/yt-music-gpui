@@ -74,7 +74,7 @@ use library_actions::is_disliked;
 pub(crate) use lifecycle::close_window;
 pub use lifecycle::launch;
 #[cfg(target_os = "macos")]
-pub use lifecycle::reopen;
+pub use lifecycle::{MenuCommand, menu_command, reopen};
 use lifecycle::{show_window, window_should_close};
 pub use navigation::HomePrefetch;
 use navigation::*;
