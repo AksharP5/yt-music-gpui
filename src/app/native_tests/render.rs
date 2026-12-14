@@ -1569,6 +1569,44 @@ fn top_songs_explicit_badge_keeps_a_gap_on_both_sides() -> Result<()> {
     })
 }
 
+/// As on the web, Home's Song mixes mark the current song: its row takes a 10% white
+/// fill and its thumbnail the play-state glyph over a scrim.
+#[test]
+#[ignore = "requires an isolated native window; synthetic Home response only"]
+fn home_song_mixes_mark_the_current_song() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        let mut page = crate::app::sync::tests::page(2, false);
+        page.shelves[0].title = "Song mixes".into();
+        let tracks = page.tracks();
+        resize_for_render(&mut ui, (1280., 800.), |music, _, _| {
+            set_responsive_page(music, Route::Home, page, false);
+            music.library.queue.replace(tracks, 0);
+        });
+        ui.frame().await;
+        ui.hover(point(px(1279.), px(799.))).await;
+        let idle = capture_frame(ui.window, ui.cx, "home-song-mixes-idle");
+        ui.update(|music, _, cx| {
+            music.active_id = Some(1);
+            cx.notify();
+        });
+        ui.frame().await;
+        let current = capture_frame(ui.window, ui.cx, "home-song-mixes-current");
+        let changed = idle
+            .enumerate_pixels()
+            .filter(|(x, y, pixel)| current.get_pixel(*x, *y) != *pixel)
+            .map(|(x, y, _)| (x, y))
+            .collect::<Vec<_>>();
+        let left = changed.iter().map(|p| p.0).min().unwrap_or_default();
+        let right = changed.iter().map(|p| p.0).max().unwrap_or_default();
+        let top = changed.iter().map(|p| p.1).min().unwrap_or_default();
+        let bottom = changed.iter().map(|p| p.1).max().unwrap_or_default();
+        assert!(
+            right - left > 400 && bottom - top + 1 == 48,
+            "The current song's whole 48px row must change, not {left}..{right} x {top}..{bottom}"
+        );
+    })
+}
+
 /// A guest's Library adds History beside Sign in. At the 360px minimum window the whole
 /// pill still fits, as it does on Home.
 #[test]
