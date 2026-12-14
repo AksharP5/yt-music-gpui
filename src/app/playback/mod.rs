@@ -886,6 +886,7 @@ impl Music {
             PlayerEvent::Error {
                 track_id,
                 mut message,
+                lookup_failed,
             } if track_id.is_none() || track_id == self.active_id => {
                 if track_id.is_some() && self.playback.retry() {
                     match self.reload_stream() {
@@ -895,6 +896,11 @@ impl Music {
                         }
                         Err(error) => message = format!("{message} Retry failed: {error}"),
                     }
+                }
+                // A failed lookup for that reopen says nothing about the output, which
+                // still has to come back before anything plays.
+                if lookup_failed && track_id.is_some() && track_id == self.audio_output_reopen {
+                    message = crate::player::NO_AUDIO_OUTPUT.into();
                 }
                 self.playback_failed(Some(message));
             }
@@ -1079,6 +1085,7 @@ impl Music {
                     match self.reload_stream() {
                         Ok(()) => {
                             self.interruption_retry = self.active_id.map(|id| (id, seconds));
+                            self.audio_output_reopen = self.active_id.filter(|_| no_audio_output);
                         }
                         Err(error) => self.playback_failed(Some(error.to_string())),
                     }

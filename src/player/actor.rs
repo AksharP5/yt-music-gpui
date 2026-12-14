@@ -772,13 +772,17 @@ fn stream_error(track_id: u64, error: &anyhow::Error, events: &async_channel::Se
         let _ = events.send_blocking(PlayerEvent::AgeRestricted { track_id });
         return;
     }
-    let message = match error.downcast_ref::<ConnectionFailed>() {
-        Some(connection) => connection.to_string(),
-        None => "YouTube could not provide this stream. Try another track or update yt-dlp.".into(),
+    let (message, lookup_failed) = match error.downcast_ref::<ConnectionFailed>() {
+        Some(connection) => (connection.to_string(), false),
+        None => (
+            "YouTube could not provide this stream. Try another track or update yt-dlp.".into(),
+            true,
+        ),
     };
     let _ = events.send_blocking(PlayerEvent::Error {
         track_id: Some(track_id),
         message,
+        lookup_failed,
     });
 }
 
@@ -798,6 +802,25 @@ pub(super) mod tests {
         io::{Read, Write},
         thread,
     };
+
+    #[test]
+    fn only_a_lookup_without_a_cause_is_reported_as_a_failed_lookup() {
+        let (events, received) = async_channel::unbounded();
+        for (error, failed_lookup) in [
+            (anyhow::Error::new(ConnectionFailed), false),
+            (anyhow::anyhow!("Could not resolve the stream"), true),
+        ] {
+            stream_error(7, &error, &events);
+            match received.try_recv().unwrap() {
+                PlayerEvent::Error {
+                    track_id: Some(7),
+                    lookup_failed,
+                    ..
+                } => assert_eq!(lookup_failed, failed_lookup, "{error}"),
+                event => panic!("unexpected event for {error}: {event:?}"),
+            }
+        }
+    }
 
     #[cfg(unix)]
     pub(crate) fn check_restored_video_seek(video: NativeVideo, seeking: bool) {

@@ -221,6 +221,7 @@ impl Music {
                                 && let PlayerEvent::Error {
                                     track_id: None,
                                     message,
+                                    ..
                                 } = &event
                             {
                                 view.player = None;
@@ -390,6 +391,7 @@ impl Music {
             video_click: None,
             active_id: None,
             interruption_retry: None,
+            audio_output_reopen: None,
             startup_settled: false,
             history_track: None,
             listening: playback::listening::ListeningState::default(),

@@ -120,6 +120,7 @@ fn a_failed_retry_stops_the_player_before_preparing_the_current_song_again() -> 
             let failure = |track_id| PlayerEvent::Error {
                 track_id: Some(track_id),
                 message: "Could not open the stream".into(),
+                lookup_failed: false,
             };
             let first = view.active_id.unwrap();
             view.player_event(failure(first), cx);

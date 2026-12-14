@@ -592,6 +592,7 @@ fn restored_song_preparation_preserves_the_player_startup_error() -> Result<()> 
                 PlayerEvent::Error {
                     track_id: None,
                     message: error.into(),
+                    lookup_failed: false,
                 },
                 cx,
             );
@@ -882,6 +883,80 @@ fn losing_the_audio_output_reopens_once_then_names_the_output() -> Result<()> {
                 [(90., false)],
                 "Play resumes where the song stopped"
             );
+        });
+    })
+}
+
+/// A reopen after the audio output was lost can fail at the stream lookup, before mpv
+/// gets to fail on the output again. The output is still the reason nothing plays.
+#[test]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn a_failed_lookup_after_losing_the_audio_output_still_names_the_output() -> Result<()> {
+    use crate::player::{CONNECTION_FAILED, NO_AUDIO_OUTPUT, PlayerEvent, record_play_requests};
+    const STREAM_UNAVAILABLE: &str =
+        "YouTube could not provide this stream. Try another track or update yt-dlp.";
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.account_operation = None;
+            let (player, requests) = record_play_requests();
+            view.player = Some(player);
+            let songs = crate::queue_source::tests::watch(&["aaaaaaaaaaa"], None, None).queue;
+            view.library.queue.replace(songs, 0);
+            let fail =
+                |view: &mut Music, cx: &mut gpui::Context<Music>, message: &str, lookup_failed| {
+                    view.player_event(
+                        PlayerEvent::Error {
+                            track_id: view.active_id,
+                            message: message.into(),
+                            lookup_failed,
+                        },
+                        cx,
+                    );
+                };
+            // The reopen's lookup fails, it can't reach YouTube, or mpv rejects the
+            // stream it found with the same words as a failed lookup.
+            for (message, lookup_failed, shown) in [
+                (STREAM_UNAVAILABLE, true, NO_AUDIO_OUTPUT),
+                (CONNECTION_FAILED, false, CONNECTION_FAILED),
+                (STREAM_UNAVAILABLE, false, STREAM_UNAVAILABLE),
+            ] {
+                view.toggle_play(cx);
+                requests();
+                let track_id = view.active_id.unwrap();
+                view.player_event(
+                    PlayerEvent::Started {
+                        track_id,
+                        paused: false,
+                        captions: false,
+                    },
+                    cx,
+                );
+                view.player_event(
+                    PlayerEvent::StreamInterrupted {
+                        track_id,
+                        seconds: 90.,
+                        no_audio_output: true,
+                    },
+                    cx,
+                );
+                fail(view, cx, message, lookup_failed);
+                assert_eq!(requests(), [(90., false)], "The song reopens once, no more");
+                assert_eq!(view.error.as_deref(), Some(shown));
+            }
+            // Play starts a new attempt, so its own failed lookups keep their own message.
+            view.toggle_play(cx);
+            assert_eq!(
+                requests(),
+                [(90., false)],
+                "Play resumes where the song stopped"
+            );
+            for _ in 0..2 {
+                fail(view, cx, STREAM_UNAVAILABLE, true);
+            }
+            assert_eq!(view.error.as_deref(), Some(STREAM_UNAVAILABLE));
         });
     })
 }
@@ -1375,6 +1450,7 @@ fn switching_from_video_to_song_gives_the_new_stream_a_retry() -> Result<()> {
         let failure = |track_id| PlayerEvent::Error {
             track_id: Some(track_id),
             message: "Synthetic stream open failure".into(),
+            lookup_failed: false,
         };
         let video_retry = ui.update(|view, _, cx| {
             super::isolate_playback(view);
