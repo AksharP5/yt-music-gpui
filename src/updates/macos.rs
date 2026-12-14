@@ -262,26 +262,50 @@ fn staged_version(name: &OsStr, prefix: &OsStr) -> Option<Version> {
     random.then(|| Version::parse_semver(version)).flatten()
 }
 
+/// Checks each level with `lstat` before reading below it, so no link is ever followed.
 fn is_app_copy(path: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    let euid = unsafe { libc::geteuid() };
-    let owned = |path: &Path, is_kind: fn(&fs::Metadata) -> bool| {
-        fs::symlink_metadata(path).is_ok_and(|meta| is_kind(&meta) && meta.uid() == euid)
+    use std::{
+        io::Read,
+        os::unix::fs::{MetadataExt, OpenOptionsExt},
     };
+    let euid = unsafe { libc::geteuid() };
+    let owned = |meta: &fs::Metadata| meta.uid() == euid;
+    let owned_dir =
+        |path: &Path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && owned(&meta));
+    let contents = path.join("Contents");
+    let macos = contents.join("MacOS");
+    if !owned_dir(path) || !owned_dir(&contents) || !owned_dir(&macos) {
+        return false;
+    }
+    let binary = macos.join("yt-music-gpui");
+    if !fs::symlink_metadata(&binary).is_ok_and(|meta| meta.is_file() && owned(&meta)) {
+        return false;
+    }
     let only_contents = fs::read_dir(path).is_ok_and(|entries| {
         let names: Vec<_> = entries.flatten().map(|entry| entry.file_name()).collect();
         names.len() == 1 && names[0] == "Contents"
     });
-    let contents = path.join("Contents");
-    let plist = contents.join("Info.plist");
-    owned(path, fs::Metadata::is_dir)
-        && only_contents
-        && owned(&contents, fs::Metadata::is_dir)
-        && owned(&contents.join("MacOS/yt-music-gpui"), fs::Metadata::is_file)
-        && owned(&plist, |meta| {
-            meta.is_file() && meta.len() <= MAX_PLIST_BYTES
-        })
-        && fs::read_to_string(&plist).is_ok_and(|plist| names_this_app(&plist))
+    if !only_contents {
+        return false;
+    }
+    let Ok(file) = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(contents.join("Info.plist"))
+    else {
+        return false;
+    };
+    if !file
+        .metadata()
+        .is_ok_and(|meta| meta.is_file() && owned(&meta) && meta.len() <= MAX_PLIST_BYTES)
+    {
+        return false;
+    }
+    let mut plist = String::new();
+    file.take(MAX_PLIST_BYTES)
+        .read_to_string(&mut plist)
+        .is_ok()
+        && names_this_app(&plist)
 }
 
 /// Matches the XML Info.plist the release packaging writes.
@@ -554,6 +578,24 @@ mod tests {
         app_at(&target, "0.2.57", BUNDLE_ID);
         let link = folder.join(".YouTube Music.app.update-0.2.57-Ll5Kk6");
         std::os::unix::fs::symlink(&target, &link).unwrap();
+        // Real folders whose Contents, MacOS folder or Info.plist is a link into that app.
+        let mut linked = Vec::new();
+        for (suffix, inner) in [
+            ("Cc1Cc1", "Contents"),
+            ("Mm2Mm2", "Contents/MacOS"),
+            ("Pp3Pp3", "Contents/Info.plist"),
+        ] {
+            let path = folder.join(format!(".YouTube Music.app.update-0.2.57-{suffix}"));
+            app_at(&path, "0.2.57", BUNDLE_ID);
+            let replaced = path.join(inner);
+            if replaced.is_dir() {
+                fs::remove_dir_all(&replaced).unwrap();
+            } else {
+                fs::remove_file(&replaced).unwrap();
+            }
+            std::os::unix::fs::symlink(target.join(inner), &replaced).unwrap();
+            linked.push(replaced);
+        }
         let file = folder.join(".YouTube Music.app.update-0.2.57-Ff4Gg5");
         fs::write(&file, "keep").unwrap();
 
@@ -582,6 +624,10 @@ mod tests {
             target.join("Contents/Info.plist").is_file(),
             "a link is never followed"
         );
+        for replaced in &linked {
+            assert!(fs::symlink_metadata(replaced).unwrap().is_symlink());
+        }
+        assert!(target.join("Contents/MacOS/yt-music-gpui").is_file());
         assert!(file.is_file());
         assert!(version_of(&bundle).contains("0.2.55"));
     }
