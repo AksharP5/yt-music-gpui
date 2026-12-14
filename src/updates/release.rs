@@ -378,7 +378,7 @@ fn extract_attestation_jsonl(api_json: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn is_safe_executable(path: &Path) -> bool {
+pub(super) fn is_safe_executable(path: &Path) -> bool {
     let Some(parent) = path.parent() else {
         return false;
     };
@@ -568,7 +568,7 @@ pub(super) fn verify_provenance_with_gh(
     fs::set_permissions(&gh_cfg, fs::Permissions::from_mode(0o700))?;
 
     let mut command = Command::new(gh_path);
-    command.env_clear();
+    command.env_clear().current_dir(target.stage_dir);
     if let Some(path_env) = std::env::var_os("PATH") {
         command.env("PATH", path_env);
     }
