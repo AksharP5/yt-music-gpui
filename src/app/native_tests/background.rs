@@ -230,7 +230,7 @@ fn reopening_a_playlist_after_find_shows_all_songs() -> Result<()> {
                     assert!(view.route == route);
                     assert!(view.playlist_find.is_none());
                     let titles = view.list_rows.iter().filter_map(|row| match row {
-                        ListRow::Item(i) => Some(view.rows[*i].title()),
+                        ListRow::Item(i) => Some(view.row_at(*i).title()),
                         _ => None,
                     });
                     assert_eq!(titles.collect::<Vec<_>>(), ["Song 1", "Song 2"]);

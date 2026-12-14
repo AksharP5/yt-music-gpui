@@ -831,7 +831,7 @@ impl Music {
                 .checked_sub(usize::from(self.detail_list.inline_header))
                 .and_then(|index| self.list_rows.get(index))
                 .map(|row| match *row {
-                    ListRow::Item(index) => RowAnchor::Item(owned_item_key(&self.rows[index])),
+                    ListRow::Item(index) => RowAnchor::Item(owned_item_key(self.row_at(index))),
                     ListRow::EmptyPlaylist => RowAnchor::EmptyPlaylist,
                     ListRow::EmptyPodcast => RowAnchor::EmptyPodcast,
                     ListRow::ArtistAbout => RowAnchor::ArtistAbout,
@@ -864,8 +864,7 @@ impl Music {
         .map(|anchor| (anchor, top));
         // Grids hold a row of cards in each list item, so only flat lists keep their place.
         let flat = self
-            .rows
-            .get(top.item_ix)
+            .row_item(top.item_ix)
             .filter(|_| self.flat_list())
             .map(|item| (owned_item_key(item), top.offset_in_item));
         let shelves = self
@@ -899,8 +898,7 @@ impl Music {
         if let Some((key, offset_in_item)) = &anchor.flat {
             found = false;
             if let Some(index) = self
-                .rows
-                .iter()
+                .row_items()
                 .position(|item| item_key(item) == (key.0.as_str(), key.1.as_deref(), key.2))
             {
                 self.detail_list.state.scroll_to(ListOffset {
@@ -938,7 +936,7 @@ impl Music {
                         })
                     }
                     (RowAnchor::Item(key), ListRow::Item(index)) => {
-                        item_key(&self.rows[*index]) == (key.0.as_str(), key.1.as_deref(), key.2)
+                        item_key(self.row_at(*index)) == (key.0.as_str(), key.1.as_deref(), key.2)
                     }
                     (
                         RowAnchor::Shelf(title, layout),

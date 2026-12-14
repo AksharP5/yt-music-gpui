@@ -109,6 +109,66 @@ impl Render for ErrorDetails {
     }
 }
 
+/// The page's items, numbered in order across its shelves. Rows refer to the
+/// page's own items rather than copies, so opening or returning to a long list
+/// doesn't clone every song.
+#[derive(Default)]
+pub(in crate::app) struct Rows {
+    /// The row number of each shelf's first item, for the shelves numbered so far.
+    starts: Vec<usize>,
+    len: usize,
+}
+
+impl Rows {
+    pub(in crate::app) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(in crate::app) fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Keeps the numbering of the first `shelves` shelves.
+    pub(in crate::app) fn truncate(&mut self, shelves: usize) {
+        if let Some(&start) = self.starts.get(shelves) {
+            self.len = start;
+            self.starts.truncate(shelves);
+        }
+    }
+
+    pub(in crate::app) fn clear(&mut self) {
+        self.starts.clear();
+        self.len = 0;
+    }
+
+    /// Numbers the next shelf's items.
+    pub(in crate::app) fn push(&mut self, shelf: &Shelf) {
+        self.starts.push(self.len);
+        self.len += shelf.items.len();
+    }
+
+    pub(in crate::app) fn get<'a>(&self, shelves: &'a [Shelf], row: usize) -> Option<&'a Item> {
+        if row >= self.len {
+            return None;
+        }
+        let shelf = self.starts.partition_point(|start| *start <= row) - 1;
+        shelves.get(shelf)?.items.get(row - self.starts[shelf])
+    }
+
+    /// Like `get`, for a row the caller knows exists, such as one in the list rows.
+    pub(in crate::app) fn at<'a>(&self, shelves: &'a [Shelf], row: usize) -> &'a Item {
+        let shelf = self.starts.partition_point(|start| *start <= row) - 1;
+        &shelves[shelf].items[row - self.starts[shelf]]
+    }
+
+    pub(in crate::app) fn iter<'a>(&self, shelves: &'a [Shelf]) -> impl Iterator<Item = &'a Item> {
+        shelves
+            .iter()
+            .take(self.starts.len())
+            .flat_map(|shelf| &shelf.items)
+    }
+}
+
 pub(in crate::app) enum ListRow {
     Featured { shelf: usize, first: usize },
     Heading(usize),
@@ -743,8 +803,7 @@ impl Music {
             && !self.grouped_rows()
             && !self.rows.is_empty()
             && self
-                .rows
-                .iter()
+                .row_items()
                 .all(|item| matches!(item, Item::Collection(_)))
     }
 
@@ -856,7 +915,7 @@ impl Music {
             }
             ListRow::Item(track_index) => {
                 if self.route.is_podcast_show()
-                    && let Some(track) = self.rows[track_index].track().cloned()
+                    && let Some(track) = self.row_at(track_index).track().cloned()
                     && track.details.episode.is_some()
                 {
                     let text_size = self.page_layout(window).text_size();
@@ -1676,8 +1735,7 @@ impl Music {
     ) -> Div {
         let first = row * grid.columns;
         let items = self
-            .rows
-            .iter()
+            .row_items()
             .skip(first)
             .take(grid.columns)
             .cloned()

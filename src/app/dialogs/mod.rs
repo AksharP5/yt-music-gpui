@@ -12,6 +12,7 @@ use super::*;
 use crate::catalog::CreditRun;
 use crate::playlist_choices::{ChoiceList, Destination};
 use share::Share;
+use std::borrow::Borrow;
 use std::sync::Weak;
 
 #[derive(Clone)]
@@ -430,7 +431,7 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.rows.get(index).cloned() {
+        match self.row_item(index).cloned() {
             Some(Item::Track(track)) => self.open_track_menu(track, Some(index), window, cx),
             Some(Item::Collection(collection)) => self.open_collection_menu(collection, window, cx),
             _ => {}
@@ -1922,19 +1923,22 @@ fn menu_bounds(target: MenuTarget, menu: Size<Pixels>, viewport: Size<Pixels>) -
     )
 }
 
-pub(in crate::app) fn playlist_move_targets(
-    rows: &[Item],
+pub(in crate::app) fn playlist_move_targets<T: Borrow<Item>>(
+    rows: &[T],
     index: usize,
     has_more: bool,
 ) -> [Option<Option<&str>>; 2] {
-    let Some((before, [Item::Track(_), after @ ..])) = rows.split_at_checked(index) else {
-        return [None, None];
-    };
-    fn track(item: &Item) -> Option<&Track> {
-        match item {
+    fn track<T: Borrow<Item>>(item: &T) -> Option<&Track> {
+        match item.borrow() {
             Item::Track(track) => Some(track),
             _ => None,
         }
+    }
+    let Some((before, [current, after @ ..])) = rows.split_at_checked(index) else {
+        return [None, None];
+    };
+    if track(current).is_none() {
+        return [None, None];
     }
 
     let up = before

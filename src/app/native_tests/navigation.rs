@@ -861,7 +861,7 @@ fn guest_history_keeps_scroll_positions_without_copying_local_lists() -> Result<
 
         view.library.recent.push(removed.clone());
         view.navigate_history(gpui::NavigationDirection::Forward, cx);
-        assert_eq!(view.rows[0].id(), removed.id);
+        assert_eq!(view.row_at(0).id(), removed.id);
         assert!(!view.page_loading());
     })
 }
@@ -1582,7 +1582,7 @@ struct Viewport {
 fn song_viewport(view: &Music) -> Viewport {
     let top = view.detail_list.state.logical_scroll_top();
     Viewport {
-        top_song: view.rows[top.item_ix].id().into(),
+        top_song: view.row_at(top.item_ix).id().into(),
         offset_in_row: top.offset_in_item,
     }
 }
@@ -1631,8 +1631,7 @@ impl SongVisit {
 
 fn assert_song_rows(view: &Music, songs: impl Iterator<Item = usize>) {
     assert!(
-        view.rows
-            .iter()
+        view.row_items()
             .map(|item| item.id().parse::<usize>().unwrap())
             .eq(songs),
         "{}: visible songs must belong to this visit, including its continuation",
@@ -1992,7 +1991,7 @@ fn library_selections_request_their_own_sections_and_open_the_saved_show() -> Re
             assert_eq!(requested, section);
             let link = requested.link();
             assert_eq!((link.id.as_str(), link.params.as_deref()), (id, params));
-            assert_eq!(view.rows[0].id(), item_id);
+            assert_eq!(view.row_at(0).id(), item_id);
         }
         // A fresh cached visit in the opposite order must restore that section's rows.
         for (section, item) in [
@@ -2000,9 +1999,9 @@ fn library_selections_request_their_own_sections_and_open_the_saved_show() -> Re
             (Section::Podcasts, "MPSPPLshow"),
         ] {
             view.navigate(Route::Library(section), cx);
-            assert_eq!(view.rows[0].id(), item);
+            assert_eq!(view.row_at(0).id(), item);
         }
-        let Item::Collection(show) = &view.rows[0] else {
+        let Item::Collection(show) = &view.row_at(0) else {
             panic!("expected a saved show")
         };
         assert!(view.is_saved(show));
@@ -3963,7 +3962,7 @@ fn playlist_drag_scrolls_to_songs_outside_the_original_viewport() -> Result<()> 
                 let crate::app::ListRow::Item(index) = row else {
                     panic!("Expected a song row")
                 };
-                let crate::catalog::Item::Track(song) = &view.rows[*index] else {
+                let crate::catalog::Item::Track(song) = &view.row_at(*index) else {
                     panic!("Expected a song")
                 };
                 Some((

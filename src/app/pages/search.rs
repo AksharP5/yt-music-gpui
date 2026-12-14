@@ -77,7 +77,7 @@ impl Music {
         // Below 480px the web shrinks the art to 56px and runs the actions full width under it.
         let phone = layout.window < 480.;
         let art_size = if phone { 56. } else { 100. };
-        let item = self.rows[index].clone();
+        let item = self.row_at(index).clone();
         let artist =
             matches!(&item, Item::Collection(collection) if collection.id.starts_with("UC"));
         // The web fits a video's 16:9 still inside the square, as rows do.
@@ -101,7 +101,7 @@ impl Music {
         let mut related = Vec::new();
         for offset in 1..self.page.shelves[shelf].items.len().min(4) {
             let id = index + offset;
-            let item = self.rows[id].clone();
+            let item = self.row_at(id).clone();
             let track = item.track();
             let song = track.is_some_and(|track| !track.details.unavailable);
             let focus = window

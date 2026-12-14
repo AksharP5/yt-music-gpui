@@ -1721,7 +1721,14 @@ async fn search_song_rows(ui: &mut NativeWindow<'_>) {
             assert!((left..left + column).all(|x| baseline.get_pixel(x, y) == separator));
         }
         ui.update(|music, _, cx| {
-            let crate::catalog::Item::Track(track) = &mut music.rows[0] else {
+            let crate::catalog::Item::Track(track) = music
+                .page
+                .shelves
+                .iter_mut()
+                .flat_map(|shelf| &mut shelf.items)
+                .next()
+                .unwrap()
+            else {
                 panic!("Expected a song search result");
             };
             // Only the byline should display duration in search results.

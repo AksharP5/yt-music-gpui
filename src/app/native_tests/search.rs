@@ -733,7 +733,7 @@ fn a_playlist_rename_is_applied_after_the_form_closes() -> anyhow::Result<()> {
         assert_eq!(view.page.title, title, "Playlist title");
         assert_eq!(view.page.description, DESCRIPTION);
         assert_eq!(view.page.privacy.as_deref(), Some("PRIVATE"));
-        let [Item::Track(track)] = view.rows.as_slice() else {
+        let [Item::Track(track)] = view.row_items().collect::<Vec<_>>()[..] else {
             panic!("The playlist must still show one track");
         };
         assert_eq!(track.details.set_video_id.as_deref(), Some("occurrence-0"));
@@ -1568,7 +1568,7 @@ fn back_to_search_after_deleting_the_featured_playlist() -> anyhow::Result<()> {
                     music.list_rows[..],
                     [ListRow::Heading(_), ListRow::Item(0)]
                 ));
-                assert_eq!(music.rows[0].title(), "Song 1");
+                assert_eq!(music.row_at(0).title(), "Song 1");
             });
         }
     })
@@ -1628,12 +1628,12 @@ fn search_cards_and_following_rows_stay_in_their_own_shelves() -> anyhow::Result
                         .iter()
                         .map(|row| match *row {
                             ListRow::Heading(shelf) => vec![shelves[shelf].title.as_str()],
-                            ListRow::Item(index) => vec![music.rows[index].title()],
+                            ListRow::Item(index) => vec![music.row_at(index).title()],
                             ListRow::Featured { shelf, first } => {
                                 let section = &shelves[shelf];
                                 let end = first + section.items.len().min(4);
                                 std::iter::once(section.title.as_str())
-                                    .chain(music.rows[first..end].iter().map(Item::title))
+                                    .chain((first..end).map(|row| music.row_at(row).title()))
                                     .collect()
                             }
                             _ => panic!("Unexpected search row"),

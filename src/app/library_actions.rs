@@ -38,7 +38,6 @@ impl Music {
             .shelves
             .iter_mut()
             .flat_map(|shelf| &mut shelf.items)
-            .chain(&mut self.rows)
             .filter_map(|item| match item {
                 Item::Track(track) if matches(track) => Some(track),
                 _ => None,

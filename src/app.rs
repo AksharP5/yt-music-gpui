@@ -163,7 +163,7 @@ pub struct Music {
     search_open: bool,
     route: Route,
     page: Page,
-    rows: Vec<Item>,
+    rows: pages::Rows,
     list_rows: Vec<ListRow>,
     suggestions: Option<suggestions::Suggestions>,
     shelf_scroll: HashMap<usize, ScrollHandle>,
