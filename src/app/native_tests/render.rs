@@ -1462,6 +1462,61 @@ fn tab_keeps_a_song_mixes_column_in_view() -> Result<()> {
     })
 }
 
+/// A guest's Dislike opens its sign-in prompt over the button under the still pointer, and
+/// the prompt's heading must not sit under the button's "Dislike song" tooltip.
+#[test]
+#[ignore = "requires an isolated native window and isolated guest data"]
+fn dislike_tooltip_stays_off_the_sign_in_prompt() -> Result<()> {
+    use super::layout::PlacedHint;
+    use crate::app::SignInPrompt;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let mut page = crate::app::sync::tests::page(2, false);
+        page.shelves[0].title = "Song mixes".into();
+        resize_for_render(&mut ui, (1280., 800.), |music, _, cx| {
+            cx.set_global(PlacedHint::default());
+            set_responsive_page(music, Route::Home, page, false);
+        });
+        ui.frame().await;
+        // Where a tooltip was drawn since the last look, if any was.
+        let drawn = async |ui: &mut NativeWindow<'_>| {
+            ui.cx
+                .background_executor()
+                .timer(std::time::Duration::from_millis(800))
+                .await;
+            ui.frame().await;
+            ui.cx
+                .update(|cx| cx.global_mut::<PlacedHint>().0.take())
+                .map(|(_, hint)| hint)
+        };
+        // The first row spans y 178..226; its Dislike sits at x 704.
+        let (row, dislike) = (point(px(600.), px(202.)), point(px(704.), px(202.)));
+        ui.hover(row).await;
+        ui.hover(dislike).await;
+        assert!(
+            drawn(&mut ui).await.is_some(),
+            "a hovered Dislike shows its tooltip"
+        );
+        ui.hover(row).await;
+        drawn(&mut ui).await;
+        // A click soon after the pointer arrives, before the tooltip would show.
+        ui.hover(dislike).await;
+        ui.click(dislike, gpui::MouseButton::Left);
+        ui.frame().await;
+        ui.update(|music, _, _| {
+            assert!(matches!(
+                music.overlay,
+                Some(Overlay::SignInPrompt(SignInPrompt::Dislike))
+            ));
+        });
+        assert_eq!(
+            drawn(&mut ui).await,
+            None,
+            "no tooltip covers the prompt while the pointer rests"
+        );
+    })
+}
+
 /// From the keyboard the pointer can rest anywhere, so a guest's Dislike prompt hangs below
 /// the row's Like and Dislike, where the web puts it, rather than at the pointer.
 #[test]
