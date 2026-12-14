@@ -52,6 +52,10 @@ On x86_64 Linux installs created in your home folder with `install.sh`, the app 
 - Unpacks the archive in Rust without following links or path segments, checks `runtime-pins.json` against the installed `yt-dlp` hash and Deno version, checks required shared libraries, and verifies the staged binary's `--version` output before replacing anything.
 - Requires a valid `install-manifest.json`, safe user-owned non-group/world-writable directories (`O_NOFOLLOW`), and an unmodified installed binary. User-modified non-binary files are preserved, replacements follow the installer's two-phase `previous_sha256` atomic write protocol with rollback on error, and restarts happen only when you click **Restart to update**. If verification or runtime checks fail, the installation stays untouched and the app offers **Open release**.
 
+### In-app macOS updates
+
+On Apple silicon Macs, the app downloads the release `.dmg`, its `.sha256` and its attestation bundle the same way, and verifies them with the same pinned `gh attestation verify` run. `gh` comes from `PATH`, then `/opt/homebrew/bin` and `/usr/local/bin`, and must pass the same ownership and permission checks, except that a folder writable by the `admin` group counts as safe. Homebrew's folders are, and macOS gives that group `/Applications` too, so it can already replace the app. Only then does it mount the image read-only with `hdiutil`, check that the app inside reports the expected `--version`, and copy it into a hidden folder beside the installed app with `ditto`. Any failure up to here leaves the installed app untouched and offers **Open release**. When you click **Restart to update** or quit, the two bundles swap in one `renamex_np` call, so the running app never uses the new release's files. The next launch deletes the old bundle.
+
 ## Packages
 
 The `.deb` and `.rpm` come from the same release build and binary as the tarball and trust the same sources, plus the nFPM packaging tool, pinned by version and SHA-256. The build downloads the yt-dlp zipapp and Deno and fails unless both match the reviewed hashes in `src/ytdlp_account.py`, then ships them in `/usr/lib/yt-music-gpui`.

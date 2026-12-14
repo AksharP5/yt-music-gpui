@@ -290,11 +290,16 @@ impl Music {
     }
 
     pub(in crate::app) fn restart_to_update(&mut self, cx: &mut Context<Self>) {
-        let Some(binary) = updates::home_install_binary() else {
-            return;
-        };
-        updates::request_relaunch(binary);
-        cx.quit();
+        #[cfg(target_os = "macos")]
+        cx.restart();
+        #[cfg(not(target_os = "macos"))]
+        {
+            let Some(binary) = updates::home_install_binary() else {
+                return;
+            };
+            updates::request_relaunch(binary);
+            cx.quit();
+        }
     }
 
     pub(in crate::app) fn set_auto_install_updates(

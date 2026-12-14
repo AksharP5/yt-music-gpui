@@ -47,7 +47,7 @@ const MAX_REDIRECTS: usize = 5;
 const MAX_TAG_PEELS: usize = 4;
 const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DOWNLOAD_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
-const SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(30);
 
 const MAX_METADATA_BYTES: usize = 2_000_000;
 
@@ -89,9 +89,23 @@ pub(super) fn stat_fd(fd: i32) -> io::Result<libc::stat> {
 
 fn is_safe_dir_stat(info: &libc::stat, euid: u32) -> bool {
     let uid_ok = info.st_uid == 0 || info.st_uid == euid;
-    let writable_by_others = (info.st_mode & 0o022) != 0;
+    let group_writable = (info.st_mode & 0o020) != 0 && !is_trusted_group(info.st_gid);
+    let writable_by_others = group_writable || (info.st_mode & 0o002) != 0;
     let sticky_root = info.st_uid == 0 && (info.st_mode & libc::S_ISVTX) != 0;
     uid_ok && (!writable_by_others || sticky_root)
+}
+
+/// macOS lets the `admin` group write `/Applications` and Homebrew's folders, and its members can
+/// already act as root, so a folder only they can change is as safe as the app's own.
+#[cfg(target_os = "macos")]
+fn is_trusted_group(gid: libc::gid_t) -> bool {
+    const MACOS_ADMIN_GID: libc::gid_t = 80;
+    gid == MACOS_ADMIN_GID
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_trusted_group(_gid: libc::gid_t) -> bool {
+    false
 }
 
 /// Anchors every read and atomic write to a checked directory descriptor.
@@ -183,6 +197,11 @@ pub(super) fn download_client() -> Result<&'static reqwest::blocking::Client> {
         .map_err(|message| anyhow!("{message}"))
 }
 
+/// Gives a large asset time to arrive at 100 KB/s, and small files the usual limit.
+fn download_timeout(max_bytes: usize) -> Duration {
+    DOWNLOAD_REQUEST_TIMEOUT.max(Duration::from_secs(max_bytes as u64 / 100_000))
+}
+
 fn validate_allowed_url(url: &reqwest::Url) -> Result<()> {
     if url.scheme() != "https" {
         bail!("Refusing non-HTTPS update URL");
@@ -218,7 +237,7 @@ fn download_bytes(
         if enforce_allowlist {
             validate_allowed_url(&url)?;
         }
-        let mut request = client.get(url.clone());
+        let mut request = client.get(url.clone()).timeout(download_timeout(max_bytes));
         if let Some(accept) = accept {
             request = request.header(reqwest::header::ACCEPT, accept);
         }
@@ -683,6 +702,30 @@ pub(super) fn install_failure(error: anyhow::Error) -> InstallFailure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn dir(uid: u32, gid: libc::gid_t, mode: libc::mode_t) -> libc::stat {
+        let mut info: libc::stat = unsafe { std::mem::zeroed() };
+        info.st_uid = uid;
+        info.st_gid = gid;
+        info.st_mode = libc::S_IFDIR | mode;
+        info
+    }
+
+    #[test]
+    fn only_the_owner_and_root_may_change_trusted_folders() {
+        let me = 501;
+        assert!(is_safe_dir_stat(&dir(me, 20, 0o755), me));
+        assert!(is_safe_dir_stat(&dir(0, 0, 0o755), me));
+        assert!(!is_safe_dir_stat(&dir(502, 20, 0o755), me));
+        assert!(!is_safe_dir_stat(&dir(me, 20, 0o775), me));
+        assert!(!is_safe_dir_stat(&dir(me, 80, 0o777), me));
+        assert!(is_safe_dir_stat(&dir(0, 0, 0o1777), me));
+        assert_eq!(
+            is_safe_dir_stat(&dir(me, 80, 0o775), me),
+            cfg!(target_os = "macos"),
+            "Homebrew's admin-writable folders count only on macOS"
+        );
+    }
 
     #[test]
     fn verifies_provenance_json_fields_strictly() {

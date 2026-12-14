@@ -55,7 +55,7 @@ pub struct Library {
     pub captions: bool,
     /// Whether the app checks GitHub Releases for newer stable versions in the background.
     pub check_updates: bool,
-    /// Whether verified Linux home-folder updates install automatically in the background.
+    /// Whether verified updates install automatically in the background where the app can update itself.
     pub auto_install_updates: bool,
     /// A release whose runtime pins need the installer, so automatic installs skip it.
     #[serde(skip_serializing_if = "Option::is_none")]

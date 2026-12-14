@@ -6,17 +6,21 @@
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub mod linux;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod macos;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub use macos::{finish_staged_update, remove_leftover_updates};
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 mod release;
 
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
-use std::{
-    fmt,
-    path::{Path, PathBuf},
-    sync::OnceLock,
-    time::Duration,
-};
+#[cfg(not(target_os = "macos"))]
+use std::path::PathBuf;
+use std::{fmt, path::Path, sync::OnceLock, time::Duration};
 
 const LATEST_URL: &str = "https://github.com/AksharP5/yt-music-gpui/releases/latest";
 const TAG_PREFIX_HTTPS: &str = "https://github.com/AksharP5/yt-music-gpui/releases/tag/";
@@ -118,7 +122,11 @@ impl InstallKind {
     }
 
     pub fn supports_self_update(self) -> bool {
-        cfg!(all(target_os = "linux", target_arch = "x86_64")) && self == Self::LinuxHome
+        match self {
+            Self::LinuxHome => cfg!(all(target_os = "linux", target_arch = "x86_64")),
+            Self::MacApp => cfg!(all(target_os = "macos", target_arch = "aarch64")),
+            Self::Package | Self::Development | Self::Other => false,
+        }
     }
 }
 
@@ -257,23 +265,31 @@ impl fmt::Display for InstallFailure {
 
 impl std::error::Error for InstallFailure {}
 
-/// Installs an authenticated update for Linux home-folder installations.
+/// Installs an authenticated update for Linux home-folder installs and the macOS app.
 /// Returns `Err` when the installation was left untouched and manual update is needed.
 pub fn install_update(version: Version) -> Result<(), InstallFailure> {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
         linux::install_release(version)
     }
-    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        macos::install_release(version)
+    }
+    #[cfg(not(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )))]
     {
         let _ = version;
         Err(InstallFailure::Other(
-            "Automatic installation is only supported for x86_64 Linux home-folder installs."
+            "Automatic installation is only supported for x86_64 Linux home-folder installs and the Apple silicon Mac app."
                 .into(),
         ))
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn home_install_binary() -> Option<PathBuf> {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
@@ -287,9 +303,10 @@ pub fn home_install_binary() -> Option<PathBuf> {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 static RELAUNCH_PATH: OnceLock<std::sync::Mutex<Option<PathBuf>>> = OnceLock::new();
 
+#[cfg(not(target_os = "macos"))]
 pub fn request_relaunch(path: PathBuf) {
     #[cfg(unix)]
     {
@@ -304,7 +321,7 @@ pub fn request_relaunch(path: PathBuf) {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn take_relaunch() -> Option<PathBuf> {
     RELAUNCH_PATH
         .get()?
