@@ -572,6 +572,11 @@ impl Render for Music {
                 .when(more_menu, |layer| {
                     layer.on_scroll(|_, _, cx| cx.stop_propagation())
                 })
+                // Clear of the header, where the layer taking focus would stop a press from
+                // moving the window on macOS.
+                .when(more_menu && self.window_buttons > 0., |layer| {
+                    layer.top(px(HEADER_HEIGHT))
+                })
                 .when(!more_menu, |layer| layer.occlude())
                 .child(overlay)
         });

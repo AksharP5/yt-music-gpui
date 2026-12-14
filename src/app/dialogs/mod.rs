@@ -774,16 +774,41 @@ impl Music {
     }
 
     fn dismiss_layer(
+        &self,
         dismiss: fn(&mut Self, &mut Window, &mut Context<Self>),
         cx: &Context<Self>,
     ) -> Div {
-        div().absolute().inset_0().on_mouse_down(
+        let layer = div().absolute().inset_0().on_mouse_down(
             MouseButton::Left,
             cx.listener(move |view, _, window, cx| {
                 cx.stop_propagation();
                 dismiss(view, window, cx);
             }),
-        )
+        );
+        // The header is the title bar on macOS, so a press on it still moves the window as
+        // the system title bar does over a dialog. A click that doesn't move dismisses.
+        #[cfg(target_os = "macos")]
+        let layer = layer.when(self.window_buttons > 0., |layer| {
+            layer.child(header::window_drag_area(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(HEADER_HEIGHT))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(move |view, _, window, cx| {
+                            if std::mem::take(&mut view.window_drag) {
+                                dismiss(view, window, cx);
+                            }
+                        }),
+                    ),
+                cx,
+            ))
+        });
+        layer
     }
 
     fn anchored_menu(
@@ -807,7 +832,7 @@ impl Music {
         dismiss: fn(&mut Self, &mut Window, &mut Context<Self>),
         cx: &Context<Self>,
     ) -> Div {
-        Self::dismiss_layer(dismiss, cx)
+        self.dismiss_layer(dismiss, cx)
             .occlude()
             .child(self.anchored_body(position, anchor, margin, body))
     }
@@ -855,7 +880,7 @@ impl Music {
     pub(in crate::app) fn backdrop(&self, body: AnyElement, cx: &Context<Self>) -> AnyElement {
         let covers = self.covers_video();
         let dimmed = self.player_page.video_dimmed.clone();
-        Self::dismiss_layer(Self::close_overlay, cx)
+        self.dismiss_layer(Self::close_overlay, cx)
             .on_children_prepainted(move |bounds, window, cx| {
                 dimmed.set(true);
                 covers(bounds, window, cx);
