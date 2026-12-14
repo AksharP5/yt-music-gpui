@@ -1049,9 +1049,11 @@ impl Music {
                     self.error = Some(error.to_string());
                 }
             }
-            PlayerEvent::StreamInterrupted { track_id, seconds }
-                if Some(track_id) == self.active_id =>
-            {
+            PlayerEvent::StreamInterrupted {
+                track_id,
+                seconds,
+                no_audio_output,
+            } if Some(track_id) == self.active_id => {
                 self.pending_seek = None;
                 self.position = seconds;
                 // Each retry needs real progress since the last one, so a stream that
@@ -1061,7 +1063,12 @@ impl Music {
                 });
                 if stalled {
                     self.playback_failed(Some(
-                        "The stream stopped early. Press Play to try again.".into(),
+                        if no_audio_output {
+                            crate::player::NO_AUDIO_OUTPUT
+                        } else {
+                            "The stream stopped early. Press Play to try again."
+                        }
+                        .into(),
                     ));
                 } else {
                     self.playback = Playback::Loading {

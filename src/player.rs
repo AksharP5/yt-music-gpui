@@ -21,6 +21,8 @@ mod actor;
 mod mpv;
 #[cfg(windows)]
 pub(crate) use mpv::check_libmpv;
+pub(crate) const NO_AUDIO_OUTPUT: &str =
+    "No audio output is available. Check your sound settings, then press Play.";
 mod native;
 mod stream;
 mod ytdlp;
@@ -266,6 +268,8 @@ pub enum PlayerEvent {
     StreamInterrupted {
         track_id: u64,
         seconds: f64,
+        /// mpv lost the audio output rather than the stream.
+        no_audio_output: bool,
     },
     /// The paused song's stream URL is about to expire before mpv buffered
     /// the rest of it. Reload it in place before playback resumes.

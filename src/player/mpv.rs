@@ -851,6 +851,9 @@ impl PlaybackState {
                     .and_then(|id| self.entries.remove(&id));
                 if let Some(track_id) = track_id.filter(|id| Some(*id) == self.desired) {
                     let reason = value["reason"].as_str();
+                    // The IPC event carries only libmpv's text for MPV_ERROR_AO_INIT_FAILED.
+                    let no_audio_output =
+                        value["file_error"].as_str() == Some("audio output initialization failed");
                     let interrupted = self.interrupted_at(reason);
                     self.fail_seeks(events);
                     match reason {
@@ -858,6 +861,7 @@ impl PlaybackState {
                             let _ = events.send_blocking(PlayerEvent::StreamInterrupted {
                                 track_id,
                                 seconds,
+                                no_audio_output,
                             });
                         }
                         Some("eof") => {
@@ -868,10 +872,14 @@ impl PlaybackState {
                             let _ = events.send_blocking(PlayerEvent::Stopped { track_id });
                         }
                         Some("error") => {
+                            let message = if no_audio_output {
+                                super::NO_AUDIO_OUTPUT
+                            } else {
+                                "YouTube could not provide this stream. Try another track or update yt-dlp."
+                            };
                             let _ = events.send_blocking(PlayerEvent::Error {
                                 track_id: Some(track_id),
-                                message: "YouTube could not provide this stream. Try another track or update yt-dlp."
-                                    .into(),
+                                message: message.into(),
                             });
                         }
                         _ => {}
@@ -1226,11 +1234,61 @@ pub(super) mod tests {
                 PlayerEvent::StreamInterrupted {
                     track_id: 1,
                     seconds,
+                    no_audio_output: false,
                 } if interrupted => {
                     assert_eq!(seconds, 60.);
                 }
                 PlayerEvent::Ended { track_id: 1 } if !interrupted => {}
                 event => panic!("unexpected event at {target}s: {event:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_missing_audio_output_is_not_blamed_on_the_stream() {
+        let audio_output = "audio output initialization failed";
+        for (loaded, file_error) in [
+            (true, audio_output),
+            (false, audio_output),
+            (true, "loading failed"),
+            (false, "loading failed"),
+        ] {
+            let mut playback = Playback::new(PlaybackState {
+                desired: Some(1),
+                entries: HashMap::from([(42, 1)]),
+                ..PlaybackState::default()
+            });
+            playback.message(json!({"event":"start-file", "playlist_entry_id":42}));
+            if loaded {
+                for message in [
+                    json!({"event":"file-loaded"}),
+                    json!({"event":"property-change", "name":"duration", "data":240.}),
+                    json!({"event":"property-change", "name":"time-pos", "id":1, "data":60.}),
+                ] {
+                    playback.message(message);
+                }
+            }
+            while playback.received.try_recv().is_ok() {}
+            playback.message(json!({
+                "event":"end-file", "playlist_entry_id":42, "reason":"error", "file_error":file_error
+            }));
+            let no_audio_output = file_error == audio_output;
+            match playback.received.try_recv().unwrap() {
+                // Losing the output mid-song still reopens the song first, as a dropped stream does.
+                PlayerEvent::StreamInterrupted {
+                    track_id: 1,
+                    seconds: 60.,
+                    no_audio_output: lost,
+                } if loaded => assert_eq!(lost, no_audio_output),
+                PlayerEvent::Error {
+                    track_id: Some(1),
+                    message,
+                } if !loaded => assert_eq!(
+                    message == crate::player::NO_AUDIO_OUTPUT,
+                    no_audio_output,
+                    "{message}"
+                ),
+                event => panic!("unexpected event for {file_error}, loaded={loaded}: {event:?}"),
             }
         }
     }
@@ -1295,6 +1353,7 @@ pub(super) mod tests {
                 PlayerEvent::StreamInterrupted {
                     track_id: 1,
                     seconds: 7.4,
+                    no_audio_output: false,
                 } if !newer_seek => {}
                 event => panic!("unexpected EOF after rejection, seekable={seekable}: {event:?}"),
             }
