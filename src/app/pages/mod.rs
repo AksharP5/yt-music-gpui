@@ -1182,7 +1182,10 @@ impl Music {
         if self.rows.is_empty() {
             content = self.search_filters(content, inset, cx);
         }
-        if !guest_empty && !title_scrolls {
+        // A guest's filtered Library keeps its chips above the prompt, so a filter is
+        // never a dead end.
+        let filtered = matches!(self.route, Route::Library(section) if section != Section::History);
+        if (!guest_empty || filtered) && !title_scrolls {
             content = self.library_filters(content, inset, false, cx);
         }
         if !matches!(self.overlay, Some(Overlay::SignIn { .. }))

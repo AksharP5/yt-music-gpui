@@ -809,6 +809,26 @@ fn quick_edits_to_one_playlist_are_sent_in_order() -> Result<()> {
     })
 }
 
+/// A guest's empty Albums filter keeps its chips and says saved albums will show
+/// there, since guests save albums locally. Artists need an account, so that filter
+/// keeps the sign-in prompt, still under its chips.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn guest_library_filter_keeps_its_chips_when_empty() -> Result<()> {
+    check_cache(|view, _, cx| {
+        view.account = None;
+        view.clear_account_state(cx);
+        view.library.saved.clear();
+        for (section, prompt) in [(Section::Albums, false), (Section::Artists, true)] {
+            view.navigate(Route::Library(section), cx);
+            assert!(view.rows.is_empty());
+            assert_eq!(view.guest_empty_prompt(), prompt, "{section:?}");
+            let filters = view.page.library.as_ref().unwrap();
+            assert!(filters.clear.is_some() && filters.chips[0].selected);
+        }
+    })
+}
+
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn guest_library_edits_warn_when_the_writer_is_unavailable() -> Result<()> {
