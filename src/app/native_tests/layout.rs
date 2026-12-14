@@ -32,7 +32,7 @@ pub(in crate::app) fn observe_hint(text: &SharedString, cx: &mut App) {
 
 /// Where the last tooltip was placed and the control it describes.
 #[derive(Default)]
-struct PlacedHint(Option<(Bounds<Pixels>, Bounds<Pixels>)>);
+pub(super) struct PlacedHint(pub(super) Option<(Bounds<Pixels>, Bounds<Pixels>)>);
 impl Global for PlacedHint {}
 
 pub(in crate::app) fn observe_hint_bounds(
