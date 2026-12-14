@@ -139,7 +139,7 @@ impl Music {
             .tracks_mut()
             .iter_mut()
             .chain(&mut self.library.recent)
-            .chain(&mut self.library.liked)
+            .chain(Arc::make_mut(&mut self.library.liked))
         {
             track.details.clear_account_state();
         }

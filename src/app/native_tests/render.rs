@@ -4974,7 +4974,8 @@ fn cached_chrome_keeps_scrollbar_and_guide_in_sync() -> Result<()> {
                                     }))
                                     .unwrap()
                                 })
-                                .collect();
+                                .collect::<Vec<_>>()
+                                .into();
                             let active = music.library.liked[0].clone();
                             music.library.queue.replace(vec![active], 0);
                             music.playback = Playback::Loaded {
