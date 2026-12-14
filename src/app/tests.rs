@@ -709,7 +709,7 @@ fn the_restored_position_applies_once_and_only_to_its_song() {
 
 #[test]
 fn the_window_reopens_on_its_display_sized_to_fit_or_centered_without_it() {
-    use super::lifecycle::{SavedWindow, Screen, WINDOW_MIN_SIZE, reopened_window};
+    use super::lifecycle::{SavedWindow, Screen, reopened_window};
     use gpui::{Bounds, DisplayId, WindowBounds, point, size};
 
     let laptop = Screen {
@@ -755,11 +755,25 @@ fn the_window_reopens_on_its_display_sized_to_fit_or_centered_without_it() {
             WindowBounds::Windowed(at(0., 1512., 949.))
         ))
     );
+    // A window opens at the size it is given, below its resize minimum too, so a saved
+    // size below it comes back at the minimum: wider on macOS for the window buttons.
+    let minimum = if cfg!(target_os = "macos") {
+        432.
+    } else {
+        360.
+    };
     assert_eq!(
         reopened_window(&saved("laptop", 140., 200., 100., false), &screens),
         Some((
             DisplayId::new(1),
-            WindowBounds::Windowed(Bounds::new(point(px(140.), px(90.)), WINDOW_MIN_SIZE))
+            WindowBounds::Windowed(at(140., minimum, 480.))
+        ))
+    );
+    assert_eq!(
+        reopened_window(&saved("laptop", 140., 200., 700., false), &screens),
+        Some((
+            DisplayId::new(1),
+            WindowBounds::Windowed(at(140., minimum, 700.))
         ))
     );
     assert_eq!(

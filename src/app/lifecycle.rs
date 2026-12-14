@@ -144,8 +144,13 @@ pub(in crate::app) fn open(
 
 const WINDOW_FILE: &str = "window.json";
 
-/// The phone layout below 616 px is checked against the web down to 360 px.
+/// The phone layout below 616 px is checked against the web down to 360 px. On macOS the
+/// window buttons in the header need room beside it.
+#[cfg(not(target_os = "macos"))]
 pub(in crate::app) const WINDOW_MIN_SIZE: Size<Pixels> = size(px(360.), px(480.));
+#[cfg(target_os = "macos")]
+pub(in crate::app) const WINDOW_MIN_SIZE: Size<Pixels> =
+    size(px(360. + WINDOW_BUTTONS_WIDTH), px(480.));
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub(in crate::app) struct SavedWindow {
@@ -294,11 +299,6 @@ fn window_options(display_id: Option<DisplayId>, bounds: WindowBounds) -> Window
     };
     #[cfg(target_os = "macos")]
     let options = WindowOptions {
-        // macOS adds room for the window buttons.
-        window_min_size: Some(size(
-            WINDOW_MIN_SIZE.width + px(WINDOW_BUTTONS_WIDTH),
-            WINDOW_MIN_SIZE.height,
-        )),
         titlebar: Some(TitlebarOptions {
             appears_transparent: true,
             traffic_light_position: Some(WINDOW_BUTTONS_ORIGIN),
