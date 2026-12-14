@@ -1432,6 +1432,68 @@ fn narrow_top_songs_truncate_each_byline_column() -> Result<()> {
     })
 }
 
+/// Home's Song mixes rows put the artist link, a separator and the plays in one
+/// byline column as separate runs. Each run is its own text element, rounded up to
+/// whole pixels, and the column must leave room for that, or a row with plenty of
+/// space cuts its plays to "76M pla…".
+#[test]
+#[ignore = "requires an isolated native window; synthetic Home response only"]
+fn home_song_bylines_keep_a_linked_column_whole() -> Result<()> {
+    use crate::catalog::{BrowseLink, CreditRun, Item, Track};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let render = async |ui: &mut NativeWindow<'_>, artist: Vec<CreditRun>, name: &str| {
+            let mut track: Track = serde_json::from_value(
+                serde_json::json!({"id":"abcdefghijk","title":"Amnesia","artist":"Dalvin La Melodia"}),
+            )
+            .unwrap();
+            track.details.byline_columns = Some(Box::new([
+                artist,
+                vec![CreditRun::Link(BrowseLink::new(
+                    "MPREsongMixAlbum",
+                    "Amnesia",
+                ))],
+            ]));
+            let mut page = crate::app::sync::tests::page(0, false);
+            page.shelves[0].title = "Song mixes".into();
+            page.shelves[0].items = vec![Item::Track(track)];
+            resize_for_render(ui, (1280., 800.), |music, _, _| {
+                set_responsive_page(music, Route::Home, page, false);
+            });
+            ui.frame().await;
+            ui.hover(point(px(1279.), px(799.))).await;
+            let image = capture_frame(ui.window, ui.cx, name);
+            // The byline's ink, which moves by subpixels between runs but keeps its amount
+            // unless a run is cut short.
+            (200..225)
+                .flat_map(|y| (400..900).map(move |x| (x, y)))
+                .map(|(x, y)| u64::from(image.get_pixel(x, y).0[1]))
+                .sum::<u64>()
+        };
+        let linked = render(
+            &mut ui,
+            vec![
+                CreditRun::Link(BrowseLink::new("UCsongMixArtist", "Dalvin La Melodia")),
+                CreditRun::Plain(" • ".into()),
+                CreditRun::Plain("76M plays".into()),
+            ],
+            "home-song-byline-linked",
+        )
+        .await;
+        let plain = render(
+            &mut ui,
+            vec![CreditRun::Plain("Dalvin La Melodia • 76M plays".into())],
+            "home-song-byline-plain",
+        )
+        .await;
+        println!("HOME_SONG_BYLINE_INK linked={linked} plain={plain}");
+        assert!(
+            linked.abs_diff(plain) * 50 < plain,
+            "A Song mixes row with room to spare must show its plays whole, not \"76M pla…\": ink linked={linked} plain={plain}"
+        );
+    })
+}
+
 /// A wide Top songs row ends its title column with the explicit badge, a column gap
 /// before the artist, as on the web. A long title stops short of the badge.
 #[test]

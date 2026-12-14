@@ -862,8 +862,9 @@ impl Music {
         for (index, runs) in columns.iter().enumerate() {
             let label: String = runs.iter().map(CreditRun::label).collect();
             let separated = index > 0;
+            // Linked runs are separate text elements, each rounded up to whole pixels.
             let width = if runs.iter().any(|run| run.link().is_some()) {
-                runs.iter().map(|run| measure(run.label())).sum()
+                runs.iter().map(|run| measure(run.label()).ceil()).sum()
             } else {
                 measure(&label)
             };
