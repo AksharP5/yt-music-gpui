@@ -36,6 +36,8 @@ pub type RatingLookup = Box<dyn Fn(&Track, &App) -> Rating>;
 /// The web's search box: 480px wide, with the dropdown joined beneath it.
 pub(crate) const WIDTH: f32 = 480.;
 const HEIGHT: f32 = 42.;
+/// Below 524px the web narrows the field to leave this much of the window.
+pub(crate) const WINDOW_MARGIN: f32 = 44.;
 /// Like the web, a changed query is requested at once, then at most once per 100ms while typing
 /// continues.
 const THROTTLE: Duration = Duration::from_millis(100);
@@ -984,8 +986,7 @@ impl Render for SearchBox {
             .id("search-box")
             .group("search-box")
             .relative()
-            // Below 524px the web narrows the field to leave 44px of the window.
-            .w(px(WIDTH.min(f32::from(viewport) - 44.)))
+            .w(px(WIDTH.min(f32::from(viewport) - WINDOW_MARGIN)))
             .min_w_0()
             .h(px(HEIGHT))
             .pl(px(16.))
@@ -998,6 +999,9 @@ impl Render for SearchBox {
             .flex()
             .items_center()
             .gap(px(16.))
+            .when(cfg!(target_os = "macos"), |view| {
+                view.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            })
             .on_key_down(cx.listener(Self::key_down))
             .on_click(cx.listener(|view, _, window, cx| view.activate(window, cx)))
             .when(!narrow, |view| {

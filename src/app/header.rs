@@ -46,6 +46,42 @@ pub(in crate::app) fn search_left(width: f32, compact: bool, search: bool) -> f3
     guide + layout.inset - half_scrollbar
 }
 
+pub(in crate::app) fn search_field_left(
+    width: f32,
+    compact: bool,
+    search: bool,
+    buttons: f32,
+) -> f32 {
+    let closest_to_logo = search_left(1150., true, false);
+    search_left(width, compact, search).max(buttons + closest_to_logo)
+}
+
+pub(in crate::app) fn window_drag_area<E: InteractiveElement>(
+    element: E,
+    cx: &Context<Music>,
+) -> E {
+    #[cfg(not(target_os = "macos"))]
+    let _ = cx;
+    #[cfg(target_os = "macos")]
+    let element = element
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|view, event: &MouseDownEvent, window, _| {
+                let free = !window.default_prevented() && !window.is_fullscreen();
+                if free && event.click_count == 2 {
+                    window.titlebar_double_click();
+                }
+                view.window_drag = free && event.click_count != 2;
+            }),
+        )
+        .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, window, _| {
+            if std::mem::take(&mut view.window_drag) && event.dragging() {
+                window.start_window_move();
+            }
+        }));
+    element
+}
+
 impl Music {
     pub(in crate::app) fn account_avatar(&mut self, edge: f32) -> AnyElement {
         let thumbnail = self
@@ -122,9 +158,10 @@ impl Music {
                         .inset(),
                 ])
         };
+        let buttons = self.window_buttons;
         let brand_width = match (compact, width < 1150.) {
-            (true, true) => 148.,
-            (true, false) => 72.,
+            (true, true) => 148. + buttons,
+            (true, false) => 72. + buttons,
             (false, _) => 240.,
         };
         // Below the wide breakpoint, a collapsed guide's search field centers in the
@@ -138,6 +175,7 @@ impl Music {
             .relative()
             .flex()
             .items_center()
+            .map(|header| window_drag_area(header, cx))
             .when(!compact && !solid, |header| {
                 header.child(
                     div()
@@ -156,7 +194,8 @@ impl Music {
                 div()
                     .w(px(brand_width))
                     .flex_shrink_0()
-                    .px(px(16.))
+                    .pl(px(16. + buttons))
+                    .pr(px(16.))
                     .flex()
                     .items_center()
                     .gap(px(12.))
@@ -204,7 +243,7 @@ impl Music {
                     .pl(px(if narrow || centered {
                         0.
                     } else {
-                        (search_left(width, compact, search) - brand_width).max(0.)
+                        (search_field_left(width, compact, search, buttons) - brand_width).max(0.)
                     }))
                     .pr(px(account_inset))
                     .flex()
@@ -408,11 +447,17 @@ impl Music {
                     ),
             )
             .when(search_overlay, |header| {
+                let field_left = 17.;
                 header.child(
                     div()
                         .absolute()
-                        .left(px(17.))
+                        .left(px(field_left + buttons))
                         .top(px((HEADER_HEIGHT - 42.) / 2.))
+                        .when(buttons > 0., |field| {
+                            field
+                                .right(px(crate::search_box::WINDOW_MARGIN - field_left))
+                                .flex()
+                        })
                         // The field covers the guide button and logo.
                         .occlude()
                         .child(self.search.clone()),

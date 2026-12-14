@@ -69,9 +69,10 @@ fn centered(cx: &App) -> WindowBounds {
 }
 
 fn window_options(bounds: WindowBounds) -> WindowOptions {
-    WindowOptions {
+    let options = WindowOptions {
         window_bounds: Some(bounds),
-        // The phone layout below 616 px is checked against the web down to 360 px.
+        // The phone layout below 616 px is checked against the web down to 360 px. macOS
+        // adds room for the window buttons.
         window_min_size: Some(size(px(360.), px(480.))),
         titlebar: Some(TitlebarOptions {
             title: Some("YouTube Music".into()),
@@ -79,7 +80,19 @@ fn window_options(bounds: WindowBounds) -> WindowOptions {
         }),
         app_id: Some("yt-music-gpui".into()),
         ..Default::default()
-    }
+    };
+    #[cfg(target_os = "macos")]
+    let options = WindowOptions {
+        window_min_size: Some(size(px(360. + WINDOW_BUTTONS_WIDTH), px(480.))),
+        titlebar: Some(TitlebarOptions {
+            appears_transparent: true,
+            traffic_light_position: Some(WINDOW_BUTTONS_ORIGIN),
+            ..options.titlebar.unwrap_or_default()
+        }),
+        app_owns_titlebar_drag: true,
+        ..options
+    };
+    options
 }
 
 /// Raises the window, or opens a new one where the last one closed.

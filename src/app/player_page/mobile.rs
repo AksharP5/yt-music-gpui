@@ -73,11 +73,15 @@ impl Music {
         let room = (height - AROUND_MEDIA).max(0.);
         let edge = (width - 2. * CONTROLS_INSET).min(room);
         let top = MEDIA_TOP + (room - edge) / 2.;
+        let bar_left = 16. + self.window_buttons;
         let (full, thumb) = if media.video {
             let thumb = if edge > 0. { width * 48. / edge } else { 48. };
-            ((0., top, width, edge), (16., 8., thumb, 48.))
+            ((0., top, width, edge), (bar_left, 8., thumb, 48.))
         } else {
-            (((width - edge) / 2., top, edge, edge), (16., 8., 48., 48.))
+            (
+                ((width - edge) / 2., top, edge, edge),
+                (bar_left, 8., 48., 48.),
+            )
         };
         let lerp = |from: f32, to: f32| from + (to - from) * open;
         let (x, y, w, h) = (
@@ -283,7 +287,7 @@ impl Music {
             theme,
         )
         .absolute()
-        .left(px(20.))
+        .left(px(20. + self.window_buttons))
         .top(px(8.))
         .size(px(48.))
         .hint("Close player page", theme)
@@ -307,6 +311,7 @@ impl Music {
             .left_0()
             .w(px(width))
             .h(px(TOP_BAR))
+            .map(|row| header::window_drag_area(row, cx))
             // The switch's 36px pill centers on the buttons, 32px down.
             .when(toggle, |row| {
                 row.child(

@@ -269,6 +269,23 @@ impl Music {
         div().size_full().relative().child(page).into_any_element()
     }
 
+    #[cfg(target_os = "macos")]
+    pub(in crate::app) fn track_window_buttons(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let buttons = if window.is_fullscreen() {
+            0.
+        } else {
+            WINDOW_BUTTONS_WIDTH
+        };
+        if self.window_buttons != buttons {
+            self.window_buttons = buttons;
+            cx.notify();
+        }
+    }
+
     pub(in crate::app) fn sidebar_width(&self, width: f32) -> f32 {
         if width < MINI_GUIDE_FROM {
             0.

@@ -98,6 +98,10 @@ const GUIDE_DRAWER_BELOW: f32 = 936.;
 const MINI_GUIDE_FROM: f32 = 616.;
 /// Below this width the web swaps in its mobile player bar and full-window player page.
 const MOBILE_BELOW: f32 = 616.;
+#[cfg(target_os = "macos")]
+const WINDOW_BUTTONS_WIDTH: f32 = 72.;
+#[cfg(target_os = "macos")]
+const WINDOW_BUTTONS_ORIGIN: Point<Pixels> = point(px(20.), px((HEADER_HEIGHT - 14.) / 2.));
 const CARD_GAP: f32 = 24.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -250,6 +254,9 @@ pub struct Music {
     video_transparent: bool,
     /// What the window is titled, "Song | YouTube Music" while a song plays, as the web's tab.
     window_title: String,
+    window_buttons: f32,
+    #[cfg(target_os = "macos")]
+    window_drag: bool,
     video_error: Option<String>,
     video_click: Option<Task<()>>,
     active_id: Option<u64>,
