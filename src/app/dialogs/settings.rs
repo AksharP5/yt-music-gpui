@@ -871,13 +871,15 @@ impl Music {
                     .map(|quality| quality.label().to_owned())
                     .to_vec(),
             };
+            let margin = px(24.);
             let menu = div()
                 .id("settings-options")
                 .track_focus(&self.settings_focus)
                 .tab_group()
                 .tab_stop(false)
                 .w(field.size.width)
-                .max_h(px(320.))
+                // Every choice shows when the window has room; a short window scrolls them.
+                .max_h(window.viewport_size().height - margin * 2.)
                 .overflow_y_scroll()
                 .track_scroll(&self.menu_scroll)
                 .bg(rgb(0x4e4e4e))
@@ -930,7 +932,7 @@ impl Music {
                 }));
             overlay = overlay.child(self.anchored_menu(
                 point(field.left(), field.top() - px(4.)),
-                px(24.),
+                margin,
                 menu,
                 Self::close_settings_menu,
                 cx,
