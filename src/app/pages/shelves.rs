@@ -263,13 +263,57 @@ impl Music {
                 }
             }
         }
+        let end = px((row_width - viewport).max(0.));
+        let column_focus = |column: usize, window: &mut Window, cx: &mut Context<Self>| {
+            window
+                .use_keyed_state(
+                    ("carousel-column-focus", start + column * rows),
+                    cx,
+                    |_, cx| cx.focus_handle(),
+                )
+                .read(cx)
+                .clone()
+        };
+        // Tabbing onto a clipped column scrolls it into view, as a browser does. Only a
+        // change of focus does, so Left, Right and the wheel can still move the shelf on.
+        let followed = window
+            .use_keyed_state(("carousel-followed-focus", index), cx, |_, _| {
+                Rc::<std::cell::RefCell<Option<WeakFocusHandle>>>::default()
+            })
+            .read(cx)
+            .clone();
+        if window.last_input_was_keyboard()
+            && let Some(focused) = window.focused(cx)
+            && followed
+                .replace(Some(focused.downgrade()))
+                .is_none_or(|last| last != focused)
+        {
+            let shown = -f32::from(scroll.offset().x);
+            let rendered = carousel_columns(count, shown - card_lead, viewport, stride);
+            if let Some(column) = rendered
+                .into_iter()
+                .find(|&column| column_focus(column, window, cx).contains(&focused, window))
+            {
+                let left = card_lead + column as f32 * stride;
+                let target = if left - card_lead < shown || width + 2. * card_lead > viewport {
+                    left - card_lead
+                } else if left + width + card_lead > shown + viewport {
+                    left + width + card_lead - viewport
+                } else {
+                    shown
+                };
+                let target = target.clamp(0., f32::from(end));
+                if target != shown {
+                    scroll.set_offset(point(px(-target), scroll.offset().y));
+                }
+            }
+        }
         let offset = -f32::from(scroll.offset().x);
-        let range = visible_cards(count, offset - card_lead, viewport, stride);
+        let range = carousel_columns(count, offset - card_lead, viewport, stride);
         let at_start = offset < 1.;
         let at_end = offset + viewport + 1. >= row_width;
         let page_step = px(carousel_page(viewport, width, gap));
         let first_page_step = px(card_lead + carousel_page(viewport - card_lead, width, gap));
-        let end = px((row_width - viewport).max(0.));
         // The web scales shelf titles with the window on Home, Explore,
         // Podcasts and album pages; artist, Charts, New releases and genre
         // pages keep them at 24px (20px when narrow), and playlists stop at 28px.
@@ -297,6 +341,10 @@ impl Music {
             }
             _ => page.heading_size(),
         };
+        let column_focus = range
+            .clone()
+            .map(|column| column_focus(column, window, cx))
+            .collect::<Vec<_>>();
         let first = range.start * rows;
         let visible = self
             .display_shelf(index)
@@ -327,10 +375,11 @@ impl Music {
         // fraction of a pixel wide would push each later card further from where
         // the web places it. A share of the row keeps the fraction.
         let content = row_width - 2. * card_lead;
-        let columns = range
-            .clone()
-            .map(|_| {
+        let columns = column_focus
+            .iter()
+            .map(|focus| {
                 div()
+                    .track_focus(focus)
                     .w(relative(width / content))
                     .flex_shrink_0()
                     .flex()
@@ -890,6 +939,18 @@ pub(in crate::app) fn carousel_page(viewport: f32, width: f32, gap: f32) -> f32 
     // A viewport holding exactly five cards and their gaps can land a hair under
     // five strides in floating point.
     ((viewport + gap) / stride + 0.001).floor().max(1.) * stride
+}
+
+/// The columns a carousel renders: those in view, plus one hidden on either side so Tab
+/// and Shift+Tab can reach the next one and bring it into view.
+fn carousel_columns(
+    count: usize,
+    offset: f32,
+    viewport: f32,
+    stride: f32,
+) -> std::ops::Range<usize> {
+    let range = visible_cards(count, offset, viewport, stride);
+    range.start.saturating_sub(1)..range.end
 }
 
 pub(in crate::app) fn visible_cards(
