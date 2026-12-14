@@ -205,7 +205,12 @@ impl Music {
             .items_center()
             .justify_center()
             .map(|art| match image {
-                Some(image) => art.child(img(image).size_full().object_fit(ObjectFit::Cover)),
+                Some(image) => art.child(
+                    img(image)
+                        .size_full()
+                        .rounded(px(4.))
+                        .object_fit(ObjectFit::Cover),
+                ),
                 None => art.child(icon("music", (edge / 4.).min(64.), self.theme.muted)),
             })
             .into_any_element()

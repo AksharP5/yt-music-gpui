@@ -796,14 +796,19 @@ impl Music {
             .max_h(px(edge))
             .aspect_ratio(1.)
             .flex_shrink_0()
-            .rounded(px(4.))
+            .rounded(px(8.))
             .overflow_hidden()
             .bg(self.theme.raised)
             .flex()
             .items_center()
             .justify_center()
             .map(|art| match image {
-                Some(image) => art.child(img(image).size_full().object_fit(ObjectFit::Cover)),
+                Some(image) => art.child(
+                    img(image)
+                        .size_full()
+                        .rounded(px(8.))
+                        .object_fit(ObjectFit::Cover),
+                ),
                 None => art.child(icon("music", 64., self.theme.muted)),
             })
             .into_any_element()
