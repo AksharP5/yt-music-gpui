@@ -1312,7 +1312,7 @@ impl Music {
                 cx.notify();
             }
             (Ok(_), Network::Offline(_)) => {
-                self.network = Network::BackOnline(Instant::now());
+                self.reconnected();
                 self.network_recheck = None;
             }
             _ => {}

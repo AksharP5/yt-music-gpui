@@ -29,6 +29,7 @@ use actor::run;
 #[cfg(all(test, unix))]
 pub(crate) use actor::tests::check_restored_video_seek;
 use mpv::SeekRequest;
+pub(crate) use stream::CONNECTION_FAILED;
 use stream::{PreparedTarget, ResolverLane, StreamKey};
 #[cfg(all(test, unix))]
 pub(crate) use tests::{record_mpv_commands, record_play_requests};

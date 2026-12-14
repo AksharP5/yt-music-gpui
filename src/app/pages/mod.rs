@@ -45,6 +45,19 @@ pub(super) fn empty_state(
         .into_any_element()
 }
 
+const OFFLINE_SUMMARY: &str =
+    "Could not connect to YouTube Music. Check your connection and try again.";
+
+pub(super) const DETAILS_UNAVAILABLE: &str = "Playback details are unavailable: ";
+
+/// Whether a message says nothing more than that YouTube could not be reached. The
+/// offline page and the connection's return cover it; a failed action that happens to
+/// have a connection error behind it keeps its own message.
+pub(super) fn only_offline(message: &str) -> bool {
+    let message = message.strip_prefix(DETAILS_UNAVAILABLE).unwrap_or(message);
+    [OFFLINE_SUMMARY, crate::player::CONNECTION_FAILED].contains(&message)
+}
+
 /// Whether an error means YouTube Music could not be reached at all.
 pub(crate) fn is_offline(error: &str) -> bool {
     [
@@ -60,7 +73,7 @@ pub(crate) fn is_offline(error: &str) -> bool {
 
 pub(super) fn error_summary(error: &str) -> String {
     if is_offline(error) {
-        return "Could not connect to YouTube Music. Check your connection and try again.".into();
+        return OFFLINE_SUMMARY.into();
     }
     let message = error.lines().next().unwrap_or("Could not load music");
     let message = message.split(": ").next().unwrap_or(message);
@@ -1173,7 +1186,15 @@ impl Music {
             content = self.library_filters(content, inset, false, cx);
         }
         if !matches!(self.overlay, Some(Overlay::SignIn { .. }))
-            && let Some(error) = self.error.as_ref().or(self.sync.page_error.as_ref())
+            && let Some(error) = self
+                .error
+                .as_ref()
+                // A failure to reach YouTube elsewhere is the page's own offline state.
+                .filter(|error| {
+                    !(only_offline(error)
+                        && self.sync.page_error.as_deref().is_some_and(is_offline))
+                })
+                .or(self.sync.page_error.as_ref())
         {
             let theme = self.theme;
             let message = error_message(error, theme);
