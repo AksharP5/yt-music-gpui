@@ -14,11 +14,12 @@ use std::{
 };
 
 const RETRY: Duration = Duration::from_secs(5);
+const APPLICATION_ID: &str = "1582483954437586968";
 
 pub struct Presence(Arc<Worker>);
 
 struct Worker {
-    application_id: NonZeroU64,
+    application_id: Option<NonZeroU64>,
     wake: Waker,
     activity: Mutex<Option<Activity>>,
 }
@@ -55,7 +56,7 @@ fn field(text: &str) -> &str {
 impl Presence {
     pub fn publish(
         presence: &mut Option<Self>,
-        application_id: NonZeroU64,
+        application_id: Option<NonZeroU64>,
         track: &Track,
         position: f64,
         duration: f64,
@@ -140,11 +141,10 @@ impl Worker {
         let timeout = Some(Duration::from_secs(2));
         socket.set_read_timeout(timeout)?;
         socket.set_write_timeout(timeout)?;
-        send(
-            socket,
-            0,
-            &json!({"v": 1, "client_id": self.application_id.to_string()}),
-        )?;
+        let id = self
+            .application_id
+            .map_or_else(|| APPLICATION_ID.to_owned(), |id| id.to_string());
+        send(socket, 0, &json!({"v": 1, "client_id": id}))?;
         if receive(socket)?["evt"] != "READY" {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -230,7 +230,15 @@ mod tests {
 
     #[test]
     fn sharing_tracks_seeks_and_clears_on_disconnect() -> io::Result<()> {
-        let id = NonZeroU64::new(219).unwrap();
+        check_session(NonZeroU64::new(219), "219")
+    }
+
+    #[test]
+    fn sharing_without_a_saved_id_uses_the_project_application() -> io::Result<()> {
+        check_session(None, "1582483954437586968")
+    }
+
+    fn check_session(id: Option<NonZeroU64>, expected_id: &str) -> io::Result<()> {
         let track = serde_json::from_value(json!({
             "id": "test", "title": "Night Drive", "artist": "Test Artist"
         }))?;
@@ -251,7 +259,7 @@ mod tests {
         server.read_exact(&mut body)?;
         assert_eq!(
             serde_json::from_slice::<Value>(&body)?,
-            json!({"v":1,"client_id":"219"})
+            json!({"v":1,"client_id":expected_id})
         );
         send(&mut server, 1, &json!({"evt":"READY"}))?;
         let first = receive(&mut server)?;

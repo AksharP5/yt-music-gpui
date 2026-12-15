@@ -8,12 +8,11 @@ impl Music {
         let transport = self.transport();
         if self.library.discord_presence
             && self.playback.is_advancing()
-            && let Some(id) = self.library.discord_application_id
             && let Some(track) = queue.current()
         {
             crate::discord::Presence::publish(
                 &mut self.discord,
-                id,
+                self.library.discord_application_id,
                 track,
                 self.position,
                 transport.duration,
