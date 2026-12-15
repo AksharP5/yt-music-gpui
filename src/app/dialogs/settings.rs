@@ -453,7 +453,12 @@ impl Music {
         kind: SettingMenu,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let field_bounds = Rc::new(Cell::new(Bounds::default()));
+        let (field_bounds, open) = match &self.overlay {
+            Some(Overlay::SettingChoices(menu, _, bounds)) if *menu == kind => {
+                (bounds.clone(), true)
+            }
+            _ => (Rc::default(), false),
+        };
         let measured_bounds = field_bounds.clone();
         let value = match kind {
             SettingMenu::Speed => format!("{}×", f64::from(self.library.speed)),
@@ -496,7 +501,11 @@ impl Music {
                     .cursor_pointer()
                     .child(
                         canvas(
-                            move |bounds, _, _| measured_bounds.set(bounds),
+                            move |bounds, window, _| {
+                                if measured_bounds.replace(bounds) != bounds && open {
+                                    window.request_animation_frame();
+                                }
+                            },
                             |_, _, _, _| {},
                         )
                         .absolute()
@@ -510,7 +519,7 @@ impl Music {
                         view.overlay = Some(Overlay::SettingChoices(
                             kind,
                             window.focused(cx),
-                            field_bounds.get(),
+                            field_bounds.clone(),
                         ));
                         view.menu_scroll = ScrollHandle::new();
                         if let Some(index) = kind.selected_index(&view.library) {
@@ -897,7 +906,8 @@ impl Music {
             .absolute()
             .inset_0()
             .child(self.backdrop(body.into_any_element(), cx));
-        if let Some(Overlay::SettingChoices(kind, _, field)) = self.overlay {
+        if let Some(Overlay::SettingChoices(kind, _, ref field)) = self.overlay {
+            let field = field.get();
             let selected = kind.selected_index(&self.library);
             let choices = match kind {
                 SettingMenu::Speed => PlaybackSpeed::ALL

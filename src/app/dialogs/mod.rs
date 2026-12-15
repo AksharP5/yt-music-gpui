@@ -75,7 +75,7 @@ pub(in crate::app) enum Overlay {
     Help,
     Settings,
     /// The choices for a settings field, its focus handle and its bounds.
-    SettingChoices(SettingMenu, Option<FocusHandle>, Bounds<Pixels>),
+    SettingChoices(SettingMenu, Option<FocusHandle>, Rc<Cell<Bounds<Pixels>>>),
     SignIn {
         error: Option<String>,
     },
