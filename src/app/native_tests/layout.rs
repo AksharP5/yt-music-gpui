@@ -1286,6 +1286,38 @@ fn the_narrow_player_bars_controls_button_names_itself() -> anyhow::Result<()> {
     })
 }
 
+/// The controls open over the button, under a pointer that stays still. A click before the
+/// button's tooltip shows must not leave it to open late over Shuffle.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn a_quick_click_on_more_player_controls_shows_no_late_tooltip() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            cx.set_global(ShownHint::default());
+            win.resize(size(px(1000.), px(700.)));
+            view.library.queue.replace(page(1, false).tracks(), 0);
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            cx.notify();
+        });
+        ui.frame().await;
+        let more = point(px(1000. - 78.), px(700. - 36.));
+        ui.hover(more).await;
+        ui.click(more, MouseButton::Left);
+        ui.frame().await;
+        assert!(ui.update(|view, _, cx| view.player_bar.read(cx).controls_expanded));
+        ui.cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(800))
+            .await;
+        ui.frame().await;
+        let shown = ui.cx.update(|cx| cx.global::<ShownHint>().0.clone());
+        assert_eq!(shown, None);
+    })
+}
+
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn captions_toggle_directly_from_compact_and_full_player_bars() -> anyhow::Result<()> {
