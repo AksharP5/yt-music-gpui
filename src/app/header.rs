@@ -117,6 +117,19 @@ impl Music {
             .into_any_element()
     }
 
+    pub(in crate::app) fn account_inset(&self, width: f32) -> Pixels {
+        px(pages::SCROLLBAR_WIDTH
+            + if width < MINI_GUIDE_FROM {
+                20.
+            } else if width < 936. {
+                50.
+            } else if matches!(self.route, Route::Search(_)) {
+                68.
+            } else {
+                100.
+            })
+    }
+
     pub(in crate::app) fn header(
         &mut self,
         compact: bool,
@@ -129,18 +142,6 @@ impl Music {
         let search = matches!(self.route, Route::Search(_));
         let narrow = width < 936.;
         let search_overlay = narrow && (search || self.search_open);
-        // The web's account controls keep this padding inside a header that,
-        // like the page, stops at the scrollbar.
-        let account_inset = pages::SCROLLBAR_WIDTH
-            + if width < MINI_GUIDE_FROM {
-                20.
-            } else if width < 936. {
-                50.
-            } else if search {
-                68.
-            } else {
-                100.
-            };
         let solid = self.header_solid();
         let transparent = !solid && self.immersive_header();
         // Any focus, a press included, clears the web's pill inside a 2px #f1f1f1 border
@@ -245,7 +246,7 @@ impl Music {
                     } else {
                         (search_field_left(width, compact, search, buttons) - brand_width).max(0.)
                     }))
-                    .pr(px(account_inset))
+                    .pr(self.account_inset(width))
                     .flex()
                     .items_center()
                     // The web's search area runs right up to the account controls.
@@ -333,13 +334,8 @@ impl Music {
                                         .justify_center()
                                         .cursor_pointer()
                                         .child(avatar)
-                                        .on_click(cx.listener(move |view, _, window, cx| {
+                                        .on_click(cx.listener(|view, _, window, cx| {
                                             view.open_overlay(Overlay::Account, window, cx);
-                                            view.overlay_anchor = Some(point(
-                                                window.viewport_size().width
-                                                    - px(account_inset + 300.),
-                                                px(56.),
-                                            ));
                                         })),
                                 )
                             })
@@ -402,15 +398,8 @@ impl Music {
                                             .size(px(24.))
                                             .m(px(8.))
                                             .on_click(
-                                                cx.listener(move |view, _, window, cx| {
+                                                cx.listener(|view, _, window, cx| {
                                                     view.open_overlay(Overlay::Account, window, cx);
-                                                    // Like the web, the menu hangs from the button's bottom
-                                                    // edge, its right edge level with the icon's.
-                                                    view.overlay_anchor = Some(point(
-                                                        window.viewport_size().width
-                                                            - px(account_inset + 391.),
-                                                        px(52.),
-                                                    ));
                                                 }),
                                             ),
                                         )

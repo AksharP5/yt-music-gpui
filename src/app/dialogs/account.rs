@@ -160,12 +160,23 @@ impl Music {
                     )),
             )
         };
-        let position = self
-            .overlay_anchor
-            .unwrap_or_else(|| point(window.viewport_size().width - px(400.), px(56.)));
-        self.anchored_menu(position, px(8.), body, Self::close_overlay, cx)
-            .id("account-focus")
-            .into_any_element()
+        let width = window.viewport_size().width;
+        let right = width - self.account_inset(width.into());
+        let position = if signed_in {
+            point(right, px(56.))
+        } else {
+            point(right - px(91.), px(52.))
+        };
+        self.anchored_menu_from(
+            position,
+            Anchor::TopRight,
+            px(8.),
+            body,
+            Self::close_overlay,
+            cx,
+        )
+        .id("account-focus")
+        .into_any_element()
     }
 
     pub(in crate::app) fn sign_in_dialog(

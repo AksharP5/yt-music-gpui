@@ -53,6 +53,29 @@ pub(in crate::app) fn observe_card_subtitle(handles: &[FocusHandle], cx: &mut Ap
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn guest_settings_menu_follows_the_header_on_resize() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            window.resize(size(px(850.), px(640.)));
+            view.account = None;
+            view.route = Route::Explore;
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.click(point(px(686.), px(32.)), MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, window, _| {
+            assert!(matches!(view.overlay, Some(Overlay::Account)));
+            window.resize(size(px(1600.), px(960.)));
+        });
+        ui.frame().await;
+        ui.click(point(px(1200.), px(120.)), MouseButton::Left);
+        ui.update(|view, _, _| assert!(matches!(view.overlay, Some(Overlay::Settings))));
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn narrow_carousel_next_reveals_its_first_clipped_card() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         ui.update(|view, win, cx| {
