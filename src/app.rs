@@ -230,6 +230,7 @@ pub struct Music {
     player: Option<Player>,
     player_startup_error: Option<String>,
     media_controls: Option<media_controls::MediaControls>,
+    discord: Option<crate::discord::Presence>,
     seekable: bool,
     /// The playing track, when its video has captions.
     captions_track: Option<u64>,

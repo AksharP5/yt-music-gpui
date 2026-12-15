@@ -597,26 +597,45 @@ impl Music {
             });
         match self.settings_section {
             SettingsSection::General => {
-                content = content.child(
+                let row = |label: &'static str, toggle: Stateful<Div>| {
                     settings_row()
                         .flex()
                         .items_center()
                         .justify_between()
                         .gap(px(20.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(16.))
-                                .child("Don't play music videos"),
+                        .child(div().flex_1().min_w_0().text_size(px(16.)).child(label))
+                        .child(toggle)
+                };
+                let discord = if crate::discord::APPLICATION_ID.is_some() {
+                    row(
+                        "Show what I'm listening to on Discord",
+                        toggle_switch(
+                            "discord-presence",
+                            self.library.discord_presence,
+                            self.theme,
                         )
-                        .child(
-                            toggle_switch("audio-only-setting", !self.library.video, self.theme)
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    view.set_video_mode(!view.library.video, cx)
-                                })),
-                        ),
-                );
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.library.discord_presence = !view.library.discord_presence;
+                            view.save_preferences();
+                            view.publish_desktop();
+                            cx.notify();
+                        })),
+                    )
+                } else {
+                    about_row(
+                        "Discord Rich Presence",
+                        "Set a valid Discord application ID before launch. See the README for setup.",
+                    )
+                };
+                content = content
+                    .child(row(
+                        "Don't play music videos",
+                        toggle_switch("audio-only-setting", !self.library.video, self.theme)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.set_video_mode(!view.library.video, cx)
+                            })),
+                    ))
+                    .child(discord);
             }
             SettingsSection::Playback => {
                 content = content

@@ -88,6 +88,14 @@ The browser can close afterwards. Start with `--guest` to skip the saved account
 - **Linux:** saves the session in a Secret Service keyring (GNOME Keyring or KWallet; Chromium-family browsers on KDE also use `kwallet-query`). Without a keyring, you can keep the session in memory or save it unencrypted in a user-only file. Firefox needs an existing default profile; source builds also need system Python PyGObject/GIO packages.
 - **macOS:** saves the session in Keychain. Chromium-family browsers prompt once for their Safe Storage key (**Allow**), and macOS prompts once for your login password after each app update (**Always Allow**).
 
+## Discord Rich Presence
+
+This build doesn't include a Discord application ID. To enable the option, set `YT_MUSIC_DISCORD_APPLICATION_ID` to the public numeric Application ID from your Discord application's **General Information** page before launching YouTube Music. Never use a client secret or token.
+
+Open the Discord desktop client with activity sharing enabled. Turn on **Settings > General > Show what I'm listening to on Discord** to share your song, artist and playback progress on your Discord profile. It's off by default. You don't need to sign in to Discord inside YouTube Music.
+
+Sharing continues during background playback. Pause, stop, quit or turn off the setting to clear the activity.
+
 ## Keyboard shortcuts
 
 Press `?` in the app for this list. `ESC` closes dialogs, fullscreen or search. For `CTRL/CMD`, use Command on macOS and Ctrl on Linux or Windows. On macOS, Command + up or down arrow also changes the volume outside text fields, Command + , opens Settings, and Control + Command + F enters or leaves full screen.

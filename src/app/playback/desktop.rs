@@ -3,12 +3,28 @@
 use super::super::*;
 
 impl Music {
-    pub(in crate::app) fn publish_desktop(&self) {
+    pub(in crate::app) fn publish_desktop(&mut self) {
+        let queue = &self.library.queue;
+        let transport = self.transport();
+        if self.library.discord_presence
+            && self.playback.is_advancing()
+            && let Some(id) = *crate::discord::APPLICATION_ID
+            && let Some(track) = queue.current()
+        {
+            crate::discord::Presence::publish(
+                &mut self.discord,
+                id,
+                track,
+                self.position,
+                transport.duration,
+                self.library.speed.into(),
+            );
+        } else {
+            self.discord = None;
+        }
         let Some(service) = &self.media_controls else {
             return;
         };
-        let queue = &self.library.queue;
-        let transport = self.transport();
         let waiting = self.queue_waiting.is_some()
             || self.autoplay_waiting.is_some()
             || self.waiting_for_watch();

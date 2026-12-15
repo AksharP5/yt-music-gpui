@@ -373,6 +373,7 @@ impl Music {
             player,
             player_startup_error,
             media_controls,
+            discord: None,
             seekable: false,
             captions_track: None,
             video: None,

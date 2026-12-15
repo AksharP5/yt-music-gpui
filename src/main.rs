@@ -9,6 +9,7 @@ mod catalog;
 mod comments;
 mod country_picker;
 mod dirs;
+mod discord;
 mod history;
 mod input;
 mod latest_worker;
