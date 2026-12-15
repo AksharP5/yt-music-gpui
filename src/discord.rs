@@ -9,17 +9,10 @@ use std::{
     io::{self, Read, Write},
     num::NonZeroU64,
     path::PathBuf,
-    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-pub static APPLICATION_ID: LazyLock<Option<NonZeroU64>> = LazyLock::new(|| {
-    let id = std::env::var("YT_MUSIC_DISCORD_APPLICATION_ID").ok()?;
-    if !id.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    id.parse().ok()
-});
 const RETRY: Duration = Duration::from_secs(5);
 
 pub struct Presence(Arc<Worker>);

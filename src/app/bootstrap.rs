@@ -411,6 +411,7 @@ impl Music {
             player_page: PlayerPage::start(cx),
             overlay: (startup == Startup::Connect).then_some(Overlay::SignIn { error: None }),
             settings_section: SettingsSection::General,
+            discord_input: None,
             settings_listed: true,
             settings_categories: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             settings_category_stop: None,

@@ -1,6 +1,19 @@
 //! Settings sections, controls, and selection menus.
 
 use super::{super::*, overlay_surface};
+use crate::input::{InputEvent, SearchInput};
+use std::num::NonZeroU64;
+
+fn discord_id(value: &str) -> Option<NonZeroU64> {
+    let value = value.trim();
+    if !(17..=20).contains(&value.len())
+        || value.starts_with('0')
+        || !value.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    value.parse().ok()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum SettingsSection {
@@ -33,6 +46,16 @@ const SECTIONS: [(SettingsSection, &str); 3] = [
 
 fn settings_row() -> Div {
     div().py(px(20.)).border_b_1().border_color(rgb(0x4e4e4e))
+}
+
+fn labeled_toggle(label: &'static str, toggle: Stateful<Div>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(20.))
+        .child(div().flex_1().min_w_0().text_size(px(16.)).child(label))
+        .child(toggle)
 }
 
 fn about_row(title: &'static str, summary: impl Into<SharedString>) -> Div {
@@ -110,6 +133,139 @@ impl SettingMenu {
 }
 
 impl Music {
+    pub(super) fn open_discord_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| {
+            let mut field = SearchInput::new(cx);
+            field.set_placeholder("Application ID", cx);
+            field.set_text_size(px(14.));
+            field.set_line_height(px(20.));
+            field
+        });
+        self.overlay_subscription =
+            Some(
+                cx.subscribe_in(&input, window, |view, _, event, window, cx| match event {
+                    InputEvent::Submit => view.save_discord_id(window, cx),
+                    InputEvent::Changed => cx.notify(),
+                    InputEvent::Blur => view.close_overlay(window, cx),
+                }),
+            );
+        self.discord_input = Some(input);
+    }
+
+    fn save_discord_id(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = &self.discord_input else {
+            return;
+        };
+        let Some(id) = discord_id(input.read(cx).value()) else {
+            window.focus(&input.focus_handle(cx), cx);
+            return;
+        };
+        self.library.discord_application_id = Some(id);
+        self.library.discord_presence = false;
+        self.save_preferences();
+        window.focus(&self.overlay_focus, cx);
+        self.overlay_subscription = None;
+        self.discord_input = None;
+        cx.notify();
+    }
+
+    fn discord_setting(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let action = |id: &'static str, text: &'static str| {
+            div()
+                .id(id)
+                .keyboard_control_on(self.theme, rgb(DIALOG_SURFACE))
+                .cursor_pointer()
+                .text_size(px(14.))
+                .text_color(rgb(0x3ea6ff))
+                .hover(|s| s.underline())
+                .child(text)
+        };
+        if let Some(id) = self.library.discord_application_id {
+            return settings_row()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(labeled_toggle(
+                    "Show what I'm listening to on Discord",
+                    toggle_switch(
+                        "discord-presence",
+                        self.library.discord_presence,
+                        self.theme,
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.library.discord_presence = !view.library.discord_presence;
+                        view.save_preferences();
+                        view.publish_desktop();
+                        cx.notify();
+                    })),
+                ))
+                .when(!self.library.discord_presence, |row| {
+                    row.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(12.))
+                            .text_size(px(14.))
+                            .text_color(rgb(0xaaaaaa))
+                            .child(format!("Application ID: {id}"))
+                            .child(action("discord-remove", "Remove").on_click(cx.listener(
+                                |view, _, window, cx| {
+                                    view.library.discord_application_id = None;
+                                    view.save_preferences();
+                                    view.open_discord_input(window, cx);
+                                    cx.notify();
+                                },
+                            ))),
+                    )
+                });
+        }
+        let row = about_row(
+            "Discord Rich Presence",
+            "Create a Discord application and paste its public Application ID here.",
+        )
+        .gap(px(8.))
+        .items_start()
+        .child(
+            action("discord-portal", "Open Discord Developer Portal")
+                .on_click(|_, _, cx| cx.open_url("https://discord.com/developers/applications")),
+        );
+        let Some(input) = &self.discord_input else {
+            return row;
+        };
+        let value = input.read(cx).value();
+        let invalid = !value.is_empty() && discord_id(value).is_none();
+        let focused = input.focus_handle(cx).is_focused(window);
+        row.child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .py(px(8.))
+                        .border_b_1()
+                        .border_color(rgb(if focused { 0xf1f1f1 } else { 0xaaaaaa }))
+                        .child(input.clone()),
+                )
+                .child(
+                    action("discord-save", "Save").on_click(
+                        cx.listener(|view, _, window, cx| view.save_discord_id(window, cx)),
+                    ),
+                ),
+        )
+        .when(invalid, |row| {
+            row.child(
+                div()
+                    .text_size(px(14.))
+                    .text_color(rgb(0xff8983))
+                    .child("Enter a 17–20 digit Application ID."),
+            )
+        })
+    }
+
     pub(in crate::app) fn schedule_update_check(
         &mut self,
         delay: Duration,
@@ -597,45 +753,17 @@ impl Music {
             });
         match self.settings_section {
             SettingsSection::General => {
-                let row = |label: &'static str, toggle: Stateful<Div>| {
-                    settings_row()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(20.))
-                        .child(div().flex_1().min_w_0().text_size(px(16.)).child(label))
-                        .child(toggle)
-                };
-                let discord = if crate::discord::APPLICATION_ID.is_some() {
-                    row(
-                        "Show what I'm listening to on Discord",
-                        toggle_switch(
-                            "discord-presence",
-                            self.library.discord_presence,
-                            self.theme,
-                        )
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.library.discord_presence = !view.library.discord_presence;
-                            view.save_preferences();
-                            view.publish_desktop();
-                            cx.notify();
-                        })),
-                    )
-                } else {
-                    about_row(
-                        "Discord Rich Presence",
-                        "Set a valid Discord application ID before launch. See the README for setup.",
-                    )
-                };
                 content = content
-                    .child(row(
-                        "Don't play music videos",
-                        toggle_switch("audio-only-setting", !self.library.video, self.theme)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.set_video_mode(!view.library.video, cx)
-                            })),
-                    ))
-                    .child(discord);
+                    .child(
+                        settings_row().child(labeled_toggle(
+                            "Don't play music videos",
+                            toggle_switch("audio-only-setting", !self.library.video, self.theme)
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.set_video_mode(!view.library.video, cx)
+                                })),
+                        )),
+                    )
+                    .child(self.discord_setting(window, cx));
             }
             SettingsSection::Playback => {
                 content = content
@@ -1007,5 +1135,27 @@ impl Music {
             ));
         }
         overlay.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NonZeroU64, discord_id};
+
+    #[test]
+    fn only_a_complete_numeric_discord_application_id_can_be_saved() {
+        assert_eq!(
+            discord_id(" 1000000000000000000\n"),
+            NonZeroU64::new(1_000_000_000_000_000_000)
+        );
+        for invalid in [
+            "",
+            "123",
+            "0000000000000000000",
+            "123456789012345678x",
+            "99999999999999999999",
+        ] {
+            assert_eq!(discord_id(invalid), None);
+        }
     }
 }

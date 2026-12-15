@@ -54,6 +54,8 @@ pub struct Library {
     /// Whether captions show over videos that have them, as the web's CC button sets.
     pub captions: bool,
     pub discord_presence: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub discord_application_id: Option<std::num::NonZeroU64>,
     /// Whether the app checks GitHub Releases for newer stable versions in the background.
     pub check_updates: bool,
     /// Whether verified updates install automatically in the background where the app can update itself.
@@ -84,6 +86,7 @@ impl Default for Library {
             video_quality: VideoQuality::default(),
             captions: false,
             discord_presence: false,
+            discord_application_id: None,
             check_updates: true,
             auto_install_updates: false,
             installer_required_update: None,
@@ -468,6 +471,7 @@ struct Preferences {
     video_quality: VideoQuality,
     captions: bool,
     discord_presence: bool,
+    discord_application_id: Option<std::num::NonZeroU64>,
     check_updates: bool,
     auto_install_updates: bool,
     installer_required_update: Option<crate::updates::Version>,
@@ -487,6 +491,7 @@ impl From<&Library> for Preferences {
             video_quality: library.video_quality,
             captions: library.captions,
             discord_presence: library.discord_presence,
+            discord_application_id: library.discord_application_id,
             check_updates: library.check_updates,
             auto_install_updates: library.auto_install_updates,
             installer_required_update: library.installer_required_update,
@@ -507,6 +512,7 @@ impl Preferences {
         library.video_quality = self.video_quality;
         library.captions = self.captions;
         library.discord_presence = self.discord_presence;
+        library.discord_application_id = self.discord_application_id;
         library.check_updates = self.check_updates;
         library.auto_install_updates = self.auto_install_updates;
         library.installer_required_update = self.installer_required_update;
@@ -1553,11 +1559,15 @@ mod tests {
         fs::write(&path, "{}").unwrap();
         let (store, mut library) = Store::open(path.clone()).unwrap();
         assert!(!library.discord_presence);
+        assert_eq!(library.discord_application_id, None);
+        library.discord_application_id = std::num::NonZeroU64::new(219);
         library.discord_presence = true;
         let (writer, _) = LibraryWriter::new(store);
         writer.save_preferences(&library);
         drop(writer);
-        assert!(Store::open(path).unwrap().1.discord_presence);
+        let (_, saved) = Store::open(path).unwrap();
+        assert!(saved.discord_presence);
+        assert_eq!(saved.discord_application_id, library.discord_application_id);
     }
 
     #[test]
