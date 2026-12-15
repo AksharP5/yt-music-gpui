@@ -77,7 +77,7 @@ On Apple silicon Macs, the app installs verified updates the same way. This also
 
 ## Sign in
 
-Sign-in reads your YouTube session from a supported default browser: Zen, Firefox, Chromium, Google Chrome, Brave, Helium, or Ardia on macOS (Safari, private windows and browser containers are not supported).
+Sign-in reads your YouTube session from a supported default browser: Zen, Firefox, Chromium, Google Chrome, Brave, Helium, or Ardia (Safari, private windows and browser containers are not supported).
 
 1. Choose **Sign in**.
 2. Sign in to YouTube Music in your browser.
