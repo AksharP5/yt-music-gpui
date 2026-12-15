@@ -373,6 +373,39 @@ fn settings_dropdown_arrows_start_at_the_selected_option() -> anyhow::Result<()>
     })
 }
 
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn open_playback_choices_follow_the_field_on_resize() -> anyhow::Result<()> {
+    use crate::app::SettingsSection;
+    use gpui::{px, size};
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            window.resize(size(px(850.), px(560.)));
+            view.open_overlay(Overlay::Settings, window, cx);
+            view.settings_section = SettingsSection::Playback;
+        });
+        ui.frame().await;
+        for _ in 0..5 {
+            ui.key("tab").await;
+        }
+        ui.key("enter").await;
+        ui.update(|view, window, _| {
+            assert!(matches!(view.overlay, Some(Overlay::SettingChoices(..))));
+            window.resize(size(px(1470.), px(800.)));
+        });
+        ui.frame().await;
+        ui.frame().await;
+        let resized = ui.update(|view, _, _| view.menu_scroll.bounds());
+        ui.key("escape").await;
+        ui.key("enter").await;
+        ui.update(|view, _, _| {
+            assert!(matches!(view.overlay, Some(Overlay::SettingChoices(..))));
+            assert_eq!(resized, view.menu_scroll.bounds());
+        });
+    })
+}
+
 /// The category list is one Tab stop, as on the web: Tab lands on the selected section, Up and
 /// Down move focus round the list without selecting, Enter selects, and Shift+Tab from the
 /// section returns to the category focus last moved to.
