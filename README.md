@@ -77,7 +77,7 @@ On Apple silicon Macs, the app installs verified updates the same way. This also
 
 ## Sign in
 
-Sign-in reads your YouTube session from a supported default browser: Zen, Firefox, Chromium, Google Chrome, Brave, Helium, or Ardia on macOS (Safari, private windows and browser containers are not supported).
+Sign-in reads your YouTube session from a supported default browser: Zen, Firefox, Chromium, Google Chrome, Brave, Helium, or Ardia (Safari, private windows and browser containers are not supported).
 
 1. Choose **Sign in**.
 2. Sign in to YouTube Music in your browser.
@@ -89,6 +89,14 @@ If your default browser isn't supported for sign-in, close the dialog to keep li
 
 - **Linux:** saves the session in a Secret Service keyring (GNOME Keyring or KWallet; Chromium-family browsers on KDE also use `kwallet-query`). Without a keyring, you can keep the session in memory or save it unencrypted in a user-only file. Firefox needs an existing default profile; source builds also need system Python PyGObject/GIO packages.
 - **macOS:** saves the session in Keychain. Chromium-family browsers prompt once for their Safe Storage key (**Allow**), and macOS prompts once for your login password after each app update (**Always Allow**).
+
+## Discord Rich Presence
+
+Open **Settings > General > Discord Rich Presence**. This build doesn't include an application ID, so create an application in the [Discord Developer Portal](https://discord.com/developers/applications) or use an existing one. Copy its public **Application ID** from **General Information**, paste it into Settings and choose **Save**. Never enter a client secret or token. Saving the ID doesn't start sharing.
+
+Open the Discord desktop client with activity sharing enabled. Turn on **Settings > General > Show what I'm listening to on Discord** to share your song, artist and playback progress on your Discord profile. It's off by default. You don't need to sign in to Discord inside YouTube Music.
+
+Sharing continues during background playback. Pause, stop, quit or turn off the setting to clear the activity.
 
 ## Keyboard shortcuts
 

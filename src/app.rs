@@ -230,6 +230,7 @@ pub struct Music {
     player: Option<Player>,
     player_startup_error: Option<String>,
     media_controls: Option<media_controls::MediaControls>,
+    discord: Option<crate::discord::Presence>,
     seekable: bool,
     /// The playing track, when its video has captions.
     captions_track: Option<u64>,
@@ -281,6 +282,7 @@ pub struct Music {
     player_page: PlayerPage,
     overlay: Option<Overlay>,
     settings_section: SettingsSection,
+    discord_input: Option<Entity<crate::input::SearchInput>>,
     /// Below 616px Settings opens on its list of sections, as on the web, until one is picked.
     settings_listed: bool,
     /// One handle per section in the category list, which is a single Tab stop.
