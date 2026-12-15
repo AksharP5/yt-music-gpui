@@ -24,7 +24,8 @@ CHROMIUM = {
     "Chromium": (("chromium.desktop", "chromium-browser.desktop"), "chromium", "chromium"),
     "Google Chrome": (("google-chrome.desktop",), "google-chrome", "chrome"),
     "Brave": (("brave-browser.desktop",), "BraveSoftware/Brave-Browser", "brave"),
-    # Helium keeps Chromium's unbranded Safe Storage item, so its application is "chromium".
+    # Helium and Ardia keep Chromium's unbranded Safe Storage item.
+    "Ardia": (("ardia.desktop",), "ardia", "chromium"),
     "Helium": (("helium.desktop", "net.imput.helium.desktop"), "net.imput.helium", "chromium"),
 }
 # Bundle identifier: (browser, user data directory under ~/Library/Application Support).
@@ -45,7 +46,7 @@ DBUS_SEND = "/usr/bin/dbus-send"
 UNDECRYPTABLE = "Could not decrypt the browser's YouTube session. " + (
     "Allow access to the browser's Keychain item and retry." if sys.platform == "darwin"
     else "Unlock your desktop keyring and retry.")
-UNSUPPORTED = ("Browser connection supports Zen, Firefox, Chromium, Google Chrome, Brave, Helium and, on macOS, Ardia. "
+UNSUPPORTED = ("Browser connection supports Zen, Firefox, Chromium, Google Chrome, Brave, Helium and Ardia. "
                "Your default browser is not supported.")
 FIREFOX_APP = "org.mozilla.firefox"
 NATIVE_FIREFOX = (
@@ -81,8 +82,21 @@ def default_profile(desktop, home, config):
         return firefox_profile("Zen", (config / "zen", home / ".zen"))
     for browser, (desktops, directory, _) in CHROMIUM.items():
         if desktop in desktops:
-            return chromium_profile(browser, config / directory)
+            root = config / directory
+            if browser == "Ardia":
+                root = ardia_root(home, root)
+            return chromium_profile(browser, root)
     raise ValueError(UNSUPPORTED)
+
+
+def ardia_root(home: Path, earlier: Path) -> Path:
+    if os.environ.get("ARDIA_DATA_DIR"):
+        raise ValueError("Ardia sign-in cannot use a custom data directory.")
+    # Match ardia-launch: upgrades keep the earlier profile only for a regular Local State file.
+    state = earlier / "Local State"
+    if state.is_file() and not state.is_symlink():
+        return earlier
+    return data_home(home) / "ardia-gpui/Chromium"
 
 
 def open_linux_firefox(desktop: str, uri: str, home: Path, config: Path) -> dict:
@@ -268,10 +282,7 @@ def is_generated_aur_zen_launcher(desktop: str, home: Path) -> bool:
     # GIO can register the browser executable under a generated userapp-* ID.
     if not desktop.startswith("userapp-") or not desktop.endswith(".desktop") or "/" in desktop:
         return False
-    data = Path(os.environ.get("XDG_DATA_HOME", ""))
-    if not data.is_absolute():
-        data = home / ".local/share"
-    launcher = data / "applications" / desktop
+    launcher = data_home(home) / "applications" / desktop
     if not launcher.is_file():
         return False
     entry = configparser.ConfigParser(interpolation=None, delimiters=("=",), default_section=None)
@@ -582,14 +593,12 @@ def youtube_cookies(browser, profile, snapshot):
     profile = Path(profile)
     if browser in ("Zen", "Firefox"):
         database, read = profile / "cookies.sqlite", read_firefox_cookies
-    elif browser in CHROMIUM or browser == "Ardia":
+    elif browser in CHROMIUM:
         # Chromium 96 moved the database into Network/; some builds still use the profile root.
         database = profile / "Network/Cookies"
         if not database.exists():
             database = profile / "Cookies"
-        # Ardia is macOS-only, so it has no Secret Service application.
-        application = CHROMIUM[browser][2] if browser in CHROMIUM else None
-        read = functools.partial(read_chromium_cookies, application=application)
+        read = functools.partial(read_chromium_cookies, application=CHROMIUM[browser][2])
     else:
         raise ValueError("Unknown browser.")
     try:
@@ -603,6 +612,11 @@ def youtube_cookies(browser, profile, snapshot):
             raise
     # SQLite rebuilds the WAL index and recovers a hot journal on this copy only.
     return read(snapshot_database(database, Path(snapshot)), mode="rw")
+
+
+def data_home(home: Path) -> Path:
+    data = Path(os.environ.get("XDG_DATA_HOME", ""))
+    return data if data.is_absolute() else home / ".local/share"
 
 
 def config_home(home):

@@ -372,6 +372,39 @@ class LinuxLauncherTests(unittest.TestCase):
                     str(root / "Default"),
                 )
 
+    def test_ardia_prefers_an_existing_linux_profile_over_the_new_gpui_layout(self) -> None:
+        os.environ["XDG_DATA_HOME"] = str(self.home / "data")
+        current = self.home / "data/ardia-gpui/Chromium"
+        earlier = self.config / "ardia"
+        for root in (current, earlier):
+            (root / "Default").mkdir(parents=True)
+        (current / "Local State").write_text("{}")
+
+        def select():
+            return helper["default_profile"]("ardia.desktop", self.home, self.config)
+
+        with unittest.mock.patch.object(sys, "platform", "linux"):
+            self.assertEqual(select(), {"browser": "Ardia", "name": "Default", "path": str(current / "Default")})
+            state = earlier / "Local State"
+            state.symlink_to(current / "Local State")
+            self.assertEqual(select()["path"], str(current / "Default"))
+            state.unlink()
+            state.write_text("{}")
+            self.assertEqual(select()["path"], str(earlier / "Default"))
+            os.environ["ARDIA_DATA_DIR"] = str(self.home / "custom")
+            with self.assertRaisesRegex(ValueError, "custom"):
+                select()
+
+    def test_ardia_uses_the_default_data_home_for_a_fresh_install(self) -> None:
+        root = self.home / ".local/share/ardia-gpui/Chromium"
+        (root / "Profile 2").mkdir(parents=True)
+        (root / "Local State").write_text(json.dumps({"profile": {"last_used": "Profile 2"}}))
+        with unittest.mock.patch.object(sys, "platform", "linux"):
+            profile = helper["default_profile"]("ardia.desktop", self.home, self.config)
+            self.assertEqual(profile["path"], str(root / "Profile 2"))
+            with self.assertRaisesRegex(ValueError, "not supported"):
+                helper["default_profile"]("ardia-little.desktop", self.home, self.config)
+
     def test_zen_profile_belongs_to_the_selected_installation(self) -> None:
         native_xdg = ".config/zen"
         native_legacy = ".zen"
