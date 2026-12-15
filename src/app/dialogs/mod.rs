@@ -650,6 +650,7 @@ impl Music {
         self.catalog_requests.cancel(CatalogTarget::PlaylistChoices);
         self.overlay_anchor = None;
         self.overlay_button = None;
+        self.more_button = None;
         self.overlay_subscription = None;
         let opener = self.overlay_opener.take();
         return_focus(opener.clone(), &self.focus, window, cx);
@@ -664,6 +665,7 @@ impl Music {
         if self.overlay.take().is_none() {
             return;
         }
+        self.more_button = None;
         let opener = self.overlay_opener.take();
         let view = cx.weak_entity();
         cx.defer(move |cx| {
@@ -690,7 +692,7 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let button = self.overlay_button;
+        let button = self.menu_button_bounds();
         if self.overlay.as_ref().is_some_and(Overlay::is_menu) {
             self.close_overlay(window, cx);
         }
@@ -1042,6 +1044,13 @@ impl Music {
             .child(self.overlay_header(title, false, cx))
     }
 
+    fn menu_button_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.more_button
+            .as_ref()
+            .map(|(_, bounds)| bounds.get())
+            .or(self.overlay_button)
+    }
+
     fn action_menu(
         &self,
         title: &str,
@@ -1056,7 +1065,7 @@ impl Music {
             px(MENU_WIDTH),
             px(34. + 48. * actions.len() as f32 + if subtitle.is_some() { 36. } else { 0. }),
         );
-        let place = match (self.overlay_button, self.overlay_anchor) {
+        let place = match (self.menu_button_bounds(), self.overlay_anchor) {
             (Some(button), _) => menu_bounds(MenuTarget::Button(button), menu, viewport),
             (None, Some(pointer)) => menu_bounds(MenuTarget::Pointer(pointer), menu, viewport),
             (None, None) => Bounds::new(point(viewport.width / 2., viewport.height / 3.), menu),
@@ -1931,6 +1940,12 @@ enum MenuTarget {
 fn menu_bounds(target: MenuTarget, menu: Size<Pixels>, viewport: Size<Pixels>) -> Bounds<Pixels> {
     let gap = px(8.);
     let (w, h) = (menu.width, menu.height);
+    let window = Bounds::new(Point::default(), viewport);
+    if let MenuTarget::Button(button) = target
+        && !window.intersects(&button)
+    {
+        return Bounds::new(point(gap, px(0.)), size(w, h.min(viewport.height)));
+    }
     // Each spot is where the web weighs the menu, then where it draws it.
     let same = |origin: Point<Pixels>| (origin, origin);
     let spots = match target {
@@ -1959,7 +1974,6 @@ fn menu_bounds(target: MenuTarget, menu: Size<Pixels>, viewport: Size<Pixels>) -
             ]
         }
     };
-    let window = Bounds::new(Point::default(), viewport);
     let hidden = |origin: Point<Pixels>| {
         let shown = window.intersect(&Bounds::new(origin, menu)).size;
         f32::from(w) * f32::from(h) - f32::from(shown.width) * f32::from(shown.height)

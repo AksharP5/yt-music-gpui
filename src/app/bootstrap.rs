@@ -416,6 +416,7 @@ impl Music {
             about_controls: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             overlay_anchor: None,
             overlay_button: None,
+            more_button: None,
             overlay_focus: cx.focus_handle(),
             page_start: cx.focus_handle(),
             menu_scroll: ScrollHandle::new(),
