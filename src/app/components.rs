@@ -1208,14 +1208,25 @@ impl Music {
         cx: &Context<Self>,
         open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        let bounds = Rc::new(Cell::new(Bounds::default()));
+        let id = id.into();
+        let (bounds, menu_open) = match &self.more_button {
+            Some((opener, bounds)) if *opener == id => (bounds.clone(), true),
+            _ => (Rc::default(), false),
+        };
         let measured = bounds.clone();
-        let theme = self.theme;
-        shape_button(id, icon("more", 24., dots), hover, theme)
+        let music = cx.entity_id();
+        shape_button(id.clone(), icon("more", 24., dots), hover, self.theme)
             .child(
-                canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
-                    .absolute()
-                    .inset_0(),
+                canvas(
+                    move |rect, _, cx| {
+                        if measured.replace(rect) != rect && menu_open {
+                            cx.notify(music);
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
             )
             // Either way the menu closes, focus returns to this button, as on the web. Only
             // a menu opened with a key leaves the button showing keyboard focus.
@@ -1226,7 +1237,7 @@ impl Music {
                 cx.stop_propagation();
                 open(view, window, cx);
                 if view.overlay.is_some() {
-                    view.overlay_button = Some(bounds.get());
+                    view.more_button = Some((id.clone(), bounds.clone()));
                     view.overlay_clicked = !matches!(event, ClickEvent::Keyboard(_));
                 }
             }))
