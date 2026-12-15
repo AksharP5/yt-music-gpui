@@ -294,6 +294,7 @@ pub struct Music {
     overlay_anchor: Option<Point<Pixels>>,
     /// The "More options" button whose menu is open, so the menu can align to it.
     overlay_button: Option<Bounds<Pixels>>,
+    more_button: Option<(ElementId, Rc<Cell<Bounds<Pixels>>>)>,
     overlay_focus: FocusHandle,
     menu_scroll: ScrollHandle,
     /// The open dialog's scrolling body.

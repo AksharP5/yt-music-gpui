@@ -53,6 +53,29 @@ pub(in crate::app) fn observe_card_subtitle(handles: &[FocusHandle], cx: &mut Ap
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn guest_settings_menu_follows_the_header_on_resize() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            window.resize(size(px(850.), px(640.)));
+            view.account = None;
+            view.route = Route::Explore;
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.click(point(px(686.), px(32.)), MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, window, _| {
+            assert!(matches!(view.overlay, Some(Overlay::Account)));
+            window.resize(size(px(1600.), px(960.)));
+        });
+        ui.frame().await;
+        ui.click(point(px(1200.), px(120.)), MouseButton::Left);
+        ui.update(|view, _, _| assert!(matches!(view.overlay, Some(Overlay::Settings))));
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn narrow_carousel_next_reveals_its_first_clipped_card() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         ui.update(|view, win, cx| {
@@ -1255,6 +1278,60 @@ fn the_page_scrollbar_pages_where_a_wider_windows_seek_bar_was() -> anyhow::Resu
             scrolled() > before,
             "a press low on the scrollbar's track pages down, from {before:?} at {press:?}"
         );
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn song_menu_tracks_the_player_bar_and_stays_usable_when_it_folds() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            window.resize(size(px(1280.), px(800.)));
+            view.account = None;
+            view.library.queue.replace(page(2, false).tracks(), 0);
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            cx.notify();
+        });
+        ui.frame().await;
+        let more = ui.update(|view, _, _| {
+            let ratings = view.rating_bounds.get();
+            point(ratings.right() + px(34.), ratings.center().y)
+        });
+        ui.click(more, MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, window, _| {
+            assert!(matches!(view.overlay, Some(Overlay::Track { .. })));
+            window.resize(size(px(1600.), px(960.)));
+        });
+        ui.frame().await;
+        ui.frame().await;
+        ui.update(|view, window, _| {
+            let menu = view.menu_scroll.bounds();
+            let ratings = view.rating_bounds.get();
+            assert_eq!(menu.bottom(), ratings.top() - px(8.));
+            assert_eq!(menu.left(), ratings.right() + px(16.));
+            window.resize(size(px(480.), px(480.)));
+        });
+        ui.frame().await;
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            let menu = view.menu_scroll.bounds();
+            assert!(menu.size.height >= px(300.) && menu.bottom() <= px(480.));
+        });
+        ui.key("end").await;
+        ui.key("enter").await;
+        ui.update(|view, _, cx| {
+            let Some(Overlay::Share(share)) = &view.overlay else {
+                panic!("Share should open for the original song");
+            };
+            assert_eq!(
+                share.link.read(cx).value(),
+                "https://music.youtube.com/watch?v=00000000000"
+            );
+        });
     })
 }
 
