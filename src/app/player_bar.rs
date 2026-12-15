@@ -817,7 +817,9 @@ impl Music {
                                     tinted_control(
                                         "more-player-controls",
                                         "player-controls",
-                                        "More player controls",
+                                        // The open controls cover the button, but GPUI would still
+                                        // show a tooltip that was pending when it was clicked.
+                                        if expanded { "" } else { "More player controls" },
                                         rgb(INACTIVE),
                                         theme,
                                         cx,
