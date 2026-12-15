@@ -605,9 +605,6 @@ impl Music {
         self.close_overlay(window, cx);
         if matches!(overlay, Overlay::Settings) {
             self.settings_section = SettingsSection::General;
-            if self.library.discord_application_id.is_none() {
-                self.open_discord_input(window, cx);
-            }
             self.settings_listed = true;
             self.settings_category_stop = None;
         }
@@ -655,7 +652,6 @@ impl Music {
         self.overlay_button = None;
         self.more_button = None;
         self.overlay_subscription = None;
-        self.discord_input = None;
         let opener = self.overlay_opener.take();
         return_focus(opener.clone(), &self.focus, window, cx);
         self.quiet_menu_button = std::mem::take(&mut self.overlay_clicked)
@@ -669,7 +665,6 @@ impl Music {
         if self.overlay.take().is_none() {
             return;
         }
-        self.discord_input = None;
         self.more_button = None;
         let opener = self.overlay_opener.take();
         let view = cx.weak_entity();
