@@ -1744,7 +1744,7 @@ impl Music {
                     .child("Loading…"),
             );
         }
-        content.into_any_element()
+        content.id(("page", self.list_id)).into_any_element()
     }
 }
 

@@ -1103,6 +1103,49 @@ fn a_hebrew_titles_tooltip_reads_left_to_right_like_its_row() -> anyhow::Result<
     })
 }
 
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn clicking_an_artist_credit_leaves_no_tooltip_on_the_artist_page() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let mut songs = page(1, false);
+        let artist = BrowseLink::new("UCartist", "Synthetic artist");
+        let crate::catalog::Item::Track(track) = &mut songs.shelves[0].items[0] else {
+            panic!("expected a song");
+        };
+        track
+            .details
+            .credits
+            .get_or_insert_default()
+            .artist
+            .push(crate::catalog::CreditRun::Link(artist.clone()));
+        ui.update(|view, window, cx| {
+            cx.set_global(ShownHint::default());
+            window.resize(size(px(1550.), px(925.)));
+            view.account = None;
+            view.navigate_with_page(Route::Recent, Some(songs.clone()), cx);
+        });
+        ui.frame().await;
+        let credit = ui.update(|view, _, _| {
+            let list = &view.detail_list.state;
+            let row = list.bounds_for_item(list.item_count() - 1).unwrap();
+            point(px(443.), row.center().y + px(12.))
+        });
+        ui.hover(credit).await;
+        ui.click(credit, MouseButton::Left);
+        ui.update(|view, _, cx| {
+            assert!(destination(view) == &Route::Browse(artist));
+            songs.shelves[0].title = "Top songs".into();
+            super::navigation::reply(view, songs, cx);
+        });
+        ui.cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(800))
+            .await;
+        ui.frame().await;
+        assert!(ui.cx.update(|cx| cx.global::<ShownHint>().0.is_none()));
+    })
+}
+
 /// GPUI builds a tooltip from the frame the pointer arrived in. A click before it shows
 /// changes the label, and like the web's title, the tooltip must show the new one.
 #[test]
