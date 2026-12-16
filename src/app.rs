@@ -282,7 +282,6 @@ pub struct Music {
     player_page: PlayerPage,
     overlay: Option<Overlay>,
     settings_section: SettingsSection,
-    discord_input: Option<Entity<crate::input::SearchInput>>,
     /// Below 616px Settings opens on its list of sections, as on the web, until one is picked.
     settings_listed: bool,
     /// One handle per section in the category list, which is a single Tab stop.

@@ -92,11 +92,9 @@ If your default browser isn't supported for sign-in, close the dialog to keep li
 
 ## Discord Rich Presence
 
-Open **Settings > General > Discord Rich Presence**. This build doesn't include an application ID, so create an application in the [Discord Developer Portal](https://discord.com/developers/applications) or use an existing one. Copy its public **Application ID** from **General Information**, paste it into Settings and choose **Save**. Never enter a client secret or token. Saving the ID doesn't start sharing.
-
 Open the Discord desktop client with activity sharing enabled. Turn on **Settings > General > Show what I'm listening to on Discord** to share your song, artist and playback progress on your Discord profile. It's off by default. You don't need to sign in to Discord inside YouTube Music.
 
-Sharing continues during background playback. Pause, stop, quit or turn off the setting to clear the activity.
+Sharing continues during background playback. Pause, stop, quit or turn off the setting to clear the activity. If you previously saved a custom Discord application ID, the app keeps using it.
 
 ## Keyboard shortcuts
 
