@@ -979,15 +979,22 @@ impl Music {
                         .pending_seek
                         .is_some_and(|seek| seek.track_id == track_id) =>
             {
-                let transport = self.transport();
+                let previous_changed = self.player.is_some()
+                    && self.library.queue.index.is_none_or(|index| index == 0)
+                    && (self.position > transport::PREVIOUS_RESTART_SECONDS)
+                        != (seconds > transport::PREVIOUS_RESTART_SECONDS);
                 changed = self.position.floor() != seconds.floor();
                 self.position = seconds;
                 self.sample_listening();
                 if let Some(service) = &self.media_controls {
                     service.position_sample(track_id, seconds);
                 }
-                if changed || transport != self.transport() {
+                if previous_changed {
                     self.publish_desktop();
+                } else if changed && self.library.discord_presence {
+                    self.publish_discord();
+                }
+                if changed || previous_changed {
                     // This redraw shows the latest buffering too.
                     self.buffered_redraw = None;
                     self.player_bar.update(cx, |_, cx| cx.notify());
@@ -1058,6 +1065,9 @@ impl Music {
                 // mpv buffers about two seconds of audio a second, playing or paused, so
                 // redraw for it at most once a second. While playing, the position's
                 // redraw each second shows it first and cancels this one.
+                if self.buffered == Some((track_id, seconds)) {
+                    return;
+                }
                 self.buffered = Some((track_id, seconds));
                 if self.buffered_redraw.is_none() {
                     self.buffered_redraw = Some(cx.spawn(async move |view, cx| {
@@ -1130,6 +1140,28 @@ impl Music {
         }
     }
 
+    /// Apply a volume or mute change without scanning the queue or repainting
+    /// the page when the player bar is already mounted.
+    pub(in crate::app) fn apply_volume_change(&mut self, cx: &mut Context<Self>) {
+        let volume = self.library.effective_volume();
+        let failed = if let Some(player) = &self.player
+            && let Err(error) = player.set_volume(volume)
+        {
+            self.error = Some(error.to_string());
+            true
+        } else {
+            false
+        };
+        if let Some(service) = &self.media_controls {
+            service.set_volume(volume);
+        }
+        if failed || (self.library.queue.current().is_some() && !self.player_bar_shown) {
+            cx.notify();
+        } else {
+            self.player_bar.update(cx, |_, cx| cx.notify());
+        }
+    }
+
     pub(in crate::app) fn set_volume(&mut self, volume: f64, cx: &mut Context<Self>) -> bool {
         let volume = volume.clamp(0., 100.).round();
         if self.library.volume == volume && !self.library.muted {
@@ -1137,8 +1169,7 @@ impl Music {
         }
         self.library.volume = volume;
         self.library.muted = false;
-        self.player_command(|player| player.set_volume(volume));
-        self.notify_playback(cx);
+        self.apply_volume_change(cx);
         true
     }
 

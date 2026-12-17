@@ -427,7 +427,7 @@ impl Music {
 
     pub(in crate::app) fn dismiss_toast(&mut self, cx: &mut Context<Self>) {
         if self.toast.take().is_some() {
-            cx.notify();
+            self.toast_view.update(cx, |_, cx| cx.notify());
         }
     }
 
@@ -480,14 +480,14 @@ impl Music {
                     && toast.id == id
                 {
                     toast.closing = true;
-                    cx.notify();
+                    view.toast_view.update(cx, |_, cx| cx.notify());
                 }
             });
             cx.background_executor().timer(TOAST_SLIDE).await;
             let _ = view.update(cx, |view, cx| {
                 if view.toast.as_ref().is_some_and(|toast| toast.id == id) {
                     view.toast = None;
-                    cx.notify();
+                    view.toast_view.update(cx, |_, cx| cx.notify());
                 }
             });
         });
@@ -499,7 +499,7 @@ impl Music {
             closing: false,
             _dismiss: dismiss,
         });
-        cx.notify();
+        self.toast_view.update(cx, |_, cx| cx.notify());
     }
 
     pub(in crate::app) fn country_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2031,7 +2031,7 @@ impl Toast {
         &self,
         player_height: f32,
         width: f32,
-        cx: &Context<Music>,
+        music: &WeakEntity<Music>,
     ) -> impl IntoElement {
         let margin = if player_height > 0. { 12. } else { 16. };
         let bottom = player_height + margin;
@@ -2041,6 +2041,8 @@ impl Toast {
             ("toast", false)
         };
         let has_action = self.action.is_some();
+        let action_music = music.clone();
+        let close_music = music.clone();
         div()
             .absolute()
             .left(px(margin))
@@ -2079,9 +2081,11 @@ impl Toast {
                                 .hover(|btn| btn.bg(gpui::black().opacity(0.06)))
                                 .active(|btn| btn.bg(gpui::black().opacity(0.12)))
                                 .child("Add anyway")
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    view.run_toast_action(cx);
-                                })),
+                                .on_click(move |_, _, cx| {
+                                    let _ = action_music.update(cx, |view, cx| {
+                                        view.run_toast_action(cx);
+                                    });
+                                }),
                         )
                         .child(
                             div()
@@ -2095,9 +2099,11 @@ impl Toast {
                                 .hover(|btn| btn.bg(gpui::black().opacity(0.08)))
                                 .active(|btn| btn.bg(gpui::black().opacity(0.14)))
                                 .child(icon("close", 20., rgb(0x0f0f0f).into()))
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    view.dismiss_toast(cx);
-                                })),
+                                .on_click(move |_, _, cx| {
+                                    let _ = close_music.update(cx, |view, cx| {
+                                        view.dismiss_toast(cx);
+                                    });
+                                }),
                         ),
                 )
             })

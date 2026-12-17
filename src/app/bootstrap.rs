@@ -2,6 +2,51 @@
 
 use super::*;
 
+/// Coalesces consecutive or interleaved `Position` and `Buffered` telemetry updates
+/// within a batch while preserving exact ordering around lifecycle and seek events.
+pub(in crate::app) fn coalesce_player_event(batch: &mut Vec<PlayerEvent>, event: PlayerEvent) {
+    match event {
+        PlayerEvent::Position { track_id, seconds } => {
+            if let Some(PlayerEvent::Position { seconds: prev, .. }) = batch
+                .iter_mut()
+                .rev()
+                .take_while(|e| {
+                    matches!(
+                        e,
+                        PlayerEvent::Position { .. } | PlayerEvent::Buffered { .. }
+                    )
+                })
+                .find(
+                    |e| matches!(e, PlayerEvent::Position { track_id: id, .. } if *id == track_id),
+                )
+            {
+                *prev = seconds;
+                return;
+            }
+        }
+        PlayerEvent::Buffered { track_id, seconds } => {
+            if let Some(PlayerEvent::Buffered { seconds: prev, .. }) = batch
+                .iter_mut()
+                .rev()
+                .take_while(|e| {
+                    matches!(
+                        e,
+                        PlayerEvent::Position { .. } | PlayerEvent::Buffered { .. }
+                    )
+                })
+                .find(
+                    |e| matches!(e, PlayerEvent::Buffered { track_id: id, .. } if *id == track_id),
+                )
+            {
+                *prev = seconds;
+                return;
+            }
+        }
+        _ => {}
+    }
+    batch.push(event);
+}
+
 impl Music {
     /// `home` is the guest Home that `HomePrefetch::start` began loading, if any.
     pub fn new(
@@ -195,11 +240,15 @@ impl Music {
         })
         .detach();
         cx.spawn(async move |view, cx| {
-            while let Ok(loaded) = loaded.recv().await {
+            while let Ok(first) = loaded.recv().await {
                 if view
                     .update(cx, |view, cx| {
-                        for old in view.artwork.insert(loaded) {
-                            cx.drop_image(old, None);
+                        for item in std::iter::once(first)
+                            .chain(std::iter::from_fn(|| loaded.try_recv().ok()))
+                        {
+                            for old in view.artwork.insert(item) {
+                                cx.drop_image(old, None);
+                            }
                         }
                         cx.notify();
                     })
@@ -214,26 +263,34 @@ impl Music {
             let events = player.events();
             cx.spawn(async move |view, cx| {
                 let mut first_event = true;
+                let mut batch = Vec::new();
                 while let Ok(event) = events.recv().await {
+                    batch.clear();
+                    coalesce_player_event(&mut batch, event);
+                    while let Ok(next) = events.try_recv() {
+                        coalesce_player_event(&mut batch, next);
+                    }
                     if view
                         .update(cx, |view, cx| {
-                            if first_event
-                                && let PlayerEvent::Error {
-                                    track_id: None,
-                                    message,
-                                    ..
-                                } = &event
-                            {
-                                view.player = None;
-                                view.player_startup_error = Some(message.clone());
+                            for event in batch.drain(..) {
+                                if first_event
+                                    && let PlayerEvent::Error {
+                                        track_id: None,
+                                        message,
+                                        ..
+                                    } = &event
+                                {
+                                    view.player = None;
+                                    view.player_startup_error = Some(message.clone());
+                                }
+                                first_event = false;
+                                view.player_event(event, cx);
                             }
-                            view.player_event(event, cx);
                         })
                         .is_err()
                     {
                         break;
                     }
-                    first_event = false;
                 }
             })
             .detach();
@@ -274,6 +331,7 @@ impl Music {
         let player_slide_view = cx.new(|_| PlayerSlide::new(music.downgrade()));
         let network_banner = cx.new(|cx| NetworkBanner::new(music.clone(), cx));
         let page_progress = cx.new(|cx| PageProgress::new(music.clone(), cx));
+        let toast_view = cx.new(|cx| ToastView::new(music.clone(), cx));
         let scrollbars = cx.new(|_| Scrollbars::new(music.downgrade()));
         let mut view = Self {
             #[cfg(test)]
@@ -282,11 +340,14 @@ impl Music {
             row_rebuilds: 0,
             #[cfg(test)]
             focus_restores: 0,
+            #[cfg(test)]
+            transport_calls: Cell::new(0),
             content_view,
             player_bar,
             player_slide_view,
             network_banner,
             page_progress,
+            toast_view,
             scrollbars,
             theme: Theme::load(),
             session,
@@ -381,6 +442,7 @@ impl Music {
             video: None,
             player_open: false,
             player_page_shown: false,
+            player_bar_shown: false,
             player_slide: None,
             mobile_layout: false,
             sort_focus: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -682,5 +744,99 @@ impl Drop for Music {
         {
             eprintln!("Could not finish account cleanup: {error:#}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::coalesce_player_event;
+    use crate::player::PlayerEvent;
+
+    #[test]
+    fn coalesce_player_event_collapses_telemetry_runs_without_reordering_lifecycle_events() {
+        let mut batch = Vec::new();
+        for i in 0..25 {
+            coalesce_player_event(
+                &mut batch,
+                PlayerEvent::Position {
+                    track_id: 1,
+                    seconds: i as f64 * 0.1,
+                },
+            );
+            coalesce_player_event(
+                &mut batch,
+                PlayerEvent::Buffered {
+                    track_id: 1,
+                    seconds: 10. + i as f64 * 0.2,
+                },
+            );
+        }
+        assert_eq!(batch.len(), 2);
+        assert!(matches!(
+            batch[0],
+            PlayerEvent::Position {
+                track_id: 1,
+                seconds
+            } if (seconds - 2.4).abs() < 1e-9
+        ));
+        assert!(matches!(
+            batch[1],
+            PlayerEvent::Buffered {
+                track_id: 1,
+                seconds
+            } if (seconds - 14.8).abs() < 1e-9
+        ));
+
+        // Lifecycle events form a barrier so before/after positions stay ordered.
+        coalesce_player_event(
+            &mut batch,
+            PlayerEvent::Paused {
+                track_id: 1,
+                paused: true,
+            },
+        );
+        coalesce_player_event(
+            &mut batch,
+            PlayerEvent::Position {
+                track_id: 1,
+                seconds: 2.5,
+            },
+        );
+        coalesce_player_event(
+            &mut batch,
+            PlayerEvent::Position {
+                track_id: 1,
+                seconds: 2.6,
+            },
+        );
+        coalesce_player_event(
+            &mut batch,
+            PlayerEvent::Position {
+                track_id: 2,
+                seconds: 0.1,
+            },
+        );
+        assert_eq!(batch.len(), 5);
+        assert!(matches!(
+            batch[2],
+            PlayerEvent::Paused {
+                track_id: 1,
+                paused: true
+            }
+        ));
+        assert!(matches!(
+            batch[3],
+            PlayerEvent::Position {
+                track_id: 1,
+                seconds
+            } if (seconds - 2.6).abs() < 1e-9
+        ));
+        assert!(matches!(
+            batch[4],
+            PlayerEvent::Position {
+                track_id: 2,
+                seconds
+            } if (seconds - 0.1).abs() < 1e-9
+        ));
     }
 }

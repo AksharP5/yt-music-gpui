@@ -190,7 +190,11 @@ impl Music {
                     self.seek_current(seconds, cx);
                 }
             }
-            Some(Drag::Volume) => self.save_preferences(),
+            Some(Drag::Volume) => {
+                self.save_preferences();
+                self.player_bar.update(cx, |_, cx| cx.notify());
+                return;
+            }
             Some(Drag::Queue) => self.drop_queue_row(cx),
             None => return,
         }
