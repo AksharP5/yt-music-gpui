@@ -712,7 +712,7 @@ impl DiskCache {
             let _ = fs::remove_file(path);
             return None;
         };
-        let file = File::open(path).ok()?;
+        let file = File::open(&path).ok()?;
         let mut bytes = Vec::with_capacity(
             (expected_bytes as usize)
                 .saturating_add(1)
@@ -727,6 +727,13 @@ impl DiskCache {
         }
         if let Some(used) = refresh_mtime {
             // Persist LRU recency across launches without rewriting encoded image bytes.
+            // Windows requires write access to update file timestamps.
+            #[cfg(windows)]
+            let _ = File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_modified(used));
+            #[cfg(not(windows))]
             let _ = file.set_modified(used);
         }
         Some(bytes)
@@ -1754,15 +1761,21 @@ mod tests {
         let ten_minutes_ago = SystemTime::now() - Duration::from_secs(10 * 60);
         let two_hours_ago = SystemTime::now() - Duration::from_secs(2 * 60 * 60);
         let too_old = SystemTime::now() - DISK_MAX_AGE - Duration::from_secs(60);
-        File::open(directory.path().join(&fresh))
+        File::options()
+            .write(true)
+            .open(directory.path().join(&fresh))
             .unwrap()
             .set_modified(ten_minutes_ago)
             .unwrap();
-        File::open(directory.path().join(&stale))
+        File::options()
+            .write(true)
+            .open(directory.path().join(&stale))
             .unwrap()
             .set_modified(two_hours_ago)
             .unwrap();
-        File::open(directory.path().join(&expired))
+        File::options()
+            .write(true)
+            .open(directory.path().join(&expired))
             .unwrap()
             .set_modified(too_old)
             .unwrap();
