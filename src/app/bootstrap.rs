@@ -98,6 +98,7 @@ impl Music {
         let (player, player_startup_error) = match start_player(PlayerOptions {
             credentials: None,
             check_account_at_startup,
+            initial_quality: library.quality,
             initial_video: (library.video && crate::video::SUPPORTED)
                 .then_some(library.video_quality),
             volume: library.effective_volume(),

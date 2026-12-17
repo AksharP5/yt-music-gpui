@@ -167,6 +167,7 @@ pub(super) struct State {
     image_timer_fired: Rc<Cell<bool>>,
     entries: Vec<Entry>,
     measured_width: Option<Pixels>,
+    measured_count: usize,
     roots: Vec<usize>,
     continuation: Option<Continuation>,
     message: Option<String>,
@@ -196,6 +197,7 @@ impl State {
             image_timer_fired: Rc::new(Cell::new(false)),
             entries: Vec::new(),
             measured_width: None,
+            measured_count: 0,
             roots: Vec::new(),
             continuation: None,
             message: None,
@@ -319,12 +321,17 @@ impl State {
 
     /// Recompute only when the panel resizes or a page adds comments.
     fn measure(&mut self, width: Pixels, window: &Window) {
-        if self.measured_width == Some(width) {
-            return;
-        }
-        self.measured_width = Some(width);
+        let start = if self.measured_width == Some(width) {
+            if self.measured_count == self.entries.len() {
+                return;
+            }
+            self.measured_count.min(self.entries.len())
+        } else {
+            self.measured_width = Some(width);
+            0
+        };
         let mut changed = false;
-        for entry in &mut self.entries {
+        for entry in &mut self.entries[start..] {
             let text = &entry.thread.comment.text;
             let available = (width
                 - px(comment_indent(entry.depth)
@@ -359,6 +366,7 @@ impl State {
             changed |= entry.long != long;
             entry.long = long;
         }
+        self.measured_count = self.entries.len();
         if changed {
             self.rebuild(false);
         }
@@ -433,7 +441,6 @@ impl State {
         let depth = parent.map_or(0, |parent| self.entries[parent].depth + 1);
         let children = std::mem::take(&mut thread.children);
         let index = self.entries.len();
-        self.measured_width = None;
         self.entries.push(Entry {
             thread,
             long: false,
@@ -472,6 +479,7 @@ impl State {
             if load == Load::Initial {
                 self.generation = Rc::new(());
                 self.entries.clear();
+                self.measured_count = 0;
                 self.roots.clear();
             }
             if let Some(count) = page.count {
@@ -658,6 +666,7 @@ impl Music {
             state.generation = Rc::new(());
             state.sorting = Some(index);
             state.entries.clear();
+            state.measured_count = 0;
             state.roots.clear();
             state.message = None;
             state.continuation = None;
@@ -1743,6 +1752,35 @@ mod tests {
         let top = state.list.logical_scroll_top();
         assert!(matches!(state.rows[top.item_ix], super::Row::Comment(1)));
         assert_eq!(top.offset_in_item, gpui::px(13.));
+    }
+
+    #[test]
+    fn appending_comments_preserves_measured_prefix_until_width_changes() {
+        let page = |fixture: &str| {
+            crate::comments::parse_page(&serde_json::from_str(fixture).unwrap(), None).unwrap()
+        };
+        let mut state = State::new();
+        state.apply(
+            page(include_str!("../../fixtures/comments/initial.json")),
+            Load::Initial,
+        );
+        let initial_len = state.entries.len();
+        state.measured_width = Some(gpui::px(500.));
+        state.measured_count = initial_len;
+
+        state.apply(
+            page(include_str!("../../fixtures/comments/replies.json")),
+            Load::Replies(0),
+        );
+        assert!(state.entries.len() > initial_len);
+        assert_eq!(state.measured_width, Some(gpui::px(500.)));
+        assert_eq!(state.measured_count, initial_len);
+
+        state.apply(
+            page(include_str!("../../fixtures/comments/initial.json")),
+            Load::Initial,
+        );
+        assert_eq!(state.measured_count, 0);
     }
 
     #[test]

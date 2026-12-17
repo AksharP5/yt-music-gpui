@@ -8,7 +8,10 @@ use std::{
     ffi::c_void,
     os::fd::AsRawFd,
     ptr::NonNull,
-    sync::{Mutex, PoisonError, TryLockError},
+    sync::{
+        Mutex, PoisonError, TryLockError,
+        atomic::{AtomicI32, Ordering},
+    },
 };
 
 // native/video.c on Linux, native/video_macos.m on macOS.
@@ -41,6 +44,8 @@ unsafe extern "C" {
     fn video_stop(video: *mut c_void);
     fn video_destroy(video: *mut c_void);
 }
+
+const STATUS_DETACHED: i32 = -5;
 
 pub const SUPPORTED: bool = true;
 
@@ -154,6 +159,9 @@ impl Geometry {
 
 pub(crate) struct NativeVideo {
     handle: Mutex<Option<NonNull<c_void>>>,
+    /// Last renderer status observed by the actor (which wakes on every C status transition),
+    /// so UI renders read status lock-free without touching the handle mutex.
+    status: AtomicI32,
     placement: Placement,
 }
 
@@ -187,6 +195,7 @@ impl NativeVideo {
         let handle = NonNull::new(handle).context("Could not create the native video surface")?;
         let video = Self {
             handle: Mutex::new(Some(handle)),
+            status: AtomicI32::new(0),
             placement,
         };
         video.set_bounds(bounds, window.scale_factor())?;
@@ -197,20 +206,17 @@ impl NativeVideo {
     pub(crate) fn start(&self, core: *mut c_void, wake: &Waker) -> Result<()> {
         let handle = self.handle.lock().unwrap_or_else(PoisonError::into_inner);
         let handle = handle.context("The video surface was detached")?;
-        ensure!(
-            unsafe { video_start(handle.as_ptr(), core, wake.notify_fd().as_raw_fd()) } != 0,
-            "Could not attach the video renderer"
-        );
+        self.status.store(0, Ordering::Release);
+        let started = unsafe { video_start(handle.as_ptr(), core, wake.notify_fd().as_raw_fd()) };
+        if started == 0 {
+            self.status.store(-1, Ordering::Release);
+            anyhow::bail!("Could not attach the video renderer");
+        }
         Ok(())
     }
 
     pub(crate) fn ready(&self) -> Result<bool> {
-        let handle = match self.handle.try_lock() {
-            Ok(handle) => handle,
-            Err(TryLockError::WouldBlock) => return Ok(false),
-            Err(TryLockError::Poisoned(_)) => anyhow::bail!("The video renderer stopped"),
-        };
-        Self::read_status(*handle)
+        Self::decode_status(self.status.load(Ordering::Acquire))
     }
 
     pub(crate) fn ready_for_player(&self) -> Result<bool> {
@@ -219,30 +225,38 @@ impl NativeVideo {
             .handle
             .lock()
             .map_err(|_| anyhow::anyhow!("The video renderer stopped"))?;
-        Self::read_status(*handle)
+        let Some(handle) = *handle else {
+            self.status.store(STATUS_DETACHED, Ordering::Release);
+            return Self::decode_status(STATUS_DETACHED);
+        };
+        let status = unsafe { video_status(handle.as_ptr()) };
+        self.status.store(status, Ordering::Release);
+        Self::decode_status(status)
     }
 
-    fn read_status(handle: Option<NonNull<c_void>>) -> Result<bool> {
-        let handle = handle.context("The video surface was detached")?;
-        match unsafe { video_status(handle.as_ptr()) } {
+    fn decode_status(status: i32) -> Result<bool> {
+        match status {
             0 | 1 => Ok(false),
             2 => Ok(true),
             -1 => anyhow::bail!("Could not initialize the video renderer"),
             -2 => anyhow::bail!("The video renderer stopped. Switch to Audio and try Video again."),
             -3 => anyhow::bail!("The video surface stopped. Switch to Audio and try Video again."),
             -4 => anyhow::bail!("The video display connection stopped"),
+            STATUS_DETACHED => anyhow::bail!("The video surface was detached"),
             _ => anyhow::bail!("The video renderer is no longer attached"),
         }
     }
 
-    pub(crate) fn set_bounds(&self, bounds: Bounds<Pixels>, scale: f32) -> Result<()> {
+    pub(crate) fn set_bounds(&self, bounds: Bounds<Pixels>, scale: f32) -> Result<bool> {
         let geometry = Geometry::new(bounds, scale, self.placement)?;
         let handle = match self.handle.try_lock() {
             Ok(handle) => handle,
-            Err(TryLockError::WouldBlock) => return Ok(()),
+            Err(TryLockError::WouldBlock) => return Ok(false),
             Err(TryLockError::Poisoned(_)) => anyhow::bail!("The video renderer stopped"),
         };
-        let Some(handle) = *handle else { return Ok(()) };
+        let Some(handle) = *handle else {
+            return Ok(false);
+        };
         ensure!(
             unsafe {
                 video_resize(
@@ -257,7 +271,7 @@ impl NativeVideo {
             } != 0,
             "Could not resize the video surface"
         );
-        Ok(())
+        Ok(true)
     }
 
     pub(crate) fn set_hidden(&self, hidden: bool) {
@@ -267,42 +281,68 @@ impl NativeVideo {
         }
     }
 
+    pub(crate) fn uses_cutouts(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            matches!(self.placement, Placement::X11)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
     /// X11 draws the video window above the app, so it leaves out the given window
     /// rectangles, where dialogs and menus cover the video, and darkens the rest while
     /// a dialog's backdrop dims the window. Wayland and macOS place the video below the
     /// window, where they already draw over it.
     #[cfg(target_os = "macos")]
-    pub(crate) fn set_cutouts(&self, _: &[Bounds<Pixels>], _: bool, _: f32) {}
+    pub(crate) fn set_cutouts(&self, _: &[Bounds<Pixels>], _: bool, _: f32) -> bool {
+        true
+    }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn set_cutouts(&self, cutouts: &[Bounds<Pixels>], dimmed: bool, scale: f32) {
+    pub(crate) fn set_cutouts(&self, cutouts: &[Bounds<Pixels>], dimmed: bool, scale: f32) -> bool {
         if !matches!(self.placement, Placement::X11) {
-            return;
+            return true;
         }
-        let rects: Vec<i32> = cutouts
+        let mut rects = [0i32; CUTOUTS * 4];
+        let mut count = 0usize;
+        for cutout in cutouts
             .iter()
             .filter_map(|bounds| Geometry::new(*bounds, scale, Placement::X11).ok())
             .take(CUTOUTS)
-            .flat_map(|cutout| [cutout.x, cutout.y, cutout.width, cutout.height])
-            .collect();
+        {
+            let offset = count * 4;
+            rects[offset] = cutout.x;
+            rects[offset + 1] = cutout.y;
+            rects[offset + 2] = cutout.width;
+            rects[offset + 3] = cutout.height;
+            count += 1;
+        }
         let Ok(handle) = self.handle.try_lock() else {
-            return;
+            return false;
         };
         if let Some(handle) = *handle {
             unsafe {
                 video_set_cutouts(
                     handle.as_ptr(),
                     rects.as_ptr(),
-                    rects.len() as i32 / 4,
+                    count as i32,
                     i32::from(dimmed),
                 )
             };
+            true
+        } else {
+            false
         }
     }
 
     pub(crate) fn stop(&self) {
         if let Some(handle) = *self.handle.lock().unwrap_or_else(PoisonError::into_inner) {
             unsafe { video_stop(handle.as_ptr()) };
+            self.status
+                .store(unsafe { video_status(handle.as_ptr()) }, Ordering::Release);
         }
     }
 
@@ -315,6 +355,7 @@ impl NativeVideo {
         {
             unsafe { video_destroy(handle.as_ptr()) };
         }
+        self.status.store(STATUS_DETACHED, Ordering::Release);
     }
 }
 

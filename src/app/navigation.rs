@@ -945,6 +945,10 @@ impl Music {
         self.rows.iter(&self.page.shelves)
     }
 
+    pub(in crate::app) fn row_items_from(&self, start: usize) -> impl Iterator<Item = &Item> {
+        self.rows.iter_from(&self.page.shelves, start)
+    }
+
     pub(in crate::app) fn rebuild_rows(&mut self) {
         #[cfg(test)]
         {

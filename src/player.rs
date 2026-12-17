@@ -207,6 +207,7 @@ pub struct PlayOptions {
 pub struct PlayerOptions {
     pub credentials: Option<PlaybackCredentials>,
     pub check_account_at_startup: bool,
+    pub initial_quality: AudioQuality,
     pub initial_video: Option<VideoQuality>,
     pub volume: f64,
     pub speed: PlaybackSpeed,
@@ -219,6 +220,7 @@ impl Default for PlayerOptions {
         Self {
             credentials: None,
             check_account_at_startup: false,
+            initial_quality: AudioQuality::default(),
             initial_video: None,
             volume: 60.,
             speed: PlaybackSpeed::default(),
@@ -471,6 +473,7 @@ impl Player {
             lane: ResolverLane::Fast,
             key,
             track_id: self.next_id.fetch_add(1, Ordering::Relaxed),
+            preparing: true,
         });
         self.send(PlayerCommand::Prepare(next.clone()))
     }
@@ -700,11 +703,22 @@ impl VideoAttachment {
         if let VideoState::Failed(message) = &*state {
             bail!("{message}");
         }
-        if let VideoState::Attached(binding) = &*state {
-            let result = binding
-                .video
-                .ready()
-                .and_then(|_| binding.video.set_bounds(bounds, window.scale_factor()));
+        let key = (
+            bounds,
+            window.scale_factor(),
+            window.viewport_size(),
+            window.is_fullscreen(),
+        );
+        if let VideoState::Attached(binding) = &mut *state {
+            let result = binding.video.ready().and_then(|_| {
+                if binding.last_bounds == Some(key) {
+                    return Ok(());
+                }
+                if binding.video.set_bounds(bounds, key.1)? {
+                    binding.last_bounds = Some(key);
+                }
+                Ok(())
+            });
             if let Err(error) = &result {
                 *state = VideoState::Failed(error.to_string());
             }
@@ -722,6 +736,8 @@ impl VideoAttachment {
                 commands: self.commands.clone(),
                 cleanup: self.cleanup.clone(),
                 executor: self.executor.clone(),
+                last_bounds: Some(key),
+                last_cutouts: None,
             })
         })();
         match result {
@@ -739,10 +755,23 @@ impl VideoAttachment {
     /// Leave the window rectangles of dialogs and menus out of the video, and dim it
     /// under a dialog's backdrop, for the platforms that draw it above the window.
     pub fn set_cutouts(&self, cutouts: &[Bounds<Pixels>], dimmed: bool, window: &Window) {
-        if let VideoState::Attached(binding) = &*self.binding.borrow() {
-            binding
-                .video
-                .set_cutouts(cutouts, dimmed, window.scale_factor());
+        if let VideoState::Attached(binding) = &mut *self.binding.borrow_mut() {
+            if !binding.video.uses_cutouts() {
+                return;
+            }
+            let scale = window.scale_factor();
+            if binding
+                .last_cutouts
+                .as_ref()
+                .is_some_and(|(last, last_dimmed, last_scale)| {
+                    last.as_slice() == cutouts && *last_dimmed == dimmed && *last_scale == scale
+                })
+            {
+                return;
+            }
+            if binding.video.set_cutouts(cutouts, dimmed, scale) {
+                binding.last_cutouts = Some((cutouts.to_vec(), dimmed, scale));
+            }
         }
     }
 
@@ -786,6 +815,8 @@ struct VideoBinding {
     commands: CommandSender,
     cleanup: Rc<RefCell<Vec<async_channel::Receiver<()>>>>,
     executor: BackgroundExecutor,
+    last_bounds: Option<(Bounds<Pixels>, f32, gpui::Size<Pixels>, bool)>,
+    last_cutouts: Option<(Vec<Bounds<Pixels>>, bool, f32)>,
 }
 
 impl Drop for VideoBinding {

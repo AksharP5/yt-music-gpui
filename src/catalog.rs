@@ -37,6 +37,14 @@ pub(crate) fn client_builder() -> reqwest::blocking::ClientBuilder {
 /// keeps one layout for the whole run.
 static GUEST_VISITOR: OnceLock<HeaderValue> = OnceLock::new();
 
+static LOCAL_TIMEZONE: OnceLock<Option<String>> = OnceLock::new();
+
+fn local_timezone() -> Option<&'static str> {
+    LOCAL_TIMEZONE
+        .get_or_init(|| iana_time_zone::get_timezone().ok())
+        .as_deref()
+}
+
 // Share only transport; account and continuation authority belongs to each request.
 static CLIENT: LazyLock<Result<Client, String>> = LazyLock::new(|| {
     client_builder()
@@ -1356,7 +1364,7 @@ impl Catalog {
             "clientName": "WEB_REMIX", "clientVersion": CLIENT_VERSION, "hl": "en",
             "utcOffsetMinutes": chrono::Local::now().offset().local_minus_utc() / 60,
         }});
-        if let Ok(zone) = iana_time_zone::get_timezone() {
+        if let Some(zone) = local_timezone() {
             body["context"]["client"]["timeZone"] = json!(zone);
         }
         let session = &self.session;
@@ -7301,5 +7309,14 @@ pub(crate) mod tests {
                 footer: Some("Source: Wikipedia".into()),
             })
         );
+    }
+
+    #[test]
+    fn local_timezone_is_cached_across_calls() {
+        let expected = iana_time_zone::get_timezone().ok();
+        let first = local_timezone();
+        let second = local_timezone();
+        assert_eq!(first, expected.as_deref());
+        assert_eq!(first.map(str::as_ptr), second.map(str::as_ptr));
     }
 }

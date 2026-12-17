@@ -84,15 +84,15 @@ struct video *video_create(void *app_view) {
 int video_resize(struct video *v, int x, int y, int width, int height, int pixel_width, int pixel_height) {
     if (width < 1 || height < 1 || pixel_width < 1 || pixel_height < 1) return 0;
     if (![NSThread isMainThread]) return 0;
-    pthread_mutex_lock(&v->mutex);
-    int resized = v->pixel_width != pixel_width || v->pixel_height != pixel_height;
     v->x = x; v->y = y; v->width = width; v->height = height;
-    v->pixel_width = pixel_width; v->pixel_height = pixel_height;
-    if (resized) {
+    if (v->pixel_width != pixel_width || v->pixel_height != pixel_height) {
+        pthread_mutex_lock(&v->mutex);
+        v->pixel_width = pixel_width;
+        v->pixel_height = pixel_height;
         v->geometry_dirty = 1;
         pthread_cond_signal(&v->condition);
+        pthread_mutex_unlock(&v->mutex);
     }
-    pthread_mutex_unlock(&v->mutex);
     /* The window can move GPUI's view (fullscreen, a toolbar), so place it every time. */
     place_view(v);
     return 1;
@@ -158,11 +158,8 @@ static void *get_proc_address(void *context, const char *name) {
 /* The actor owns notify_fd until video_stop joins this worker. Wake only on
    status changes, never once per frame. */
 static void set_status(struct video *v, int status) {
-    pthread_mutex_lock(&v->mutex);
-    int changed = v->status != status;
-    v->status = status;
-    pthread_mutex_unlock(&v->mutex);
-    if (changed) {
+    int prev = __atomic_exchange_n(&v->status, status, __ATOMIC_RELEASE);
+    if (prev != status) {
         uint8_t one = 1;
         while (write(v->notify_fd, &one, sizeof(one)) < 0 && errno == EINTR) {}
     }
@@ -308,17 +305,17 @@ int video_start(struct video *v, mpv_handle *core, int notify_fd) {
     v->notify_fd = notify_fd;
     v->wake = 1;
     v->geometry_dirty = 1;
-    v->status = 0;
+    __atomic_store_n(&v->status, 0, __ATOMIC_RELEASE);
     v->stop = 0;
     v->started = pthread_create(&v->worker, NULL, render_worker, v) == 0;
-    if (!v->started) { v->status = -1; return 0; }
+    if (!v->started) {
+        __atomic_store_n(&v->status, -1, __ATOMIC_RELEASE);
+        return 0;
+    }
     return 1;
 }
 
 /* Zero before start, one before the first frame, two after it, three after stop. */
 int video_status(struct video *v) {
-    pthread_mutex_lock(&v->mutex);
-    int status = v->status;
-    pthread_mutex_unlock(&v->mutex);
-    return status;
+    return __atomic_load_n(&v->status, __ATOMIC_ACQUIRE);
 }
