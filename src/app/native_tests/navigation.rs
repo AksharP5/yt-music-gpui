@@ -1014,11 +1014,14 @@ fn history_prefetch_warms_all_history_routes_and_short_circuits_open() -> Result
         assert!(view.catalog_requests.pending.is_empty());
 
         // 1. Background prefetch warms the shared History cache without touching foreground pending.
+        view.catalog_requests.prefetch_queue = Some(async_channel::bounded(1));
         view.prefetch_history(cx);
         assert!(view.catalog_requests.pending.is_empty());
         let prefetch = view
             .catalog_requests
             .prefetch_queue
+            .as_ref()
+            .unwrap()
             .1
             .try_recv()
             .expect("prefetch_history must queue a background History read");
@@ -1049,6 +1052,8 @@ fn history_prefetch_warms_all_history_routes_and_short_circuits_open() -> Result
         let prefetch = view
             .catalog_requests
             .prefetch_queue
+            .as_ref()
+            .unwrap()
             .1
             .try_recv()
             .expect("prefetch queued");

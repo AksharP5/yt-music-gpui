@@ -273,7 +273,8 @@ pub(in crate::app) struct CatalogRequests {
     pub(in crate::app) pending: async_channel::Receiver<Job>,
     metadata_queue: Option<(async_channel::Sender<Job>, async_channel::Receiver<Job>)>,
     suggestions_queue: Option<(async_channel::Sender<Job>, async_channel::Receiver<Job>)>,
-    pub(in crate::app) prefetch_queue: (async_channel::Sender<Job>, async_channel::Receiver<Job>),
+    pub(in crate::app) prefetch_queue:
+        Option<(async_channel::Sender<Job>, async_channel::Receiver<Job>)>,
     pub(in crate::app) playlist_choices: Option<Choices>,
     pub(in crate::app) playlist_choices_error: Option<String>,
     restoring: Option<RestoringCatalog>,
@@ -289,7 +290,7 @@ impl CatalogRequests {
             pending,
             metadata_queue: None,
             suggestions_queue: None,
-            prefetch_queue: async_channel::bounded(1),
+            prefetch_queue: None,
             playlist_choices: None,
             playlist_choices_error: None,
             restoring: None,
@@ -439,12 +440,15 @@ impl CatalogRequests {
         };
         self.cancel(target);
         let id = self.generations[target as usize].load(Ordering::Relaxed);
-        let (jobs, pending) = match (target, &self.metadata_queue, &self.suggestions_queue) {
-            (CatalogTarget::PlaylistMetadata, Some((jobs, pending)), _) => (jobs, pending),
-            (CatalogTarget::Suggestions, _, Some((jobs, pending))) => (jobs, pending),
-            (CatalogTarget::HistoryPrefetch, _, _) => {
-                (&self.prefetch_queue.0, &self.prefetch_queue.1)
-            }
+        let (jobs, pending) = match (
+            target,
+            &self.metadata_queue,
+            &self.suggestions_queue,
+            &self.prefetch_queue,
+        ) {
+            (CatalogTarget::PlaylistMetadata, Some((jobs, pending)), _, _) => (jobs, pending),
+            (CatalogTarget::Suggestions, _, Some((jobs, pending)), _) => (jobs, pending),
+            (CatalogTarget::HistoryPrefetch, _, _, Some((jobs, pending))) => (jobs, pending),
             _ => (&self.jobs, &self.pending),
         };
         let mut other = Vec::with_capacity(CatalogTarget::ALL.len() - 1);
@@ -579,6 +583,7 @@ impl Music {
         if self.account.is_none()
             || self.account_operation.is_some()
             || self.route.is_history()
+            || self.catalog_requests.prefetch_queue.is_none()
             || self
                 .catalog_requests
                 .is_loading(CatalogTarget::HistoryPrefetch)
@@ -1744,6 +1749,7 @@ impl CatalogRequests {
     ) -> Self {
         let (jobs, pending) = async_channel::bounded(1);
         let (suggestion_jobs, suggestion_pending) = async_channel::bounded(1);
+        let (prefetch_jobs, prefetch_pending) = async_channel::bounded(1);
         // Startup sends Home and the sidebar before verification. A third
         // foreground worker can load a replacement even when both are blocked.
         // Metadata readback can poll for an edit, so it has its own worker.
@@ -1752,7 +1758,7 @@ impl CatalogRequests {
             .chain([
                 ("catalog-metadata".to_owned(), pending.clone()),
                 ("catalog-suggestions".to_owned(), suggestion_pending.clone()),
-                ("catalog-prefetch".to_owned(), self.prefetch_queue.1.clone()),
+                ("catalog-prefetch".to_owned(), prefetch_pending.clone()),
             ]);
         for (name, receiver) in workers {
             let run_worker = run_worker.clone();
@@ -1763,6 +1769,7 @@ impl CatalogRequests {
         }
         self.metadata_queue = Some((jobs, pending));
         self.suggestions_queue = Some((suggestion_jobs, suggestion_pending));
+        self.prefetch_queue = Some((prefetch_jobs, prefetch_pending));
         self
     }
 
