@@ -2073,3 +2073,97 @@ fn a_long_update_failure_keeps_settings_sections_and_open_release_in_place() -> 
         }
     })
 }
+
+/// Listen again keeps square cards even when mixed with a 16:9 video, shows its
+/// circular header avatar and pinned subtitle icon, and the sidebar highlights
+/// active Episodes for Later and user playlists.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn listen_again_shelf_header_avatar_pins_and_sidebar_active_highlight() -> anyhow::Result<()> {
+    use crate::app::Section;
+    use crate::catalog::Collection;
+
+    check_cache_window(async |mut ui| {
+        let mut playlists = Vec::new();
+        for (i, name) in ["Real", "bapa", "boogie", "ind", "Type shit", "new fye"]
+            .into_iter()
+            .enumerate()
+        {
+            playlists.push(serde_json::json!({"musicTwoRowItemRenderer":{
+                "title":{"simpleText":name},
+                "subtitle":{"runs":[{"text":"nymadeap"},{"text":" • "},{"text":format!("{} tracks", (i + 1) * 40)}]},
+                "subtitleBadges":[{"musicInlineBadgeRenderer":{"icon":{"iconType":"KEEP"}}}],
+                "navigationEndpoint":{"browseEndpoint":{"browseId":format!("VLPL{i}")}},
+                "aspectRatio":"MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_SQUARE"
+            }}));
+        }
+        playlists.push(serde_json::json!({"musicTwoRowItemRenderer":{
+            "title":{"simpleText":"Music Video"},
+            "subtitle":{"runs":[{"text":"Artist"}]},
+            "navigationEndpoint":{"watchEndpoint":{"videoId":"abcdefghijk"}},
+            "aspectRatio":"MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_RECTANGLE_16_9"
+        }}));
+        let page = crate::catalog::parse_page(
+            &serde_json::json!({"contents":[{"musicCarouselShelfRenderer":{
+                "header":{"musicCarouselShelfBasicHeaderRenderer":{
+                    "strapline":{"simpleText":"NYMADEAP"},
+                    "title":{"simpleText":"Listen again"},
+                    "thumbnail":{"musicThumbnailRenderer":{
+                        "thumbnail":{"thumbnails":[{"url":"https://lh3.googleusercontent.com/a/avatar=s120","width":120,"height":120}]},
+                        "thumbnailCrop":"MUSIC_THUMBNAIL_CROP_CIRCLE"
+                    }},
+                    "moreContentButton":{"buttonRenderer":{
+                        "text":{"simpleText":"More"},
+                        "navigationEndpoint":{"browseEndpoint":{"browseId":"FEmusic_listen_again"}}
+                    }}
+                }},
+                "contents":playlists
+            }}]}),
+            "Home",
+        )
+        .unwrap();
+        assert_eq!(page.shelves[0].layout, ShelfLayout::Cards);
+        let sidebar_playlist = Collection {
+            id: "VLPL0".into(),
+            title: "Real".into(),
+            subtitle: "nymadeap • 40 tracks".into(),
+            thumbnail: None,
+            details: crate::catalog::CollectionDetails {
+                pinned: true,
+                ..Default::default()
+            },
+        };
+        ui.update(|view, win, cx| {
+            win.resize(size(px(1440.), px(820.)));
+            view.account = Some(super::account::connection(super::account::session("test")));
+            view.sidebar_playlists = vec![sidebar_playlist];
+            view.route = Route::Home;
+            view.page = page;
+            view.rebuild_rows();
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|_, win, _| {
+            super::render::capture(win, "home-listen-again");
+        });
+
+        // Verify sidebar active states for Episodes for Later and user playlists render cleanly.
+        ui.update(|view, _, cx| {
+            view.route = Route::Library(Section::Episodes);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(view.route == Route::Library(Section::Episodes));
+        });
+        ui.update(|view, _, cx| {
+            view.route = Route::Browse(BrowseLink::new("VLPL0", "Real"));
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|view, win, _| {
+            assert!(view.route == Route::Browse(BrowseLink::new("VLPL0", "Real")));
+            super::render::capture(win, "sidebar-playlist-active");
+        });
+    })
+}

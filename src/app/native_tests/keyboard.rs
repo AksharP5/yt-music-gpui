@@ -1130,6 +1130,7 @@ mod focus_return {
             rows_per_column: None,
             strapline: String::new(),
             title: String::new(),
+            thumbnail: None,
             items: vec![Item::Track(track)],
             layout: ShelfLayout::Songs,
             more: None,

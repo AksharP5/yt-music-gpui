@@ -1109,6 +1109,7 @@ pub(crate) mod tests {
             layout: crate::catalog::ShelfLayout::Songs,
             more: None,
             title: String::new(),
+            thumbnail: None,
             items: ids.iter().map(|id| Item::Track(track(id))).collect(),
         }];
         page
