@@ -85,6 +85,8 @@ Sign-in reads your YouTube session from a supported default browser: Zen, Firefo
 
 The browser can close afterwards. Start with `--guest` to skip the saved account.
 
+If your default browser isn't supported for sign-in, close the dialog to keep listening. Choose **Try again** after changing your default browser.
+
 - **Linux:** saves the session in a Secret Service keyring (GNOME Keyring or KWallet; Chromium-family browsers on KDE also use `kwallet-query`). Without a keyring, you can keep the session in memory or save it unencrypted in a user-only file. Firefox needs an existing default profile; source builds also need system Python PyGObject/GIO packages.
 - **macOS:** saves the session in Keychain. Chromium-family browsers prompt once for their Safe Storage key (**Allow**), and macOS prompts once for your login password after each app update (**Always Allow**).
 

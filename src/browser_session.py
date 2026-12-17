@@ -46,8 +46,9 @@ DBUS_SEND = "/usr/bin/dbus-send"
 UNDECRYPTABLE = "Could not decrypt the browser's YouTube session. " + (
     "Allow access to the browser's Keychain item and retry." if sys.platform == "darwin"
     else "Unlock your desktop keyring and retry.")
-UNSUPPORTED = ("Browser connection supports Zen, Firefox, Chromium, Google Chrome, Brave, Helium and Ardia. "
-               "Your default browser is not supported.")
+UNSUPPORTED = ("Your default browser is not supported for sign-in. Close this dialog to keep listening, "
+               "or change your default browser before trying again.\n\n"
+               "Supported browsers: Zen, Firefox, Chromium, Google Chrome, Brave, Helium and Ardia.")
 FIREFOX_APP = "org.mozilla.firefox"
 NATIVE_FIREFOX = (
     "/usr/bin/firefox",
