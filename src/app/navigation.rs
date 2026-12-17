@@ -28,6 +28,7 @@ impl Route {
                     && link.params.is_none()
                     && link.chart_country.is_none()
             }
+            (left, right) if left.is_history() && right.is_history() => true,
             (Self::Browse(left), Self::Browse(right)) => {
                 left.id == right.id
                     && left.params == right.params
@@ -91,6 +92,17 @@ impl Route {
             || matches!(self, Self::Browse(link) if link.id == "FEmusic_home")
     }
 
+    pub(in crate::app) fn is_history(&self) -> bool {
+        matches!(self, Self::Recent | Self::Library(Section::History))
+            || matches!(
+                self,
+                Self::Browse(link)
+                    if Section::from_browse_id(&link.id) == Some(Section::History)
+                        && link.params.is_none()
+                        && link.chart_country.is_none()
+            )
+    }
+
     /// The page a card or row for `item` opens, unless it plays instead.
     pub(in crate::app) fn of_item(item: &Item) -> Option<Self> {
         match item {
@@ -139,6 +151,7 @@ pub(in crate::app) enum Query {
         search: Option<Search>,
     },
     Library(Section),
+    PrefetchHistory,
     SidebarPlaylists,
     SidebarMore(Continuation),
     PlaylistChoices(Vec<String>),
@@ -155,6 +168,7 @@ impl Query {
     pub(in crate::app) fn target(&self) -> CatalogTarget {
         match self {
             Self::SidebarPlaylists | Self::SidebarMore(_) => CatalogTarget::Sidebar,
+            Self::PrefetchHistory => CatalogTarget::HistoryPrefetch,
             Self::PlaylistChoices(_) => CatalogTarget::PlaylistChoices,
             Self::PlaylistMetadata(_) => CatalogTarget::PlaylistMetadata,
             Self::PlaylistSuggestions { .. } => CatalogTarget::Suggestions,
@@ -210,14 +224,16 @@ pub(in crate::app) enum CatalogTarget {
     PlaylistChoices,
     PlaylistMetadata,
     Suggestions,
+    HistoryPrefetch,
 }
 impl CatalogTarget {
-    pub(in crate::app) const ALL: [Self; 5] = [
+    pub(in crate::app) const ALL: [Self; 6] = [
         Self::Page,
         Self::Sidebar,
         Self::PlaylistChoices,
         Self::PlaylistMetadata,
         Self::Suggestions,
+        Self::HistoryPrefetch,
     ];
 }
 struct RestoringRequest {
@@ -257,6 +273,7 @@ pub(in crate::app) struct CatalogRequests {
     pub(in crate::app) pending: async_channel::Receiver<Job>,
     metadata_queue: Option<(async_channel::Sender<Job>, async_channel::Receiver<Job>)>,
     suggestions_queue: Option<(async_channel::Sender<Job>, async_channel::Receiver<Job>)>,
+    pub(in crate::app) prefetch_queue: (async_channel::Sender<Job>, async_channel::Receiver<Job>),
     pub(in crate::app) playlist_choices: Option<Choices>,
     pub(in crate::app) playlist_choices_error: Option<String>,
     restoring: Option<RestoringCatalog>,
@@ -272,6 +289,7 @@ impl CatalogRequests {
             pending,
             metadata_queue: None,
             suggestions_queue: None,
+            prefetch_queue: async_channel::bounded(1),
             playlist_choices: None,
             playlist_choices_error: None,
             restoring: None,
@@ -424,6 +442,9 @@ impl CatalogRequests {
         let (jobs, pending) = match (target, &self.metadata_queue, &self.suggestions_queue) {
             (CatalogTarget::PlaylistMetadata, Some((jobs, pending)), _) => (jobs, pending),
             (CatalogTarget::Suggestions, _, Some((jobs, pending))) => (jobs, pending),
+            (CatalogTarget::HistoryPrefetch, _, _) => {
+                (&self.prefetch_queue.0, &self.prefetch_queue.1)
+            }
             _ => (&self.jobs, &self.pending),
         };
         let mut other = Vec::with_capacity(CatalogTarget::ALL.len() - 1);
@@ -465,7 +486,7 @@ impl CatalogRequests {
         }
     }
 
-    fn is_current(&self, target: CatalogTarget, id: u64) -> bool {
+    pub(in crate::app) fn is_current(&self, target: CatalogTarget, id: u64) -> bool {
         id == self.generations[target as usize].load(Ordering::Relaxed)
     }
 
@@ -534,10 +555,62 @@ impl Music {
         history_generation: u64,
         route: &Route,
     ) -> bool {
-        let history = route.library_section() == Some(Section::History)
-            || matches!(route, Route::Browse(link) if Section::from_browse_id(&link.id) == Some(Section::History));
         account_generation == self.account_generation
-            && (!history || history_generation == self.history_generation)
+            && (!route.is_history() || history_generation == self.history_generation)
+    }
+
+    /// Cached History from the current account generation opens at once even
+    /// after newer plays bumped `history_generation`; `load_route` then merges
+    /// fresh rows in place.
+    fn page_is_usable(
+        &self,
+        account_generation: u64,
+        history_generation: u64,
+        route: &Route,
+    ) -> bool {
+        if route.is_history() {
+            account_generation == self.account_generation
+        } else {
+            self.page_is_current(account_generation, history_generation, route)
+        }
+    }
+
+    pub(in crate::app) fn prefetch_history(&mut self, cx: &mut Context<Self>) {
+        if self.account.is_none()
+            || self.account_operation.is_some()
+            || self.route.is_history()
+            || self
+                .catalog_requests
+                .is_loading(CatalogTarget::HistoryPrefetch)
+        {
+            return;
+        }
+        let now = Instant::now();
+        let fresh = self.page_cache.iter().any(|entry| {
+            entry.account_revision == self.account_revision
+                && entry.route.is_history()
+                && self.page_is_current(
+                    entry.account_generation,
+                    entry.history_generation,
+                    &Route::Recent,
+                )
+                && !sync::needs_refresh(Some(entry.fetched_at), now)
+        });
+        if fresh {
+            return;
+        }
+        let session = self
+            .account
+            .as_ref()
+            .map(|connection| connection.session.clone());
+        let _ = self.catalog_requests.request(
+            Query::PrefetchHistory,
+            self.account_revision,
+            self.account_generation,
+            self.history_generation,
+            session,
+        );
+        let _ = cx;
     }
 
     pub(in crate::app) fn request(&mut self, query: Query, cx: &mut Context<Self>) {
@@ -672,7 +745,7 @@ impl Music {
             .and_then(|index| self.page_cache.remove(index))
             .filter(|entry| {
                 !reopening
-                    && self.page_is_current(
+                    && self.page_is_usable(
                         entry.account_generation,
                         entry.history_generation,
                         &route,
@@ -723,7 +796,7 @@ impl Music {
             && self.page_cache.iter().any(|entry| {
                 entry.account_revision == self.account_revision
                     && entry.route.same_page(route)
-                    && self.page_is_current(
+                    && self.page_is_usable(
                         entry.account_generation,
                         entry.history_generation,
                         route,
@@ -793,7 +866,7 @@ impl Music {
             && active.list_id == self.list_id
             && let Some(fetched_at) = active.fetched_at
             && self.sync.page_error.is_none()
-            && self.page_is_current(
+            && self.page_is_usable(
                 active.account_generation,
                 active.history_generation,
                 &self.route,
@@ -914,7 +987,15 @@ impl Music {
             });
             self.rebuild_rows();
             self.overlay_ratings();
-            if sync::needs_refresh(Some(entry.fetched_at), Instant::now()) {
+            let history_stale =
+                self.route.is_history() && entry.history_generation != self.history_generation;
+            if history_stale {
+                // Show cached History at once, then merge fresh rows in place.
+                self.request(
+                    Query::Revalidate(Box::new(self.route.page_query(&self.page))),
+                    cx,
+                );
+            } else if sync::needs_refresh(Some(entry.fetched_at), Instant::now()) {
                 // Forward visits start at the top and replace expired loaded tails.
                 self.request(self.route.page_query(&self.page), cx);
             } else {
@@ -1333,6 +1414,101 @@ impl Music {
         if result.session_rejected {
             self.refresh_session(false, cx);
         }
+        if target == CatalogTarget::HistoryPrefetch {
+            let Ok(mut page) = result.result else {
+                return;
+            };
+            if result.job.account_generation != self.account_generation {
+                return;
+            }
+            self.sync.hide_deleted_playlists(&mut page);
+            self.remember_track_ratings(&page);
+            let fetched_at = Instant::now();
+            let coverage = sync::PageCoverage {
+                first_page_len: page.shelves.len(),
+                continued: false,
+            };
+            if matches!(
+                &self.pending_navigation,
+                Some(PendingNavigation::Opening(route)) if route.is_history()
+            ) {
+                let Some(PendingNavigation::Opening(route)) = self.pending_navigation.take() else {
+                    return;
+                };
+                self.catalog_requests.cancel(CatalogTarget::Page);
+                self.finish_navigation(route, cx);
+                self.sync.page_coverage = coverage;
+                self.page = page;
+                self.rebuild_rows();
+                self.sync.page_fetched_at = Some(fetched_at);
+                if let Some(active) = &mut self.forward_page
+                    && active.list_id == self.list_id
+                {
+                    active.account_generation = result.job.account_generation;
+                    active.history_generation = result.job.history_generation;
+                    active.fetched_at = Some(fetched_at);
+                }
+                if result.job.history_generation != self.history_generation {
+                    self.request(
+                        Query::Revalidate(Box::new(self.route.page_query(&self.page))),
+                        cx,
+                    );
+                }
+                self.overlay_ratings();
+                cx.notify();
+                return;
+            }
+            if self.route.is_history() {
+                if self.page_blank() || result.job.history_generation == self.history_generation {
+                    let was_blank = self.page_blank();
+                    let anchor = self.page_anchor();
+                    if was_blank {
+                        self.sync.page_coverage = coverage;
+                        self.page = page;
+                    } else {
+                        sync::merge_page(&mut self.page, page, &mut self.sync.page_coverage);
+                    }
+                    self.catalog_requests.cancel(CatalogTarget::Page);
+                    self.rebuild_rows();
+                    if !was_blank {
+                        self.restore_page_anchor(&anchor);
+                    }
+                    self.sync.page_fetched_at = Some(fetched_at);
+                    if let Some(active) = &mut self.forward_page
+                        && active.list_id == self.list_id
+                    {
+                        active.account_generation = result.job.account_generation;
+                        active.history_generation = result.job.history_generation;
+                        active.fetched_at = Some(fetched_at);
+                    }
+                    if result.job.history_generation != self.history_generation {
+                        self.request(
+                            Query::Revalidate(Box::new(self.route.page_query(&self.page))),
+                            cx,
+                        );
+                    }
+                    self.overlay_ratings();
+                    cx.notify();
+                }
+                return;
+            }
+            self.page_cache.retain(|entry| {
+                entry.account_revision != self.account_revision || !entry.route.is_history()
+            });
+            self.page_cache.push_back(CachedPage {
+                route: Route::Recent,
+                account_revision: self.account_revision,
+                account_generation: result.job.account_generation,
+                history_generation: result.job.history_generation,
+                page,
+                fetched_at,
+                coverage,
+            });
+            if self.page_cache.len() > PAGE_CACHE_LIMIT {
+                self.page_cache.pop_front();
+            }
+            return;
+        }
         if target == CatalogTarget::PlaylistMetadata {
             self.playlist_metadata_result(result.result, result.job.account_generation, cx);
             return;
@@ -1375,6 +1551,7 @@ impl Music {
             {
                 player.warm_up();
             }
+            self.prefetch_history(cx);
             self.notify_playback(cx);
         }
         match result.result {
@@ -1488,7 +1665,7 @@ impl Music {
                 if let Some(active) = &mut self.forward_page
                     && active.list_id == self.list_id
                     && !append
-                    && (!revalidate || self.sync.page_reload.is_some())
+                    && (!revalidate || self.sync.page_reload.is_some() || self.route.is_history())
                 {
                     active.account_generation = result.job.account_generation;
                     active.history_generation = result.job.history_generation;
@@ -1575,6 +1752,7 @@ impl CatalogRequests {
             .chain([
                 ("catalog-metadata".to_owned(), pending.clone()),
                 ("catalog-suggestions".to_owned(), suggestion_pending.clone()),
+                ("catalog-prefetch".to_owned(), self.prefetch_queue.1.clone()),
             ]);
         for (name, receiver) in workers {
             let run_worker = run_worker.clone();
@@ -1651,6 +1829,7 @@ impl CatalogRequests {
                                     .unwrap_or_else(|| catalog.home()),
                                 Query::Explore => catalog.explore(),
                                 Query::Library(section) => catalog.library(*section),
+                                Query::PrefetchHistory => catalog.library(Section::History),
                                 Query::SidebarPlaylists => catalog.library(Section::Playlists),
                                 Query::SidebarMore(token) => catalog.more(token),
                                 Query::Reload(token) => {
