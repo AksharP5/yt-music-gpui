@@ -150,23 +150,30 @@ impl Default for State {
 }
 
 impl State {
-    /// Everything except the position clock, which the desktop reads on demand.
-    fn same_properties(&self, other: &Self) -> bool {
-        #[cfg(target_os = "linux")]
-        if self.playback_generation != other.playback_generation {
-            return false;
-        }
+    /// Properties published by every desktop backend, excluding MPRIS-only fields
+    /// that macOS Now Playing ignores (`playback_generation`, `volume`, `repeat`, `shuffle`).
+    fn same_common_properties(&self, other: &Self) -> bool {
         self.playback == other.playback
             && self.metadata == other.metadata
-            && self.volume == other.volume
             && self.rate == other.rate
-            && self.repeat == other.repeat
-            && self.shuffle == other.shuffle
             && self.can_play == other.can_play
             && self.can_pause == other.can_pause
             && self.can_go_next == other.can_go_next
             && self.can_go_previous == other.can_go_previous
             && self.can_seek == other.can_seek
+    }
+
+    /// Everything except the position clock, which the desktop reads on demand.
+    fn same_properties(&self, other: &Self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.playback_generation != other.playback_generation
+            || self.volume != other.volume
+            || self.repeat != other.repeat
+            || self.shuffle != other.shuffle
+        {
+            return false;
+        }
+        self.same_common_properties(other)
     }
 }
 
@@ -274,6 +281,26 @@ impl MediaControls {
             published.state.position = seconds;
             published.sampled_at = Instant::now();
         }
+    }
+
+    /// Volume changes do not rebuild metadata or wake backends that ignore volume.
+    pub fn set_volume(&self, volume: f64) {
+        let volume = if volume.is_finite() {
+            volume.clamp(0., 100.)
+        } else {
+            0.
+        };
+        let mut published = self
+            .published
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if published.state.volume == volume {
+            return;
+        }
+        published.state.volume = volume;
+        drop(published);
+        #[cfg(target_os = "linux")]
+        let _ = self.wake.try_send(());
     }
 
     pub fn publish(&self, mut state: State) {
@@ -481,5 +508,82 @@ mod tests {
             updates.try_recv().is_ok(),
             "resuming must restart the system clock"
         );
+    }
+
+    #[test]
+    fn common_properties_ignore_volume_repeat_and_shuffle_for_now_playing() {
+        let base = playing();
+        let mut dragged = base.clone();
+        let mut wakeups_common = 0usize;
+        for step in 0..=100 {
+            dragged.volume = f64::from(step);
+            if !base.same_common_properties(&dragged) {
+                wakeups_common += 1;
+            }
+        }
+        dragged.repeat = Repeat::All;
+        dragged.shuffle = Some(true);
+        assert!(
+            base.same_common_properties(&dragged),
+            "Now Playing ignores volume, repeat, and shuffle"
+        );
+        assert_eq!(wakeups_common, 0);
+
+        #[cfg(target_os = "linux")]
+        {
+            let mut changed_volume = base.clone();
+            changed_volume.volume = 10.;
+            assert!(!base.same_properties(&changed_volume));
+
+            let mut changed_repeat = base.clone();
+            changed_repeat.repeat = Repeat::One;
+            assert!(!base.same_properties(&changed_repeat));
+
+            let mut changed_shuffle = base.clone();
+            changed_shuffle.shuffle = Some(true);
+            assert!(!base.same_properties(&changed_shuffle));
+        }
+
+        #[cfg(not(target_os = "linux"))]
+        {
+            let (controls, _, updates) = MediaControls::unserved();
+            controls.publish(base.clone());
+            updates.try_recv().unwrap();
+            let mut next = base;
+            for step in 0..=100 {
+                next.volume = f64::from(step);
+                controls.publish(next.clone());
+                assert!(
+                    updates.try_recv().is_err(),
+                    "volume drag must not wake macOS Now Playing"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn set_volume_updates_state_and_deduplicates_wakes() {
+        let (controls, _, updates) = MediaControls::unserved();
+        controls.publish(playing());
+        updates.try_recv().unwrap();
+
+        controls.set_volume(60.);
+        assert!(
+            updates.try_recv().is_err(),
+            "unchanged volume must not wake"
+        );
+
+        controls.set_volume(120.);
+        assert_eq!(controls.published.lock().unwrap().state.volume, 100.);
+        #[cfg(target_os = "linux")]
+        assert!(updates.try_recv().is_ok(), "MPRIS must observe volume");
+        #[cfg(not(target_os = "linux"))]
+        assert!(
+            updates.try_recv().is_err(),
+            "non-Linux backends ignore volume"
+        );
+
+        controls.set_volume(100.);
+        assert!(updates.try_recv().is_err());
     }
 }

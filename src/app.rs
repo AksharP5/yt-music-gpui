@@ -88,7 +88,7 @@ use playback::*;
 use player_bar::PlayerBar;
 use player_page::PlayerPage;
 use scrolling::{RowEstimate, ScrollAreas, Scrollbars, Scroller};
-use window::{MusicContent, Network, NetworkBanner, PageProgress, PlayerSlide, Slide};
+use window::{MusicContent, Network, NetworkBanner, PageProgress, PlayerSlide, Slide, ToastView};
 
 pub(crate) const HEADER_HEIGHT: f32 = 64.;
 /// The web's breakpoint below which the guide shrinks to its mini form and
@@ -126,11 +126,14 @@ pub struct Music {
     focus_restores: usize,
     #[cfg(test)]
     shelf_render_times: Vec<std::time::Duration>,
+    #[cfg(test)]
+    transport_calls: Cell<usize>,
     content_view: Entity<MusicContent>,
     player_bar: Entity<PlayerBar>,
     player_slide_view: Entity<PlayerSlide>,
     network_banner: Entity<NetworkBanner>,
     page_progress: Entity<PageProgress>,
+    toast_view: Entity<ToastView>,
     scrollbars: Entity<Scrollbars>,
     theme: Theme,
     session: SharedSession,
@@ -244,6 +247,8 @@ pub struct Music {
     /// Whether the player page was open at the last frame, to see when it opens or closes.
     player_page_shown: bool,
     player_slide: Option<Slide>,
+    /// Whether the last frame mounted the player bar, so volume changes can redraw only it.
+    player_bar_shown: bool,
     /// Whether the last frame was narrower than [`MOBILE_BELOW`], where the player page
     /// covers the window and shows the song's progress itself.
     mobile_layout: bool,

@@ -397,6 +397,7 @@ impl Render for Music {
         // Below 616px the open page covers the player bar, so the bar goes once it settles.
         let has_player = self.library.queue.current().is_some()
             && !(mobile && page_open && self.player_slide.is_none());
+        self.player_bar_shown = has_player;
         let fullscreen_overlay = self.fullscreen_video_overlay(window);
         let player_height = if has_player {
             player_bar_height(width, fullscreen_overlay)
@@ -581,10 +582,6 @@ impl Render for Music {
                 .child(overlay)
         });
         let selection = self.selection_bar(player_height, width, cx);
-        let toast = self
-            .toast
-            .as_ref()
-            .map(|toast| toast.render(player_height, width, cx));
         let drag_view = cx.weak_entity();
         let autoplay_notice = self
             .autoplay_notice_open
@@ -665,7 +662,7 @@ impl Render for Music {
             .children(selection)
             .children(autoplay_notice)
             .children(overlay)
-            .children(toast)
+            .child(self.toast_view.clone())
             .child(self.scrollbars.clone())
     }
 }
@@ -764,6 +761,56 @@ impl Music {
         if self.notice.as_deref().is_some_and(pages::only_offline) {
             self.notice = None;
         }
+    }
+}
+
+/// Draws the toast notification. It is its own view, so its slide animation and
+/// dismissal redraw only the toast, not the page or chrome under it.
+pub(super) struct ToastView {
+    music: WeakEntity<Music>,
+    _subscription: Subscription,
+    #[cfg(test)]
+    pub(super) renders: usize,
+}
+
+impl ToastView {
+    pub(super) fn new(music: Entity<Music>, cx: &mut Context<Self>) -> Self {
+        let subscription = cx.observe(&music, |_, _, cx| cx.notify());
+        Self {
+            music: music.downgrade(),
+            _subscription: subscription,
+            #[cfg(test)]
+            renders: 0,
+        }
+    }
+}
+
+impl Render for ToastView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.renders += 1;
+        }
+        let Some(music) = self.music.upgrade() else {
+            return div().into_any_element();
+        };
+        let music = music.read(cx);
+        let Some(toast) = music.toast.as_ref() else {
+            return div().into_any_element();
+        };
+        let width: f32 = window.viewport_size().width.into();
+        let mobile = width < MOBILE_BELOW;
+        let page_open = music.player_open && music.library.queue.current().is_some();
+        let has_player = music.library.queue.current().is_some()
+            && !(mobile && page_open && music.player_slide.is_none());
+        let player_height = if has_player {
+            player_bar_height(width, music.fullscreen_video_overlay(window))
+        } else {
+            0.
+        };
+        toast
+            .render(player_height, width, &self.music)
+            .into_any_element()
     }
 }
 

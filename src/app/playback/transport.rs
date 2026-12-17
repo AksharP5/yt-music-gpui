@@ -71,6 +71,8 @@ pub(in crate::app) fn track_duration(track: &Track, measured: Option<&(String, f
 
 impl Music {
     pub(in crate::app) fn transport(&self) -> Transport {
+        #[cfg(test)]
+        self.transport_calls.set(self.transport_calls.get() + 1);
         let queue = &self.library.queue;
         let skip = |track: &Track| is_disliked(&self.ratings, track);
         let more_songs = matches!(
