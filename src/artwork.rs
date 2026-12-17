@@ -2,7 +2,7 @@ use gpui::{Pixels, RenderImage, Size};
 use image::{AnimationDecoder, ImageDecoder};
 use sha1::{Digest, Sha1};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::{Read, Write},
     path::PathBuf,
@@ -15,6 +15,7 @@ const CACHE_ENTRIES: usize = 512;
 const DISK_BYTES: u64 = 256 * 1024 * 1024;
 const DOWNLOAD_BYTES: u64 = 4 * 1024 * 1024;
 const DISK_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+const DISK_MTIME_REFRESH: Duration = Duration::from_secs(60 * 60);
 const CACHE_BYTES: usize = 40 * 1024 * 1024;
 const ANIMATION_BYTES: usize = 16 * 1024 * 1024;
 const ANIMATION_FRAMES: usize = 256;
@@ -102,8 +103,9 @@ pub struct Artwork {
     queued: async_channel::Receiver<ArtworkRequest>,
     pending: HashSet<ArtworkRequest>,
     cache: HashMap<String, HashMap<Resolution, CachedArtwork>>,
-    recent: VecDeque<ArtworkRequest>,
+    cache_entries: usize,
     cache_bytes: usize,
+    next_use: u64,
     scale: f32,
 }
 
@@ -111,8 +113,20 @@ enum CachedArtwork {
     Loaded {
         image: Arc<RenderImage>,
         bytes: usize,
+        last_used: u64,
     },
-    Failed(Instant),
+    Failed {
+        retry_at: Instant,
+        last_used: u64,
+    },
+}
+
+impl CachedArtwork {
+    fn last_used(&self) -> u64 {
+        match self {
+            Self::Loaded { last_used, .. } | Self::Failed { last_used, .. } => *last_used,
+        }
+    }
 }
 
 impl Artwork {
@@ -145,9 +159,9 @@ impl Artwork {
                                     client,
                                     &request,
                                     disk.get_or_init(|| {
-                                        Mutex::new(DiskCache::new(
+                                        DiskCache::new(
                                             crate::dirs::cache().map(|cache| cache.join("artwork")),
-                                        ))
+                                        )
                                     }),
                                 )
                             })
@@ -168,8 +182,9 @@ impl Artwork {
                 queued: receiver,
                 pending: HashSet::new(),
                 cache: HashMap::new(),
-                recent: VecDeque::new(),
+                cache_entries: 0,
                 cache_bytes: 0,
+                next_use: 0,
                 scale: 1.,
             },
             loaded,
@@ -194,7 +209,7 @@ impl Artwork {
                 .get(url)?
                 .iter()
                 .filter_map(|(resolution, cached)| {
-                    let CachedArtwork::Loaded { image, bytes } = cached else {
+                    let CachedArtwork::Loaded { image, bytes, .. } = cached else {
                         return None;
                     };
                     let pixels = image.size(0);
@@ -226,22 +241,40 @@ impl Artwork {
     }
 
     fn get_resolution(&mut self, url: &str, resolution: Resolution) -> Option<Arc<RenderImage>> {
+        let mut expired = false;
+        if let Some(cached) = self
+            .cache
+            .get_mut(url)
+            .and_then(|sizes| sizes.get_mut(&resolution))
+        {
+            match cached {
+                CachedArtwork::Loaded {
+                    image, last_used, ..
+                } => {
+                    self.next_use += 1;
+                    *last_used = self.next_use;
+                    return Some(image.clone());
+                }
+                CachedArtwork::Failed {
+                    retry_at,
+                    last_used,
+                } if *retry_at > Instant::now() => {
+                    self.next_use += 1;
+                    *last_used = self.next_use;
+                    return None;
+                }
+                CachedArtwork::Failed { .. } => {
+                    expired = true;
+                }
+            }
+        }
+        if expired {
+            self.remove_cached(url, resolution);
+        }
         let request = ArtworkRequest {
             url: url.to_owned(),
             resolution,
         };
-        if let Some(cached) = self.cache.get(url).and_then(|sizes| sizes.get(&resolution)) {
-            if !matches!(cached, CachedArtwork::Failed(retry_at) if *retry_at <= Instant::now()) {
-                self.recent.retain(|key| key != &request);
-                self.recent.push_back(request);
-                return match cached {
-                    CachedArtwork::Loaded { image, .. } => Some(image.clone()),
-                    CachedArtwork::Failed(_) => None,
-                };
-            }
-            self.remove_cached(&request);
-            self.recent.retain(|key| key != &request);
-        }
         if !self.pending.contains(&request) && self.requests.try_send(request.clone()).is_ok() {
             self.pending.insert(request);
         }
@@ -257,33 +290,56 @@ impl Artwork {
     pub fn insert(&mut self, loaded: LoadedArtwork) -> Vec<Arc<RenderImage>> {
         let mut evicted = Vec::new();
         self.pending.remove(&loaded.request);
-        self.recent.retain(|key| key != &loaded.request);
-        self.recent.push_back(loaded.request.clone());
         let bytes = loaded.image.as_ref().map_or(0, |image| {
             (0..image.frame_count())
                 .filter_map(|frame| image.as_bytes(frame))
                 .map(<[u8]>::len)
                 .sum()
         });
+        self.next_use += 1;
+        let last_used = self.next_use;
         let previous = self.cache.entry(loaded.request.url).or_default().insert(
             loaded.request.resolution,
             match loaded.image {
                 Some(image) => {
                     self.cache_bytes += bytes;
-                    CachedArtwork::Loaded { image, bytes }
+                    CachedArtwork::Loaded {
+                        image,
+                        bytes,
+                        last_used,
+                    }
                 }
-                None => CachedArtwork::Failed(Instant::now() + Duration::from_secs(30)),
+                None => CachedArtwork::Failed {
+                    retry_at: Instant::now() + Duration::from_secs(30),
+                    last_used,
+                },
             },
         );
-        if let Some(CachedArtwork::Loaded { image, bytes }) = previous {
-            self.cache_bytes -= bytes;
-            evicted.push(image);
+        match previous {
+            Some(CachedArtwork::Loaded { image, bytes, .. }) => {
+                self.cache_bytes -= bytes;
+                evicted.push(image);
+            }
+            Some(CachedArtwork::Failed { .. }) => {}
+            None => self.cache_entries += 1,
         }
-        while self.recent.len() > CACHE_ENTRIES || self.cache_bytes > CACHE_BYTES {
-            let Some(oldest) = self.recent.pop_front() else {
+        while self.cache_entries > CACHE_ENTRIES || self.cache_bytes > CACHE_BYTES {
+            let Some((oldest_url, oldest_resolution)) = self
+                .cache
+                .iter()
+                .flat_map(|(url, sizes)| {
+                    sizes
+                        .iter()
+                        .map(move |(&resolution, cached)| (cached.last_used(), url, resolution))
+                })
+                .min_by_key(|(used, _, _)| *used)
+                .map(|(_, url, resolution)| (url.clone(), resolution))
+            else {
                 break;
             };
-            if let Some(CachedArtwork::Loaded { image, bytes }) = self.remove_cached(&oldest) {
+            if let Some(CachedArtwork::Loaded { image, bytes, .. }) =
+                self.remove_cached(&oldest_url, oldest_resolution)
+            {
                 self.cache_bytes -= bytes;
                 evicted.push(image);
             }
@@ -291,11 +347,14 @@ impl Artwork {
         evicted
     }
 
-    fn remove_cached(&mut self, request: &ArtworkRequest) -> Option<CachedArtwork> {
-        let sizes = self.cache.get_mut(&request.url)?;
-        let removed = sizes.remove(&request.resolution);
+    fn remove_cached(&mut self, url: &str, resolution: Resolution) -> Option<CachedArtwork> {
+        let sizes = self.cache.get_mut(url)?;
+        let removed = sizes.remove(&resolution);
+        if removed.is_some() {
+            self.cache_entries -= 1;
+        }
         if sizes.is_empty() {
-            self.cache.remove(&request.url);
+            self.cache.remove(url);
         }
         removed
     }
@@ -304,7 +363,7 @@ impl Artwork {
 fn load(
     client: &reqwest::blocking::Client,
     request: &ArtworkRequest,
-    disk: &Mutex<DiskCache>,
+    disk: &DiskCache,
 ) -> Option<RenderImage> {
     let urls = sources(&request.url, request.resolution);
     let sources = urls
@@ -316,7 +375,7 @@ fn load(
 fn load_sources<'a>(
     client: &reqwest::blocking::Client,
     resolution: Resolution,
-    disk: &Mutex<DiskCache>,
+    disk: &DiskCache,
     sources: impl IntoIterator<Item = (&'a str, reqwest::Url)>,
 ) -> Option<RenderImage> {
     let mut replay = None;
@@ -443,23 +502,17 @@ fn load_source(
     url: &str,
     parsed: &reqwest::Url,
     resolution: Resolution,
-    disk: &Mutex<DiskCache>,
+    disk: &DiskCache,
     timeout: Option<Duration>,
 ) -> anyhow::Result<RenderImage> {
     let still = parsed.host_str() == Some("i.ytimg.com")
         && !matches!(resolution, Resolution::Comment { .. });
     let key = format!("{:x}", Sha1::digest(url.as_bytes()));
-    let cached = disk
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .read(&key);
-    if let Some(bytes) = cached {
-        if let Ok(image) = decode(bytes, resolution, still) {
+    if let Some(bytes) = disk.read(&key) {
+        if let Ok(image) = decode(&bytes, resolution, still) {
             return Ok(image);
         }
-        disk.lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&key);
+        disk.remove(&key);
     }
     let request = client.get(parsed.clone());
     let request = match timeout {
@@ -467,10 +520,8 @@ fn load_source(
         None => request,
     };
     let bytes = download(request)?;
-    let image = decode(bytes.clone(), resolution, still)?;
-    disk.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .write(&key, &bytes);
+    let image = decode(&bytes, resolution, still)?;
+    disk.write(&key, &bytes);
     Ok(image)
 }
 
@@ -539,20 +590,60 @@ struct DiskEntry {
     used: SystemTime,
 }
 
-struct DiskCache {
-    directory: Option<PathBuf>,
+struct DiskIndex {
     entries: HashMap<String, DiskEntry>,
     bytes: u64,
 }
 
+impl DiskIndex {
+    fn take_evicted(&mut self, budget: u64) -> Vec<String> {
+        if self.bytes <= budget {
+            return Vec::new();
+        }
+        let mut oldest = self
+            .entries
+            .iter()
+            .map(|(key, entry)| (entry.used, entry.bytes, key.as_str()))
+            .collect::<Vec<_>>();
+        oldest.sort_unstable_by_key(|(used, _, _)| *used);
+        let mut remaining = self.bytes;
+        let mut evicted = Vec::new();
+        for (used, bytes, key) in oldest {
+            if remaining <= budget && used.elapsed().unwrap_or_default() <= DISK_MAX_AGE {
+                break;
+            }
+            remaining = remaining.saturating_sub(bytes);
+            evicted.push(key.to_owned());
+        }
+        for key in &evicted {
+            if let Some(entry) = self.entries.remove(key) {
+                self.bytes -= entry.bytes;
+            }
+        }
+        evicted
+    }
+}
+
+enum DiskReadPlan {
+    Read {
+        expected_bytes: u64,
+        refresh_mtime: Option<SystemTime>,
+    },
+    Expired,
+}
+
+struct DiskCache {
+    directory: Option<PathBuf>,
+    index: Mutex<DiskIndex>,
+}
+
 impl DiskCache {
     fn new(directory: Option<PathBuf>) -> Self {
-        let mut cache = Self {
-            directory,
+        let mut index = DiskIndex {
             entries: HashMap::new(),
             bytes: 0,
         };
-        if let Some(directory) = &cache.directory
+        if let Some(directory) = &directory
             && fs::create_dir_all(directory).is_ok()
             && let Ok(entries) = fs::read_dir(directory)
         {
@@ -568,8 +659,14 @@ impl DiskCache {
                     continue;
                 }
                 let used = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-                cache.bytes += metadata.len();
-                cache.entries.insert(
+                if metadata.len() > DOWNLOAD_BYTES
+                    || used.elapsed().unwrap_or_default() > DISK_MAX_AGE
+                {
+                    let _ = fs::remove_file(entry.path());
+                    continue;
+                }
+                index.bytes += metadata.len();
+                index.entries.insert(
                     name,
                     DiskEntry {
                         bytes: metadata.len(),
@@ -578,88 +675,140 @@ impl DiskCache {
                 );
             }
         }
+        let cache = Self {
+            directory,
+            index: Mutex::new(index),
+        };
         cache.evict(DISK_BYTES);
         cache
     }
 
-    fn read(&mut self, key: &str) -> Option<Vec<u8>> {
-        let entry = self.entries.get_mut(key)?;
-        if entry.bytes > DOWNLOAD_BYTES || entry.used.elapsed().unwrap_or_default() > DISK_MAX_AGE {
-            self.remove(key);
+    fn read(&self, key: &str) -> Option<Vec<u8>> {
+        let directory = self.directory.as_ref()?;
+        let plan = {
+            let mut index = self.index.lock().unwrap_or_else(PoisonError::into_inner);
+            let entry = index.entries.get_mut(key)?;
+            let elapsed = entry.used.elapsed().unwrap_or_default();
+            if entry.bytes > DOWNLOAD_BYTES || elapsed > DISK_MAX_AGE {
+                if let Some(removed) = index.entries.remove(key) {
+                    index.bytes -= removed.bytes;
+                }
+                DiskReadPlan::Expired
+            } else {
+                let now = SystemTime::now();
+                entry.used = now;
+                DiskReadPlan::Read {
+                    expected_bytes: entry.bytes,
+                    refresh_mtime: (elapsed >= DISK_MTIME_REFRESH).then_some(now),
+                }
+            }
+        };
+        let path = directory.join(key);
+        let DiskReadPlan::Read {
+            expected_bytes,
+            refresh_mtime,
+        } = plan
+        else {
+            let _ = fs::remove_file(path);
             return None;
-        }
-        let file = File::open(self.directory.as_ref()?.join(key)).ok()?;
-        let mut bytes = Vec::new();
-        file.take(DOWNLOAD_BYTES + 1).read_to_end(&mut bytes).ok()?;
+        };
+        let file = File::open(&path).ok()?;
+        let mut bytes = Vec::with_capacity(
+            (expected_bytes as usize)
+                .saturating_add(1)
+                .min(DOWNLOAD_BYTES as usize + 1),
+        );
+        (&file)
+            .take(DOWNLOAD_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
         if bytes.len() as u64 > DOWNLOAD_BYTES {
             return None;
         }
-        entry.used = SystemTime::now();
-        // Persist LRU recency across launches without rewriting encoded image bytes.
-        let _ = File::open(self.directory.as_ref()?.join(key))
-            .and_then(|file| file.set_modified(entry.used));
+        if let Some(used) = refresh_mtime {
+            // Persist LRU recency across launches without rewriting encoded image bytes.
+            // Windows requires write access to update file timestamps.
+            #[cfg(windows)]
+            let _ = File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_modified(used));
+            #[cfg(not(windows))]
+            let _ = file.set_modified(used);
+        }
         Some(bytes)
     }
 
-    fn write(&mut self, key: &str, bytes: &[u8]) {
-        if let Some(directory) = &self.directory {
-            let result = (|| -> std::io::Result<()> {
-                // tempfile passes the paths directly to Win32 when it persists
-                // the file, so use the extended-length paths on Windows.
-                #[cfg(windows)]
-                let directory = &directory.canonicalize()?;
-                let mut file = tempfile::NamedTempFile::new_in(directory)?;
-                file.write_all(bytes)?;
-                file.persist(directory.join(key))
-                    .map_err(|error| error.error)?;
-                Ok(())
-            })();
-            if result.is_err() {
-                return;
-            }
-            if let Some(previous) = self.entries.insert(
+    fn write(&self, key: &str, bytes: &[u8]) {
+        let Some(directory) = &self.directory else {
+            return;
+        };
+        let result = (|| -> std::io::Result<()> {
+            // tempfile passes the paths directly to Win32 when it persists
+            // the file, so use the extended-length paths on Windows.
+            #[cfg(windows)]
+            let directory = &directory.canonicalize()?;
+            let mut file = tempfile::NamedTempFile::new_in(directory)?;
+            file.write_all(bytes)?;
+            file.persist(directory.join(key))
+                .map_err(|error| error.error)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            return;
+        }
+        let evicted = {
+            let mut index = self.index.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(previous) = index.entries.insert(
                 key.to_owned(),
                 DiskEntry {
                     bytes: bytes.len() as u64,
                     used: SystemTime::now(),
                 },
             ) {
-                self.bytes -= previous.bytes;
+                index.bytes -= previous.bytes;
             }
-            self.bytes += bytes.len() as u64;
-            self.evict(DISK_BYTES);
+            index.bytes += bytes.len() as u64;
+            index.take_evicted(DISK_BYTES)
+        };
+        for evicted_key in evicted {
+            let _ = fs::remove_file(directory.join(evicted_key));
         }
     }
 
-    fn remove(&mut self, key: &str) {
-        if let Some(entry) = self.entries.remove(key) {
-            self.bytes -= entry.bytes;
-            if let Some(directory) = &self.directory {
-                let _ = fs::remove_file(directory.join(key));
+    fn remove(&self, key: &str) {
+        let removed = {
+            let mut index = self.index.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(entry) = index.entries.remove(key) {
+                index.bytes -= entry.bytes;
+                true
+            } else {
+                false
             }
+        };
+        if removed && let Some(directory) = &self.directory {
+            let _ = fs::remove_file(directory.join(key));
         }
     }
 
-    fn evict(&mut self, budget: u64) {
-        let mut oldest = self
-            .entries
-            .iter()
-            .map(|(key, entry)| (key.clone(), entry.used))
-            .collect::<Vec<_>>();
-        oldest.sort_unstable_by_key(|(_, used)| *used);
-        for (key, used) in oldest {
-            if self.bytes <= budget && used.elapsed().unwrap_or_default() <= DISK_MAX_AGE {
-                break;
+    fn evict(&self, budget: u64) {
+        let evicted = self
+            .index
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take_evicted(budget);
+        if let Some(directory) = &self.directory {
+            for evicted_key in evicted {
+                let _ = fs::remove_file(directory.join(evicted_key));
             }
-            self.remove(&key);
         }
     }
 }
 
 /// Decodes at the requested size, never enlarging. A 4:3 video still is a
 /// 16:9 frame letterboxed in black, so it loses the bars as on the web.
-fn decode(bytes: Vec<u8>, resolution: Resolution, still: bool) -> anyhow::Result<RenderImage> {
-    let source = std::io::Cursor::new(bytes.as_slice());
+fn decode(bytes: &[u8], resolution: Resolution, still: bool) -> anyhow::Result<RenderImage> {
+    let source = std::io::Cursor::new(bytes);
     let mut reader = image::ImageReader::new(source.clone()).with_guessed_format()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(4096);
@@ -779,8 +928,9 @@ mod tests {
                 queued: queued.clone(),
                 pending: HashSet::new(),
                 cache: HashMap::new(),
-                recent: VecDeque::new(),
+                cache_entries: 0,
                 cache_bytes: 0,
+                next_use: 0,
                 scale: 1.,
             },
             queued,
@@ -817,7 +967,7 @@ mod tests {
             }
         }
         let image = decode(
-            bytes,
+            &bytes,
             Resolution::Comment {
                 width: 2,
                 height: 2,
@@ -855,17 +1005,17 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let a = "a".repeat(40);
         let b = "b".repeat(40);
-        let mut disk = DiskCache::new(Some(directory.path().to_owned()));
+        let disk = DiskCache::new(Some(directory.path().to_owned()));
         disk.write(&a, b"first");
         disk.write(&b, b"second");
         drop(disk);
-        let mut disk = DiskCache::new(Some(directory.path().to_owned()));
+        let disk = DiskCache::new(Some(directory.path().to_owned()));
         assert_eq!(disk.read(&a).unwrap(), b"first");
         disk.evict(6);
         assert!(disk.read(&a).is_some());
         assert!(disk.read(&b).is_none());
-        assert!(disk.bytes <= 6);
-        disk.entries.get_mut(&a).unwrap().used =
+        assert!(disk.index.lock().unwrap().bytes <= 6);
+        disk.index.lock().unwrap().entries.get_mut(&a).unwrap().used =
             SystemTime::now() - DISK_MAX_AGE - Duration::from_secs(1);
         assert!(disk.read(&a).is_none());
         assert!(!directory.path().join(a).exists());
@@ -896,20 +1046,20 @@ mod tests {
             .timeout(Duration::from_secs(15))
             .build()
             .unwrap();
-        let disk = Mutex::new(DiskCache::new(Some(directory.path().to_owned())));
+        let disk = DiskCache::new(Some(directory.path().to_owned()));
         let requests = ["default.jpg", "mqdefault.jpg", "hqdefault.jpg"]
             .map(|name| request(&format!("https://i.ytimg.com/vi/csILUDfmtqM/{name}"), ROW));
         for request in &requests {
             load(&online, request, &disk).unwrap();
         }
-        assert_eq!(disk.lock().unwrap().entries.len(), 3);
+        assert_eq!(disk.index.lock().unwrap().entries.len(), 3);
         drop(disk);
         let offline = reqwest::blocking::Client::builder()
             .proxy(reqwest::Proxy::all("http://127.0.0.1:1").unwrap())
             .timeout(Duration::from_secs(1))
             .build()
             .unwrap();
-        let disk = Mutex::new(DiskCache::new(Some(directory.path().to_owned())));
+        let disk = DiskCache::new(Some(directory.path().to_owned()));
         for request in &requests {
             load(&offline, request, &disk).unwrap();
         }
@@ -972,7 +1122,7 @@ mod tests {
         }
         assert!(queued.is_empty());
 
-        let CachedArtwork::Failed(retry_at) = artwork
+        let CachedArtwork::Failed { retry_at, .. } = artwork
             .cache
             .get_mut(&request.url)
             .unwrap()
@@ -1094,7 +1244,7 @@ mod tests {
         ));
         assert_eq!(artwork.cache_bytes, 88 * 320 * 320 * 4 + 1600 * 900 * 4);
         assert!(artwork.cache_bytes <= CACHE_BYTES);
-        assert!(artwork.recent.len() <= CACHE_ENTRIES);
+        assert!(artwork.cache_entries <= CACHE_ENTRIES);
     }
 
     #[test]
@@ -1117,7 +1267,7 @@ mod tests {
         assert_eq!(evicted.len(), 1);
         assert!(Arc::ptr_eq(&evicted[0], &original));
         assert_eq!(artwork.cache.len(), 1);
-        assert_eq!(artwork.recent.len(), 1);
+        assert_eq!(artwork.cache_entries, 1);
         assert_eq!(artwork.cache_bytes, 160 * 160 * 4);
         assert!(Arc::ptr_eq(
             &artwork.get("same", edge(48.)).unwrap(),
@@ -1185,7 +1335,7 @@ mod tests {
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap();
-        let disk = Mutex::new(DiskCache::new(None));
+        let disk = DiskCache::new(None);
         let urls = sources(&request.url, request.resolution);
         // Serve the selected paths over loopback without changing the production allowlist.
         let local = reqwest::Url::parse(&format!("http://{address}")).unwrap();
@@ -1303,7 +1453,7 @@ mod tests {
     #[test]
     fn decoding_covers_the_shown_size_without_enlarging_or_letterboxing() {
         let size = |bytes: Vec<u8>, resolution, still| {
-            let image = decode(bytes, resolution, still).unwrap();
+            let image = decode(&bytes, resolution, still).unwrap();
             let size = image.size(0);
             (size.width.0, size.height.0)
         };
@@ -1322,7 +1472,7 @@ mod tests {
         );
         // Small art keeps its pixels; GPUI enlarges it as cheaply as the CPU.
         assert_eq!(size(png(120, 120), HERO, false), (120, 120));
-        let image = decode(png(480, 360), ROW, true).unwrap();
+        let image = decode(&png(480, 360), ROW, true).unwrap();
         let size = image.size(0);
         assert_eq!((size.width.0, size.height.0), (85, 48));
         let pixels = image.as_bytes(0).unwrap();
@@ -1514,7 +1664,7 @@ mod tests {
                     })
                     .unwrap();
                 assert_eq!(artwork.cache_bytes, bytes(kept));
-                assert_eq!(artwork.recent.len(), kept.len() + fillers.len());
+                assert_eq!(artwork.cache_entries, kept.len() + fillers.len());
                 let released = &order[..3 - kept.len()];
                 assert_eq!(evicted.len(), released.len());
                 for (got, &i) in evicted.iter().zip(released) {
@@ -1595,5 +1745,100 @@ mod tests {
                 }
             )
         );
+    }
+
+    #[test]
+    fn disk_cache_throttles_mtime_updates_and_cleans_expired_on_startup() {
+        let directory = tempfile::tempdir().unwrap();
+        let fresh = "a".repeat(40);
+        let stale = "b".repeat(40);
+        let expired = "c".repeat(40);
+        let disk = DiskCache::new(Some(directory.path().to_owned()));
+        disk.write(&fresh, b"fresh");
+        disk.write(&stale, b"stale");
+        disk.write(&expired, b"expired");
+
+        let ten_minutes_ago = SystemTime::now() - Duration::from_secs(10 * 60);
+        let two_hours_ago = SystemTime::now() - Duration::from_secs(2 * 60 * 60);
+        let too_old = SystemTime::now() - DISK_MAX_AGE - Duration::from_secs(60);
+        File::options()
+            .write(true)
+            .open(directory.path().join(&fresh))
+            .unwrap()
+            .set_modified(ten_minutes_ago)
+            .unwrap();
+        File::options()
+            .write(true)
+            .open(directory.path().join(&stale))
+            .unwrap()
+            .set_modified(two_hours_ago)
+            .unwrap();
+        File::options()
+            .write(true)
+            .open(directory.path().join(&expired))
+            .unwrap()
+            .set_modified(too_old)
+            .unwrap();
+        drop(disk);
+
+        let disk = DiskCache::new(Some(directory.path().to_owned()));
+        assert!(!directory.path().join(&expired).exists());
+        assert_eq!(disk.index.lock().unwrap().entries.len(), 2);
+
+        let fresh_mtime_before = fs::metadata(directory.path().join(&fresh))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(disk.read(&fresh).unwrap(), b"fresh");
+        let fresh_mtime_after = fs::metadata(directory.path().join(&fresh))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(
+            fresh_mtime_before, fresh_mtime_after,
+            "reads within the mtime refresh interval must skip set_modified"
+        );
+
+        let stale_mtime_before = fs::metadata(directory.path().join(&stale))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(disk.read(&stale).unwrap(), b"stale");
+        let stale_mtime_after = fs::metadata(directory.path().join(&stale))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert!(
+            stale_mtime_after > stale_mtime_before,
+            "reads past the mtime refresh interval must persist recency"
+        );
+    }
+
+    #[test]
+    fn disk_cache_handles_concurrent_worker_reads_and_writes() {
+        let directory = tempfile::tempdir().unwrap();
+        let disk = Arc::new(DiskCache::new(Some(directory.path().to_owned())));
+        let keys: Vec<String> = (0..64).map(|i| format!("{i:040x}")).collect();
+        for (i, key) in keys.iter().enumerate() {
+            disk.write(key, format!("seed-{i}").as_bytes());
+        }
+        thread::scope(|s| {
+            for t in 0..WORKERS {
+                let disk = Arc::clone(&disk);
+                let keys = &keys;
+                s.spawn(move || {
+                    for i in 0..32 {
+                        let key = &keys[(t * 7 + i) % keys.len()];
+                        let got = disk.read(key).unwrap();
+                        assert!(got.starts_with(b"seed-") || got.starts_with(b"updated-"));
+                    }
+                    let new_key = format!("{:040x}", 1_000 + t);
+                    let payload = format!("updated-{t}");
+                    disk.write(&new_key, payload.as_bytes());
+                    assert_eq!(disk.read(&new_key).unwrap(), payload.as_bytes());
+                });
+            }
+        });
+        assert_eq!(disk.index.lock().unwrap().entries.len(), 64 + WORKERS);
     }
 }
