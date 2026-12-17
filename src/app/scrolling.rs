@@ -839,7 +839,6 @@ impl Music {
             | Overlay::SongText { .. }
             | Overlay::Description { .. }
             | Overlay::Chapters(_)
-            | Overlay::AlreadyAdded { .. }
             | Overlay::DeletePlaylist { .. }
             | Overlay::NoKeyring(_) => Some(Scroller::Div(self.overlay_scroll.clone())),
             _ => None,

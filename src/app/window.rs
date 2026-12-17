@@ -584,7 +584,7 @@ impl Render for Music {
         let toast = self
             .toast
             .as_ref()
-            .map(|toast| toast.render(player_height, width));
+            .map(|toast| toast.render(player_height, width, cx));
         let drag_view = cx.weak_entity();
         let autoplay_notice = self
             .autoplay_notice_open

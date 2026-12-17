@@ -2087,7 +2087,8 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 assert!(view.mutate(add.clone(),cx));
                 let session = view.account.as_ref().unwrap().session.clone();
                 view.account_event(account::Event::Applied { session,mutation:Box::new(add),result:Ok(Effect::AlreadyAdded),session_rejected:false },Some(window),cx);
-                assert!(matches!(view.overlay,Some(Overlay::AlreadyAdded { .. })));
+                assert!(view.overlay.is_none());
+                assert!(view.toast.as_ref().is_some_and(|toast| toast.text == "This track is already in the playlist" && toast.action.is_some()));
                 while view.catalog_requests.pending.try_recv().is_ok() {}
                 view.request(Query::SidebarPlaylists,cx);
                 let first = view.catalog_requests.pending.try_recv().unwrap();

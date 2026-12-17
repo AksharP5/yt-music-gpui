@@ -103,11 +103,6 @@ pub(in crate::app) enum Overlay {
         tracks: Vec<Track>,
         error: Option<String>,
     },
-    AlreadyAdded {
-        id: String,
-        tracks: Vec<Track>,
-        error: Option<String>,
-    },
     PlaylistForm {
         form: Entity<PlaylistForm>,
     },
@@ -405,11 +400,56 @@ impl Music {
         text: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) {
-        self.show_toast_with_shadow(
+        self.show_toast_with_action(
             text.into(),
             BoxShadow::new(px(0.), px(2.), gpui::black().opacity(0.26)).blur_radius(px(2.5)),
+            None,
+            TOAST_DURATION,
             cx,
         );
+    }
+
+    pub(in crate::app) fn show_duplicate_toast(
+        &mut self,
+        id: String,
+        tracks: Vec<Track>,
+        cx: &mut Context<Self>,
+    ) {
+        let text: SharedString = already_added_text(tracks.len()).into();
+        self.show_toast_with_action(
+            text,
+            BoxShadow::new(px(0.), px(2.), gpui::black().opacity(0.26)).blur_radius(px(2.5)),
+            Some(ToastAction::AddDuplicate { id, tracks }),
+            TOAST_ACTION_DURATION,
+            cx,
+        );
+    }
+
+    pub(in crate::app) fn dismiss_toast(&mut self, cx: &mut Context<Self>) {
+        if self.toast.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(in crate::app) fn run_toast_action(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(ToastAction::AddDuplicate { id, tracks }) =
+            self.toast.as_ref().and_then(|toast| toast.action.clone())
+        else {
+            return false;
+        };
+        self.error = None;
+        let accepted = self.mutate(
+            Mutation::AddToPlaylist {
+                id,
+                tracks,
+                duplicates: true,
+            },
+            cx,
+        );
+        if accepted {
+            self.dismiss_toast(cx);
+        }
+        accepted
     }
 
     fn show_toast_with_shadow(
@@ -418,27 +458,43 @@ impl Music {
         shadow: BoxShadow,
         cx: &mut Context<Self>,
     ) {
+        self.show_toast_with_action(text, shadow, None, TOAST_DURATION, cx);
+    }
+
+    fn show_toast_with_action(
+        &mut self,
+        text: SharedString,
+        shadow: BoxShadow,
+        action: Option<ToastAction>,
+        duration: Duration,
+        cx: &mut Context<Self>,
+    ) {
         let id = self
             .toast
             .as_ref()
             .map_or(0, |toast| toast.id.wrapping_add(1));
         let dismiss = cx.spawn(async move |view, cx| {
-            cx.background_executor().timer(TOAST_DURATION).await;
+            cx.background_executor().timer(duration).await;
             let _ = view.update(cx, |view, cx| {
-                if let Some(toast) = &mut view.toast {
+                if let Some(toast) = &mut view.toast
+                    && toast.id == id
+                {
                     toast.closing = true;
+                    cx.notify();
                 }
-                cx.notify();
             });
             cx.background_executor().timer(TOAST_SLIDE).await;
             let _ = view.update(cx, |view, cx| {
-                view.toast = None;
-                cx.notify();
+                if view.toast.as_ref().is_some_and(|toast| toast.id == id) {
+                    view.toast = None;
+                    cx.notify();
+                }
             });
         });
         self.toast = Some(Toast {
             id,
             text,
+            action,
             shadow,
             closing: false,
             _dismiss: dismiss,
@@ -1046,9 +1102,6 @@ impl Music {
                 self.description_dialog(text, links, window, cx)
             }
             Overlay::Chapters(track) => self.chapters_dialog(track, window, cx),
-            Overlay::AlreadyAdded { tracks, error, .. } => {
-                self.already_added_dialog(tracks.len(), error.as_deref(), window, cx)
-            }
             Overlay::NoKeyring(session) => self.no_keyring_dialog(session, window, cx),
             Overlay::DeletePlaylist { id, title } => {
                 self.delete_playlist_dialog(id, title, window, cx)
@@ -1359,40 +1412,6 @@ impl Music {
                 }))
         });
         self.backdrop(body.children(chapters).into_any_element(), cx)
-    }
-
-    fn already_added_dialog(
-        &self,
-        count: usize,
-        error: Option<&str>,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let mut body = self
-            .dialog_body("Already added", window, cx)
-            .child(div().p(px(12.)).child(already_added_text(count)));
-        body = body.child(
-            self.menu_action("add-anyway", "Add anyway", cx, |view, window, cx| {
-                let Some(Overlay::AlreadyAdded { id, tracks, error }) = &mut view.overlay else {
-                    return;
-                };
-                *error = None;
-                let mutation = Mutation::AddToPlaylist {
-                    id: id.clone(),
-                    tracks: tracks.clone(),
-                    duplicates: true,
-                };
-                view.error = None;
-                if view.mutate(mutation, cx) {
-                    view.close_overlay(window, cx);
-                } else if let Some(Overlay::AlreadyAdded { error, .. }) = &mut view.overlay {
-                    *error = view.error.take();
-                }
-            }),
-        );
-        body = body.child(self.dismiss_action("cancel-duplicate", "Cancel", cx));
-        let body = body.children(error.map(dialog_error));
-        self.backdrop(body.into_any_element(), cx)
     }
 
     fn no_keyring_dialog(
@@ -1988,9 +2007,15 @@ impl Music {
     }
 }
 
+#[derive(Clone)]
+pub(in crate::app) enum ToastAction {
+    AddDuplicate { id: String, tracks: Vec<Track> },
+}
+
 pub(in crate::app) struct Toast {
     id: u64,
     pub(in crate::app) text: SharedString,
+    pub(in crate::app) action: Option<ToastAction>,
     shadow: BoxShadow,
     closing: bool,
     _dismiss: Task<()>,
@@ -2000,7 +2025,12 @@ impl Toast {
     /// YouTube Music's light toast, rising into place and later sinking away like the
     /// web's paper toast. It sits 12 px from the left and above the player bar, or 16 px
     /// from the window's corner when nothing is playing.
-    pub(in crate::app) fn render(&self, player_height: f32, width: f32) -> impl IntoElement {
+    pub(in crate::app) fn render(
+        &self,
+        player_height: f32,
+        width: f32,
+        cx: &Context<Music>,
+    ) -> impl IntoElement {
         let margin = if player_height > 0. { 12. } else { 16. };
         let bottom = player_height + margin;
         let (name, closing) = if self.closing {
@@ -2008,23 +2038,67 @@ impl Toast {
         } else {
             ("toast", false)
         };
+        let has_action = self.action.is_some();
         div()
             .absolute()
             .left(px(margin))
             .min_w(px(288.))
             .max_w(px(width - 2. * margin))
             .min_h(px(48.))
-            .px(px(24.))
-            .py(px(12.))
+            .pl(px(24.))
+            .pr(px(if has_action { 14. } else { 24. }))
+            .py(px(10.))
             .flex()
             .items_center()
+            .gap(px(20.))
             .rounded(px(8.))
             .bg(rgb(0xf1f1f1))
             .shadow(vec![self.shadow.clone()])
             .text_color(rgb(0x0f0f0f))
             .text_size(px(14.))
             .line_height(px(20.))
-            .child(self.text.clone())
+            .child(div().flex_1().min_w_0().child(self.text.clone()))
+            .when(has_action, |toast| {
+                toast.child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .id("toast-action")
+                                .px(px(6.))
+                                .py(px(4.))
+                                .rounded(px(4.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(0x065fd4))
+                                .cursor_pointer()
+                                .hover(|btn| btn.bg(gpui::black().opacity(0.06)))
+                                .active(|btn| btn.bg(gpui::black().opacity(0.12)))
+                                .child("Add anyway")
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.run_toast_action(cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("toast-close")
+                                .size(px(28.))
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|btn| btn.bg(gpui::black().opacity(0.08)))
+                                .active(|btn| btn.bg(gpui::black().opacity(0.14)))
+                                .child(icon("close", 20., rgb(0x0f0f0f).into()))
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.dismiss_toast(cx);
+                                })),
+                        ),
+                )
+            })
             .with_animation(
                 ElementId::NamedInteger(name.into(), self.id),
                 Animation::new(TOAST_SLIDE).with_easing(ease_in_out),
@@ -2039,8 +2113,9 @@ impl Toast {
 }
 
 /// On music.youtube.com a toast without an action button closes three seconds after it opens
-/// (its paper toast's `duration` is 3000).
+/// (its paper toast's `duration` is 3000); an actionable toast stays longer so the user can click it.
 const TOAST_DURATION: Duration = Duration::from_secs(3);
+const TOAST_ACTION_DURATION: Duration = Duration::from_secs(10);
 const TOAST_SLIDE: Duration = Duration::from_millis(300);
 /// The web's `--ytmusic-playlist-item-height`.
 const PICKER_ROW: f32 = 64.;
@@ -2200,9 +2275,9 @@ fn track_menu_subtitle(track: &Track) -> Option<&str> {
 
 fn already_added_text(songs: usize) -> &'static str {
     if songs > 1 {
-        "Some of these songs are already in the playlist."
+        "Some of these tracks are already in the playlist"
     } else {
-        "This song is already in the playlist."
+        "This track is already in the playlist"
     }
 }
 
@@ -2458,11 +2533,11 @@ mod tests {
     fn saving_several_songs_uses_plural_already_added_wording() {
         assert_eq!(
             already_added_text(1),
-            "This song is already in the playlist."
+            "This track is already in the playlist"
         );
         assert_eq!(
             already_added_text(3),
-            "Some of these songs are already in the playlist."
+            "Some of these tracks are already in the playlist"
         );
     }
     use gpui::{Bounds, point, px, size};
