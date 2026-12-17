@@ -552,6 +552,28 @@ pub(super) struct ActiveSeek {
     phase: SeekPhase,
 }
 
+const POSITION_EMIT_INTERVAL: Duration = Duration::from_millis(200);
+const POSITION_JUMP_SECONDS: f64 = 0.5;
+const BUFFERED_EMIT_INTERVAL: Duration = Duration::from_millis(500);
+const BUFFERED_JUMP_SECONDS: f64 = 1.;
+
+#[derive(Clone, Copy)]
+pub(super) struct EmittedPosition {
+    track_id: u64,
+    seconds: f64,
+    at: Instant,
+    /// Set once an advancing sample follows the initial one, so play-to-audio
+    /// latency and desktop clock startup stay unthrottled.
+    advancing: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct EmittedBuffered {
+    track_id: u64,
+    seconds: f64,
+    at: Instant,
+}
+
 #[derive(Default)]
 pub(super) struct PlaybackState {
     pub(super) file_active: bool,
@@ -581,6 +603,8 @@ pub(super) struct PlaybackState {
     pub(super) captions_added: bool,
     /// Set when video detaches; the next file load returns its freed memory.
     pub(super) release_memory_on_load: bool,
+    pub(super) last_position: Option<EmittedPosition>,
+    pub(super) last_buffered: Option<EmittedBuffered>,
 }
 
 /// glibc keeps freed memory resident, so the decoder and renderer buffers that
@@ -682,6 +706,7 @@ impl PlaybackState {
             self.current = None;
         }
         self.loaded = false;
+        self.reset_telemetry();
     }
 
     pub(super) fn invalidate_seeks(&mut self) {
@@ -689,6 +714,27 @@ impl PlaybackState {
         self.next_seek = None;
         self.accepted_seek_target = None;
         self.restarted = false;
+        self.reset_telemetry();
+    }
+
+    fn reset_telemetry(&mut self) {
+        self.last_position = None;
+        self.last_buffered = None;
+    }
+
+    fn flush_position_for_pause(
+        &mut self,
+        track_id: u64,
+        events: &async_channel::Sender<PlayerEvent>,
+    ) {
+        if let Some(seconds) = self.position
+            && self
+                .last_position
+                .is_some_and(|last| last.track_id == track_id && last.seconds != seconds)
+        {
+            let _ = events.send_blocking(PlayerEvent::Position { track_id, seconds });
+        }
+        self.last_position = None;
     }
 
     pub(super) fn queue_seek(
@@ -776,6 +822,15 @@ impl PlaybackState {
     }
 
     pub(super) fn message(&mut self, value: Value, events: &async_channel::Sender<PlayerEvent>) {
+        self.message_at(value, events, Instant::now());
+    }
+
+    fn message_at(
+        &mut self,
+        value: Value,
+        events: &async_channel::Sender<PlayerEvent>,
+        now: Instant,
+    ) {
         if let Some((kind, id)) = value["request_id"]
             .as_str()
             .and_then(|id| id.split_once(':'))
@@ -800,6 +855,7 @@ impl PlaybackState {
             }
             Some("playback-restart") if self.loaded && self.current == self.desired => {
                 self.restarted = true;
+                self.last_position = None;
                 if let Some(seek) = &mut self.seek
                     && seek.phase == SeekPhase::Restart
                 {
@@ -812,6 +868,7 @@ impl PlaybackState {
                 self.position = None;
                 self.duration = None;
                 self.accepted_seek_target = None;
+                self.reset_telemetry();
                 self.current = value["playlist_entry_id"]
                     .as_u64()
                     .and_then(|id| self.entries.get(&id).copied());
@@ -829,6 +886,7 @@ impl PlaybackState {
                 if let Some(track_id) = self.current.filter(|id| Some(*id) == self.desired) =>
             {
                 self.loaded = true;
+                self.reset_telemetry();
                 if std::mem::take(&mut self.release_memory_on_load) {
                     release_freed_memory();
                 }
@@ -886,9 +944,10 @@ impl PlaybackState {
                         _ => {}
                     }
                     self.loaded = false;
+                    self.reset_telemetry();
                 }
             }
-            Some("property-change") => self.property_change(&value, events),
+            Some("property-change") => self.property_change_at(&value, events, now),
             _ => {}
         }
     }
@@ -997,6 +1056,11 @@ impl PlaybackState {
                     self.pause_target = None;
                     self.paused = paused;
                     if let Some(track_id) = self.current.filter(|id| Some(*id) == self.desired) {
+                        if paused {
+                            self.flush_position_for_pause(track_id, events);
+                        } else {
+                            self.last_position = None;
+                        }
                         let _ = events.send_blocking(PlayerEvent::Paused { track_id, paused });
                     }
                 }
@@ -1047,7 +1111,12 @@ impl PlaybackState {
         false
     }
 
-    fn property_change(&mut self, value: &Value, events: &async_channel::Sender<PlayerEvent>) {
+    fn property_change_at(
+        &mut self,
+        value: &Value,
+        events: &async_channel::Sender<PlayerEvent>,
+        now: Instant,
+    ) {
         if value["name"] == "time-pos"
             && value["id"].as_u64() == Some(self.position_observer.max(1))
             && let Some(seek) = self.seek.take_if(|seek| seek.phase == SeekPhase::Position)
@@ -1060,6 +1129,7 @@ impl PlaybackState {
             if let Ok(seconds) = result {
                 self.position = Some(seconds);
             }
+            self.reset_telemetry();
             Self::seek_finished(seek.request, result, events);
             return;
         }
@@ -1091,48 +1161,103 @@ impl PlaybackState {
         else {
             return;
         };
-        let event = match value["name"].as_str() {
+        match value["name"].as_str() {
             Some("time-pos")
                 if self.seek.is_none()
                     && self.next_seek.is_none()
                     && value["id"].as_u64() == Some(self.position_observer.max(1)) =>
             {
-                value["data"]
+                let Some(seconds) = value["data"]
                     .as_f64()
                     .filter(|seconds| seconds.is_finite() && *seconds >= 0.)
-                    .map(|seconds| PlayerEvent::Position { track_id, seconds })
+                else {
+                    return;
+                };
+                self.position = Some(seconds);
+                let emit = match self.last_position {
+                    Some(last) if last.track_id == track_id => {
+                        if last.seconds == seconds {
+                            false
+                        } else {
+                            (!last.advancing && seconds > last.seconds)
+                                || seconds.floor() != last.seconds.floor()
+                                || (seconds - last.seconds).abs() >= POSITION_JUMP_SECONDS
+                                || now.saturating_duration_since(last.at) >= POSITION_EMIT_INTERVAL
+                        }
+                    }
+                    _ => true,
+                };
+                if emit {
+                    let advancing = self.last_position.is_some_and(|last| {
+                        last.track_id == track_id && (last.advancing || seconds > last.seconds)
+                    });
+                    self.last_position = Some(EmittedPosition {
+                        track_id,
+                        seconds,
+                        at: now,
+                        advancing,
+                    });
+                    let _ = events.send_blocking(PlayerEvent::Position { track_id, seconds });
+                }
             }
-            Some("duration") => value["data"]
-                .as_f64()
-                .map(|seconds| PlayerEvent::Duration { track_id, seconds }),
-            Some("seekable") => Some(PlayerEvent::Seekable {
-                track_id,
-                seekable: self.seekable,
-            }),
-            Some("pause") => value["data"]
-                .as_bool()
-                .map(|paused| PlayerEvent::Paused { track_id, paused }),
+            Some("demuxer-cache-time") => {
+                let Some(seconds) = value["data"]
+                    .as_f64()
+                    .filter(|seconds| seconds.is_finite() && *seconds >= 0.)
+                else {
+                    return;
+                };
+                let emit = match self.last_buffered {
+                    Some(last) if last.track_id == track_id => {
+                        if last.seconds == seconds {
+                            false
+                        } else {
+                            (seconds - last.seconds).abs() >= BUFFERED_JUMP_SECONDS
+                                || now.saturating_duration_since(last.at) >= BUFFERED_EMIT_INTERVAL
+                        }
+                    }
+                    _ => true,
+                };
+                if emit {
+                    self.last_buffered = Some(EmittedBuffered {
+                        track_id,
+                        seconds,
+                        at: now,
+                    });
+                    let _ = events.send_blocking(PlayerEvent::Buffered { track_id, seconds });
+                }
+            }
+            Some("duration") => {
+                if let Some(seconds) = value["data"].as_f64() {
+                    self.duration = Some(seconds);
+                    let _ = events.send_blocking(PlayerEvent::Duration { track_id, seconds });
+                }
+            }
+            Some("seekable") => {
+                let _ = events.send_blocking(PlayerEvent::Seekable {
+                    track_id,
+                    seekable: self.seekable,
+                });
+            }
+            Some("pause") => {
+                if let Some(paused) = value["data"].as_bool() {
+                    if paused {
+                        self.flush_position_for_pause(track_id, events);
+                    } else {
+                        self.last_position = None;
+                    }
+                    let _ = events.send_blocking(PlayerEvent::Paused { track_id, paused });
+                }
+            }
             Some("paused-for-cache") => {
-                value["data"]
-                    .as_bool()
-                    .map(|buffering| PlayerEvent::Buffering {
+                if let Some(buffering) = value["data"].as_bool() {
+                    let _ = events.send_blocking(PlayerEvent::Buffering {
                         track_id,
                         buffering,
-                    })
+                    });
+                }
             }
-            Some("demuxer-cache-time") => value["data"]
-                .as_f64()
-                .filter(|seconds| seconds.is_finite() && *seconds >= 0.)
-                .map(|seconds| PlayerEvent::Buffered { track_id, seconds }),
-            _ => None,
-        };
-        if let Some(event) = event {
-            match event {
-                PlayerEvent::Position { seconds, .. } => self.position = Some(seconds),
-                PlayerEvent::Duration { seconds, .. } => self.duration = Some(seconds),
-                _ => {}
-            }
-            let _ = events.send_blocking(event);
+            _ => {}
         }
     }
 }
@@ -2280,6 +2405,156 @@ pub(super) mod tests {
         assert!(matches!(
             playback.received.try_recv(),
             Ok(PlayerEvent::Started { track_id: 2, .. })
+        ));
+    }
+
+    #[test]
+    fn position_and_buffered_ticks_throttle_steady_playback_and_flush_on_transitions() {
+        let mut playback = Playback::with_loaded_track(true);
+        let start = Instant::now();
+        let time_pos_at = |playback: &mut Playback, seconds: f64, elapsed_ms: u64| {
+            playback.state.message_at(
+                json!({"event":"property-change","id":1,"name":"time-pos","data":seconds}),
+                &playback.events,
+                start + Duration::from_millis(elapsed_ms),
+            );
+        };
+        let buffered_at = |playback: &mut Playback, seconds: f64, elapsed_ms: u64| {
+            playback.state.message_at(
+                json!({"event":"property-change","id":6,"name":"demuxer-cache-time","data":seconds}),
+                &playback.events,
+                start + Duration::from_millis(elapsed_ms),
+            );
+        };
+
+        // First sample and first advancing sample both emit immediately so
+        // play-to-audio latency and desktop clock startup stay unthrottled.
+        time_pos_at(&mut playback, 0., 0);
+        time_pos_at(&mut playback, 0.05, 50);
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Position {
+                track_id: 1,
+                seconds
+            }) if seconds == 0.
+        ));
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Position {
+                track_id: 1,
+                seconds
+            }) if seconds == 0.05
+        ));
+
+        // 10 seconds of steady 20 Hz time-pos ticks (200 raw events) throttle
+        // to <= 6/sec while always emitting whole-second crossings.
+        let mut whole_seconds_seen = std::collections::HashSet::new();
+        let mut emitted_positions = 0usize;
+        for step in 2..=200 {
+            let ms = step * 50;
+            let seconds = ms as f64 / 1000.;
+            time_pos_at(&mut playback, seconds, ms);
+        }
+        while let Ok(event) = playback.received.try_recv() {
+            if let PlayerEvent::Position {
+                track_id: 1,
+                seconds,
+            } = event
+            {
+                emitted_positions += 1;
+                whole_seconds_seen.insert(seconds.floor() as u64);
+            }
+        }
+        assert!(
+            emitted_positions <= 60,
+            "expected <= 60 throttled Position events across 200 raw ticks, got {emitted_positions}"
+        );
+        for second in 1..=10 {
+            assert!(
+                whole_seconds_seen.contains(&second),
+                "whole-second crossing {second}s must always emit"
+            );
+        }
+
+        // Duplicate values are suppressed even after the throttle interval.
+        time_pos_at(&mut playback, 10., 10_500);
+        assert!(playback.received.try_recv().is_err());
+
+        // Jumps >= 0.5s emit immediately even inside the 200ms window.
+        time_pos_at(&mut playback, 15., 10_520);
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Position {
+                track_id: 1,
+                seconds
+            }) if seconds == 15.
+        ));
+
+        // A suppressed tick still updates internal position and flushes on pause.
+        time_pos_at(&mut playback, 15.05, 10_570);
+        assert!(playback.received.try_recv().is_err());
+        assert_eq!(playback.state.position, Some(15.05));
+        playback.state.message_at(
+            json!({"event":"property-change","name":"pause","data":true}),
+            &playback.events,
+            start + Duration::from_millis(10_580),
+        );
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Position {
+                track_id: 1,
+                seconds
+            }) if seconds == 15.05
+        ));
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Paused {
+                track_id: 1,
+                paused: true
+            })
+        ));
+
+        // Resume clears the throttle so the next tick emits immediately.
+        playback.state.message_at(
+            json!({"event":"property-change","name":"pause","data":false}),
+            &playback.events,
+            start + Duration::from_millis(10_600),
+        );
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Paused {
+                track_id: 1,
+                paused: false
+            })
+        ));
+        time_pos_at(&mut playback, 15.08, 10_620);
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Position {
+                track_id: 1,
+                seconds
+            }) if seconds == 15.08
+        ));
+
+        // Buffered ticks throttle small updates to every 500ms, but jump >= 1.0s emits immediately.
+        let mut emitted_buffered = 0usize;
+        for step in 0..40 {
+            buffered_at(&mut playback, 20. + step as f64 * 0.2, 11_000 + step * 100);
+        }
+        while let Ok(PlayerEvent::Buffered { track_id: 1, .. }) = playback.received.try_recv() {
+            emitted_buffered += 1;
+        }
+        assert!(
+            emitted_buffered <= 10,
+            "expected <= 10 Buffered events across 40 raw ticks, got {emitted_buffered}"
+        );
+        buffered_at(&mut playback, 35., 15_020);
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Buffered {
+                track_id: 1,
+                seconds
+            }) if seconds == 35.
         ));
     }
 }

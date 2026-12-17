@@ -5,13 +5,45 @@ use super::*;
 use crate::library::RadioShuffle;
 use gpui::SharedString;
 
+/// Quantized seek-bar hover target: updates only when the preview label's pixel
+/// anchor or displayed whole second changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SeekHover {
+    at: f32,
+    pixel: i32,
+    second: u64,
+}
+
+impl SeekHover {
+    fn at(x: f32, left: f32, width: f32, duration: f64) -> Option<Self> {
+        if !width.is_finite() || width <= 0. {
+            return None;
+        }
+        let clamped_x = (x - left).clamp(0., width);
+        let at = (clamped_x / width).clamp(0., 1.);
+        // Matches seek_bar()'s clamped preview anchor so moves within the edge
+        // margin only repaint when the displayed second changes.
+        let pixel = clamped_x.clamp(30., (width - 30.).max(30.)).round() as i32;
+        let second = if duration.is_finite() && duration > 0. {
+            (f64::from(at) * duration).floor().max(0.) as u64
+        } else {
+            0
+        };
+        Some(Self { at, pixel, second })
+    }
+
+    fn bucket(self) -> (i32, u64) {
+        (self.pixel, self.second)
+    }
+}
+
 pub(super) struct PlayerBar {
     music: WeakEntity<Music>,
     _subscription: Subscription,
     pub(super) controls_expanded: bool,
     controls_focus: FocusHandle,
-    /// Where the pointer rests on the seek bar, as a fraction of its width.
-    seek_hover: Option<f32>,
+    /// Where the pointer rests on the seek bar, quantized to visual changes.
+    seek_hover: Option<SeekHover>,
     pub(super) seek: SliderStop,
     pub(super) volume: SliderStop,
     volume_hovered: bool,
@@ -112,7 +144,7 @@ impl Render for PlayerBar {
         }
         let expanded = self.controls_expanded && width < COMPACT_BELOW;
         let focus = self.controls_focus.clone();
-        let hover = self.seek_hover;
+        let hover = self.seek_hover.map(|hover| hover.at);
         self.seek.refresh(window);
         self.volume.refresh(window);
         // Like the web's, the volume slider stays shown while it has focus.
@@ -421,9 +453,7 @@ impl Music {
         } else {
             self.library.muted = true;
         }
-        let volume = self.library.effective_volume();
-        self.player_command(|player| player.set_volume(volume));
-        self.notify_playback(cx);
+        self.apply_volume_change(cx);
         self.save_preferences();
     }
 
@@ -698,18 +728,32 @@ impl Music {
                     }))
                     .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
                         let bounds = view.seek_bounds.get();
-                        let at =
-                            ((event.position.x - bounds.left()) / bounds.size.width).clamp(0., 1.);
+                        let duration = view.library.queue.current().map_or(0., |track| {
+                            playback::transport::track_duration(
+                                track,
+                                view.measured_duration.as_ref(),
+                            )
+                        });
+                        let next = SeekHover::at(
+                            f32::from(event.position.x),
+                            f32::from(bounds.left()),
+                            f32::from(bounds.size.width),
+                            duration,
+                        );
                         view.player_bar.update(cx, |bar, cx| {
-                            bar.seek_hover = Some(at);
-                            cx.notify();
+                            if bar.seek_hover.map(SeekHover::bucket) != next.map(SeekHover::bucket)
+                            {
+                                bar.seek_hover = next;
+                                cx.notify();
+                            }
                         });
                     }))
                     .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
                         if !hovered {
                             view.player_bar.update(cx, |bar, cx| {
-                                bar.seek_hover = None;
-                                cx.notify();
+                                if bar.seek_hover.take().is_some() {
+                                    cx.notify();
+                                }
                             });
                         }
                     }))
@@ -1116,8 +1160,10 @@ impl Music {
                     .id("volume")
                     .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
                         view.player_bar.update(cx, |bar, cx| {
-                            bar.volume_hovered = *hovered;
-                            cx.notify();
+                            if bar.volume_hovered != *hovered {
+                                bar.volume_hovered = *hovered;
+                                cx.notify();
+                            }
                         });
                     }))
                     .flex_shrink_0()
@@ -1142,6 +1188,7 @@ impl Music {
                                     window.focus(&volume_focus, cx);
                                     view.drag = Some(Drag::Volume);
                                     view.drag_to(event.position, cx);
+                                    view.player_bar.update(cx, |_, cx| cx.notify());
                                 }),
                             )
                             .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
@@ -1403,5 +1450,49 @@ mod tests {
         assert_eq!(super::side_width(1149., 48.), 241.);
         assert_eq!(super::side_width(1150., 0.), 280.);
         assert_eq!(super::side_width(1150., 48.), 328.);
+    }
+
+    #[test]
+    fn seek_hover_quantizes_subpixel_and_edge_moves() {
+        use super::SeekHover;
+
+        assert_eq!(SeekHover::at(50., 0., 0., 200.), None);
+
+        // 100 sub-pixel moves within one pixel collapse to a single update.
+        let mut last = None;
+        let mut updates = 0usize;
+        for step in 0..100 {
+            let x = 400.0 + (step as f32) * 0.004;
+            let next = SeekHover::at(x, 0., 1000., 200.);
+            if last.map(SeekHover::bucket) != next.map(SeekHover::bucket) {
+                last = next;
+                updates += 1;
+            }
+        }
+        assert_eq!(updates, 1);
+
+        // Moves inside the 30px clamped left margin within the same displayed second stay quiet.
+        let mut last = None;
+        let mut edge_updates = 0usize;
+        for step in 0..20 {
+            let x = 1.0 + (step as f32) * 0.1;
+            let next = SeekHover::at(x, 0., 1000., 200.);
+            if last.map(SeekHover::bucket) != next.map(SeekHover::bucket) {
+                last = next;
+                edge_updates += 1;
+            }
+        }
+        assert_eq!(edge_updates, 1);
+
+        // Crossing a full pixel or displayed second updates immediately.
+        let a = SeekHover::at(400.2, 0., 1000., 200.).unwrap();
+        let b = SeekHover::at(401.2, 0., 1000., 200.).unwrap();
+        assert_ne!(a.bucket(), b.bucket());
+
+        let c = SeekHover::at(10.0, 0., 1000., 1000.).unwrap();
+        let d = SeekHover::at(11.1, 0., 1000., 1000.).unwrap();
+        assert_eq!(c.pixel, d.pixel);
+        assert_ne!(c.second, d.second);
+        assert_ne!(c.bucket(), d.bucket());
     }
 }

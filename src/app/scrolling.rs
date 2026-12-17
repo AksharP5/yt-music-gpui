@@ -804,9 +804,11 @@ impl Music {
     /// The area a scroll key moves: an open dialog's body; the guide while one of its
     /// playlists has focus; with no control focused, the guide or a scrolling album header
     /// under the pointer; otherwise the page, or the player page's open tab.
-    fn scroll_target(&mut self, window: &Window, cx: &App) -> Option<Scroller> {
+    fn scroll_target(&mut self, window: &Window, cx: &App) -> Option<(Surface, Scroller)> {
         if self.overlay.is_some() {
-            return self.dialog_scroller();
+            return self
+                .dialog_scroller()
+                .map(|scroller| (Surface::Dialog, scroller));
         }
         let guide = Scroller::from(&self.sidebar_scroll);
         let control_focused = window
@@ -815,19 +817,24 @@ impl Music {
         self.guide_takes_scroll_keys = self.sidebar_focus.focused(window).is_some()
             || (self.guide_takes_scroll_keys && !control_focused);
         if self.guide_drawer || self.guide_takes_scroll_keys {
-            return Some(guide);
+            return Some((Surface::Guide, guide));
         }
         let page = self.scroll_areas.page.clone();
         if control_focused {
-            return page;
+            return page.map(|scroller| (Surface::Page, scroller));
         }
         let pointer = window.mouse_position();
         self.guide_shown(window)
-            .then_some(guide)
+            .then_some((Surface::Guide, guide))
             .into_iter()
-            .chain(self.scroll_areas.header.clone())
-            .find(|area| area.bounds().contains(&pointer))
-            .or(page)
+            .chain(
+                self.scroll_areas
+                    .header
+                    .clone()
+                    .map(|scroller| (Surface::Page, scroller)),
+            )
+            .find(|(_, area)| area.bounds().contains(&pointer))
+            .or_else(|| page.map(|scroller| (Surface::Page, scroller)))
     }
 
     /// A dialog's scrolling body. Menus move between their items, and text fields keep the keys.
@@ -875,6 +882,17 @@ impl Music {
         })
     }
 
+    fn notify_scroll(&self, surface: Surface, cx: &mut Context<Self>) {
+        match surface {
+            Surface::Page => self.content_view.update(cx, |_, cx| cx.notify()),
+            Surface::Guide if !self.guide_drawer => {
+                let sidebar = self.content_view.read(cx).sidebar_view.clone();
+                sidebar.update(cx, |_, cx| cx.notify());
+            }
+            Surface::Guide | Surface::Dialog => cx.notify(),
+        }
+    }
+
     /// Scrolls for an unmodified scroll key, returning whether it was one.
     pub(in crate::app) fn scroll_by_key(
         &mut self,
@@ -885,9 +903,14 @@ impl Music {
         let Some(step) = Step::for_key(key) else {
             return false;
         };
-        if let Some(scroller) = self.scroll_target(window, cx) {
+        if let Some((surface, scroller)) = self.scroll_target(window, cx) {
+            let was_solid = self.header_solid();
             scroller.scroll(step);
-            cx.notify();
+            if self.header_solid() != was_solid {
+                cx.notify();
+            } else {
+                self.notify_scroll(surface, cx);
+            }
         }
         true
     }

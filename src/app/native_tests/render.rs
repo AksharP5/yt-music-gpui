@@ -5566,3 +5566,190 @@ fn cached_chrome_keeps_scrollbar_and_guide_in_sync() -> Result<()> {
         },
     )
 }
+
+#[test]
+#[ignore = "requires an isolated desktop; set YT_MUSIC_NATIVE_TESTS=1"]
+fn targeted_repaints_isolate_volume_seek_hover_scroll_keys_and_toast() -> Result<()> {
+    use crate::catalog::Track;
+
+    super::run_window_test(
+        "Targeted repaints for playback ticks, volume drag, seek hover, scroll keys and toast",
+        Some(Duration::from_secs(90)),
+        move |cx| {
+            let window = cx
+                .open_window(
+                    super::popup(point(px(0.), px(0.)), size(px(1320.), px(860.)), true, None),
+                    |window, cx| {
+                        cx.new(|cx| {
+                            let mut music = Music::new(Startup::Guest, None, window, cx);
+                            super::isolate_playback(&mut music);
+                            let (tx, _rx) = async_channel::bounded(8);
+                            super::intercept_guest_requests(&mut music, tx);
+                            let tracks: Vec<Track> = (0..200)
+                                .map(|i| {
+                                    serde_json::from_value::<Track>(serde_json::json!({
+                                        "id": format!("perf{i:07}"),
+                                        "title": format!("Perf Song {i}"),
+                                        "artist": format!("Artist {i}"),
+                                        "album": format!("Album {}", i % 20),
+                                        "duration": 200,
+                                    }))
+                                    .unwrap()
+                                })
+                                .collect();
+                            music.library.liked = tracks.clone().into();
+                            music.library.queue.replace(tracks, 0);
+                            music.active_id = Some(7);
+                            music.playback = Playback::Loaded {
+                                paused: false,
+                                buffering: false,
+                            };
+                            music.position = 10.;
+                            music.measured_duration = Some(("perf0000000".into(), 200.));
+                            music.sidebar_collapsed = false;
+                            music.navigate(Route::Liked, cx);
+                            music
+                        })
+                    },
+                )
+                .unwrap();
+            cx.spawn(async move |cx| {
+                let mut ui = NativeWindow { window, cx };
+                ui.frame().await;
+                ui.frame().await;
+                let counts = |music: &mut Music, _: &mut Window, cx: &mut Context<Music>| {
+                    let content = music.content_view.read(cx);
+                    (
+                        music.renders,
+                        content.renders,
+                        content.header_view.read(cx).renders,
+                        content.sidebar_view.read(cx).renders,
+                        music.player_bar.read(cx).renders,
+                        music.toast_view.read(cx).renders,
+                    )
+                };
+
+                // 1. 10 seconds of steady Position ticks (50 ticks at 200ms) never call
+                // transport() inside player_event and never redraw root/content/header/sidebar.
+                let before_pos = ui.update(|music, window, cx| {
+                    music.transport_calls.set(0);
+                    counts(music, window, cx)
+                });
+                let mut transport_during_ticks = 0usize;
+                for step in 1..=50 {
+                    let seconds = 10. + step as f64 * 0.2;
+                    ui.update(|music, _, cx| {
+                        let t0 = music.transport_calls.get();
+                        music.player_event(
+                            PlayerEvent::Position {
+                                track_id: 7,
+                                seconds,
+                            },
+                            cx,
+                        );
+                        transport_during_ticks += music.transport_calls.get() - t0;
+                    });
+                }
+                ui.frame().await;
+                let after_pos = ui.update(counts);
+                assert_eq!(
+                    transport_during_ticks, 0,
+                    "steady Position ticks past 3s must not scan transport()"
+                );
+                assert_eq!(after_pos.1, before_pos.1, "Position ticks redrew page body");
+                assert_eq!(after_pos.2, before_pos.2, "Position ticks redrew header");
+                assert_eq!(after_pos.3, before_pos.3, "Position ticks redrew sidebar");
+                assert!(after_pos.4 > before_pos.4, "Position ticks must redraw player bar");
+
+                // 2. Volume drag across 10 steps redraws only PlayerBar (zero body/chrome renders).
+                let vol_bounds = ui.update(|music, _, _| music.volume_bounds.get());
+                assert!(vol_bounds.size.width > px(0.), "volume slider must be laid out");
+                let before_vol = ui.update(|music, window, cx| {
+                    music.transport_calls.set(0);
+                    counts(music, window, cx)
+                });
+                let mut vol_transport_calls = 0usize;
+                ui.update(|music, _, cx| {
+                    music.drag = Some(crate::app::interaction::Drag::Volume);
+                    for step in 1..=10 {
+                        let x = vol_bounds.left() + vol_bounds.size.width * (step as f32 / 10.);
+                        let t0 = music.transport_calls.get();
+                        music.drag_to(point(x, vol_bounds.center().y), cx);
+                        vol_transport_calls += music.transport_calls.get() - t0;
+                    }
+                    music.end_drag(cx);
+                });
+                ui.frame().await;
+                let after_vol = ui.update(counts);
+                assert_eq!(vol_transport_calls, 0, "volume drag must not call transport()");
+                assert_eq!(after_vol.1, before_vol.1, "volume drag redrew page body");
+                assert_eq!(after_vol.2, before_vol.2, "volume drag redrew header");
+                assert_eq!(after_vol.3, before_vol.3, "volume drag redrew sidebar");
+                assert!(after_vol.4 > before_vol.4, "volume drag must redraw player bar");
+
+                // 3. Sub-pixel moves on #seek-track redraw nothing (not even PlayerBar).
+                let seek_bounds = ui.update(|music, _, _| music.seek_bounds.get());
+                assert!(seek_bounds.size.width > px(0.), "seek bar must be laid out");
+                let start_x = seek_bounds.left() + seek_bounds.size.width * 0.4;
+                let seek_y = seek_bounds.center().y;
+                ui.hover(point(start_x, seek_y)).await;
+                let before_hover = ui.update(counts);
+                for step in 1..=20 {
+                    ui.hover(point(start_x + px(step as f32 * 0.01), seek_y))
+                        .await;
+                }
+                let after_hover = ui.update(counts);
+                assert_eq!(after_hover.1, before_hover.1, "seek hover redrew page body");
+                assert_eq!(after_hover.2, before_hover.2, "seek hover redrew header");
+                assert_eq!(after_hover.3, before_hover.3, "seek hover redrew sidebar");
+                assert_eq!(
+                    after_hover.4, before_hover.4,
+                    "sub-pixel seek hover within one pixel must not redraw player bar"
+                );
+
+                // 4. Keyboard scrolling after leaving top redraws only MusicContent, not chrome/bar.
+                ui.update(|music, window, cx| window.focus(&music.focus, cx));
+                ui.hover(point(px(800.), px(400.))).await;
+                // First key crosses top -> header_solid flips; measure subsequent steady scroll keys.
+                key(window, ui.cx, "pagedown").await;
+                let before_scroll = ui.update(counts);
+                for name in ["down", "down", "pagedown", "up"] {
+                    key(window, ui.cx, name).await;
+                }
+                let after_scroll = ui.update(counts);
+                assert!(after_scroll.1 > before_scroll.1, "scroll keys must redraw page body");
+                assert_eq!(after_scroll.2, before_scroll.2, "scroll keys redrew header");
+                assert_eq!(after_scroll.3, before_scroll.3, "scroll keys redrew sidebar");
+                assert_eq!(after_scroll.4, before_scroll.4, "scroll keys redrew player bar");
+
+                // 5. Toast show, slide animation, and dismiss redraw only ToastView.
+                let before_toast = ui.update(counts);
+                ui.update(|music, _, cx| music.show_toast("Saved to playlist", cx));
+                ui.frame().await;
+                ui.cx
+                    .background_executor()
+                    .timer(Duration::from_millis(80))
+                    .await;
+                ui.frame().await;
+                ui.update(|music, _, cx| music.dismiss_toast(cx));
+                ui.frame().await;
+                let after_toast = ui.update(counts);
+                assert!(after_toast.5 > before_toast.5, "toast must render ToastView");
+                assert_eq!(after_toast.1, before_toast.1, "toast redrew page body");
+                assert_eq!(after_toast.2, before_toast.2, "toast redrew header");
+                assert_eq!(after_toast.3, before_toast.3, "toast redrew sidebar");
+                assert_eq!(after_toast.4, before_toast.4, "toast redrew player bar");
+
+                println!(
+                    "TARGETED_REPAINTS_OK pos_transport={transport_during_ticks} vol_transport={vol_transport_calls} hover_bar_delta={} scroll_chrome_delta={} toast_body_delta={} toast_leaf_delta={}",
+                    after_hover.4 - before_hover.4,
+                    (after_scroll.2 - before_scroll.2)
+                        + (after_scroll.3 - before_scroll.3)
+                        + (after_scroll.4 - before_scroll.4),
+                    after_toast.1 - before_toast.1,
+                    after_toast.5 - before_toast.5,
+                );
+            })
+        },
+    )
+}
