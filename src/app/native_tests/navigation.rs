@@ -982,15 +982,101 @@ fn playback_report_invalidates_cached_and_inflight_history_only() -> Result<()> 
                     );
                     view.navigate(route.clone(), cx);
                     assert!(
-                        view.page_loading(),
-                        "History from before a successful report must fetch on revisit"
+                        !view.page_loading(),
+                        "Cached History from before a report must open immediately without blocking"
+                    );
+                    assert!(
+                        view.route == route,
+                        "Cached History must switch routes immediately while revalidating"
+                    );
+                    assert!(
+                        view.catalog_requests.is_loading(CatalogTarget::Page),
+                        "History from before a successful report must revalidate in the background on revisit"
                     );
                     reply(view, page("Fresh History", "fresh-tail"), cx);
+                    assert_eq!(view.page.title, "Fresh History");
+                    assert!(!view.catalog_requests.is_loading(CatalogTarget::Page));
                     view.forward_page.as_mut().unwrap().fetched_at = None;
                     view.navigate(playlist.clone(), cx);
                 }
             }
         }
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn history_prefetch_warms_all_history_routes_and_short_circuits_open() -> Result<()> {
+    check_cache(|view, _, cx| {
+        let playlist = Route::Browse(BrowseLink::new("VLretained", "Retained playlist"));
+        view.navigate(playlist.clone(), cx);
+        reply(view, page("Playlist", "playlist-tail"), cx);
+        assert!(view.catalog_requests.pending.is_empty());
+
+        // 1. Background prefetch warms the shared History cache without touching foreground pending.
+        view.catalog_requests.prefetch_queue = Some(async_channel::bounded(1));
+        view.prefetch_history(cx);
+        assert!(view.catalog_requests.pending.is_empty());
+        let prefetch = view
+            .catalog_requests
+            .prefetch_queue
+            .as_ref()
+            .unwrap()
+            .1
+            .try_recv()
+            .expect("prefetch_history must queue a background History read");
+        assert!(matches!(prefetch.query, Query::PrefetchHistory));
+        view.catalog_result(
+            CatalogResult::fixture(prefetch, Ok(page("Prefetched History", "history-1"))),
+            cx,
+        );
+        for route in [
+            Route::Recent,
+            Route::Library(Section::History),
+            Route::Browse(Section::History.link()),
+        ] {
+            view.navigate(route.clone(), cx);
+            assert!(view.route == route);
+            assert_eq!(view.page.title, "Prefetched History");
+            assert!(
+                !view.catalog_requests.is_loading(CatalogTarget::Page),
+                "Prefetched History must open immediately across all History routes"
+            );
+            view.navigate(playlist.clone(), cx);
+        }
+
+        // 2. If History is opened while a prefetch is already in flight, the prefetch fulfills it
+        //    and cancels the duplicate foreground read.
+        view.page_cache.clear();
+        view.prefetch_history(cx);
+        let prefetch = view
+            .catalog_requests
+            .prefetch_queue
+            .as_ref()
+            .unwrap()
+            .1
+            .try_recv()
+            .expect("prefetch queued");
+        view.navigate(Route::Recent, cx);
+        assert!(view.page_loading());
+        let foreground = view
+            .catalog_requests
+            .pending
+            .try_recv()
+            .expect("foreground History read queued while prefetch is in flight");
+        view.catalog_result(
+            CatalogResult::fixture(prefetch, Ok(page("Fast Prefetch History", "history-2"))),
+            cx,
+        );
+        assert!(!view.page_loading());
+        assert!(view.route == Route::Recent);
+        assert_eq!(view.page.title, "Fast Prefetch History");
+        assert!(
+            !view
+                .catalog_requests
+                .is_current(CatalogTarget::Page, foreground.id),
+            "Prefetch completion must cancel the duplicate foreground read"
+        );
     })
 }
 
