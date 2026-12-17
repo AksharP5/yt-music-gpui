@@ -292,6 +292,32 @@ impl Music {
         self.request(Query::PlaylistChoices(video_ids), cx);
     }
 
+    pub(in crate::app) fn record_recent_playlist(&mut self, id: &str) {
+        let id = id.trim_start_matches("VL");
+        if id.is_empty() || id == "LM" {
+            return;
+        }
+        let promote = |list: &mut Vec<String>| {
+            list.retain(|entry| entry != id);
+            list.insert(0, id.to_owned());
+            list.truncate(12);
+        };
+        promote(&mut self.recent_playlists);
+        promote(&mut self.recent_save_ids);
+        if let Some(index) = self
+            .sidebar_playlists
+            .iter()
+            .position(|playlist| playlist.id.trim_start_matches("VL") == id)
+            && index > 0
+        {
+            let playlist = self.sidebar_playlists.remove(index);
+            self.sidebar_playlists.insert(0, playlist);
+        }
+        if let Some(choices) = &mut self.catalog_requests.playlist_choices {
+            choices.merge_recent_saves(&self.recent_save_ids);
+        }
+    }
+
     pub(in crate::app) fn playlist_picker_choices(&self) -> ChoiceList<'_> {
         if let Some(choices) = &self.catalog_requests.playlist_choices {
             return ChoiceList::Server(choices);
@@ -303,11 +329,28 @@ impl Music {
         ChoiceList::Library {
             playlists: &self.sidebar_playlists,
             tracks,
+            recent_ids: &self.recent_playlists,
         }
     }
 
     /// The covers the Save to playlist dialog shows first, warmed while its menu is open.
     fn prefetch_playlist_covers(&mut self) {
+        for url in self
+            .recent_playlists
+            .iter()
+            .filter_map(|id| {
+                self.sidebar_playlists
+                    .iter()
+                    .find(|playlist| {
+                        playlist.details.editable && playlist.id.trim_start_matches("VL") == id
+                    })
+                    .and_then(|playlist| playlist.thumbnail.as_deref())
+            })
+            .take(4)
+        {
+            self.artwork
+                .get(url, size(px(PICKER_RECENT_COVER), px(PICKER_RECENT_COVER)));
+        }
         for url in self
             .sidebar_playlists
             .iter()
@@ -317,6 +360,42 @@ impl Music {
         {
             self.artwork
                 .get(url, size(px(PICKER_COVER), px(PICKER_COVER)));
+        }
+    }
+
+    fn save_to_destination(
+        &mut self,
+        destination: &Destination,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Overlay::PlaylistPicker { tracks, .. }) = &self.overlay else {
+            return;
+        };
+        let mutation = match destination {
+            Destination::Playlist(id) => Mutation::AddToPlaylist {
+                id: id.clone(),
+                tracks: tracks.clone(),
+                duplicates: false,
+            },
+            Destination::LikedMusic => {
+                let [track] = tracks.as_slice() else {
+                    return;
+                };
+                Mutation::RateSong {
+                    track: track.clone(),
+                    rating: Rating::Like,
+                }
+            }
+        };
+        if let Some(Overlay::PlaylistPicker { error, .. }) = &mut self.overlay {
+            *error = None;
+        }
+        self.error = None;
+        if self.mutate(mutation, cx) {
+            self.close_overlay(window, cx);
+        } else if let Some(Overlay::PlaylistPicker { error, .. }) = &mut self.overlay {
+            *error = self.error.take();
         }
     }
 
@@ -1551,19 +1630,28 @@ impl Music {
 
 impl Music {
     /// Covers, titles and bylines under "All playlists", with a fixed New playlist footer.
-    fn playlist_picker_dialog(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+    fn playlist_picker_dialog(&mut self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let theme = self.theme;
         let divider = gpui::white().opacity(0.1);
         let submission_error = match &self.overlay {
-            Some(Overlay::PlaylistPicker { error, .. }) => error.as_ref(),
+            Some(Overlay::PlaylistPicker { error, .. }) => error.clone(),
             _ => None,
         };
         let choices = self.playlist_picker_choices();
+        let recent = choices.recent();
+        let recent_title: SharedString = choices.recent_title().to_owned().into();
+        let playlists_title: SharedString = choices.playlists_title().to_owned().into();
         let count = choices.len();
+        let empty = choices.empty_message().cloned();
+        let recent_height = if recent.is_empty() {
+            0.
+        } else {
+            PICKER_RECENT_HEIGHT
+        };
         let margin = self.dialog_margin(window.viewport_size(), px(386.), px(16.));
         let viewport: f32 = window.viewport_size().height.into();
         let list_height = (count as f32 * PICKER_ROW + PICKER_LIST_TOP)
-            .min((viewport * 0.75 - PICKER_HEADING - PICKER_FOOTER).max(0.));
+            .min((viewport * 0.75 - recent_height - PICKER_HEADING - PICKER_FOOTER).max(0.));
         let mut body = overlay_surface()
             .id("overlay-body")
             .relative()
@@ -1607,6 +1695,100 @@ impl Music {
                         ),
                     ),
             );
+        if !recent.is_empty() {
+            let cards: Vec<_> = recent
+                .into_iter()
+                .map(|choice| {
+                    let cover = choice.thumbnail.as_deref().and_then(|url| {
+                        self.artwork
+                            .get(url, size(px(PICKER_RECENT_COVER), px(PICKER_RECENT_COVER)))
+                    });
+                    let destination = choice.target;
+                    let id = match &destination {
+                        Destination::Playlist(id) => ElementId::from(format!("save-recent-{id}")),
+                        Destination::LikedMusic => ElementId::from("save-recent-liked-music"),
+                    };
+                    div()
+                        .id(id)
+                        .keyboard_control_on(theme, theme.panel)
+                        .w(px(PICKER_RECENT_COVER))
+                        .flex_shrink_0()
+                        .flex()
+                        .flex_col()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .hover(|card| card.bg(gpui::white().opacity(0.05)))
+                        .child(
+                            div()
+                                .size(px(PICKER_RECENT_COVER))
+                                .rounded(px(4.))
+                                .overflow_hidden()
+                                .bg(theme.raised)
+                                .children(cover.map(|image| {
+                                    img(image)
+                                        .size_full()
+                                        .rounded(px(4.))
+                                        .object_fit(ObjectFit::Cover)
+                                })),
+                        )
+                        .child(
+                            div()
+                                .mt(px(8.))
+                                .w_full()
+                                .truncate()
+                                .text_size(px(13.))
+                                .line_height(px(18.))
+                                .font_weight(FontWeight::NORMAL)
+                                .child(choice.title),
+                        )
+                        .when(!choice.byline.is_empty(), |card| {
+                            card.child(
+                                div()
+                                    .mt(px(2.))
+                                    .w_full()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .line_height(px(16.))
+                                    .text_color(gpui::white().opacity(0.7))
+                                    .child(choice.byline),
+                            )
+                        })
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.save_to_destination(&destination, window, cx);
+                        }))
+                })
+                .collect();
+            body = body
+                .child(
+                    div()
+                        .mt(px(20.))
+                        .flex_shrink_0()
+                        .ml(px(24.))
+                        .text_size(px(14.))
+                        .line_height(px(17.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(recent_title),
+                )
+                .child(
+                    div()
+                        .id("playlist-recent")
+                        .flex_shrink_0()
+                        .w_full()
+                        .overflow_x_scroll()
+                        .restrict_scroll_to_axis()
+                        .border_b_1()
+                        .border_color(divider)
+                        .child(
+                            div()
+                                .px(px(24.))
+                                .pt(px(12.))
+                                .pb(px(20.))
+                                .flex()
+                                .gap(px(16.))
+                                .children(cards),
+                        ),
+                );
+        }
         if count > 0 {
             body = body
                 .child(
@@ -1617,7 +1799,7 @@ impl Music {
                         .text_size(px(14.))
                         .line_height(px(17.))
                         .font_weight(FontWeight::MEDIUM)
-                        .child("All playlists"),
+                        .child(playlists_title),
                 )
                 .child(
                     uniform_list(
@@ -1719,44 +1901,7 @@ impl Music {
                                             ))
                                         })
                                         .on_click(cx.listener(move |view, _, window, cx| {
-                                            let Some(Overlay::PlaylistPicker { tracks, .. }) =
-                                                &view.overlay
-                                            else {
-                                                return;
-                                            };
-                                            let mutation = match &destination {
-                                                Destination::Playlist(id) => {
-                                                    Mutation::AddToPlaylist {
-                                                        id: id.clone(),
-                                                        tracks: tracks.clone(),
-                                                        duplicates: false,
-                                                    }
-                                                }
-                                                Destination::LikedMusic => {
-                                                    let [track] = tracks.as_slice() else {
-                                                        return;
-                                                    };
-                                                    Mutation::RateSong {
-                                                        track: track.clone(),
-                                                        rating: Rating::Like,
-                                                    }
-                                                }
-                                            };
-                                            if let Some(Overlay::PlaylistPicker { error, .. }) =
-                                                &mut view.overlay
-                                            {
-                                                *error = None;
-                                            }
-                                            view.error = None;
-                                            if view.mutate(mutation, cx) {
-                                                view.close_overlay(window, cx);
-                                            } else if let Some(Overlay::PlaylistPicker {
-                                                error,
-                                                ..
-                                            }) = &mut view.overlay
-                                            {
-                                                *error = view.error.take();
-                                            }
+                                            view.save_to_destination(&destination, window, cx);
                                         }))
                                         .into_any_element()
                                 })
@@ -1769,27 +1914,28 @@ impl Music {
                     .min_h_0()
                     .pt(px(PICKER_LIST_TOP)),
                 );
-        } else if let Some(empty) = choices.empty_message() {
+        } else if let Some(empty) = empty {
             body = body.child(
                 div()
                     .px(px(24.))
                     .pt(px(24.))
                     .pb(px(16.))
                     .text_size(px(16.))
-                    .child(empty.title.clone())
+                    .child(empty.title)
                     .when(!empty.detail.is_empty(), |body| {
                         body.child(
                             div()
                                 .mt(px(8.))
                                 .text_size(px(14.))
                                 .text_color(theme.muted)
-                                .child(empty.detail.clone()),
+                                .child(empty.detail),
                         )
                     }),
             );
         }
-        if let Some(error) =
-            submission_error.or(self.catalog_requests.playlist_choices_error.as_ref())
+        if let Some(error) = submission_error
+            .as_ref()
+            .or(self.catalog_requests.playlist_choices_error.as_ref())
         {
             body = body.child(
                 div()
@@ -1899,6 +2045,10 @@ const TOAST_SLIDE: Duration = Duration::from_millis(300);
 /// The web's `--ytmusic-playlist-item-height`.
 const PICKER_ROW: f32 = 64.;
 const PICKER_COVER: f32 = 44.;
+/// Recent card size matching YouTube Music's four-up Save to playlist shelf.
+const PICKER_RECENT_COVER: f32 = 72.;
+/// Recent heading, horizontal card strip and divider above "All playlists".
+const PICKER_RECENT_HEIGHT: f32 = 185.;
 /// The gap above the first playlist.
 const PICKER_LIST_TOP: f32 = 7.;
 /// The "All playlists" heading with its top margin.

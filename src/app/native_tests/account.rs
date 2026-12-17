@@ -1892,7 +1892,7 @@ fn playlist_picker_keeps_its_selection_when_the_account_reconnects() -> Result<(
                             privacy: None,
                             pinned: false,
                         }],
-                        empty: None,
+                        ..Default::default()
                     }),
                 ),
                 Some(window),

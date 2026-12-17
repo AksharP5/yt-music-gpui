@@ -186,6 +186,10 @@ pub struct Music {
     header_logo_focus: FocusHandle,
     header_account_focus: FocusHandle,
     sidebar_playlists: Vec<Collection>,
+    /// Normalized playlist IDs shown under "Recent" before the picker's service reply arrives.
+    recent_playlists: Vec<String>,
+    /// Playlists saved to locally in this session that have not yet led a server Recent shelf.
+    recent_save_ids: Vec<String>,
     sidebar_error: Option<String>,
     sidebar_scroll: UniformListScrollHandle,
     /// Scroll keys moved the guide from a focused playlist. Focus leaves the playlist once it

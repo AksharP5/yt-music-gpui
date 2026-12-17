@@ -96,6 +96,8 @@ impl Music {
             self.account_revision.wrapping_add(1),
         );
         self.sidebar_playlists.clear();
+        self.recent_playlists.clear();
+        self.recent_save_ids.clear();
         self.sidebar_scroll = UniformListScrollHandle::new();
         self.sidebar_error = None;
         self.queue_source.cancel();
@@ -1133,6 +1135,7 @@ impl Music {
                         }
                         match effect {
                             Effect::CreatedPlaylist { id, page } => {
+                                self.record_recent_playlist(&id);
                                 self.request(
                                     Query::Revalidate(Box::new(Query::SidebarPlaylists)),
                                     cx,
@@ -1160,6 +1163,7 @@ impl Music {
                             }
                             Effect::PlaylistAdded { additions, toast } => {
                                 if let Mutation::AddToPlaylist { id, .. } = &mutation {
+                                    self.record_recent_playlist(id);
                                     self.acknowledge_suggestions(id, &additions, cx);
                                     self.patch_added(id, additions, cx);
                                     // YouTube's own confirmation, else the web's wording for it.
@@ -1205,6 +1209,11 @@ impl Music {
                                     _ => {}
                                 }
                                 if deleting {
+                                    if let Mutation::DeletePlaylist { id } = &mutation {
+                                        let id = id.trim_start_matches("VL");
+                                        self.recent_playlists.retain(|entry| entry != id);
+                                        self.recent_save_ids.retain(|entry| entry != id);
+                                    }
                                     self.request(
                                         Query::Revalidate(Box::new(Query::SidebarPlaylists)),
                                         cx,

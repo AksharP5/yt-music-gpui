@@ -2325,7 +2325,7 @@ fn keyboard_reaches_offscreen_save_destinations() -> Result<()> {
                     job,
                     Ok(crate::playlist_choices::Choices {
                         destinations,
-                        empty: None,
+                        ..Default::default()
                     }),
                 ),
                 Some(window),
@@ -2422,7 +2422,7 @@ fn refreshing_save_destinations_does_not_retarget_a_mouse_click() -> Result<()> 
                     job,
                     Ok(crate::playlist_choices::Choices {
                         destinations,
-                        empty: None,
+                        ..Default::default()
                     }),
                 ),
                 Some(window),
@@ -2737,7 +2737,7 @@ fn playlist_choices_keep_fallback_rows_and_never_toggle_an_existing_like() -> Re
                     job,
                     Ok(crate::playlist_choices::Choices {
                         destinations,
-                        empty: None,
+                        ..Default::default()
                     }),
                 ),
                 Some(window),
@@ -2798,6 +2798,149 @@ fn playlist_choices_keep_fallback_rows_and_never_toggle_an_existing_like() -> Re
     })
 }
 
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; public artwork; synthetic accounts only"]
+fn save_to_playlist_recent_shelf_promotes_saved_playlist_and_saves_on_click() -> Result<()> {
+    use crate::playlist_choices::{Choice, Choices, Destination};
+
+    check_cache_window(async |mut ui| {
+        let (commands, submitted) = async_channel::unbounded();
+        ui.update(|view, window, cx| {
+            view.account_commands = commands;
+            view.sidebar_playlists = COVERS
+                .iter()
+                .enumerate()
+                .map(
+                    |(index, (title, subtitle, url))| crate::catalog::Collection {
+                        id: format!("VLrecent{index}"),
+                        title: (*title).into(),
+                        subtitle: (*subtitle).into(),
+                        thumbnail: Some((*url).into()),
+                        details: crate::catalog::CollectionDetails {
+                            editable: true,
+                            ..Default::default()
+                        },
+                    },
+                )
+                .collect();
+            let track = view.page.tracks()[0].clone();
+            // Confirming a save to recent2 must promote it to #1 in sidebar and Recent.
+            view.account_event(
+                account::Event::Applied {
+                    session: view.account.as_ref().unwrap().session.clone(),
+                    mutation: Box::new(Mutation::AddToPlaylist {
+                        id: "recent2".into(),
+                        tracks: vec![track.clone()],
+                        duplicates: false,
+                    }),
+                    result: Ok(Effect::PlaylistAdded {
+                        additions: vec![super::sync::with_occurrence(track.clone(), "occ-1")],
+                        toast: None,
+                    }),
+                    session_rejected: false,
+                },
+                Some(window),
+                cx,
+            );
+            assert_eq!(view.sidebar_playlists[0].id, "VLrecent2");
+
+            // Opening Save to playlist for another song shows recent2 immediately in Recent.
+            let next_track = view.page.tracks()[1].clone();
+            view.playlist_picker(vec![next_track], window, cx);
+            let provisional_recent = view.playlist_picker_choices().recent();
+            assert_eq!(
+                provisional_recent.first().map(|c| &c.target),
+                Some(&Destination::Playlist("recent2".into())),
+                "Provisional Recent must lead with the just-saved playlist"
+            );
+
+            // Even if YouTube's server replies with a stale Recent order, recent2 stays first.
+            let job = playlist_choices_job(view);
+            let destinations = view.playlist_picker_choices().rows(0..10);
+            let stale_recent = vec![
+                Choice {
+                    target: Destination::Playlist("recent0".into()),
+                    title: COVERS[0].0.into(),
+                    byline: COVERS[0].1.into(),
+                    thumbnail: Some(COVERS[0].2.into()),
+                    privacy: None,
+                    pinned: false,
+                },
+                Choice {
+                    target: Destination::Playlist("recent1".into()),
+                    title: COVERS[1].0.into(),
+                    byline: COVERS[1].1.into(),
+                    thumbnail: Some(COVERS[1].2.into()),
+                    privacy: None,
+                    pinned: false,
+                },
+            ];
+            view.playlist_choices_result(
+                CatalogResult::fixture(
+                    job,
+                    Ok(Choices {
+                        recent_title: Some("Recent".into()),
+                        recent: stale_recent,
+                        playlists_title: Some("All playlists".into()),
+                        destinations,
+                        empty: None,
+                    }),
+                ),
+                Some(window),
+                cx,
+            );
+            let merged_recent = view.playlist_picker_choices().recent();
+            assert_eq!(
+                merged_recent
+                    .iter()
+                    .map(|choice| &choice.target)
+                    .collect::<Vec<_>>(),
+                vec![
+                    &Destination::Playlist("recent2".into()),
+                    &Destination::Playlist("recent0".into()),
+                    &Destination::Playlist("recent1".into()),
+                ],
+                "Stale server topShelf must keep the just-saved playlist at the front of Recent"
+            );
+        });
+        for attempt in 0..250 {
+            ui.frame().await;
+            let loaded = ui.update(|view, _, _| {
+                COVERS.iter().all(|(_, _, url)| {
+                    view.artwork.get(url, size(px(72.), px(72.))).is_some()
+                        && view.artwork.get(url, size(px(44.), px(44.))).is_some()
+                })
+            });
+            if loaded {
+                break;
+            }
+            assert!(attempt < 249, "Recent and All playlists covers must load");
+            ui.cx
+                .background_executor()
+                .timer(Duration::from_millis(20))
+                .await;
+        }
+        ui.frame().await;
+        ui.update(|_, window, _| {
+            super::render::capture(window, "playlist-picker-recent");
+        });
+        // Tab from Close lands on the first Recent card (recent2); Enter saves directly to it.
+        ui.key("tab").await;
+        ui.key("tab").await;
+        ui.key("enter").await;
+        let account::Command::Apply { mutation, .. } = submitted
+            .try_recv()
+            .expect("Activating the first Recent card must submit AddToPlaylist")
+        else {
+            panic!("Expected AddToPlaylist command");
+        };
+        assert!(
+            matches!(&*mutation, Mutation::AddToPlaylist { id, .. } if id == "recent2"),
+            "First Recent card must save to the promoted playlist"
+        );
+    })
+}
+
 fn playlist_choices_job(view: &Music) -> crate::app::Job {
     std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok())
         .find(|job| job.query.target() == CatalogTarget::PlaylistChoices)
@@ -2822,7 +2965,7 @@ fn playlist_choices_ignore_closed_reopened_and_changed_account_responses() -> Re
                         privacy: None,
                         pinned: false,
                     }],
-                    empty: None,
+                    ..Default::default()
                 }),
             )
         };
