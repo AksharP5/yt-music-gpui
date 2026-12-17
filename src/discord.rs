@@ -6,6 +6,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
     io::{self, Read, Write},
     num::NonZeroU64,
     path::PathBuf,
@@ -21,7 +22,13 @@ pub struct Presence(Arc<Worker>);
 struct Worker {
     application_id: Option<NonZeroU64>,
     wake: Waker,
-    activity: Mutex<Option<Activity>>,
+    state: Mutex<Desired>,
+}
+
+enum Desired {
+    Active(Activity),
+    Clear,
+    Shutdown,
 }
 
 struct Activity {
@@ -35,9 +42,11 @@ impl Activity {
     fn payload(&self) -> Value {
         let mut activity = json!({
             "type": 2,
-            "details": self.title,
             "timestamps": {"start": self.start},
         });
+        if !self.title.is_empty() {
+            activity["details"] = json!(self.title);
+        }
         if !self.artist.is_empty() {
             activity["state"] = json!(self.artist);
         }
@@ -48,9 +57,19 @@ impl Activity {
     }
 }
 
-fn field(text: &str) -> &str {
-    text.get(..text.floor_char_boundary(128))
-        .unwrap_or_default()
+fn field(text: &str) -> Cow<'_, str> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Cow::Borrowed("");
+    }
+    let capped = trimmed
+        .get(..trimmed.floor_char_boundary(128))
+        .unwrap_or_default();
+    if capped.chars().count() < 2 {
+        Cow::Owned(format!("{capped}\u{200b}"))
+    } else {
+        Cow::Borrowed(capped)
+    }
 }
 
 impl Presence {
@@ -70,22 +89,24 @@ impl Presence {
         let title = field(&track.title);
         let artist = field(&track.artist);
         let next = || Activity {
-            title: title.to_owned(),
-            artist: artist.to_owned(),
+            title: title.as_ref().to_owned(),
+            artist: artist.as_ref().to_owned(),
             start,
             length,
         };
         if let Some(worker) = presence {
-            let mut current = worker.0.current();
-            if current.as_ref().is_some_and(|a| {
-                a.title == title
-                    && a.artist == artist
-                    && a.length.abs_diff(length) <= 1
-                    && a.start.abs_diff(start) <= 1
-            }) {
+            let mut state = worker.0.state();
+            if matches!(
+                &*state,
+                Desired::Active(a)
+                    if a.title == *title
+                        && a.artist == *artist
+                        && a.length.abs_diff(length) <= 1
+                        && a.start.abs_diff(start) <= 1
+            ) {
                 return;
             }
-            *current = Some(next());
+            *state = Desired::Active(next());
             worker.0.wake.wake();
             return;
         }
@@ -93,7 +114,7 @@ impl Presence {
         let worker = Arc::new(Worker {
             application_id,
             wake,
-            activity: Mutex::new(Some(next())),
+            state: Mutex::new(Desired::Active(next())),
         });
         let background = worker.clone();
         if std::thread::Builder::new()
@@ -104,32 +125,64 @@ impl Presence {
             *presence = Some(Self(worker));
         }
     }
+
+    /// Clear the current activity while keeping the worker and IPC socket alive across
+    /// pauses, buffering and track changes.
+    pub fn clear(presence: &mut Option<Self>) {
+        let Some(worker) = presence else {
+            return;
+        };
+        let mut state = worker.0.state();
+        if matches!(*state, Desired::Active(_)) {
+            *state = Desired::Clear;
+            worker.0.wake.wake();
+        }
+    }
 }
 
 impl Drop for Presence {
     fn drop(&mut self) {
-        *self.0.current() = None;
+        *self.0.state() = Desired::Shutdown;
         self.0.wake.wake();
     }
 }
 
 impl Worker {
-    fn current(&self) -> MutexGuard<'_, Option<Activity>> {
-        self.activity.lock().unwrap_or_else(PoisonError::into_inner)
+    fn state(&self) -> MutexGuard<'_, Desired> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wait_timeout(&self) -> Option<Option<Instant>> {
+        match &*self.state() {
+            Desired::Shutdown => None,
+            Desired::Clear => Some(None),
+            Desired::Active(_) => Some(Some(Instant::now() + RETRY)),
+        }
     }
 
     fn run(&self) {
-        while self.current().is_some() {
+        loop {
+            match self.wait_timeout() {
+                None => return,
+                Some(None) => {
+                    if wait_readable([Some(self.wake.as_waitable())], None).is_err()
+                        || self.wake.drain().is_err()
+                    {
+                        return;
+                    }
+                    continue;
+                }
+                Some(Some(_)) => {}
+            }
             if let Ok(mut socket) = connect()
                 && self.session(&mut socket).is_ok()
             {
                 return;
             }
-            if wait_readable(
-                [Some(self.wake.as_waitable())],
-                Some(Instant::now() + RETRY),
-            )
-            .is_err()
+            let Some(timeout) = self.wait_timeout() else {
+                return;
+            };
+            if wait_readable([Some(self.wake.as_waitable())], timeout).is_err()
                 || self.wake.drain().is_err()
             {
                 return;
@@ -149,20 +202,28 @@ impl Worker {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut nonce = 0_u64;
+        let mut sent_clear = false;
         loop {
             self.wake.drain()?;
-            let activity = self.current().as_ref().map(Activity::payload);
-            nonce += 1;
-            send(
-                socket,
-                1,
-                &json!({
-                    "cmd": "SET_ACTIVITY",
-                    "args": {"pid": std::process::id(), "activity": activity},
-                    "nonce": nonce.to_string(),
-                }),
-            )?;
-            if activity.is_none() {
+            let (activity, shutdown) = match &*self.state() {
+                Desired::Active(activity) => (Some(activity.payload()), false),
+                Desired::Clear => (None, false),
+                Desired::Shutdown => (None, true),
+            };
+            if activity.is_some() || !sent_clear {
+                nonce += 1;
+                send(
+                    socket,
+                    1,
+                    &json!({
+                        "cmd": "SET_ACTIVITY",
+                        "args": {"pid": std::process::id(), "activity": activity},
+                        "nonce": nonce.to_string(),
+                    }),
+                )?;
+                sent_clear = activity.is_none();
+            }
+            if shutdown {
                 return Ok(());
             }
             loop {
@@ -181,18 +242,45 @@ impl Worker {
     }
 }
 
+#[cfg(unix)]
+fn ipc_directories(base: PathBuf) -> Vec<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        vec![
+            base.clone(),
+            base.join("app/com.discordapp.Discord"),
+            base.join("snap.discord"),
+        ]
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        vec![base]
+    }
+}
+
+fn connect_in(directories: &[PathBuf]) -> io::Result<IpcStream> {
+    directories
+        .iter()
+        .find_map(|directory| {
+            (0..10)
+                .find_map(|n| IpcStream::connect(directory.join(format!("discord-ipc-{n}"))).ok())
+        })
+        .ok_or(io::ErrorKind::NotFound.into())
+}
+
 fn connect() -> io::Result<IpcStream> {
     #[cfg(unix)]
-    let directory = ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"]
-        .into_iter()
-        .filter_map(std::env::var_os)
-        .find(|path| !path.is_empty())
-        .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+    let directories = {
+        let base = ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .find(|path| !path.is_empty())
+            .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+        ipc_directories(base)
+    };
     #[cfg(windows)]
-    let directory = PathBuf::from(r"\\?\pipe");
-    (0..10)
-        .find_map(|n| IpcStream::connect(directory.join(format!("discord-ipc-{n}"))).ok())
-        .ok_or(io::ErrorKind::NotFound.into())
+    let directories = [PathBuf::from(r"\\?\pipe")];
+    connect_in(&directories)
 }
 
 fn send(socket: &mut IpcStream, opcode: u32, body: &Value) -> io::Result<()> {
@@ -245,7 +333,7 @@ mod tests {
         let worker = Arc::new(Worker {
             application_id: id,
             wake: Waker::new()?,
-            activity: Mutex::new(None),
+            state: Mutex::new(Desired::Clear),
         });
         let mut presence = Some(Presence(worker.clone()));
         Presence::publish(&mut presence, id, &track, 30., 180., 1.5);
@@ -281,5 +369,99 @@ mod tests {
         let clear = receive(&mut server)?;
         assert_eq!(clear["args"].get("activity"), Some(&Value::Null));
         task.join().unwrap()
+    }
+
+    #[test]
+    fn pausing_clears_activity_without_closing_the_ipc_session() -> io::Result<()> {
+        let track1: Track = serde_json::from_value(json!({
+            "id": "a", "title": "First Song", "artist": "Artist A"
+        }))?;
+        let track2: Track = serde_json::from_value(json!({
+            "id": "b", "title": "Second Song", "artist": "Artist B"
+        }))?;
+        let worker = Arc::new(Worker {
+            application_id: None,
+            wake: Waker::new()?,
+            state: Mutex::new(Desired::Clear),
+        });
+        let mut presence = Some(Presence(worker.clone()));
+        Presence::publish(&mut presence, None, &track1, 10., 120., 1.);
+        let (mut client, mut server) = IpcStream::pair()?;
+        server.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let task = std::thread::spawn(move || worker.session(&mut client));
+
+        let mut header = [0; 8];
+        server.read_exact(&mut header)?;
+        let mut body = vec![0; u32::from_le_bytes(header[4..].try_into().unwrap()) as usize];
+        server.read_exact(&mut body)?;
+        send(&mut server, 1, &json!({"evt": "READY"}))?;
+
+        let first = receive(&mut server)?;
+        assert_eq!(first["args"]["activity"]["details"], "First Song");
+
+        Presence::clear(&mut presence);
+        let paused = receive(&mut server)?;
+        assert_eq!(paused["args"].get("activity"), Some(&Value::Null));
+        assert!(presence.is_some());
+
+        // Resuming or switching tracks reuses the same IPC session without re-handshaking.
+        Presence::publish(&mut presence, None, &track2, 0., 200., 1.);
+        let resumed = receive(&mut server)?;
+        assert_eq!(resumed["args"]["activity"]["details"], "Second Song");
+        assert_eq!(resumed["args"]["activity"]["state"], "Artist B");
+
+        // Clearing then dropping shuts down without sending a duplicate null payload.
+        Presence::clear(&mut presence);
+        let cleared = receive(&mut server)?;
+        assert_eq!(cleared["args"].get("activity"), Some(&Value::Null));
+        drop(presence);
+        task.join().unwrap()
+    }
+
+    #[test]
+    fn single_character_fields_are_padded_to_discord_minimum_length() {
+        for sample in ["X", "7", "愛"] {
+            let value = field(sample);
+            assert!(value.chars().count() >= 2, "{sample:?} -> {value:?}");
+            assert!(value.len() >= 2, "{sample:?} -> {value:?}");
+            assert!(value.starts_with(sample));
+        }
+        assert_eq!(field("AB"), "AB");
+        assert_eq!(field("   "), "");
+
+        let payload = Activity {
+            title: field("X").into_owned(),
+            artist: field("M").into_owned(),
+            start: 100,
+            length: 60,
+        }
+        .payload();
+        assert!(payload["details"].as_str().unwrap().chars().count() >= 2);
+        assert!(payload["state"].as_str().unwrap().chars().count() >= 2);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_connect_checks_flatpak_and_snap_socket_directories() -> io::Result<()> {
+        use std::os::unix::net::UnixListener;
+
+        for subdir in ["app/com.discordapp.Discord", "snap.discord"] {
+            let root = std::env::temp_dir().join(format!(
+                "yt-music-discord-test-{}-{}",
+                std::process::id(),
+                subdir.replace('/', "_")
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            let socket_dir = root.join(subdir);
+            std::fs::create_dir_all(&socket_dir)?;
+            let _listener = UnixListener::bind(socket_dir.join("discord-ipc-0"))?;
+            let connected = connect_in(&ipc_directories(root.clone()));
+            let _ = std::fs::remove_dir_all(&root);
+            assert!(
+                connected.is_ok(),
+                "expected connect_in to find socket under {subdir}"
+            );
+        }
+        Ok(())
     }
 }

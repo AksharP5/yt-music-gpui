@@ -578,13 +578,35 @@ impl Music {
         self.notify_playback(cx);
     }
 
+    pub(in crate::app) fn set_playback_speed(
+        &mut self,
+        speed: PlaybackSpeed,
+        cx: &mut Context<Self>,
+    ) {
+        if self.library.speed == speed {
+            return;
+        }
+        self.library.speed = speed;
+        self.player_command(|player| player.set_speed(speed));
+        self.save_preferences();
+        self.notify_playback(cx);
+    }
+
     pub(in crate::app) fn set_video_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.apply_video_mode(enabled, enabled, cx);
+    }
+
+    pub(in crate::app) fn set_video_preference(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.apply_video_mode(enabled, false, cx);
+    }
+
+    fn apply_video_mode(&mut self, enabled: bool, open_player: bool, cx: &mut Context<Self>) {
         if enabled && !crate::video::SUPPORTED {
             self.error = Some("Video on this system is coming soon.".into());
             cx.notify();
             return;
         }
-        self.player_open |= enabled;
+        self.player_open |= open_player;
         self.video_error = None;
         let changed = self.library.video != enabled;
         let position = self.playback_position();
@@ -625,6 +647,7 @@ impl Music {
                 .index
                 .and_then(|index| self.library.queue.tracks_mut().get_mut(index))
         {
+            let position = clamped_switch_position(position, track.duration);
             *current = track;
             self.reset_radio();
             self.now_playing = None;
@@ -1123,5 +1146,31 @@ impl Music {
         if self.set_volume(self.library.volume + step, cx) {
             self.save_preferences();
         }
+    }
+}
+
+/// Keep a carried-over Song/Video position inside the target's length so switching from a
+/// longer music video to a shorter song does not immediately hit EOF and skip ahead.
+fn clamped_switch_position(position: f64, duration: Option<u64>) -> f64 {
+    let position = position.max(0.);
+    match duration.filter(|&seconds| seconds > 0) {
+        Some(seconds) => position.min((seconds as f64 - 1.).max(0.)),
+        None => position,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clamped_switch_position;
+
+    #[test]
+    fn switching_to_a_shorter_media_clamps_the_carried_position() {
+        assert_eq!(clamped_switch_position(245., Some(180)), 179.);
+        assert_eq!(clamped_switch_position(180., Some(180)), 179.);
+        assert_eq!(clamped_switch_position(90., Some(180)), 90.);
+        assert_eq!(clamped_switch_position(5., Some(1)), 0.);
+        assert_eq!(clamped_switch_position(245., None), 245.);
+        assert_eq!(clamped_switch_position(245., Some(0)), 245.);
+        assert_eq!(clamped_switch_position(-3., Some(180)), 0.);
     }
 }

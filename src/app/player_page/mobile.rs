@@ -314,12 +314,13 @@ impl Music {
             .map(|row| header::window_drag_area(row, cx))
             // The switch's 36px pill centers on the buttons, 32px down.
             .when(toggle, |row| {
+                let (left, right) = mobile_toggle_insets(self.window_buttons);
                 row.child(
                     div()
                         .absolute()
                         .top(px(14.))
-                        .left_0()
-                        .right_0()
+                        .left(px(left))
+                        .right(px(right))
                         .flex()
                         .justify_center()
                         .child(self.media_toggle(cx)),
@@ -413,6 +414,8 @@ impl Music {
                     .bg(gpui::white()),
             );
         let repeat = self.library.repeat;
+        let shuffle_active = self.shuffle_state().unwrap_or(false);
+        let repeat_active = repeat != Repeat::Off;
         // The web sets the buttons in a row spread edge to edge. Below 340px it runs out
         // of room and narrows Previous, Play and Next in proportion to their widths.
         let buttons = div()
@@ -425,12 +428,11 @@ impl Music {
             .items_center()
             .justify_between()
             .child(
-                mobile_button(
+                mobile_toggle_button(
                     "mobile-shuffle",
                     "shuffle",
-                    24.,
                     "Shuffle",
-                    true,
+                    shuffle_active,
                     theme,
                     cx,
                     Music::shuffle_queue,
@@ -486,20 +488,19 @@ impl Music {
                 .m(px(2.)),
             )
             .child(
-                mobile_button(
+                mobile_toggle_button(
                     "mobile-repeat",
                     if repeat == Repeat::One {
                         "repeat-one"
                     } else {
                         "repeat"
                     },
-                    24.,
                     match repeat {
                         Repeat::Off => "Repeat off",
                         Repeat::All => "Repeat all",
                         Repeat::One => "Repeat one",
                     },
-                    true,
+                    repeat_active,
                     theme,
                     cx,
                     Music::cycle_repeat,
@@ -556,6 +557,54 @@ impl Music {
     }
 }
 
+/// Keep the Song/Video switch clear of the macOS collapse button and menu trigger on
+/// narrow windows, while keeping exact full-width centering when no window buttons sit on
+/// the left.
+fn mobile_toggle_insets(window_buttons: f32) -> (f32, f32) {
+    if window_buttons > 0. {
+        (20. + window_buttons + 48., 44.)
+    } else {
+        (0., 0.)
+    }
+}
+
+/// A Shuffle or Repeat toggle: muted when off, full ink with a subtle active circle when on.
+fn mobile_toggle_button(
+    id: &'static str,
+    name: &'static str,
+    label: &'static str,
+    active: bool,
+    theme: Theme,
+    cx: &Context<Music>,
+    action: fn(&mut Music, &mut Context<Music>),
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w(px(48.))
+        .h(px(48.))
+        .min_w_0()
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(active, |button| button.bg(gpui::white().opacity(0.16)))
+        .child(icon(
+            name,
+            24.,
+            if active {
+                theme.text
+            } else {
+                gpui::white().opacity(0.55)
+            },
+        ))
+        .icon_keyboard_control()
+        .cursor_pointer()
+        .hover(|button| button.bg(hover_fill()))
+        .hint(label, theme)
+        .child(PressFeedback::default())
+        .on_click(cx.listener(move |view, _, _, cx| action(view, cx)))
+}
+
 /// A transport button: a 48px circle around a `glyph`-sized icon, greyed out when the
 /// action isn't available.
 #[expect(
@@ -599,4 +648,22 @@ fn mobile_button(
                 .child(PressFeedback::default())
                 .on_click(cx.listener(move |view, _, _, cx| action(view, cx)))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mobile_toggle_insets;
+
+    #[test]
+    fn macos_window_buttons_keep_the_mobile_media_toggle_clear_of_the_collapse_button() {
+        assert_eq!(mobile_toggle_insets(0.), (0., 0.));
+        let window_buttons = 72.;
+        let collapse_right = 20. + window_buttons + 48.;
+        let (left, right) = mobile_toggle_insets(window_buttons);
+        assert!(left >= collapse_right);
+        assert_eq!(right, 44.);
+        // At the macOS minimum width (432px) and even 360px, enough room remains for the pill.
+        assert!(432. - left - right >= 200.);
+        assert!(360. - left - right >= 160.);
+    }
 }

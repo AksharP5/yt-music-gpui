@@ -8,8 +8,17 @@ const BAR_EDGE: u32 = 0x333333;
 const BAR_FILL: u32 = 0x212121;
 const CHECKBOX: u32 = 0xaaaaaa;
 
+/// Minimum inset on each side when the window is narrower than [`BAR_WIDTH`].
+const BAR_MARGIN: f32 = 8.;
+
 fn same_song(a: &Track, b: &Track) -> bool {
     a.id == b.id && a.details.set_video_id == b.details.set_video_id
+}
+
+fn bar_layout(viewport_width: f32) -> (f32, f32) {
+    let width = BAR_WIDTH.min((viewport_width - 2. * BAR_MARGIN).max(0.));
+    let left = ((viewport_width - width) / 2.).max(0.);
+    (left, width)
 }
 
 impl Music {
@@ -115,20 +124,30 @@ impl Music {
         width: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.selected_songs.is_empty() {
+        if self.selected_songs.is_empty()
+            || (self.player_open && self.library.queue.current().is_some())
+            || self.video_fullscreen
+        {
             return None;
         }
         let theme = self.theme;
+        let (left, bar_width) = bar_layout(width);
+        let compact = bar_width < BAR_WIDTH;
+        let padding = if compact { 12. } else { 20. };
+        let next_gap = if compact { 4. } else { 8. };
+        let more_gap = if compact { 8. } else { 28. };
         let action = |id: &'static str, glyph: &'static str, label: &'static str| {
-            tinted_button(id, glyph, label, theme.text, theme).size(px(40.))
+            tinted_button(id, glyph, label, theme.text, theme)
+                .size(px(40.))
+                .flex_shrink_0()
         };
         Some(
             div()
                 .id("selection-bar")
                 .absolute()
                 .bottom(px(bottom + 32.))
-                .left(px(((width - BAR_WIDTH) / 2.).max(0.)))
-                .w(px(BAR_WIDTH))
+                .left(px(left))
+                .w(px(bar_width))
                 .p(px(1.))
                 .rounded(px(3.))
                 .bg(rgb(BAR_EDGE))
@@ -141,7 +160,7 @@ impl Music {
                 .child(
                     div()
                         .h(px(70.))
-                        .px(px(20.))
+                        .px(px(padding))
                         .rounded(px(2.))
                         .bg(rgb(BAR_FILL))
                         .flex()
@@ -155,12 +174,15 @@ impl Music {
                                 theme,
                             )
                             .size(px(40.))
+                            .flex_shrink_0()
                             .on_click(cx.listener(|view, _, _, cx| view.clear_selection(cx))),
                         )
                         .child(
                             div()
-                                .ml(px(9.))
+                                .ml(px(if compact { 8. } else { 9. }))
                                 .flex_1()
+                                .min_w_0()
+                                .truncate()
                                 .text_size(px(16.))
                                 .line_height(px(22.))
                                 .child(format!("{} selected", self.selected_songs.len())),
@@ -172,7 +194,7 @@ impl Music {
                         )
                         .child(
                             action("selection-next", "menu-play-next", "Play next")
-                                .ml(px(8.))
+                                .ml(px(next_gap))
                                 .on_click(
                                     cx.listener(|view, _, _, cx| view.play_selection_next(cx)),
                                 ),
@@ -182,7 +204,8 @@ impl Music {
                                 view.open_overlay(Overlay::Selection, window, cx);
                             })
                             .size(px(36.))
-                            .ml(px(28.)),
+                            .flex_shrink_0()
+                            .ml(px(more_gap)),
                         ),
                 )
                 .into_any_element(),
@@ -192,8 +215,20 @@ impl Music {
 
 #[cfg(test)]
 mod tests {
-    use super::same_song;
+    use super::{BAR_WIDTH, bar_layout, same_song};
     use crate::catalog::Track;
+
+    #[test]
+    fn selection_bar_fits_within_the_narrowest_window_without_clipping() {
+        let (left, width) = bar_layout(360.);
+        assert_eq!(left, 8.);
+        assert_eq!(width, 344.);
+        assert!(left + width <= 360.);
+
+        let (wide_left, wide_width) = bar_layout(1280.);
+        assert_eq!(wide_width, BAR_WIDTH);
+        assert_eq!(wide_left, (1280. - BAR_WIDTH) / 2.);
+    }
 
     #[test]
     fn a_playlists_repeated_song_is_selected_once_per_occurrence() {

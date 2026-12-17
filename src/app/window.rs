@@ -580,7 +580,9 @@ impl Render for Music {
                 .when(!more_menu, |layer| layer.occlude())
                 .child(overlay)
         });
-        let selection = self.selection_bar(player_height, width, cx);
+        let selection = (!page_open && !fullscreen && !self.video_fullscreen)
+            .then(|| self.selection_bar(player_height, width, cx))
+            .flatten();
         let toast = self
             .toast
             .as_ref()
