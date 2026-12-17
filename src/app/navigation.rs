@@ -1222,7 +1222,20 @@ impl Music {
             self.refresh_session(false, cx);
         }
         match response.result {
-            Ok(choices) => {
+            Ok(mut choices) => {
+                if choices.merge_recent_saves(&self.recent_save_ids) {
+                    self.recent_save_ids.clear();
+                }
+                if !choices.recent.is_empty() {
+                    self.recent_playlists = choices
+                        .recent
+                        .iter()
+                        .filter_map(|choice| match &choice.target {
+                            crate::playlist_choices::Destination::Playlist(id) => Some(id.clone()),
+                            crate::playlist_choices::Destination::LikedMusic => None,
+                        })
+                        .collect();
+                }
                 if let Some(window) = window
                     && let Some(target) = self.picker_focus.focused(window)
                 {

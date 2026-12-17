@@ -332,6 +332,8 @@ impl Music {
             header_logo_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             header_account_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             sidebar_playlists: Vec::new(),
+            recent_playlists: Vec::new(),
+            recent_save_ids: Vec::new(),
             sidebar_error: None,
             sidebar_scroll: UniformListScrollHandle::new(),
             guide_takes_scroll_keys: false,

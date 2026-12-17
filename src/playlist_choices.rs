@@ -33,8 +33,11 @@ pub(crate) struct Empty {
     pub detail: String,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct Choices {
+    pub recent_title: Option<String>,
+    pub recent: Vec<Choice>,
+    pub playlists_title: Option<String>,
     pub destinations: Vec<Choice>,
     pub empty: Option<Empty>,
 }
@@ -44,14 +47,60 @@ pub(crate) enum ChoiceList<'a> {
     Library {
         playlists: &'a [Collection],
         tracks: &'a [Track],
+        recent_ids: &'a [String],
     },
 }
 
 impl ChoiceList<'_> {
+    pub fn recent(&self) -> Vec<Choice> {
+        match self {
+            Self::Server(choices) => choices.recent.clone(),
+            Self::Library {
+                playlists,
+                recent_ids,
+                ..
+            } => {
+                let mut seen = std::collections::HashSet::new();
+                recent_ids
+                    .iter()
+                    .filter_map(|target| {
+                        let target = playlist_id(target).filter(|id| *id != "LM")?;
+                        if !seen.insert(target) {
+                            return None;
+                        }
+                        let playlist = playlists.iter().find(|playlist| {
+                            playlist.details.editable && playlist_id(&playlist.id) == Some(target)
+                        })?;
+                        Some(Choice::from(ProvisionalChoice::Playlist(playlist, target)))
+                    })
+                    .collect()
+            }
+        }
+    }
+
+    pub fn recent_title(&self) -> &str {
+        match self {
+            Self::Server(choices) => choices.recent_title.as_deref().unwrap_or("Recent"),
+            Self::Library { .. } => "Recent",
+        }
+    }
+
+    pub fn playlists_title(&self) -> &str {
+        match self {
+            Self::Server(choices) => choices
+                .playlists_title
+                .as_deref()
+                .unwrap_or("All playlists"),
+            Self::Library { .. } => "All playlists",
+        }
+    }
+
     pub fn len(&self) -> usize {
         match self {
             Self::Server(choices) => choices.destinations.len(),
-            Self::Library { playlists, tracks } => provisional(playlists, tracks).count(),
+            Self::Library {
+                playlists, tracks, ..
+            } => provisional(playlists, tracks).count(),
         }
     }
 
@@ -68,15 +117,13 @@ impl ChoiceList<'_> {
                 .destinations
                 .iter()
                 .position(|choice| &choice.target == target),
-            Self::Library { playlists, tracks } => {
-                provisional(playlists, tracks).position(|choice| match (choice, target) {
-                    (ProvisionalChoice::LikedMusic, Destination::LikedMusic) => true,
-                    (ProvisionalChoice::Playlist(_, id), Destination::Playlist(target)) => {
-                        id == target
-                    }
-                    _ => false,
-                })
-            }
+            Self::Library {
+                playlists, tracks, ..
+            } => provisional(playlists, tracks).position(|choice| match (choice, target) {
+                (ProvisionalChoice::LikedMusic, Destination::LikedMusic) => true,
+                (ProvisionalChoice::Playlist(_, id), Destination::Playlist(target)) => id == target,
+                _ => false,
+            }),
         }
     }
 
@@ -89,12 +136,54 @@ impl ChoiceList<'_> {
                 .take(range.len())
                 .cloned()
                 .collect(),
-            Self::Library { playlists, tracks } => provisional(playlists, tracks)
+            Self::Library {
+                playlists, tracks, ..
+            } => provisional(playlists, tracks)
                 .skip(range.start)
                 .take(range.len())
                 .map(Choice::from)
                 .collect(),
         }
+    }
+}
+
+impl Choices {
+    /// Promote playlists the user saved to in this session ahead of lagging server replies.
+    /// Returns `true` when the server already leads with the latest local save.
+    pub(crate) fn merge_recent_saves(&mut self, recent_saves: &[String]) -> bool {
+        let Some(latest) = recent_saves.first() else {
+            return false;
+        };
+        if matches!(
+            self.recent.first().map(|choice| &choice.target),
+            Some(Destination::Playlist(id)) if id == latest
+        ) {
+            return true;
+        }
+        let mut merged = Vec::with_capacity(self.recent.len() + recent_saves.len());
+        let mut seen = std::collections::HashSet::new();
+        for id in recent_saves {
+            let target = Destination::Playlist(id.clone());
+            if !seen.insert(target.clone()) {
+                continue;
+            }
+            if let Some(choice) = self
+                .recent
+                .iter()
+                .chain(&self.destinations)
+                .find(|choice| choice.target == target)
+                .cloned()
+            {
+                merged.push(choice);
+            }
+        }
+        for choice in std::mem::take(&mut self.recent) {
+            if seen.insert(choice.target.clone()) {
+                merged.push(choice);
+            }
+        }
+        self.recent = merged;
+        false
     }
 }
 
@@ -169,6 +258,130 @@ fn provisional<'a>(
     )
 }
 
+fn parse_option(row: &Value, video_ids: &[String]) -> Result<Choice> {
+    let row = row["playlistAddToOptionRenderer"]
+        .as_object()
+        .context("YouTube Music returned an unreadable playlist")?;
+    let id = row
+        .get("playlistId")
+        .and_then(Value::as_str)
+        .and_then(playlist_id)
+        .context("YouTube Music returned an invalid playlist")?;
+    let target = if id == "LM" {
+        let [video_id] = video_ids else {
+            anyhow::bail!("YouTube Music returned Liked Music for multiple songs")
+        };
+        let like = &row
+            .get("addToPlaylistServiceEndpoint")
+            .unwrap_or(&Value::Null)["likeEndpoint"];
+        ensure!(
+            like["status"] == "LIKE"
+                && like.pointer("/target/videoId").and_then(Value::as_str)
+                    == Some(video_id.as_str()),
+            "YouTube Music returned a mismatched Liked Music action"
+        );
+        Destination::LikedMusic
+    } else {
+        Destination::Playlist(id.into())
+    };
+    let title = text(row.get("title").unwrap_or(&Value::Null));
+    ensure!(
+        !title.is_empty(),
+        "YouTube Music returned an unnamed playlist"
+    );
+    let privacy = row
+        .get("privacy")
+        .map(|privacy| match privacy.as_str() {
+            Some("PRIVATE") => Ok(Privacy::Private),
+            Some("PUBLIC") => Ok(Privacy::Public),
+            Some("UNLISTED") => Ok(Privacy::Unlisted),
+            _ => anyhow::bail!("YouTube Music returned unreadable playlist privacy"),
+        })
+        .transpose()?;
+    Ok(Choice {
+        target,
+        title,
+        byline: text(row.get("shortBylineText").unwrap_or(&Value::Null)),
+        thumbnail: row.get("thumbnailRenderer").and_then(thumbnail),
+        privacy,
+        pinned: row
+            .get("additionalIcons")
+            .and_then(Value::as_array)
+            .is_some_and(|icons| icons.iter().any(|icon| icon["iconType"] == "KEEP")),
+    })
+}
+
+fn parse_recent_item(item: &Value, video_ids: &[String]) -> Option<Choice> {
+    if item.get("playlistAddToOptionRenderer").is_some() {
+        return parse_option(item, video_ids).ok();
+    }
+    let row = item.get("musicTwoRowItemRenderer")?;
+    let endpoint = row
+        .get("navigationEndpoint")
+        .or_else(|| row.get("serviceEndpoint"))
+        .or_else(|| row.get("addToPlaylistServiceEndpoint"))?;
+    let target = if let Some(id) = endpoint
+        .pointer("/playlistEditEndpoint/playlistId")
+        .and_then(Value::as_str)
+        .and_then(playlist_id)
+        .filter(|id| *id != "LM")
+    {
+        Destination::Playlist(id.into())
+    } else if let Some(like) = endpoint.get("likeEndpoint") {
+        let [video_id] = video_ids else {
+            return None;
+        };
+        if like["status"] != "LIKE"
+            || like.pointer("/target/videoId").and_then(Value::as_str) != Some(video_id.as_str())
+        {
+            return None;
+        }
+        Destination::LikedMusic
+    } else {
+        let id = endpoint
+            .pointer("/browseEndpoint/browseId")
+            .and_then(Value::as_str)
+            .and_then(playlist_id)
+            .filter(|id| *id != "LM")?;
+        Destination::Playlist(id.into())
+    };
+    let title = text(row.get("title").unwrap_or(&Value::Null));
+    if title.is_empty() {
+        return None;
+    }
+    Some(Choice {
+        target,
+        title,
+        byline: text(row.get("subtitle").unwrap_or(&Value::Null)),
+        thumbnail: row.get("thumbnailRenderer").and_then(thumbnail),
+        privacy: None,
+        pinned: false,
+    })
+}
+
+fn parse_recent_shelf(renderer: &Value, video_ids: &[String]) -> (Option<String>, Vec<Choice>) {
+    let Some(shelf) = renderer
+        .get("topShelf")
+        .and_then(|top| find(top, "musicCarouselShelfRenderer"))
+    else {
+        return (None, Vec::new());
+    };
+    let title = shelf
+        .pointer("/header/musicCarouselShelfBasicHeaderRenderer/title")
+        .map(text)
+        .filter(|title| !title.is_empty());
+    let mut seen = std::collections::HashSet::new();
+    let recent = shelf
+        .get("contents")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| parse_recent_item(item, video_ids))
+        .filter(|choice| seen.insert(choice.target.clone()))
+        .collect();
+    (title, recent)
+}
+
 pub(crate) fn parse(response: &Value, video_ids: &[String]) -> Result<Choices> {
     let renderer = find(response, "addToPlaylistRenderer")
         .or_else(|| {
@@ -184,62 +397,16 @@ pub(crate) fn parse(response: &Value, video_ids: &[String]) -> Result<Choices> {
         None if renderer.get("topShelf").is_some() && renderer["actions"].is_array() => &[],
         None => anyhow::bail!("YouTube Music did not return playlist choices"),
     };
+    let (recent_title, recent) = parse_recent_shelf(renderer, video_ids);
+    let playlists_title = renderer
+        .get("playlistsTitle")
+        .map(text)
+        .filter(|title| !title.is_empty());
     let destinations = rows
         .iter()
-        .map(|row| {
-            let row = row["playlistAddToOptionRenderer"]
-                .as_object()
-                .context("YouTube Music returned an unreadable playlist")?;
-            let id = row
-                .get("playlistId")
-                .and_then(Value::as_str)
-                .and_then(playlist_id)
-                .context("YouTube Music returned an invalid playlist")?;
-            let target = if id == "LM" {
-                let [video_id] = video_ids else {
-                    anyhow::bail!("YouTube Music returned Liked Music for multiple songs")
-                };
-                let like = &row
-                    .get("addToPlaylistServiceEndpoint")
-                    .unwrap_or(&Value::Null)["likeEndpoint"];
-                ensure!(
-                    like["status"] == "LIKE"
-                        && like.pointer("/target/videoId").and_then(Value::as_str)
-                            == Some(video_id.as_str()),
-                    "YouTube Music returned a mismatched Liked Music action"
-                );
-                Destination::LikedMusic
-            } else {
-                Destination::Playlist(id.into())
-            };
-            let title = text(row.get("title").unwrap_or(&Value::Null));
-            ensure!(
-                !title.is_empty(),
-                "YouTube Music returned an unnamed playlist"
-            );
-            let privacy = row
-                .get("privacy")
-                .map(|privacy| match privacy.as_str() {
-                    Some("PRIVATE") => Ok(Privacy::Private),
-                    Some("PUBLIC") => Ok(Privacy::Public),
-                    Some("UNLISTED") => Ok(Privacy::Unlisted),
-                    _ => anyhow::bail!("YouTube Music returned unreadable playlist privacy"),
-                })
-                .transpose()?;
-            Ok(Choice {
-                target,
-                title,
-                byline: text(row.get("shortBylineText").unwrap_or(&Value::Null)),
-                thumbnail: row.get("thumbnailRenderer").and_then(thumbnail),
-                privacy,
-                pinned: row
-                    .get("additionalIcons")
-                    .and_then(Value::as_array)
-                    .is_some_and(|icons| icons.iter().any(|icon| icon["iconType"] == "KEEP")),
-            })
-        })
+        .map(|row| parse_option(row, video_ids))
         .collect::<Result<Vec<_>>>()?;
-    let empty = if destinations.is_empty() {
+    let empty = if destinations.is_empty() && recent.is_empty() {
         find(&renderer["topShelf"], "messageRenderer").map(|message| Empty {
             title: text(&message["text"]),
             detail: text(&message["subtext"]["messageSubtextRenderer"]["text"]),
@@ -248,6 +415,9 @@ pub(crate) fn parse(response: &Value, video_ids: &[String]) -> Result<Choices> {
         None
     };
     Ok(Choices {
+        recent_title,
+        recent,
+        playlists_title,
         destinations,
         empty,
     })
@@ -323,11 +493,70 @@ mod tests {
         let choices = ChoiceList::Library {
             playlists: &playlists,
             tracks: &[],
+            recent_ids: &["last".into(), "not-editable".into(), "last".into()],
         };
         assert_eq!(choices.len(), 2);
         let rows = choices.rows(1..3);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].target, Destination::Playlist("last".into()));
+        let recent = choices.recent();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].target, Destination::Playlist("last".into()));
+    }
+
+    #[test]
+    fn parses_recent_top_shelf_and_promotes_local_saves_ahead_of_stale_replies() {
+        let ids = ["abcdefghijk".into()];
+        let mut response = response();
+        response["contents"][0]["addToPlaylistRenderer"]["topShelf"] = json!({
+            "musicCarouselShelfRenderer": {
+                "header": {"musicCarouselShelfBasicHeaderRenderer": {"title": {"runs": [{"text": "Recent"}]}}},
+                "contents": [
+                    {"musicTwoRowItemRenderer": {
+                        "title": {"runs": [{"text": "new fye"}]},
+                        "subtitle": {"runs": [{"text": "2,538 songs"}]},
+                        "navigationEndpoint": {"playlistEditEndpoint": {"playlistId": "PLnewfye"}}
+                    }},
+                    {"musicTwoRowItemRenderer": {
+                        "title": {"runs": [{"text": "boogie"}]},
+                        "subtitle": {"runs": [{"text": "122 songs"}]},
+                        "navigationEndpoint": {"playlistEditEndpoint": {"playlistId": "PLboogie"}}
+                    }}
+                ]
+            }
+        });
+        response["contents"][0]["addToPlaylistRenderer"]["playlists"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"playlistAddToOptionRenderer": {
+                "playlistId": "PLbapa", "title": {"simpleText": "bapa"},
+                "shortBylineText": {"simpleText": "30 tracks"}
+            }}));
+        let mut choices = parse(&response, &ids).unwrap();
+        assert_eq!(choices.recent_title.as_deref(), Some("Recent"));
+        assert_eq!(
+            choices
+                .recent
+                .iter()
+                .map(|c| c.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["new fye", "boogie"]
+        );
+
+        // Saving locally to "bapa" (not yet in stale server topShelf) promotes it to #1.
+        assert!(!choices.merge_recent_saves(&["PLbapa".into(), "PLboogie".into()]));
+        assert_eq!(
+            choices
+                .recent
+                .iter()
+                .map(|c| c.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["bapa", "boogie", "new fye"]
+        );
+
+        // Once the server leads with the latest save, merge reports caught up.
+        let mut caught_up = parse(&response, &ids).unwrap();
+        assert!(caught_up.merge_recent_saves(&["PLnewfye".into()]));
     }
 
     #[test]
