@@ -195,11 +195,15 @@ impl Music {
         })
         .detach();
         cx.spawn(async move |view, cx| {
-            while let Ok(loaded) = loaded.recv().await {
+            while let Ok(first) = loaded.recv().await {
                 if view
                     .update(cx, |view, cx| {
-                        for old in view.artwork.insert(loaded) {
-                            cx.drop_image(old, None);
+                        for item in std::iter::once(first)
+                            .chain(std::iter::from_fn(|| loaded.try_recv().ok()))
+                        {
+                            for old in view.artwork.insert(item) {
+                                cx.drop_image(old, None);
+                            }
                         }
                         cx.notify();
                     })
