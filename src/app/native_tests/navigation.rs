@@ -3032,9 +3032,11 @@ fn playlist_picker_shows_a_rejected_save_inside_the_dialog() -> Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
-fn already_added_shows_a_rejected_retry_inside_the_dialog() -> Result<()> {
+fn already_added_shows_action_toast_and_retries_duplicate_save() -> Result<()> {
     check_cache_window(async |mut ui| {
         ui.update(|view, window, cx| {
+            let track = view.page.tracks()[0].clone();
+            view.library.queue.replace(vec![track], 0);
             let (commands, submitted) = async_channel::bounded(1);
             drop(submitted);
             view.account_commands = commands;
@@ -3054,86 +3056,63 @@ fn already_added_shows_a_rejected_retry_inside_the_dialog() -> Result<()> {
                 Some(window),
                 cx,
             );
-            window.focus(&view.overlay_focus, cx);
-        });
-        ui.key("tab").await;
-        ui.key("tab").await;
-        let before = ui.update(|_, window, _| {
-            super::render::capture(window, "duplicate-save-before-rejection")
-        });
-        ui.key("enter").await;
-        ui.update(|view, _, _| {
-            let Some(crate::app::Overlay::AlreadyAdded { error, .. }) = &view.overlay else {
-                panic!("A rejected duplicate save must keep the dialog open")
-            };
+            assert!(view.overlay.is_none());
             assert_eq!(
-                error.as_deref(),
+                view.toast.as_ref().map(|toast| toast.text.as_ref()),
+                Some("This track is already in the playlist")
+            );
+            assert!(
+                view.toast
+                    .as_ref()
+                    .is_some_and(|toast| toast.action.is_some())
+            );
+        });
+        ui.cx
+            .background_executor()
+            .timer(Duration::from_millis(400))
+            .await;
+        ui.frame().await;
+        ui.update(|_, window, _| {
+            super::render::capture(window, "duplicate-toast");
+        });
+        ui.update(|view, _, cx| {
+            assert!(!view.run_toast_action(cx));
+            assert_eq!(
+                view.error.as_deref(),
                 Some("The account connection stopped. Restart the app to reconnect.")
             );
-            assert!(view.error.is_none());
+            assert!(view.toast.is_some());
             assert!(view.pending_mutations.is_empty());
         });
-        let after =
-            ui.update(|_, window, _| super::render::capture(window, "duplicate-save-rejected"));
-        let left = after.width() / 2 - 240;
-        let error_pixels = (0..after.height())
-            .flat_map(|y| (left..left + 480).map(move |x| (x, y)))
-            .filter(|&(x, y)| {
-                let [r, g, b, _] = after.get_pixel(x, y).0;
-                r > 100 && r.saturating_sub(g) > 20 && r.saturating_sub(b) > 20
-            })
-            .count();
-        assert!(
-            error_pixels > 100,
-            "The duplicate save error must be visible"
-        );
-        assert!(
-            (0..after.height())
-                .all(|y| (0..left).all(|x| before.get_pixel(x, y) == after.get_pixel(x, y))),
-            "Duplicate save feedback must leave the surrounding page unchanged"
-        );
         let (commands, submitted) = async_channel::bounded(1);
-        ui.update(|view, _, _| {
+        ui.update(|view, _, cx| {
             view.account_commands = commands;
             view.account_operation = Some(crate::app::AccountOperation::RestoreFailed);
-        });
-        ui.key("enter").await;
-        ui.update(|view, _, _| {
-            let Some(crate::app::Overlay::AlreadyAdded { error, .. }) = &view.overlay else {
-                panic!("An account change must keep the duplicate dialog open")
-            };
+            assert!(!view.run_toast_action(cx));
             assert_eq!(
-                error.as_deref(),
+                view.error.as_deref(),
                 Some("Finish the account change before saving edits.")
             );
-            assert!(view.error.is_none());
+            assert!(view.toast.is_some());
             assert!(submitted.is_empty());
             view.account_operation = None;
+            assert!(view.run_toast_action(cx));
+            assert!(view.toast.is_none());
+            assert!(view.error.is_none());
+            let account::Command::Apply { session, mutation } = submitted.try_recv().unwrap()
+            else {
+                panic!("Add anyway must submit the duplicate save")
+            };
+            assert!(Arc::ptr_eq(
+                &session,
+                &view.account.as_ref().unwrap().session
+            ));
+            assert!(
+                matches!(*mutation, Mutation::AddToPlaylist { id, tracks, duplicates: true }
+                if id == "PLduplicate" && matches!(tracks.as_slice(), [track] if track.id == "00000000000"))
+            );
+            assert!(view.pending_mutations.contains_key("PLduplicate"));
         });
-        ui.key("enter").await;
-        ui.update(|view, _, _| {
-                assert!(
-                    view.overlay.is_none(),
-                    "An accepted retry closes the dialog"
-                );
-                assert!(
-                    view.error.is_none(),
-                    "An accepted retry clears the prior error"
-                );
-                let account::Command::Apply { session, mutation } = submitted.try_recv().unwrap()
-                else {
-                    panic!("Add anyway must submit the duplicate save")
-                };
-                assert!(Arc::ptr_eq(
-                    &session,
-                    &view.account.as_ref().unwrap().session
-                ));
-                assert!(
-                    matches!(*mutation, Mutation::AddToPlaylist { id, tracks, duplicates: true }
-                    if id == "PLduplicate" && matches!(tracks.as_slice(), [track] if track.id == "00000000000"))
-                );
-                assert!(view.pending_mutations.contains_key("PLduplicate"));
-            });
     })
 }
 

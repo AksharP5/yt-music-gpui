@@ -450,14 +450,6 @@ fn confirmation_dialogs_fit_narrow_windows() -> anyhow::Result<()> {
                     title: "A playlist".into(),
                 },
             ),
-            (
-                "Already added",
-                Overlay::AlreadyAdded {
-                    id: "PL1".into(),
-                    tracks: Vec::new(),
-                    error: None,
-                },
-            ),
         ];
         for (width, height) in [(360., 480.), (432., 480.), (534., 600.), (1320., 860.)] {
             ui.update(|_, win, _| win.resize(size(px(width), px(height))));

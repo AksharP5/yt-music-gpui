@@ -116,6 +116,13 @@ impl Music {
         self.song_text.cancel();
         self.player_page.reset_account();
         self.pending_mutations.clear();
+        if self
+            .toast
+            .as_ref()
+            .is_some_and(|toast| toast.action.is_some())
+        {
+            self.toast = None;
+        }
         self.playback_generation.fetch_add(1, Ordering::Relaxed);
         self.watch_pending = None;
         if let Some(collection) = &mut self.library.queue.collection {
@@ -1024,7 +1031,7 @@ impl Music {
                                                     *error = None;
                                                     view.refresh_playlist_choices(cx);
                                                 }
-                                                Some(Overlay::Track { .. } | Overlay::AlreadyAdded { .. } | Overlay::SongText { .. } | Overlay::CommentSort) => view.drop_overlay(cx),
+                                                Some(Overlay::Track { .. } | Overlay::SongText { .. } | Overlay::CommentSort) => view.drop_overlay(cx),
                                                 _ => {}
                                             }
                                             view.search.update(cx, |search, cx| search.renew_session(previous_session.as_ref(), session.clone(), window, cx));
@@ -1147,15 +1154,7 @@ impl Music {
                             }
                             Effect::AlreadyAdded => {
                                 if let Mutation::AddToPlaylist { id, tracks, .. } = mutation {
-                                    self.show_overlay(
-                                        Overlay::AlreadyAdded {
-                                            id,
-                                            tracks,
-                                            error: None,
-                                        },
-                                        window.as_deref_mut(),
-                                        cx,
-                                    );
+                                    self.show_duplicate_toast(id, tracks, cx);
                                 }
                             }
                             Effect::PlaylistAdded { additions, toast } => {

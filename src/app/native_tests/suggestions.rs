@@ -729,7 +729,7 @@ fn confirming_suggestion_add_does_not_focus_a_different_song() -> Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
-fn duplicate_dialog_keeps_enter_off_the_background_suggestion() -> Result<()> {
+fn duplicate_toast_offers_add_anyway_without_opening_a_blocking_dialog() -> Result<()> {
     check_cache_window(async |mut ui| {
         let (pending, focus) = ui.update(|view, window, cx| {
             let pending = load_suggestions_for_add(view, window, cx, 4, "Suggestion");
@@ -739,52 +739,43 @@ fn duplicate_dialog_keeps_enter_off_the_background_suggestion() -> Result<()> {
 
         ui.frame().await;
         ui.update(|_, window, cx| window.focus(&focus, cx));
-        for close_with_escape in [true, false] {
-            ui.key("enter").await;
-            ui.update(|view, window, cx| {
-                let account::Command::Apply { session, mutation } = pending.try_recv().unwrap()
-                else {
-                    panic!("Expected Add to playlist");
-                };
-                assert!(matches!(
-                    *mutation,
-                    Mutation::AddToPlaylist {
-                        duplicates: false,
-                        ..
-                    }
-                ));
-                view.account_event(
-                    account::Event::Applied {
-                        session,
-                        mutation,
-                        result: Ok(Effect::AlreadyAdded),
-                        session_rejected: false,
-                    },
-                    Some(window),
-                    cx,
-                );
-            });
-            ui.frame().await;
-            ui.key("enter").await;
-
-            assert!(
-                pending.is_empty(),
-                "Enter must not resubmit Add on the song behind the confirmation"
-            );
-            ui.update(|view, _, _| {
-                assert!(matches!(view.overlay, Some(Overlay::AlreadyAdded { .. })));
-            });
-            if close_with_escape {
-                ui.key("escape").await;
-                ui.update(|view, window, _| {
-                    assert!(view.overlay.is_none());
-                    assert!(focus.is_focused(window));
-                });
-            }
-        }
-        ui.key("tab").await;
-        ui.key("tab").await;
         ui.key("enter").await;
+        ui.update(|view, window, cx| {
+            let account::Command::Apply { session, mutation } = pending.try_recv().unwrap() else {
+                panic!("Expected Add to playlist");
+            };
+            assert!(matches!(
+                *mutation,
+                Mutation::AddToPlaylist {
+                    duplicates: false,
+                    ..
+                }
+            ));
+            view.account_event(
+                account::Event::Applied {
+                    session,
+                    mutation,
+                    result: Ok(Effect::AlreadyAdded),
+                    session_rejected: false,
+                },
+                Some(window),
+                cx,
+            );
+            assert!(
+                view.overlay.is_none(),
+                "Duplicate feedback must use YouTube Music's toast instead of a modal dialog"
+            );
+            assert_eq!(
+                view.toast.as_ref().map(|toast| toast.text.as_ref()),
+                Some("This track is already in the playlist")
+            );
+            assert!(focus.is_focused(window));
+        });
+        ui.frame().await;
+        ui.update(|view, _, cx| {
+            assert!(view.run_toast_action(cx));
+            assert!(view.toast.is_none());
+        });
         let account::Command::Apply { mutation, .. } = pending.try_recv().unwrap() else {
             panic!("Expected Add anyway");
         };
@@ -796,6 +787,5 @@ fn duplicate_dialog_keeps_enter_off_the_background_suggestion() -> Result<()> {
             }
         ));
         assert!(pending.is_empty());
-        ui.update(|view, _, _| assert!(view.overlay.is_none()));
     })
 }
