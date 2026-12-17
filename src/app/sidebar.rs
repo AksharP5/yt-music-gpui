@@ -336,7 +336,7 @@ impl Music {
                         d.hover(|d| d.bg(gpui::white().opacity(0.2)))
                             .active(|d| d.bg(gpui::white().opacity(0.1)))
                     })
-                    .child(entry_lines(title, subtitle, self.theme))
+                    .child(entry_lines(title, subtitle, id == "liked-nav", self.theme))
                     .page_link(route.clone(), cx)
                     .on_click(cx.listener(move |view, _, window, cx| {
                         window.focus(&view.focus, cx);
@@ -345,6 +345,8 @@ impl Music {
             );
         }
         if self.account.is_some() {
+            let episodes_route = Route::Library(Section::Episodes);
+            let active = self.route == episodes_route;
             sidebar = sidebar.child(
                 div()
                     .id("saved-episodes-nav")
@@ -356,16 +358,21 @@ impl Music {
                     .flex_col()
                     .justify_center()
                     .cursor_pointer()
-                    .hover(|d| d.bg(gpui::white().opacity(0.2)))
-                    .active(|d| d.bg(gpui::white().opacity(0.1)))
+                    .when(active, |d| d.bg(self.theme.selection))
+                    .when(!active, |d| {
+                        d.hover(|d| d.bg(gpui::white().opacity(0.2)))
+                            .active(|d| d.bg(gpui::white().opacity(0.1)))
+                    })
                     .child(entry_lines(
                         "Episodes for Later",
                         "Auto playlist",
+                        false,
                         self.theme,
                     ))
-                    .page_link(Route::Library(Section::Episodes), cx)
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.navigate(Route::Library(Section::Episodes), cx)
+                    .page_link(episodes_route.clone(), cx)
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        window.focus(&view.focus, cx);
+                        view.navigate(episodes_route.clone(), cx);
                     })),
             );
         }
@@ -396,10 +403,15 @@ impl Music {
                         })
                         .map(|(index, playlist)| {
                             let link = BrowseLink::new(playlist.id.clone(), playlist.title.clone());
+                            let active = matches!(
+                                &view.route,
+                                Route::Browse(current) if current.id == playlist.id
+                            );
                             div()
                                 .id(("sidebar-playlist", index))
                                 .guide_keyboard_control(view.theme)
                                 .track_focus(&view.sidebar_focus.handle(index, cx))
+                                .w_full()
                                 .h(px(56.))
                                 .px(px(16.))
                                 .rounded(px(8.))
@@ -407,11 +419,15 @@ impl Music {
                                 .flex_col()
                                 .justify_center()
                                 .cursor_pointer()
-                                .hover(|d| d.bg(gpui::white().opacity(0.2)))
-                                .active(|d| d.bg(gpui::white().opacity(0.1)))
+                                .when(active, |d| d.bg(view.theme.selection))
+                                .when(!active, |d| {
+                                    d.hover(|d| d.bg(gpui::white().opacity(0.2)))
+                                        .active(|d| d.bg(gpui::white().opacity(0.1)))
+                                })
                                 .child(entry_lines(
                                     playlist.title.clone(),
                                     playlist.subtitle.clone(),
+                                    playlist.details.pinned,
                                     view.theme,
                                 ))
                                 .page_link(Route::Browse(link.clone()), cx)
@@ -458,10 +474,37 @@ impl Music {
 fn entry_lines(
     title: impl Into<SharedString>,
     subtitle: impl Into<SharedString>,
+    pinned: bool,
     theme: Theme,
 ) -> Div {
     let title = title.into();
     let subtitle = subtitle.into();
+    let subtitle_text = full_text(
+        div()
+            .truncate()
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .text_color(theme.muted)
+            .child(subtitle.clone()),
+        subtitle,
+        theme,
+    );
+    let subtitle_row = if pinned {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .min_w_0()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .child(icon("playlist-pin", 12., theme.muted)),
+            )
+            .child(div().flex_1().min_w_0().child(subtitle_text))
+            .into_any_element()
+    } else {
+        subtitle_text.into_any_element()
+    };
     div()
         .flex()
         .flex_col()
@@ -476,14 +519,5 @@ fn entry_lines(
             title,
             theme,
         ))
-        .child(full_text(
-            div()
-                .truncate()
-                .text_size(px(12.))
-                .line_height(px(16.))
-                .text_color(theme.muted)
-                .child(subtitle.clone()),
-            subtitle,
-            theme,
-        ))
+        .child(subtitle_row)
 }

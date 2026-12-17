@@ -1046,6 +1046,7 @@ mod tests {
                 strapline: String::new(),
                 layout: crate::catalog::ShelfLayout::Songs,
                 title: "Songs".into(),
+                thumbnail: None,
                 more: None,
                 items: occurrences
                     .iter()

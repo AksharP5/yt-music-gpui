@@ -477,6 +477,8 @@ pub struct CollectionDetails {
     #[serde(skip)]
     pub explicit: bool,
     #[serde(skip)]
+    pub pinned: bool,
+    #[serde(skip)]
     pub new_release: bool,
     #[serde(skip)]
     pub(crate) thumbnail_corner: Option<Arc<(String, BrowseLink)>>,
@@ -735,11 +737,19 @@ impl Item {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShelfThumbnail {
+    pub url: String,
+    pub circle: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Shelf {
     /// The small caps line the web prints above some titles, such as "JUST UPDATED".
     pub strapline: String,
     pub title: String,
+    /// Optional profile avatar or cover beside a carousel shelf's heading (e.g. Listen again).
+    pub thumbnail: Option<ShelfThumbnail>,
     pub items: Vec<Item>,
     pub layout: ShelfLayout,
     pub rows_per_column: Option<NonZeroUsize>,
@@ -1984,6 +1994,24 @@ pub(crate) fn explicit(row: &Value) -> bool {
         })
 }
 
+fn pinned(row: &Value) -> bool {
+    let inline = ["badges", "subtitleBadges", "subtitleBadge"]
+        .into_iter()
+        .filter_map(|key| row[key].as_array())
+        .flatten()
+        .any(|badge| {
+            matches!(
+                badge
+                    .pointer("/musicInlineBadgeRenderer/icon/iconType")
+                    .and_then(Value::as_str),
+                Some("KEEP" | "KEEP_FILLED")
+            )
+        });
+    inline
+        || entries(&row["additionalIcons"])
+            .any(|icon| matches!(icon["iconType"].as_str(), Some("KEEP" | "KEEP_FILLED")))
+}
+
 pub(crate) fn wide_thumbnail(row: &Value) -> bool {
     find(row, "thumbnails")
         .and_then(Value::as_array)
@@ -2057,6 +2085,7 @@ fn collection_details(row: &Value, browse_id: &str) -> CollectionDetails {
         playlist_id: playlist_id.map(str::to_owned),
         saved: subscribed.or_else(|| item_rating(row).map(|rating| rating == Rating::Like)),
         explicit: explicit(row),
+        pinned: pinned(row),
         new_release: entries(&row["badges"]).any(|badge| {
             badge.pointer("/textBadgeRenderer/label/runs/0/text").and_then(Value::as_str)
                 == Some("NEW")
@@ -2306,8 +2335,17 @@ fn parse_shelf(wrapper: &Value, kind: &str, shelf: &Value) -> Option<Shelf> {
             watch: Arc::new(watch),
         })
     });
+    let header_thumbnail = carousel
+        .pointer("/thumbnail/musicThumbnailRenderer")
+        .and_then(|renderer| {
+            let url = thumbnail(renderer)?;
+            let circle = renderer["thumbnailCrop"].as_str() == Some("MUSIC_THUMBNAIL_CROP_CIRCLE")
+                || url.contains("googleusercontent.com/a/");
+            Some(ShelfThumbnail { url, circle })
+        });
     Some(Shelf {
         title,
+        thumbnail: header_thumbnail,
         items,
         layout,
         rows_per_column: shelf["numItemsPerColumn"]
@@ -2371,11 +2409,15 @@ fn parse_shelves(value: &Value, shelves: &mut Vec<Shelf>) {
 }
 
 fn shelf_layout(items: &[Value]) -> ShelfLayout {
-    if items.iter().any(|item| {
-        item.pointer("/musicTwoRowItemRenderer/aspectRatio")
-            .and_then(Value::as_str)
-            == Some("MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_RECTANGLE_16_9")
-    }) {
+    let mut two_row = items
+        .iter()
+        .filter_map(|item| item.get("musicTwoRowItemRenderer"));
+    if let Some(first) = two_row.next()
+        && std::iter::once(first).chain(two_row).all(|item| {
+            item["aspectRatio"].as_str()
+                == Some("MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_RECTANGLE_16_9")
+        })
+    {
         return ShelfLayout::Videos;
     }
     if items
@@ -3759,6 +3801,83 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(list.shelves[0].layout, ShelfLayout::Songs);
+    }
+
+    #[test]
+    fn mixed_listen_again_shelf_stays_square_and_parses_header_avatar_and_pins() {
+        let playlist = json!({"musicTwoRowItemRenderer":{
+            "title":{"simpleText":"Real"},
+            "subtitle":{"runs":[{"text":"nymadeap"},{"text":" • "},{"text":"346 tracks"}]},
+            "subtitleBadges":[{"musicInlineBadgeRenderer":{"icon":{"iconType":"KEEP"}}}],
+            "navigationEndpoint":{"browseEndpoint":{"browseId":"VLPLreal"}},
+            "aspectRatio":"MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_SQUARE"
+        }});
+        let video = json!({"musicTwoRowItemRenderer":{
+            "title":{"simpleText":"Music Video"},
+            "subtitle":{"runs":[{"text":"Artist"}]},
+            "navigationEndpoint":{"watchEndpoint":{"videoId":"abcdefghijk"}},
+            "aspectRatio":"MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_RECTANGLE_16_9"
+        }});
+        let page = parse_page(
+            &json!({"contents":[{"musicCarouselShelfRenderer":{
+                "header":{"musicCarouselShelfBasicHeaderRenderer":{
+                    "strapline":{"simpleText":"nymadeap"},
+                    "title":{"simpleText":"Listen again"},
+                    "thumbnail":{"musicThumbnailRenderer":{
+                        "thumbnail":{"thumbnails":[{"url":"https://lh3.googleusercontent.com/a/avatar=s120","width":120,"height":120}]},
+                        "thumbnailCrop":"MUSIC_THUMBNAIL_CROP_UNSPECIFIED"
+                    }}
+                }},
+                "contents":[playlist, video]
+            }}]}),
+            "Home",
+        )
+        .unwrap();
+        assert_eq!(page.shelves.len(), 1);
+        let shelf = &page.shelves[0];
+        assert_eq!(
+            shelf.layout,
+            ShelfLayout::Cards,
+            "a mixed Listen again shelf must stay square instead of stretching playlists to 16:9"
+        );
+        assert_eq!(
+            shelf.thumbnail,
+            Some(ShelfThumbnail {
+                url: "https://lh3.googleusercontent.com/a/avatar=s120".into(),
+                circle: true,
+            })
+        );
+        let Item::Collection(collection) = &shelf.items[0] else {
+            panic!("first item must be a collection");
+        };
+        assert!(collection.details.pinned);
+
+        let album_header = parse_page(
+            &json!({"contents":[{"musicCarouselShelfRenderer":{
+                "header":{"musicCarouselShelfBasicHeaderRenderer":{
+                    "strapline":{"simpleText":"BECAUSE YOU LISTENED TO"},
+                    "title":{"simpleText":"Album"},
+                    "thumbnail":{"musicThumbnailRenderer":{
+                        "thumbnail":{"thumbnails":[{"url":"https://lh3.googleusercontent.com/album-cover=w120-h120","width":120,"height":120}]},
+                        "thumbnailCrop":"MUSIC_THUMBNAIL_CROP_UNSPECIFIED"
+                    }}
+                }},
+                "contents":[{"musicTwoRowItemRenderer":{
+                    "title":{"simpleText":"Related"},
+                    "navigationEndpoint":{"browseEndpoint":{"browseId":"MPRErelated"}},
+                    "aspectRatio":"MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_SQUARE"
+                }}]
+            }}]}),
+            "Home",
+        )
+        .unwrap();
+        assert_eq!(
+            album_header.shelves[0].thumbnail,
+            Some(ShelfThumbnail {
+                url: "https://lh3.googleusercontent.com/album-cover=w120-h120".into(),
+                circle: false,
+            })
+        );
     }
 
     #[test]

@@ -950,6 +950,7 @@ async fn scrolled_artist_survives_tab(ui: &mut NativeWindow<'_>, bounds_changes:
                 rows_per_column: None,
                 strapline: String::new(),
                 title: title.into(),
+                thumbnail: None,
                 layout: ShelfLayout::Cards,
                 more: None,
                 items: covers
@@ -2187,6 +2188,7 @@ async fn responsive_explore(ui: &mut NativeWindow<'_>) {
             rows_per_column: None,
             strapline: String::new(),
             title: String::new(),
+            thumbnail: None,
             items: [
                 ("FEmusic_new_releases", "New releases"),
                 ("FEmusic_charts", "Charts"),

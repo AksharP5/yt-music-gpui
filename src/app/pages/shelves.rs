@@ -83,9 +83,11 @@ fn measure_shelf_height(shelf: &Shelf, size: ShelfSize, window: &Window) -> f32 
         if size.art_height + 19. + title + subtitle_ceiling <= best + 1e-3 {
             continue;
         }
+        let badge_width =
+            if item.pinned() { 18. } else { 0. } + if item.explicit() { 20. } else { 0. };
         let subtitle = text_height(
             item.card_subtitle(),
-            size.width - if item.explicit() { 20. } else { 0. },
+            (size.width - badge_width).max(1.),
             FontWeight::NORMAL,
             size.subtitle_lines,
         );
@@ -147,6 +149,7 @@ impl Music {
         }
         let strapline = shelf.strapline.clone();
         let title = shelf.title.clone();
+        let header_thumbnail = shelf.thumbnail.clone();
         let more = shelf.more.clone();
         let layout = shelf.layout;
         let start = self.first_item(index);
@@ -448,7 +451,41 @@ impl Music {
         } else {
             36.
         };
-        let header_height = (heading_size * 1.2).max(buttons);
+        let header_avatar_size = if page.window < 616. { 48. } else { 56. };
+        let header_height = (heading_size * 1.2)
+            .max(buttons)
+            .max(if header_thumbnail.is_some() {
+                header_avatar_size
+            } else {
+                0.
+            });
+        let header_avatar = header_thumbnail.map(|thumb| {
+            let radius = if thumb.circle {
+                header_avatar_size / 2.
+            } else {
+                4.
+            };
+            let image = self.artwork.get(
+                &thumb.url,
+                size(px(header_avatar_size), px(header_avatar_size)),
+            );
+            let mut container = div()
+                .id(("shelf-header-avatar", index))
+                .size(px(header_avatar_size))
+                .flex_shrink_0()
+                .rounded(px(radius))
+                .overflow_hidden()
+                .bg(self.theme.raised);
+            if let Some(image) = image {
+                container = container.child(
+                    img(image)
+                        .size_full()
+                        .rounded(px(radius))
+                        .object_fit(ObjectFit::Cover),
+                );
+            }
+            container
+        });
         let arrow = |name, glyph, label, disabled: bool, step: Pixels| {
             let scroll = scroll.clone();
             let motion = arrow_scroll.clone();
@@ -582,23 +619,36 @@ impl Music {
                         div()
                             .flex_1()
                             .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(16.))
                             // The web centers a short title beside the arrows, but lines it up
                             // with a More button's bottom on Home and Explore.
                             .when(!title_at_bottom, |heading| heading.self_center())
-                            .when(!strapline.is_empty(), |heading| {
-                                let size = page.text_size();
-                                heading.child(
-                                    div()
-                                        .mb(px(2.))
-                                        .truncate()
-                                        .text_size(px(size))
-                                        // Chrome's normal line box for Roboto at 14 and 16px.
-                                        .line_height(px(if size >= 16. { 19. } else { 16. }))
-                                        .text_color(rgb(0xaaaaaa))
-                                        .child(strapline),
-                                )
-                            })
-                            .child(heading_title),
+                            .children(header_avatar)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .when(!strapline.is_empty(), |heading| {
+                                        let size = page.text_size();
+                                        heading.child(
+                                            div()
+                                                .mb(px(2.))
+                                                .truncate()
+                                                .text_size(px(size))
+                                                // Chrome's normal line box for Roboto at 14 and 16px.
+                                                .line_height(px(if size >= 16. {
+                                                    19.
+                                                } else {
+                                                    16.
+                                                }))
+                                                .text_color(rgb(0xaaaaaa))
+                                                .child(strapline),
+                                        )
+                                    })
+                                    .child(heading_title),
+                            ),
                     )
                     .child(
                         div()

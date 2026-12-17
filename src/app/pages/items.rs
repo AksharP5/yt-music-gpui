@@ -23,6 +23,13 @@ impl Item {
         }
     }
 
+    pub(super) fn pinned(&self) -> bool {
+        match self {
+            Self::Collection(collection) => collection.details.pinned,
+            Self::Track(_) | Self::Navigation(_) => false,
+        }
+    }
+
     pub(super) fn artwork_shape(&self) -> ArtworkShape {
         match self {
             Self::Collection(collection) if collection.id.starts_with("UC") => ArtworkShape::Circle,
@@ -1152,6 +1159,7 @@ impl Music {
         };
         let track = matches!(item, Item::Track(_));
         let explicit = item.explicit();
+        let pinned = item.pinned();
         let height = card_size.art_height;
         let image = item
             .thumbnail()
@@ -1454,18 +1462,30 @@ impl Music {
                     .line_height(relative(1.2))
                     .text_color(self.theme.muted)
                     .when(artist, |line| line.text_center());
-                if explicit {
+                if pinned || explicit {
                     line.flex()
                         .items_start()
                         .gap(px(4.))
-                        .child(
-                            div()
-                                .h(px(text_size * 1.2))
-                                .flex()
-                                .items_center()
-                                .flex_shrink_0()
-                                .child(icon("explicit", 16., self.theme.muted)),
-                        )
+                        .when(pinned, |line| {
+                            line.child(
+                                div()
+                                    .h(px(text_size * 1.2))
+                                    .flex()
+                                    .items_center()
+                                    .flex_shrink_0()
+                                    .child(icon("playlist-pin", 14., self.theme.muted)),
+                            )
+                        })
+                        .when(explicit, |line| {
+                            line.child(
+                                div()
+                                    .h(px(text_size * 1.2))
+                                    .flex()
+                                    .items_center()
+                                    .flex_shrink_0()
+                                    .child(icon("explicit", 16., self.theme.muted)),
+                            )
+                        })
                         .child(
                             div()
                                 .flex_1()

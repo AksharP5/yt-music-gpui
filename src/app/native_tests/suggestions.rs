@@ -399,6 +399,7 @@ fn related_playlist_cards_open_the_rendered_collection() -> Result<()> {
                     rows_per_column: None,
                     strapline: String::new(),
                     title: "Related playlists".into(),
+                    thumbnail: None,
                     layout: ShelfLayout::Cards,
                     more: None,
                     items: (0..if keyboard { 1 } else { 6 })

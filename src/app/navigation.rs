@@ -1103,6 +1103,7 @@ impl Music {
                 strapline: String::new(),
                 layout: ShelfLayout::Cards,
                 title: String::new(),
+                thumbnail: None,
                 more: None,
                 items: rows,
             }],
