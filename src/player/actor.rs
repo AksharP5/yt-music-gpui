@@ -7,7 +7,7 @@ use super::stream::{
 use super::ytdlp::{
     ExtractorCredentials, account_credentials, account_playback_supported, write_account_extractor,
 };
-use super::{PlayOptions, PlayerCommand, PlayerEvent, PlayerOptions, VideoQuality};
+use super::{AudioQuality, PlayOptions, PlayerCommand, PlayerEvent, PlayerOptions, VideoQuality};
 use crate::auth::PlaybackCredentials;
 #[cfg(not(target_os = "macos"))]
 use crate::auth::private_runtime;
@@ -109,6 +109,49 @@ struct PendingPlay {
     stream: Option<ResolvedStream>,
 }
 
+enum AccountSupport {
+    Unknown,
+    Probing(std::thread::JoinHandle<bool>),
+    Known(bool),
+}
+
+impl AccountSupport {
+    fn start_probe(ytdlp: &Path) -> Self {
+        let ytdlp = ytdlp.to_owned();
+        match std::thread::Builder::new()
+            .name("ytdlp-version".into())
+            .spawn(move || account_playback_supported(&ytdlp))
+        {
+            Ok(handle) => Self::Probing(handle),
+            Err(_) => Self::Unknown,
+        }
+    }
+
+    fn supported(&mut self, ytdlp: &Path) -> bool {
+        match std::mem::replace(self, Self::Unknown) {
+            Self::Known(supported) => {
+                *self = Self::Known(supported);
+                supported
+            }
+            Self::Probing(handle) => {
+                let supported = handle.join().unwrap_or(false);
+                *self = Self::Known(supported);
+                supported
+            }
+            Self::Unknown => {
+                let supported = account_playback_supported(ytdlp);
+                *self = Self::Known(supported);
+                supported
+            }
+        }
+    }
+}
+
+fn needs_eager_warm(signed_in: bool, quality: AudioQuality, video: Option<VideoQuality>) -> bool {
+    video.is_some_and(VideoQuality::uses_full_resolver)
+        || (signed_in && quality == AudioQuality::High)
+}
+
 fn playback_runtime(parent: &Path) -> Result<tempfile::TempDir> {
     let mut builder = tempfile::Builder::new();
     builder.prefix("yt-music-gpui-");
@@ -143,13 +186,16 @@ pub(super) fn run(
     let runtime = playback_runtime(&private_runtime()?)?;
     let socket_path = ipc_path(runtime.path())?;
     let plugin_dir = write_account_extractor(runtime.path())?;
-    let mut account_supported = options
-        .check_account_at_startup
-        .then(|| account_playback_supported(ytdlp));
+    let mut account_supported = if options.check_account_at_startup && options.credentials.is_none()
+    {
+        AccountSupport::start_probe(ytdlp)
+    } else {
+        AccountSupport::Unknown
+    };
     let mut account_notice = None;
     let credentials = account_credentials(
         options.credentials.take(),
-        || *account_supported.get_or_insert_with(|| account_playback_supported(ytdlp)),
+        || account_supported.supported(ytdlp),
         false,
         &mut account_notice,
     )
@@ -162,10 +208,11 @@ pub(super) fn run(
     core.wake_on_events(wake);
     let native = lookup.map(|lookup| NativeResolver::new(lookup, wake.clone()));
     let mut resolver = StreamResolver::new(ytdlp, credentials.as_ref(), native);
-    if options
-        .initial_video
-        .is_some_and(VideoQuality::uses_full_resolver)
-    {
+    if needs_eager_warm(
+        credentials.is_some(),
+        options.initial_quality,
+        options.initial_video,
+    ) {
         resolver.warm_up(credentials.as_ref());
     }
     #[cfg(test)]
@@ -192,6 +239,8 @@ pub(super) fn run(
         account_supported,
         account_warned: false,
         account_notice,
+        quality: options.initial_quality,
+        video_quality: options.initial_video,
         plugin_dir,
         wake,
         events,
@@ -278,9 +327,11 @@ struct Actor<'a> {
     resolver: StreamResolver,
     core: MpvCore,
     credentials: Option<ExtractorCredentials>,
-    account_supported: Option<bool>,
+    account_supported: AccountSupport,
     account_warned: bool,
     account_notice: Option<String>,
+    quality: AudioQuality,
+    video_quality: Option<VideoQuality>,
     plugin_dir: PathBuf,
     wake: &'a Arc<Waker>,
     events: &'a async_channel::Sender<PlayerEvent>,
@@ -296,8 +347,13 @@ impl Actor<'_> {
         }) {
             return Ok(());
         }
+        if let Some(target) = &target {
+            self.quality = target.key.quality;
+            self.video_quality = target.key.video;
+        }
         self.next_target = target.map(|mut target| {
             target.lane = target.key.lane(true, self.credentials.is_some());
+            target.preparing = true;
             target
         });
         self.prepared = None;
@@ -322,6 +378,8 @@ impl Actor<'_> {
         title: String,
         options: PlayOptions,
     ) -> Result<()> {
+        self.quality = options.quality;
+        self.video_quality = options.video;
         let state = &mut self.state;
         let key = StreamKey {
             url: url.clone(),
@@ -390,6 +448,7 @@ impl Actor<'_> {
             },
             key,
             track_id,
+            preparing: false,
         };
         // The append acknowledgement can still be queued when the
         // user clicks Next. Reuse its resolved URL in that case.
@@ -430,11 +489,7 @@ impl Actor<'_> {
         let ytdlp = self.ytdlp;
         let next = account_credentials(
             next,
-            || {
-                *self
-                    .account_supported
-                    .get_or_insert_with(|| account_playback_supported(ytdlp))
-            },
+            || self.account_supported.supported(ytdlp),
             self.account_warned,
             &mut self.account_notice,
         );
@@ -455,6 +510,9 @@ impl Actor<'_> {
                 native.lookup.reset();
             }
             self.resolver = StreamResolver::new(self.ytdlp, self.credentials.as_ref(), native);
+            if needs_eager_warm(self.credentials.is_some(), self.quality, self.video_quality) {
+                self.resolver.warm_up(self.credentials.as_ref());
+            }
         }
         let _ = reply.send_blocking(
             result
@@ -1301,5 +1359,57 @@ pub(super) mod tests {
             assert!(current.is_some());
             worker.join().unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_version_probe_does_not_block_and_caches_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let extractor = directory.path().join("extractor");
+        let probes = directory.path().join("probes");
+        let script = format!(
+            concat!(
+                "#!/bin/sh\n",
+                "sleep 0.15\n",
+                "echo probe >> \"$(dirname \"$0\")/probes\"\n",
+                "echo {}\n",
+            ),
+            crate::player::ytdlp::REVIEWED_YTDLP,
+        );
+        fs::write(&extractor, script).unwrap();
+        fs::set_permissions(&extractor, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let start = Instant::now();
+        let mut support = AccountSupport::start_probe(&extractor);
+        assert!(
+            start.elapsed() < Duration::from_millis(50),
+            "starting the version probe must not block actor startup"
+        );
+        assert!(support.supported(&extractor));
+        assert!(support.supported(&extractor));
+        assert_eq!(fs::read_to_string(probes).unwrap(), "probe\n");
+    }
+
+    #[test]
+    fn eager_warm_resolver_skips_normal_and_low_audio_quality() {
+        assert!(!needs_eager_warm(true, AudioQuality::Normal, None));
+        assert!(!needs_eager_warm(
+            true,
+            AudioQuality::Normal,
+            Some(VideoQuality::P1080)
+        ));
+        assert!(!needs_eager_warm(true, AudioQuality::Low, None));
+        assert!(!needs_eager_warm(false, AudioQuality::High, None));
+        assert!(needs_eager_warm(true, AudioQuality::High, None));
+        assert!(needs_eager_warm(
+            false,
+            AudioQuality::Normal,
+            Some(VideoQuality::P1440)
+        ));
+        assert!(needs_eager_warm(
+            true,
+            AudioQuality::Normal,
+            Some(VideoQuality::P2160)
+        ));
     }
 }

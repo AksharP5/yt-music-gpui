@@ -686,6 +686,7 @@ fn a_playlist_description_keeps_its_lines_through_an_edit() -> anyhow::Result<()
             view.page.description = DESCRIPTION.into();
             view.page.editable = true;
             view.page.privacy = Some("PRIVATE".into());
+            view.rebuild_rows();
             view.playlist_form(true, Vec::new(), window, cx);
         });
         ui.frame().await;

@@ -31,11 +31,15 @@ impl NativeVideo {
         match *self {}
     }
 
-    pub(crate) fn set_bounds(&self, _: Bounds<Pixels>, _: f32) -> Result<()> {
+    pub(crate) fn set_bounds(&self, _: Bounds<Pixels>, _: f32) -> Result<bool> {
         match *self {}
     }
 
-    pub(crate) fn set_cutouts(&self, _: &[Bounds<Pixels>], _: bool, _: f32) {
+    pub(crate) fn uses_cutouts(&self) -> bool {
+        match *self {}
+    }
+
+    pub(crate) fn set_cutouts(&self, _: &[Bounds<Pixels>], _: bool, _: f32) -> bool {
         match *self {}
     }
 

@@ -77,6 +77,7 @@ pub(super) struct PreparedTarget {
     pub(super) lane: ResolverLane,
     pub(super) key: StreamKey,
     pub(super) track_id: u64,
+    pub(super) preparing: bool,
 }
 
 /// The line yt-dlp prints beside the URLs: when its selected formats open.
@@ -321,6 +322,12 @@ impl NativeResolver {
     }
 }
 
+/// How long a new request waits for an abandoned warm lookup to finish before
+/// respawning the process. Keeps the warm EJS cache across skips without
+/// stalling behind a hung lookup.
+const DRAIN_TIMEOUT_PLAY: Duration = Duration::from_secs(2);
+const DRAIN_TIMEOUT_PREPARE: Duration = Duration::from_secs(5);
+
 pub(super) struct StreamResolver {
     ytdlp: PathBuf,
     warm: Option<WarmResolver>,
@@ -337,7 +344,7 @@ impl StreamResolver {
         credentials: Option<&ExtractorCredentials>,
         native: Option<NativeResolver>,
     ) -> Self {
-        let eager = credentials.is_some() || native.is_none();
+        let eager = native.is_none();
         let mut resolver = Self {
             ytdlp: ytdlp.to_owned(),
             warm_enabled: true,
@@ -367,12 +374,26 @@ impl StreamResolver {
             .or_else(|| self.one_shot.as_ref().map(|job| job.exited.as_waitable()))
     }
 
+    fn drain_timeout(&self) -> Duration {
+        match &self.target {
+            Some(target) if !target.preparing => DRAIN_TIMEOUT_PLAY,
+            Some(_) => DRAIN_TIMEOUT_PREPARE,
+            None => RESOLVER_TIMEOUT,
+        }
+    }
+
     pub(super) fn deadline(&self) -> Option<Instant> {
         let startup = self
             .warm
             .as_ref()
             .filter(|warm| !warm.ready)
             .map(|warm| warm.started + RESOLVER_TIMEOUT);
+        let draining = self
+            .warm
+            .as_ref()
+            .filter(|warm| warm.discarding)
+            .and_then(|warm| warm.in_flight)
+            .map(|started| started + self.drain_timeout());
         let request = self
             .target
             .as_ref()
@@ -382,7 +403,12 @@ impl StreamResolver {
             .as_ref()
             .filter(|native| native.target.is_some())
             .map(|native| native.started + native::BUDGET);
-        startup.into_iter().chain(request).chain(native).min()
+        startup
+            .into_iter()
+            .chain(draining)
+            .chain(request)
+            .chain(native)
+            .min()
     }
 
     pub(super) fn stop(&mut self) {
@@ -398,8 +424,11 @@ impl StreamResolver {
         if let Some(native) = &mut self.native {
             native.target = None;
         }
-        if self.target.is_some() {
-            self.stop();
+        self.one_shot.take();
+        if self.target.take().is_some()
+            && let Some(warm) = &mut self.warm
+        {
+            warm.discard();
         }
     }
 
@@ -434,10 +463,29 @@ impl StreamResolver {
             return Ok(());
         }
         // Only supersede the full extractor here. Native clicks are independent.
-        if self.target.is_some() {
-            self.warm.take();
-            self.one_shot.take();
-            self.target = None;
+        self.one_shot.take();
+        let previous = self.target.take();
+        if let Some(warm) = &mut self.warm {
+            let superseding_play = previous.as_ref().is_some_and(|prev| !prev.preparing);
+            if superseding_play {
+                self.warm.take();
+            } else {
+                if previous.is_some() {
+                    warm.discard();
+                }
+                let limit = if target.preparing {
+                    DRAIN_TIMEOUT_PREPARE
+                } else {
+                    DRAIN_TIMEOUT_PLAY
+                };
+                if warm.discarding
+                    && warm
+                        .in_flight
+                        .is_some_and(|started| started.elapsed() >= limit)
+                {
+                    self.warm.take();
+                }
+            }
         }
         self.warm_up(credentials);
         self.started = Instant::now();
@@ -468,10 +516,13 @@ impl StreamResolver {
                 .find(|target| target.key == current.key)
             {
                 current.track_id = target.track_id;
+                current.preparing &= target.preparing;
             } else {
-                self.warm.take();
                 self.one_shot.take();
                 self.target = None;
+                if let Some(warm) = &mut self.warm {
+                    warm.discard();
+                }
             }
         }
         if let Some(native) = &mut self.native
@@ -524,7 +575,33 @@ impl StreamResolver {
                 self.started = started;
             }
         }
+        let drain_timeout = self.drain_timeout();
         let mut result = None;
+        if self.warm.as_ref().is_some_and(|warm| {
+            warm.discarding
+                && warm
+                    .in_flight
+                    .is_some_and(|started| started.elapsed() >= drain_timeout)
+        }) {
+            self.warm.take();
+            if let Some(target) = self.target.clone() {
+                self.warm_up(credentials);
+                self.started = Instant::now();
+                let sent = self
+                    .warm
+                    .as_mut()
+                    .is_some_and(|warm| warm.send(&target).is_ok());
+                if !sent {
+                    if let Some(warm) = self.warm.take() {
+                        self.warm_enabled = warm.ready;
+                    }
+                    match StreamPreparation::start(target, &self.ytdlp, credentials) {
+                        Ok(job) => self.one_shot = Some(job),
+                        Err(error) => result = Some(Err(error)),
+                    }
+                }
+            }
+        }
         if let Some(warm) = &mut self.warm {
             let response = if !warm.ready && warm.started.elapsed() >= RESOLVER_TIMEOUT {
                 Err(anyhow::anyhow!("Resolver did not start"))
@@ -606,6 +683,7 @@ pub(super) mod tests {
                 video: None,
             },
             track_id,
+            preparing: false,
         }
     }
 
@@ -1469,5 +1547,132 @@ YtMusicAccountIE._real_extract = extract
             let gain = normalization_gain(config, &format);
             assert!((gain - expected).abs() < 1e-9, "{format}: {gain}");
         }
+    }
+
+    #[cfg(unix)]
+    fn counting_full_extractor(directory: &Path, delay_ms: u64) -> PathBuf {
+        let interpreter = directory.join("python3");
+        let sleep = if delay_ms > 0 {
+            format!("sleep 0.{delay_ms:03}; ")
+        } else {
+            String::new()
+        };
+        fs::write(
+            &interpreter,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' '{{\"ready\":true}}'\ncall=0\nwhile IFS= read -r request; do call=$((call + 1)); {sleep}printf '%s\\n' \"{{\\\"urls\\\":[\\\"https://rr1.googlevideo.com/full?call=$call\\\"]}}\"; done\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&interpreter, fs::Permissions::from_mode(0o700)).unwrap();
+        let extractor = directory.join("extractor");
+        fs::write(&extractor, format!("#!{}\n", interpreter.display())).unwrap();
+        extractor
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signed_in_resolver_keeps_warm_process_lazy_when_native_is_active() {
+        let directory = tempfile::tempdir().unwrap();
+        let extractor = synthetic_full_extractor(directory.path(), false);
+        let credentials = signed_in(synthetic_credentials("INVENTED"), directory.path());
+        let (commands, _received) = command_channel().unwrap();
+        let native = NativeResolver::new(native::Lookup::new().unwrap(), commands.wake);
+        let resolver = StreamResolver::new(&extractor, Some(&credentials), Some(native));
+        assert!(
+            resolver.warm.is_none(),
+            "signed-in startup with NativeResolver must not spawn WarmResolver eagerly"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelling_or_unretaining_a_prefetch_keeps_warm_resolver_alive() {
+        let directory = tempfile::tempdir().unwrap();
+        let extractor = counting_full_extractor(directory.path(), 40);
+        let mut resolver = StreamResolver::new(&extractor, None, None);
+        let pid = resolver.warm.as_ref().unwrap().child.id();
+
+        let mut prefetch = resolver_target("abcdefghijk", 1);
+        prefetch.preparing = true;
+        resolver.start(prefetch, None).unwrap();
+        resolver.cancel();
+        assert!(alive(pid), "cancel must not kill the warm resolver");
+        assert!(resolver.warm.as_ref().unwrap().discarding);
+
+        // Drain the discarded response, then resolve a new request on the same process.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while resolver.warm.as_ref().unwrap().discarding {
+            assert!(resolver.finish(None, None).is_none());
+            assert!(
+                Instant::now() < deadline,
+                "discarded prefetch did not drain"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(resolver.warm.as_ref().unwrap().child.id(), pid);
+
+        resolver
+            .start(resolver_target("dQw4w9WgXcQ", 2), None)
+            .unwrap();
+        assert!(resolved(&mut resolver, None).url.ends_with("call=2"));
+        assert_eq!(resolver.warm.as_ref().unwrap().child.id(), pid);
+
+        // Dropping an unwanted prefetch via retain() also preserves the warm process.
+        let mut second = resolver_target("fJ9rUzIMcZQ", 3);
+        second.preparing = true;
+        resolver.start(second, None).unwrap();
+        resolver.retain(None, None);
+        assert!(alive(pid), "retain must not kill the warm resolver");
+        let mut third = resolver_target("9bZkp7q19f0", 4);
+        third.preparing = true;
+        resolver.start(third, None).unwrap();
+        assert!(resolved(&mut resolver, None).url.ends_with("call=4"));
+        assert_eq!(resolver.warm.as_ref().unwrap().child.id(), pid);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn superseding_a_background_prefetch_reuses_warm_resolver_and_reaps_stalls() {
+        let directory = tempfile::tempdir().unwrap();
+        let extractor = counting_full_extractor(directory.path(), 40);
+        let mut resolver = StreamResolver::new(&extractor, None, None);
+        let pid = resolver.warm.as_ref().unwrap().child.id();
+
+        let mut first = resolver_target("abcdefghijk", 1);
+        first.preparing = true;
+        resolver.start(first, None).unwrap();
+        let mut second = resolver_target("dQw4w9WgXcQ", 2);
+        second.preparing = true;
+        resolver.start(second, None).unwrap();
+        assert!(
+            alive(pid),
+            "superseding a prefetch must not kill warm resolver"
+        );
+        assert!(resolved(&mut resolver, None).url.ends_with("call=2"));
+        assert_eq!(resolver.warm.as_ref().unwrap().child.id(), pid);
+
+        // A stalled abandoned prefetch is reaped once the drain timeout elapses.
+        let blocked_dir = tempfile::tempdir().unwrap();
+        let blocked_extractor = synthetic_full_extractor(blocked_dir.path(), true);
+        let mut stalled = StreamResolver::new(&blocked_extractor, None, None);
+        let stalled_pid = stalled.warm.as_ref().unwrap().child.id();
+        let mut hung = resolver_target("blocked0000", 1);
+        hung.preparing = true;
+        stalled.start(hung, None).unwrap();
+        let mut next = resolver_target("abcdefghijk", 2);
+        next.preparing = true;
+        stalled.start(next, None).unwrap();
+        let warm = stalled.warm.as_mut().unwrap();
+        warm.ready = true;
+        warm.in_flight = Some(Instant::now().checked_sub(DRAIN_TIMEOUT_PREPARE).unwrap());
+        assert!(stalled.deadline().unwrap() <= Instant::now());
+        assert!(stalled.finish(None, None).is_none());
+        assert!(
+            !alive(stalled_pid),
+            "stalled draining resolver must be reaped"
+        );
+        assert!(stalled.warm.is_some());
+        assert_ne!(stalled.warm.as_ref().unwrap().child.id(), stalled_pid);
     }
 }

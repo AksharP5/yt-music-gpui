@@ -130,6 +130,8 @@ pub(in crate::app) struct Rows {
     /// The row number of each shelf's first item, for the shelves numbered so far.
     starts: Vec<usize>,
     len: usize,
+    /// First shelf containing a non-collection item, if any.
+    first_non_collection: Option<usize>,
 }
 
 impl Rows {
@@ -141,23 +143,43 @@ impl Rows {
         self.len == 0
     }
 
+    pub(in crate::app) fn all_collections(&self) -> bool {
+        self.len > 0 && self.first_non_collection.is_none()
+    }
+
     /// Keeps the numbering of the first `shelves` shelves.
     pub(in crate::app) fn truncate(&mut self, shelves: usize) {
         if let Some(&start) = self.starts.get(shelves) {
             self.len = start;
             self.starts.truncate(shelves);
+            if self
+                .first_non_collection
+                .is_some_and(|index| index >= shelves)
+            {
+                self.first_non_collection = None;
+            }
         }
     }
 
     pub(in crate::app) fn clear(&mut self) {
         self.starts.clear();
         self.len = 0;
+        self.first_non_collection = None;
     }
 
     /// Numbers the next shelf's items.
     pub(in crate::app) fn push(&mut self, shelf: &Shelf) {
+        let index = self.starts.len();
         self.starts.push(self.len);
         self.len += shelf.items.len();
+        if self.first_non_collection.is_none()
+            && shelf
+                .items
+                .iter()
+                .any(|item| !matches!(item, Item::Collection(_)))
+        {
+            self.first_non_collection = Some(index);
+        }
     }
 
     pub(in crate::app) fn get<'a>(&self, shelves: &'a [Shelf], row: usize) -> Option<&'a Item> {
@@ -179,6 +201,30 @@ impl Rows {
             .iter()
             .take(self.starts.len())
             .flat_map(|shelf| &shelf.items)
+    }
+
+    pub(in crate::app) fn iter_from<'a>(
+        &self,
+        shelves: &'a [Shelf],
+        start: usize,
+    ) -> impl Iterator<Item = &'a Item> {
+        let shelf = if start < self.len {
+            self.starts.partition_point(|offset| *offset <= start) - 1
+        } else {
+            self.starts.len()
+        };
+        let offset = start.saturating_sub(self.starts.get(shelf).copied().unwrap_or(0));
+        shelves
+            .iter()
+            .take(self.starts.len())
+            .skip(shelf)
+            .enumerate()
+            .flat_map(move |(i, shelf)| {
+                shelf
+                    .items
+                    .get(if i == 0 { offset } else { 0 }..)
+                    .unwrap_or(&[])
+            })
     }
 }
 
@@ -814,10 +860,7 @@ impl Music {
         !self.route.is_home()
             && !matches!(self.route, Route::Explore | Route::Search(_))
             && !self.grouped_rows()
-            && !self.rows.is_empty()
-            && self
-                .row_items()
-                .all(|item| matches!(item, Item::Collection(_)))
+            && self.rows.all_collections()
     }
 
     /// A page that lists its rows one per list item, such as Liked songs.
@@ -939,7 +982,8 @@ impl Music {
                     && self.page.shelves.first().is_some_and(|top| {
                         top.layout != ShelfLayout::Featured && top.items.len() == track_index
                     });
-                let row = self.row(track_index, inset, window, cx);
+                let has_next_item = matches!(self.list_rows.get(index + 1), Some(ListRow::Item(_)));
+                let row = self.row(track_index, has_next_item, inset, window, cx);
                 if below_top_result {
                     return div().pt(px(32.)).child(row).into_any_element();
                 }
@@ -1169,8 +1213,9 @@ impl Music {
         let guest_empty = self.guest_empty_prompt();
         let titled = !home && !search && !collection && !library && !guest_empty;
         let media_grid = self.media_grid();
+        let collection_grid = self.collection_grid();
         let title_scrolls =
-            titled && (self.grouped_rows() || self.collection_grid() || media_grid.is_some());
+            titled && (self.grouped_rows() || collection_grid || media_grid.is_some());
         if titled && !title_scrolls {
             content = content.child(self.browse_heading(inset, cx));
         }
@@ -1606,7 +1651,7 @@ impl Music {
                     row
                 })
                 .into_any_element()
-            } else if library && self.collection_grid() {
+            } else if library && collection_grid {
                 let (columns, gap, card_width, layout) = layout.small_grid();
                 let row_height = card_width + layout.card_text_height() + 24.;
                 let grid = CardGrid {
@@ -1681,7 +1726,7 @@ impl Music {
                 self.detail_list.set_rows(rows);
                 self.page_list(window, cx, move |view, index: usize, window, cx| {
                     view.prefetch_page(index + 1, rows, LIST_ROWS_AHEAD, cx);
-                    view.row(index, row_inset, window, cx)
+                    view.row(index, false, row_inset, window, cx)
                 })
                 .into_any_element()
             };
@@ -1759,8 +1804,7 @@ impl Music {
     ) -> Div {
         let first = row * grid.columns;
         let items = self
-            .row_items()
-            .skip(first)
+            .row_items_from(first)
             .take(grid.columns)
             .cloned()
             .collect::<Vec<_>>();
@@ -1824,4 +1868,80 @@ struct CardGrid {
     gap: f32,
     layout: PageLayout,
     shelf: ShelfLayout,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Rows;
+    use crate::catalog::{Collection, Item, Shelf, ShelfLayout, Track};
+
+    fn collection_item(id: &str) -> Item {
+        Item::Collection(Collection {
+            id: id.into(),
+            title: id.into(),
+            subtitle: String::new(),
+            thumbnail: None,
+            details: Default::default(),
+        })
+    }
+
+    fn track_item(id: &str) -> Item {
+        Item::Track(Track {
+            id: id.into(),
+            title: id.into(),
+            artist: String::new(),
+            album: None,
+            duration: None,
+            thumbnail: None,
+            details: Default::default(),
+        })
+    }
+
+    fn shelf(items: Vec<Item>) -> Shelf {
+        Shelf {
+            rows_per_column: None,
+            strapline: String::new(),
+            title: String::new(),
+            thumbnail: None,
+            layout: ShelfLayout::Cards,
+            more: None,
+            items,
+        }
+    }
+
+    #[test]
+    fn rows_iter_from_and_all_collections_match_linear_scan() {
+        let shelves = vec![
+            shelf(vec![collection_item("a0"), collection_item("a1")]),
+            shelf(vec![]),
+            shelf(vec![
+                collection_item("b0"),
+                collection_item("b1"),
+                collection_item("b2"),
+            ]),
+            shelf(vec![track_item("t0")]),
+        ];
+        let mut rows = Rows::default();
+        assert!(!rows.all_collections());
+        for s in &shelves[..3] {
+            rows.push(s);
+        }
+        assert!(rows.all_collections());
+        rows.push(&shelves[3]);
+        assert!(!rows.all_collections());
+
+        for start in 0..=rows.len() + 1 {
+            let expected: Vec<_> = rows.iter(&shelves).skip(start).map(Item::id).collect();
+            let actual: Vec<_> = rows.iter_from(&shelves, start).map(Item::id).collect();
+            assert_eq!(actual, expected, "start={start}");
+        }
+
+        rows.truncate(3);
+        assert!(rows.all_collections());
+        assert_eq!(rows.len(), 5);
+
+        rows.clear();
+        assert!(!rows.all_collections());
+        assert_eq!(rows.iter_from(&shelves, 0).count(), 0);
+    }
 }

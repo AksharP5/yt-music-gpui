@@ -367,11 +367,8 @@ static int initialize_egl(struct video *v) {
 /* The actor owns notify_fd until video_stop joins this worker. Wake only on
    status changes, never once per frame. The nonblocking eventfd coalesces them. */
 static void set_status(struct video *v, int status) {
-    pthread_mutex_lock(&v->mutex);
-    int changed = v->status != status;
-    v->status = status;
-    pthread_mutex_unlock(&v->mutex);
-    if (changed) {
+    int prev = __atomic_exchange_n(&v->status, status, __ATOMIC_RELEASE);
+    if (prev != status) {
         uint64_t one = 1;
         while (write(v->notify_fd, &one, sizeof(one)) < 0 && errno == EINTR) {}
     }
@@ -549,10 +546,13 @@ int video_start(struct video *v, mpv_handle *core, int notify_fd) {
     v->notify_fd = notify_fd;
     v->wake = 1;
     v->geometry_dirty = 1;
-    v->status = 0;
+    __atomic_store_n(&v->status, 0, __ATOMIC_RELEASE);
     v->stop = 0;
     v->started = pthread_create(&v->worker, NULL, render_worker, v) == 0;
-    if (!v->started) { v->status = -1; return 0; }
+    if (!v->started) {
+        __atomic_store_n(&v->status, -1, __ATOMIC_RELEASE);
+        return 0;
+    }
     /* Renderer initialization can take hundreds of milliseconds. The actor/UI
        observes video_status instead of waiting for EGL/mpv initialization. */
     return 1;
@@ -560,8 +560,5 @@ int video_start(struct video *v, mpv_handle *core, int notify_fd) {
 
 /* Zero before start, one before the first swap, two after it, three after stop. */
 int video_status(struct video *v) {
-    pthread_mutex_lock(&v->mutex);
-    int status = v->status;
-    pthread_mutex_unlock(&v->mutex);
-    return status;
+    return __atomic_load_n(&v->status, __ATOMIC_ACQUIRE);
 }

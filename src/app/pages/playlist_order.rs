@@ -243,7 +243,7 @@ impl Music {
     // No loaded successor is usable when the next row has no occurrence ID
     // or the response may have more songs. A complete list can append at the end.
     fn playlist_successor(&self, index: usize) -> Option<Option<&str>> {
-        for item in self.row_items().skip(index + 1) {
+        for item in self.row_items_from(index + 1) {
             if let Item::Track(track) = item {
                 return track.details.set_video_id.as_deref().map(Some);
             }

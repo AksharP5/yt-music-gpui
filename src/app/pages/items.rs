@@ -1515,6 +1515,7 @@ impl Music {
     pub(in crate::app) fn row(
         &mut self,
         index: usize,
+        has_next_item: bool,
         inset: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2049,9 +2050,7 @@ impl Music {
         let divider = if song_table {
             index + 1 < self.rows.len()
         } else {
-            artist_table && self.list_rows.windows(2).any(|rows| {
-                matches!(rows, [super::ListRow::Item(current), super::ListRow::Item(_)] if *current == index)
-            })
+            artist_table && has_next_item
         };
         wrap_row(row)
             // The web's Find in playlist results sit edge to edge.

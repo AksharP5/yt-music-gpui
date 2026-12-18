@@ -260,6 +260,11 @@ pub(super) struct WarmResolver {
     /// account's credentials may still be on their way through stdin.
     pub(super) signed_in: bool,
     pub(super) request: Option<Vec<u8>>,
+    /// When the current request was written to stdin, until its response line arrives.
+    pub(super) in_flight: Option<Instant>,
+    /// Whether the in-flight request was superseded or cancelled and its response
+    /// should be discarded once it arrives so the warm process stays alive.
+    pub(super) discarding: bool,
     pub(super) started: Instant,
 }
 
@@ -297,6 +302,8 @@ impl WarmResolver {
             ready: false,
             signed_in: credentials.is_some(),
             request: None,
+            in_flight: None,
+            discarding: false,
             started: Instant::now(),
         };
         if let Some(credentials) = credentials {
@@ -310,15 +317,24 @@ impl WarmResolver {
             serde_json::to_vec(&json!({"url": target.key.url, "format": target.key.selector()}))?;
         request.push(b'\n');
         self.request = Some(request);
-        if self.ready || !self.signed_in {
-            self.flush()?;
-        }
+        self.flush()?;
         Ok(())
     }
 
+    pub(super) fn discard(&mut self) {
+        self.request = None;
+        if self.in_flight.is_some() {
+            self.discarding = true;
+        }
+    }
+
     fn flush(&mut self) -> Result<()> {
-        if let Some(request) = self.request.take() {
+        if self.in_flight.is_none()
+            && (self.ready || !self.signed_in)
+            && let Some(request) = self.request.take()
+        {
             (&*self.input).write_all(&request)?;
+            self.in_flight = Some(Instant::now());
         }
         Ok(())
     }
@@ -339,6 +355,13 @@ impl WarmResolver {
                         loudness,
                         captions,
                     } if self.ready => {
+                        let discarding = self.discarding;
+                        self.in_flight = None;
+                        self.discarding = false;
+                        self.flush()?;
+                        if discarding {
+                            continue;
+                        }
                         let gain_db =
                             normalization_gain(&loudness["audioConfig"], &loudness["format"]);
                         return Ok(Some(match urls {
