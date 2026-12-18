@@ -124,6 +124,10 @@ impl Music {
 
     /// Saves a changed resume position and returns whether it saved.
     pub(in crate::app) fn checkpoint_listening(&mut self, completed: bool) -> bool {
+        self.checkpoint_listening_with(completed, false)
+    }
+
+    fn checkpoint_listening_with(&mut self, completed: bool, durable: bool) -> bool {
         let Some(active) = &mut self.listening.active else {
             return false;
         };
@@ -136,14 +140,18 @@ impl Music {
         );
         active.checkpoint = Instant::now();
         if saved {
-            self.save_positions();
+            self.save_positions(durable);
         }
         saved
     }
 
-    fn save_positions(&self) {
+    fn save_positions(&self, durable: bool) {
         if let Some(store) = &self.store {
-            store.save_positions(&self.library);
+            if durable {
+                store.save_positions(&self.library);
+            } else {
+                store.save_checkpoint(&self.library);
+            }
         }
     }
 
@@ -198,8 +206,8 @@ impl Music {
                 seconds,
                 duration: (duration > 0.).then_some(duration),
             });
-            if !self.checkpoint_listening(completed) {
-                self.save_positions();
+            if !self.checkpoint_listening_with(completed, true) {
+                self.save_positions(true);
             }
         }
         self.report_listening(true);
@@ -211,7 +219,7 @@ impl Music {
     pub(in crate::app) fn forget_last_position(&mut self) {
         self.listening.restored = None;
         if self.library.last_position.take().is_some() {
-            self.save_positions();
+            self.save_positions(true);
         }
     }
 

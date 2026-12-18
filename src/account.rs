@@ -7,7 +7,12 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::{collections::HashSet, sync::Arc, thread};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Condvar, Mutex, PoisonError, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
@@ -373,6 +378,45 @@ pub enum Event {
     },
 }
 
+/// A saved keyring session whose load started before GPUI opened the window.
+pub struct SessionPrefetch {
+    operation: Operation,
+    session: mpsc::Receiver<Result<Option<Arc<Session>>>>,
+    consumed: bool,
+}
+
+impl SessionPrefetch {
+    pub(crate) fn new(
+        operation: Operation,
+        session: mpsc::Receiver<Result<Option<Arc<Session>>>>,
+    ) -> Self {
+        Self {
+            operation,
+            session,
+            consumed: false,
+        }
+    }
+
+    pub(crate) fn operation(&self) -> Operation {
+        self.operation.clone()
+    }
+
+    fn take(mut self) -> Result<Option<Arc<Session>>> {
+        self.consumed = true;
+        self.session
+            .recv()
+            .map_err(|_| anyhow::anyhow!("Could not read the saved account"))?
+    }
+}
+
+impl Drop for SessionPrefetch {
+    fn drop(&mut self) {
+        if !self.consumed {
+            self.operation.cancel();
+        }
+    }
+}
+
 pub struct Worker {
     commands: async_channel::Sender<Command>,
     thread: thread::JoinHandle<Result<()>>,
@@ -388,12 +432,336 @@ impl Worker {
     }
 }
 
+enum MutationOutcome {
+    Ready(Effect),
+    WaitForPlaylist { id: String, created: bool },
+}
+
+enum TelemetryCommand {
+    ReportPlayback {
+        session: Arc<Session>,
+        video_id: String,
+        playback_id: u64,
+    },
+    ReportWatchtime {
+        session: Arc<Session>,
+        report: crate::history::Watchtime,
+    },
+    Reset,
+}
+
+struct PlaylistReadbackJob {
+    session: Arc<Session>,
+    id: String,
+    created: bool,
+    mutation: Box<Mutation>,
+}
+
+#[derive(Default)]
+struct ReadbackWakeState {
+    generation: u64,
+    closed: bool,
+}
+
+#[derive(Default)]
+struct ReadbackWake {
+    state: Mutex<ReadbackWakeState>,
+    changed: Condvar,
+}
+
+impl ReadbackWake {
+    fn notify(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.generation = state.generation.wrapping_add(1);
+        self.changed.notify_all();
+    }
+
+    fn close(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.closed = true;
+        self.changed.notify_all();
+    }
+
+    fn snapshot(&self) -> (u64, bool) {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        (state.generation, state.closed)
+    }
+
+    fn sleep(&self, duration: Duration, generation: u64) -> bool {
+        let deadline = Instant::now() + duration;
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        while !state.closed && state.generation == generation {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return true;
+            };
+            let (guard, timeout) = self
+                .changed
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(PoisonError::into_inner);
+            state = guard;
+            if timeout.timed_out() {
+                break;
+            }
+        }
+        !state.closed && state.generation == generation
+    }
+}
+
+trait AccountBackend: Clone + Send + 'static {
+    fn catalog(&self) -> Result<Catalog>;
+
+    fn submit_mutation(
+        &self,
+        expected: &Arc<Session>,
+        mutation: &Mutation,
+        shared: &SharedSession,
+    ) -> Result<MutationOutcome> {
+        self.catalog()?
+            .for_session(Some(expected.clone()))
+            .submit_mutation(mutation, shared)
+    }
+
+    fn finish_playlist_readback(
+        &self,
+        expected: &Arc<Session>,
+        id: &str,
+        created: bool,
+        mutation: &Mutation,
+        shared: &SharedSession,
+        wake: &ReadbackWake,
+    ) -> Result<Effect> {
+        self.catalog()?
+            .for_session(Some(expected.clone()))
+            .finish_playlist_readback(id, created, shared, mutation, wake)
+    }
+
+    fn report_playback(
+        &self,
+        expected: &Arc<Session>,
+        video_id: &str,
+        shared: &SharedSession,
+    ) -> Result<crate::history::PlaybackTracking> {
+        self.catalog()?
+            .for_session(Some(expected.clone()))
+            .report_playback(video_id, shared)
+    }
+
+    fn report_watchtime(
+        &self,
+        expected: &Arc<Session>,
+        tracking: &crate::history::PlaybackTracking,
+        report: &crate::history::Watchtime,
+        shared: &SharedSession,
+    ) -> Result<()> {
+        self.catalog()?
+            .for_session(Some(expected.clone()))
+            .report_watchtime(tracking, report, shared)
+    }
+
+    fn disconnect(
+        &self,
+        playback: Result<Option<async_channel::Receiver<Result<(), String>>>, String>,
+    ) -> Result<(), String> {
+        finish_disconnect(playback, auth::Session::disconnect)
+    }
+}
+
+#[derive(Clone)]
+struct LiveBackend;
+
+impl AccountBackend for LiveBackend {
+    fn catalog(&self) -> Result<Catalog> {
+        Catalog::new()
+    }
+}
+
+struct TelemetryWorker {
+    sender: async_channel::Sender<TelemetryCommand>,
+    thread: thread::JoinHandle<()>,
+}
+
+impl TelemetryWorker {
+    #[expect(
+        clippy::expect_used,
+        reason = "the app cannot run without this worker, and spawning one fails only when the OS is out of threads"
+    )]
+    fn start(
+        backend: impl AccountBackend,
+        session: SharedSession,
+        events: async_channel::Sender<Event>,
+    ) -> Self {
+        let (sender, commands) = async_channel::bounded::<TelemetryCommand>(64);
+        let thread = thread::Builder::new()
+            .name("account-telemetry".into())
+            .spawn(move || {
+                let mut playback_tracking: Option<(
+                    std::sync::Weak<Session>,
+                    u64,
+                    crate::history::PlaybackTracking,
+                )> = None;
+                while let Ok(command) = commands.recv_blocking() {
+                    let event = match command {
+                        TelemetryCommand::Reset => {
+                            playback_tracking = None;
+                            continue;
+                        }
+                        TelemetryCommand::ReportPlayback {
+                            session: expected,
+                            video_id,
+                            playback_id,
+                        } => {
+                            playback_tracking = None;
+                            let result = backend.report_playback(&expected, &video_id, &session);
+                            let session_rejected =
+                                result.as_ref().is_err_and(auth::session_was_rejected);
+                            let mut resume_seconds = None;
+                            let result = result
+                                .map(|tracking| {
+                                    resume_seconds = tracking.resume_seconds;
+                                    playback_tracking =
+                                        Some((Arc::downgrade(&expected), playback_id, tracking));
+                                })
+                                .map_err(|error| format!("{error:#}"));
+                            Event::PlaybackReported {
+                                session: expected,
+                                video_id,
+                                result,
+                                session_rejected,
+                                watchtime: false,
+                                resume_seconds,
+                            }
+                        }
+                        TelemetryCommand::ReportWatchtime {
+                            session: expected,
+                            report,
+                        } => {
+                            let result = (|| {
+                                require_current_session(&session, &expected)?;
+                                let (owner, id, tracking) = playback_tracking.as_ref().context(
+                                    "Playback history was not started for this listening session",
+                                )?;
+                                ensure!(
+                                    owner
+                                        .upgrade()
+                                        .is_some_and(|owner| Arc::ptr_eq(&owner, &expected))
+                                        && *id == report.playback_id,
+                                    "The listening session changed"
+                                );
+                                backend.report_watchtime(&expected, tracking, &report, &session)
+                            })();
+                            let session_rejected =
+                                result.as_ref().is_err_and(auth::session_was_rejected);
+                            let result =
+                                result.map_err(|error: anyhow::Error| format!("{error:#}"));
+                            Event::PlaybackReported {
+                                session: expected,
+                                video_id: report.video_id,
+                                result,
+                                session_rejected,
+                                watchtime: true,
+                                resume_seconds: None,
+                            }
+                        }
+                    };
+                    let _ = events.send_blocking(event);
+                }
+            })
+            .expect("start account telemetry worker");
+        Self { sender, thread }
+    }
+
+    fn finish(self) {
+        drop(self.sender);
+        let _ = self.thread.join();
+    }
+}
+
+struct ReadbackWorker {
+    sender: async_channel::Sender<PlaylistReadbackJob>,
+    wake: Arc<ReadbackWake>,
+    thread: thread::JoinHandle<()>,
+}
+
+impl ReadbackWorker {
+    #[expect(
+        clippy::expect_used,
+        reason = "the app cannot run without this worker, and spawning one fails only when the OS is out of threads"
+    )]
+    fn start(
+        backend: impl AccountBackend,
+        session: SharedSession,
+        events: async_channel::Sender<Event>,
+    ) -> Self {
+        let (sender, jobs) = async_channel::unbounded::<PlaylistReadbackJob>();
+        let wake = Arc::new(ReadbackWake::default());
+        let worker_wake = wake.clone();
+        let thread = thread::Builder::new()
+            .name("account-readback".into())
+            .spawn(move || {
+                while let Ok(job) = jobs.recv_blocking() {
+                    let result = backend.finish_playlist_readback(
+                        &job.session,
+                        &job.id,
+                        job.created,
+                        &job.mutation,
+                        &session,
+                        &worker_wake,
+                    );
+                    let session_rejected = result.as_ref().is_err_and(auth::session_was_rejected);
+                    let result = result.map_err(|error| format!("{error:#}"));
+                    let _ = events.send_blocking(Event::Applied {
+                        session: job.session,
+                        mutation: job.mutation,
+                        result,
+                        session_rejected,
+                    });
+                }
+            })
+            .expect("start account readback worker");
+        Self {
+            sender,
+            wake,
+            thread,
+        }
+    }
+
+    fn finish(self) {
+        drop(self.sender);
+        self.wake.close();
+        let _ = self.thread.join();
+    }
+}
+
+#[cfg(test)]
+pub fn start(
+    session: SharedSession,
+) -> (
+    async_channel::Sender<Command>,
+    async_channel::Receiver<Event>,
+    Worker,
+) {
+    start_with_prefetch(session, None)
+}
+
+pub fn start_with_prefetch(
+    session: SharedSession,
+    prefetch: Option<SessionPrefetch>,
+) -> (
+    async_channel::Sender<Command>,
+    async_channel::Receiver<Event>,
+    Worker,
+) {
+    start_with_backend(session, prefetch, LiveBackend)
+}
+
 #[expect(
     clippy::expect_used,
     reason = "the app cannot run without this worker, and spawning one fails only when the OS is out of threads"
 )]
-pub fn start(
+fn start_with_backend(
     session: SharedSession,
+    mut prefetched: Option<SessionPrefetch>,
+    backend: impl AccountBackend,
 ) -> (
     async_channel::Sender<Command>,
     async_channel::Receiver<Event>,
@@ -404,9 +772,9 @@ pub fn start(
     let worker = thread::Builder::new()
         .name("account-sync".into())
         .spawn(move || -> Result<()> {
-            let catalog = Catalog::new();
             let mut cleanup_error = None;
-            let mut playback_tracking: Option<(std::sync::Weak<Session>, u64, crate::history::PlaybackTracking)> = None;
+            let mut telemetry: Option<TelemetryWorker> = None;
+            let mut readback: Option<ReadbackWorker> = None;
             while let Ok(command) = commands.recv_blocking() {
                 let event = match command {
                     Command::Connect(operation) => {
@@ -416,8 +784,8 @@ pub fn start(
                     Command::ReadBrowser { operation, profile } => {
                         let result = (|| {
                             let candidate = profile.read_session(&operation)?;
-                            let catalog = catalog.as_ref().map_err(|error| anyhow::anyhow!("{error:#}"))?;
-                            let connection = Connection::verify(candidate, catalog)?;
+                            let catalog = backend.catalog()?;
+                            let connection = Connection::verify(candidate, &catalog)?;
                             ensure!(!operation.is_cancelled(), "Account connection cancelled");
                             Ok(connection)
                         })().map_err(|error: anyhow::Error| format!("{error:#}"));
@@ -428,16 +796,21 @@ pub fn start(
                         let result = (|| {
                             ensure!(auth::ACCOUNT_LOGIN_ENABLED, "Account connection is disabled until the security review is complete.");
                             ensure!(!operation.is_cancelled(), "Account connection cancelled");
-                            let candidate = Session::load(&operation)?;
+                            let candidate = match prefetched
+                                .take()
+                                .filter(|prefetch| prefetch.operation.matches(&operation))
+                            {
+                                Some(prefetch) => prefetch.take()?,
+                                None => Session::load(&operation)?.map(Arc::new),
+                            };
                             ensure!(!operation.is_cancelled(), "Account connection cancelled");
                             candidate.map(|candidate| {
-                                let candidate = Arc::new(candidate);
                                 let _ = events.send_blocking(Event::RestoreLoaded { operation: operation.clone(), session: candidate.clone() });
-                                let catalog = catalog.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
+                                let catalog = backend.catalog()?;
                                 let (connection, renewed) = restore_connection(
                                     candidate,
                                     &operation,
-                                    |candidate| Connection::verify(candidate, catalog),
+                                    |candidate| Connection::verify(candidate, &catalog),
                                     |profile| profile.read_session(&operation),
                                 )?;
                                 refreshed = renewed;
@@ -453,12 +826,12 @@ pub fn start(
                         let mut refreshed = false;
                         let result = (|| {
                             ensure!(auth::ACCOUNT_LOGIN_ENABLED, "Account connection is unavailable");
-                            let catalog = catalog.as_ref().map_err(|error| anyhow::anyhow!("{error:#}"))?;
+                            let catalog = backend.catalog()?;
                             let (connection, renewed) = refresh_connection(
                                 &session,
                                 &expected,
                                 &operation,
-                                |candidate| Connection::verify(candidate, catalog),
+                                |candidate| Connection::verify(candidate, &catalog),
                                 |profile| profile.read_session(&operation),
                             )?;
                             refreshed = renewed;
@@ -467,21 +840,52 @@ pub fn start(
                         Event::Connected { operation, result: result.map_err(|error: anyhow::Error| format!("{error:#}")), save_session: refreshed }
                     }
                     Command::Disconnect { operation, playback } => {
-                        playback_tracking = None;
                         // End in-memory authority even if keyring removal needs another attempt.
                         if let Ok(mut current) = session.write() { *current = None; }
-                        let result = finish_disconnect(playback, auth::Session::disconnect);
+                        if let Some(worker) = &telemetry {
+                            let _ = worker.sender.force_send(TelemetryCommand::Reset);
+                        }
+                        if let Some(worker) = &readback {
+                            worker.wake.notify();
+                        }
+                        let result = backend.disconnect(playback);
                         cleanup_error = result.as_ref().err().cloned();
                         Event::Disconnected { operation, result }
                     }
                     Command::Apply { session: expected, mutation } => {
-                        let result = (|| {
-                            catalog.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?
-                                .for_session(Some(expected.clone())).mutate(&mutation, &session)
-                        })();
-                        let session_rejected = result.as_ref().is_err_and(auth::session_was_rejected);
-                        let result = result.map_err(|error| format!("{error:#}"));
-                        Event::Applied { session: expected, mutation, result, session_rejected }
+                        match backend.submit_mutation(&expected, &mutation, &session) {
+                            Ok(MutationOutcome::Ready(effect)) => Event::Applied {
+                                session: expected,
+                                mutation,
+                                result: Ok(effect),
+                                session_rejected: false,
+                            },
+                            Ok(MutationOutcome::WaitForPlaylist { id, created }) => {
+                                let worker = readback.get_or_insert_with(|| {
+                                    ReadbackWorker::start(
+                                        backend.clone(),
+                                        session.clone(),
+                                        events.clone(),
+                                    )
+                                });
+                                let _ = worker.sender.send_blocking(PlaylistReadbackJob {
+                                    session: expected,
+                                    id,
+                                    created,
+                                    mutation,
+                                });
+                                continue;
+                            }
+                            Err(error) => {
+                                let session_rejected = auth::session_was_rejected(&error);
+                                Event::Applied {
+                                    session: expected,
+                                    mutation,
+                                    result: Err(format!("{error:#}")),
+                                    session_rejected,
+                                }
+                            }
+                        }
                     }
                     Command::Persist(expected) | Command::SaveWithoutKeyring(expected) if !auth::ACCOUNT_LOGIN_ENABLED => {
                         Event::Persisted { session: expected, result: Err("Account connection is disabled until the security review is complete.".into()), keyring_unavailable: false }
@@ -496,31 +900,73 @@ pub fn start(
                         Event::Persisted { session: expected, result: result.map_err(|error| format!("{error:#}")), keyring_unavailable: false }
                     }
                     Command::ReportPlayback { session: expected, video_id, playback_id } => {
-                        playback_tracking = None;
-                        let result = (|| {
-                            catalog.as_ref().map_err(|error| anyhow::anyhow!("{error:#}"))?
-                                .for_session(Some(expected.clone())).report_playback(&video_id, &session)
-                        })();
-                        let session_rejected = result.as_ref().is_err_and(auth::session_was_rejected);
-                        let mut resume_seconds = None;
-                        let result = result.map(|tracking| { resume_seconds = tracking.resume_seconds; playback_tracking = Some((Arc::downgrade(&expected), playback_id, tracking)); }).map_err(|error| format!("{error:#}"));
-                        Event::PlaybackReported { session: expected, video_id, result, session_rejected, watchtime: false, resume_seconds }
+                        let worker = telemetry.get_or_insert_with(|| {
+                            TelemetryWorker::start(backend.clone(), session.clone(), events.clone())
+                        });
+                        if let Err(error) = worker.sender.try_send(TelemetryCommand::ReportPlayback {
+                            session: expected.clone(),
+                            video_id: video_id.clone(),
+                            playback_id,
+                        }) {
+                            let message = match error {
+                                async_channel::TrySendError::Full(_) => {
+                                    "Too many pending playback history reports."
+                                }
+                                async_channel::TrySendError::Closed(_) => {
+                                    "The playback history worker stopped."
+                                }
+                            };
+                            Event::PlaybackReported {
+                                session: expected,
+                                video_id,
+                                result: Err(message.into()),
+                                session_rejected: false,
+                                watchtime: false,
+                                resume_seconds: None,
+                            }
+                        } else {
+                            continue;
+                        }
                     }
                     Command::ReportWatchtime { session: expected, report } => {
-                        let result = (|| {
-                            require_current_session(&session, &expected)?;
-                            let (owner, id, tracking) = playback_tracking.as_ref().context("Playback history was not started for this listening session")?;
-                            ensure!(owner.upgrade().is_some_and(|owner| Arc::ptr_eq(&owner, &expected)) && *id == report.playback_id, "The listening session changed");
-                            catalog.as_ref().map_err(|error| anyhow::anyhow!("{error:#}"))?
-                                .for_session(Some(expected.clone())).report_watchtime(tracking, &report, &session)
-                        })();
-                        let session_rejected = result.as_ref().is_err_and(auth::session_was_rejected);
-                        let result = result.map_err(|error: anyhow::Error| format!("{error:#}"));
-                        Event::PlaybackReported { session: expected, video_id: report.video_id, result, session_rejected, watchtime: true, resume_seconds: None }
+                        let worker = telemetry.get_or_insert_with(|| {
+                            TelemetryWorker::start(backend.clone(), session.clone(), events.clone())
+                        });
+                        let video_id = report.video_id.clone();
+                        if let Err(error) = worker.sender.try_send(TelemetryCommand::ReportWatchtime {
+                            session: expected.clone(),
+                            report,
+                        }) {
+                            let message = match error {
+                                async_channel::TrySendError::Full(_) => {
+                                    "Too many pending listening time reports."
+                                }
+                                async_channel::TrySendError::Closed(_) => {
+                                    "The playback history worker stopped."
+                                }
+                            };
+                            Event::PlaybackReported {
+                                session: expected,
+                                video_id,
+                                result: Err(message.into()),
+                                session_rejected: false,
+                                watchtime: true,
+                                resume_seconds: None,
+                            }
+                        } else {
+                            continue;
+                        }
                     }
                 };
                 // Closing the UI must not discard a queued sign-out behind this event.
                 let _ = events.send_blocking(event);
+            }
+            drop(prefetched);
+            if let Some(worker) = readback {
+                worker.finish();
+            }
+            if let Some(worker) = telemetry {
+                worker.finish();
             }
             if let Some(error) = cleanup_error {
                 anyhow::bail!(error);
@@ -603,7 +1049,11 @@ impl Catalog {
         ensure!(self.session.is_some(), "Connect your Google account first");
         Ok(())
     }
-    pub fn mutate(&self, mutation: &Mutation, current: &SharedSession) -> Result<Effect> {
+    fn submit_mutation(
+        &self,
+        mutation: &Mutation,
+        current: &SharedSession,
+    ) -> Result<MutationOutcome> {
         let expected = self
             .session
             .as_ref()
@@ -617,17 +1067,41 @@ impl Catalog {
         match mutation {
             Mutation::CreatePlaylist { .. } => {
                 let id = created_playlist_id(&response)?;
-                let page = self.wait_for_playlist(id, current, expected, mutation)?;
-                Ok(Effect::CreatedPlaylist {
+                Ok(MutationOutcome::WaitForPlaylist {
                     id: playlist_id(id).to_owned(),
-                    page: Box::new(page),
+                    created: true,
                 })
             }
-            Mutation::EditPlaylist { id, .. } => {
-                self.wait_for_playlist(id, current, expected, mutation)?;
-                Ok(Effect::Changed)
-            }
-            _ => mutation_effect(mutation, &response),
+            Mutation::EditPlaylist { id, .. } => Ok(MutationOutcome::WaitForPlaylist {
+                id: playlist_id(id).to_owned(),
+                created: false,
+            }),
+            _ => Ok(MutationOutcome::Ready(mutation_effect(
+                mutation, &response,
+            )?)),
+        }
+    }
+
+    fn finish_playlist_readback(
+        &self,
+        id: &str,
+        created: bool,
+        current: &SharedSession,
+        mutation: &Mutation,
+        wake: &ReadbackWake,
+    ) -> Result<Effect> {
+        let expected = self
+            .session
+            .as_ref()
+            .context("Connect your Google account first")?;
+        let page = self.wait_for_playlist(id, current, expected, mutation, wake)?;
+        if created {
+            Ok(Effect::CreatedPlaylist {
+                id: playlist_id(id).to_owned(),
+                page: Box::new(page),
+            })
+        } else {
+            Ok(Effect::Changed)
         }
     }
 
@@ -637,10 +1111,13 @@ impl Catalog {
         current: &SharedSession,
         expected: &Arc<Session>,
         mutation: &Mutation,
+        wake: &ReadbackWake,
     ) -> Result<Page> {
+        let (generation, closed) = wake.snapshot();
         // Playlist reads can lag an acknowledged write. Retry reads, never the write.
         for attempt in 0..5 {
             require_current_session(current, expected)?;
+            ensure!(!closed, "The account worker stopped.");
             let response = self.request("browse", json!({"browseId":format!("VL{}",playlist_id(id))}))
                 .context("YouTube accepted the change, but refreshing the playlist failed. Refresh the playlist.")?;
             require_current_session(current, expected)?;
@@ -665,8 +1142,9 @@ impl Catalog {
                     }
                 }
             }
-            if attempt < 4 {
-                thread::sleep(std::time::Duration::from_millis(500));
+            if attempt < 4 && !wake.sleep(Duration::from_millis(500), generation) {
+                require_current_session(current, expected)?;
+                anyhow::bail!("The account worker stopped.");
             }
         }
         anyhow::bail!(
@@ -2094,5 +2572,348 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn slow_playback_telemetry_does_not_block_interactive_rate_song() {
+        #[derive(Clone)]
+        struct SlowTelemetryBackend {
+            playback_started: mpsc::Sender<()>,
+            playback_release: Arc<Mutex<mpsc::Receiver<()>>>,
+            watchtime_reported: mpsc::Sender<u64>,
+        }
+
+        impl AccountBackend for SlowTelemetryBackend {
+            fn catalog(&self) -> Result<Catalog> {
+                Catalog::new()
+            }
+
+            fn submit_mutation(
+                &self,
+                expected: &Arc<Session>,
+                _mutation: &Mutation,
+                shared: &SharedSession,
+            ) -> Result<MutationOutcome> {
+                require_current_session(shared, expected)?;
+                Ok(MutationOutcome::Ready(Effect::Changed))
+            }
+
+            fn report_playback(
+                &self,
+                expected: &Arc<Session>,
+                video_id: &str,
+                shared: &SharedSession,
+            ) -> Result<crate::history::PlaybackTracking> {
+                require_current_session(shared, expected)?;
+                let _ = self.playback_started.send(());
+                let _ = self
+                    .playback_release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5));
+                require_current_session(shared, expected)?;
+                Ok(crate::history::PlaybackTracking::synthetic(
+                    video_id,
+                    Some(42.5),
+                ))
+            }
+
+            fn report_watchtime(
+                &self,
+                expected: &Arc<Session>,
+                _tracking: &crate::history::PlaybackTracking,
+                report: &crate::history::Watchtime,
+                shared: &SharedSession,
+            ) -> Result<()> {
+                require_current_session(shared, expected)?;
+                let _ = self.watchtime_reported.send(report.playback_id);
+                Ok(())
+            }
+        }
+
+        let shared = auth::shared(Some(synthetic_session()));
+        let expected = shared.read().unwrap().clone().unwrap();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (watchtime_tx, watchtime_rx) = mpsc::channel();
+        let backend = SlowTelemetryBackend {
+            playback_started: started_tx,
+            playback_release: Arc::new(Mutex::new(release_rx)),
+            watchtime_reported: watchtime_tx,
+        };
+        let (commands, events, worker) = start_with_backend(shared.clone(), None, backend);
+
+        commands
+            .send_blocking(Command::ReportPlayback {
+                session: expected.clone(),
+                video_id: "abcdefghijk".into(),
+                playback_id: 7,
+            })
+            .unwrap();
+        started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("telemetry worker must start ReportPlayback");
+
+        // Enqueue watchtime behind the blocked ReportPlayback so FIFO ordering is verified too.
+        commands
+            .send_blocking(Command::ReportWatchtime {
+                session: expected.clone(),
+                report: crate::history::Watchtime {
+                    playback_id: 7,
+                    video_id: "abcdefghijk".into(),
+                    intervals: vec![crate::listening::Interval {
+                        start: 0.,
+                        end: 10.,
+                    }],
+                    position: 10.,
+                    final_report: false,
+                },
+            })
+            .unwrap();
+
+        let track: Track = serde_json::from_value(json!({
+            "id": "abcdefghijk", "title": "Song", "artist": "Artist"
+        }))
+        .unwrap();
+        let started = Instant::now();
+        commands
+            .send_blocking(Command::Apply {
+                session: expected.clone(),
+                mutation: Box::new(Mutation::RateSong {
+                    track,
+                    rating: Rating::Like,
+                }),
+            })
+            .unwrap();
+
+        let event = events
+            .recv_blocking()
+            .expect("RateSong must complete while ReportPlayback is still blocked");
+        let rate_elapsed = started.elapsed();
+        assert!(
+            matches!(
+                event,
+                Event::Applied {
+                    result: Ok(Effect::Changed),
+                    ..
+                }
+            ),
+            "interactive RateSong must overtake blocked playback telemetry"
+        );
+        assert!(
+            rate_elapsed < Duration::from_millis(200),
+            "RateSong should complete immediately behind blocked telemetry (took {rate_elapsed:?})"
+        );
+
+        // Now unblock ReportPlayback and verify ReportWatchtime runs right after it in order.
+        release_tx.send(()).unwrap();
+        let first = events.recv_blocking().unwrap();
+        assert!(matches!(
+            first,
+            Event::PlaybackReported {
+                result: Ok(()),
+                watchtime: false,
+                resume_seconds: Some(s),
+                ..
+            } if (s - 42.5).abs() < 1e-6
+        ));
+        let second = events.recv_blocking().unwrap();
+        assert!(matches!(
+            second,
+            Event::PlaybackReported {
+                result: Ok(()),
+                watchtime: true,
+                ..
+            }
+        ));
+        assert_eq!(
+            watchtime_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            7
+        );
+        worker.finish().unwrap();
+    }
+
+    #[test]
+    fn playlist_readback_polling_does_not_block_mutations_or_disconnect() {
+        #[derive(Clone)]
+        struct SlowReadbackBackend {
+            readback_started: mpsc::Sender<()>,
+        }
+
+        impl AccountBackend for SlowReadbackBackend {
+            fn catalog(&self) -> Result<Catalog> {
+                Catalog::new()
+            }
+
+            fn submit_mutation(
+                &self,
+                expected: &Arc<Session>,
+                mutation: &Mutation,
+                shared: &SharedSession,
+            ) -> Result<MutationOutcome> {
+                require_current_session(shared, expected)?;
+                match mutation {
+                    Mutation::CreatePlaylist { .. } => Ok(MutationOutcome::WaitForPlaylist {
+                        id: "PLcreated".into(),
+                        created: true,
+                    }),
+                    _ => Ok(MutationOutcome::Ready(Effect::Changed)),
+                }
+            }
+
+            fn finish_playlist_readback(
+                &self,
+                expected: &Arc<Session>,
+                _id: &str,
+                _created: bool,
+                _mutation: &Mutation,
+                shared: &SharedSession,
+                wake: &ReadbackWake,
+            ) -> Result<Effect> {
+                let (generation, _) = wake.snapshot();
+                let _ = self.readback_started.send(());
+                let _ = wake.sleep(Duration::from_secs(5), generation);
+                require_current_session(shared, expected)?;
+                anyhow::bail!("readback should have been cancelled by disconnect")
+            }
+
+            fn disconnect(
+                &self,
+                _playback: Result<Option<async_channel::Receiver<Result<(), String>>>, String>,
+            ) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        let shared = auth::shared(Some(synthetic_session()));
+        let expected = shared.read().unwrap().clone().unwrap();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (commands, events, worker) = start_with_backend(
+            shared.clone(),
+            None,
+            SlowReadbackBackend {
+                readback_started: started_tx,
+            },
+        );
+
+        commands
+            .send_blocking(Command::Apply {
+                session: expected.clone(),
+                mutation: Box::new(Mutation::CreatePlaylist {
+                    title: "New playlist".into(),
+                    description: String::new(),
+                    privacy: Privacy::Private,
+                    initial_video_ids: Vec::new(),
+                }),
+            })
+            .unwrap();
+        started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("playlist readback worker must start polling");
+
+        let track: Track = serde_json::from_value(json!({
+            "id": "abcdefghijk", "title": "Song", "artist": "Artist"
+        }))
+        .unwrap();
+        commands
+            .send_blocking(Command::Apply {
+                session: expected.clone(),
+                mutation: Box::new(Mutation::RateSong {
+                    track,
+                    rating: Rating::Like,
+                }),
+            })
+            .unwrap();
+        let applied = events.recv_blocking().unwrap();
+        assert!(matches!(
+            applied,
+            Event::Applied {
+                mutation,
+                result: Ok(Effect::Changed),
+                ..
+            } if matches!(&*mutation, Mutation::RateSong { .. })
+        ));
+
+        let disconnect_op = Operation::default();
+        let disconnect_started = Instant::now();
+        commands
+            .send_blocking(Command::Disconnect {
+                operation: disconnect_op.clone(),
+                playback: Ok(None),
+            })
+            .unwrap();
+
+        let mut saw_disconnected = false;
+        let mut saw_cancelled_readback = false;
+        for _ in 0..2 {
+            match events.recv_blocking().unwrap() {
+                Event::Disconnected { operation, result } => {
+                    assert!(operation.matches(&disconnect_op));
+                    assert!(result.is_ok());
+                    saw_disconnected = true;
+                }
+                Event::Applied {
+                    mutation,
+                    result: Err(error),
+                    ..
+                } if matches!(&*mutation, Mutation::CreatePlaylist { .. }) => {
+                    assert!(error.contains("account changed"));
+                    saw_cancelled_readback = true;
+                }
+                _ => panic!("unexpected event"),
+            }
+        }
+        assert!(saw_disconnected);
+        assert!(saw_cancelled_readback);
+        assert!(
+            disconnect_started.elapsed() < Duration::from_secs(1),
+            "Disconnect must wake and abort playlist readback immediately"
+        );
+        worker.finish().unwrap();
+    }
+
+    #[test]
+    fn prefetched_session_is_consumed_by_matching_restore_and_cancelled_on_drop() {
+        let drop_op = Operation::default();
+        let (_tx, rx) = mpsc::channel();
+        let prefetch = SessionPrefetch::new(drop_op.clone(), rx);
+        assert!(!drop_op.is_cancelled());
+        drop(prefetch);
+        assert!(
+            drop_op.is_cancelled(),
+            "dropping an unconsumed SessionPrefetch must cancel its load"
+        );
+
+        let shared = auth::shared(None);
+        let operation = Operation::default();
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok(None)).unwrap();
+        let prefetch = SessionPrefetch::new(operation.clone(), rx);
+        let (commands, events, worker) = start_with_prefetch(shared, Some(prefetch));
+        commands
+            .send_blocking(Command::Restore(operation.clone()))
+            .unwrap();
+        let event = events.recv_blocking().unwrap();
+        if auth::ACCOUNT_LOGIN_ENABLED {
+            assert!(matches!(
+                event,
+                Event::Connected {
+                    operation: returned,
+                    result: Ok(None),
+                    save_session: false,
+                } if returned.matches(&operation)
+            ));
+            assert!(!operation.is_cancelled());
+        } else {
+            assert!(matches!(
+                event,
+                Event::Connected {
+                    operation: returned,
+                    result: Err(_),
+                    save_session: false,
+                } if returned.matches(&operation)
+            ));
+        }
+        worker.finish().unwrap();
     }
 }

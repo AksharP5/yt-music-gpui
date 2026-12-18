@@ -633,7 +633,7 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                     view.page_cache.push_back(crate::app::CachedPage {
                         route: Route::Home,
                         account_revision: view.account_revision,account_generation:view.account_generation,history_generation:view.history_generation,
-                        page: cached,
+                        page: Arc::new(cached),
                         fetched_at: Instant::now(),
                         coverage: Default::default(),
                     });
@@ -1950,6 +1950,56 @@ fn restoring_an_account_dismisses_the_open_settings_dropdown() -> Result<()> {
                     view.overlay.is_none(),
                     "One Escape must dismiss Help after account restore"
                 );
+            })
+            .unwrap();
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn failed_refresh_and_disconnect_never_leave_stuck_loading_or_seek_state() -> Result<()> {
+    startup_window(Startup::Guest, async |window, commands, cx| {
+        window
+            .update(cx, |view, window, cx| {
+                let current = session("state-cleanup");
+                prepare(view, current.clone());
+                view.active_id = None;
+                view.playback = Playback::Stopped;
+                view.account_operation = Some(AccountOperation::RefreshFailed { resume: None });
+                view.play_current_at(Some(12.), false, WatchMode::Details, cx);
+                let account::Command::Refresh { operation, .. } = commands.try_recv().unwrap()
+                else {
+                    panic!("Expected refresh retry");
+                };
+                assert!(matches!(view.playback, Playback::Loading { .. }));
+                assert!(view.active_id.is_none());
+
+                // Cancelling a refresh with no active stream must reset Playback::Loading.
+                view.cancel_connection(cx);
+                assert!(operation.is_cancelled());
+                assert_eq!(view.playback, Playback::Stopped);
+
+                // Starting Switch account after RefreshFailed with no active stream resets Loading.
+                view.playback = Playback::loading(false);
+                view.account_operation = Some(AccountOperation::RefreshFailed { resume: None });
+                view.connect_account(window, cx);
+                assert_eq!(view.playback, Playback::Stopped);
+                let _ = commands.try_recv();
+
+                // Disconnect retires stream, clearing seekable and pending_seek as well as active_id.
+                view.account_operation = None;
+                view.active_id = Some(42);
+                view.seekable = true;
+                view.pending_seek = Some(crate::app::SeekIntent {
+                    track_id: 42,
+                    revision: 1,
+                    seconds: 33.,
+                });
+                view.disconnect_account(cx);
+                assert!(view.active_id.is_none());
+                assert!(!view.seekable);
+                assert!(view.pending_seek.is_none());
+                assert_eq!(view.playback, Playback::Stopped);
             })
             .unwrap();
     })

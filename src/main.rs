@@ -173,7 +173,7 @@ fn main() {
             std::process::exit(1);
         }
     });
-    // Before the window opens, which takes hundreds of milliseconds.
+    // Overlap guest Home or signed-in keyring/Home/sidebar prefetch with GPUI window creation.
     let home = app::HomePrefetch::start(startup);
     let application = gpui_platform::application().with_assets(assets::Assets);
     #[cfg(target_os = "macos")]

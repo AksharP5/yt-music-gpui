@@ -350,6 +350,9 @@ impl Music {
                 self.notice = Some("Reconnecting account…".into());
             }
             Err(_) => {
+                if self.active_id.is_none() {
+                    self.playback = Playback::Stopped;
+                }
                 self.account_operation = Some(AccountOperation::RefreshFailed { resume });
                 self.error =
                     Some("Could not reconnect. Choose Switch account in your profile menu.".into());
@@ -432,6 +435,9 @@ impl Music {
             self.account_operation,
             Some(AccountOperation::RestoreFailed | AccountOperation::RefreshFailed { .. })
         ) {
+            if self.active_id.is_none() {
+                self.playback = Playback::Stopped;
+            }
             self.account_operation = None;
         }
         if self.account_operation.is_some() {
@@ -534,6 +540,9 @@ impl Music {
         }
         self.account_operation =
             refreshing.then_some(AccountOperation::RefreshFailed { resume: None });
+        if refreshing && self.active_id.is_none() {
+            self.playback = Playback::Stopped;
+        }
         self.notice = None;
         self.load_guest_home(cx);
         self.publish_desktop();
@@ -662,7 +671,7 @@ impl Music {
             .map(Player::clear_credentials)
             .transpose()
             .map_err(|error| format!("{error:#}"));
-        self.active_id = None;
+        self.retire_stream();
         self.playback = Playback::Stopped;
         self.open_account_home(cx);
         self.detail_list = DetailList::new();
@@ -692,7 +701,7 @@ impl Music {
             self.back
                 .iter_mut()
                 .chain(&mut self.forward)
-                .filter_map(|state| state.page.as_mut()),
+                .filter_map(|state| state.page.as_mut().map(Arc::make_mut)),
         ) {
             page.renew_read_continuations(expected, next);
         }
@@ -939,6 +948,9 @@ impl Music {
                             Ok(response) => response,
                             Err(error) => {
                                 self.catalog_requests.discard_restore();
+                                if self.active_id.is_none() {
+                                    self.playback = Playback::Stopped;
+                                }
                                 self.account_operation = if renewing {
                                     Some(AccountOperation::RefreshFailed { resume: pending })
                                 } else {
@@ -1076,6 +1088,9 @@ impl Music {
                         self.notice = None;
                     }
                     Err(error) => {
+                        if renewing && self.active_id.is_none() {
+                            self.playback = Playback::Stopped;
+                        }
                         self.account_operation = if renewing {
                             Some(AccountOperation::RefreshFailed { resume: pending })
                         } else {
