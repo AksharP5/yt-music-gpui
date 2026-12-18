@@ -8,20 +8,20 @@ A fast, native YouTube Music client for Linux and macOS, built with Rust and GPU
 - Audio and video playback with captions, a drag-to-reorder queue, shuffle, repeat, radio and autoplay.
 - Player page with Up next, synced timed lyrics, credits, comments and related music.
 - Sign in with your browser session to use your YouTube Music library, edit playlists and keep history in sync, or browse and play in guest mode.
-- Keeps playing after you close the window (on macOS, click the Dock icon or use the menu bar icon's Show and Quit; on Linux with MPRIS, launch again or use the system tray icon's Show and Quit; on Windows, click the notification area icon) and picks up where you left off after a restart.
+- Keeps playing after you close the window (on macOS, click the Dock icon or use the menu bar icon's Show and Quit; on Linux with MPRIS, launch again or use the system tray icon's Show and Quit; on Windows, click the notification area icon) and picks up where you left off after a restart, including window position and size.
 - Responsive down to a 360x480 window (432x480 on macOS, where the window buttons sit in the header), with keyboard shortcuts and system media controls (MPRIS on Linux, Now Playing in Control Center on macOS).
 - Volume levelled between songs like the YouTube Music website (needs mpv 0.38 or newer).
 
-Measured on real hardware, an Arch Linux desktop (Intel Core i5-14400F, NVIDIA RTX 5060, Hyprland on Wayland), with a release build of [commit `b0b6de9`](https://github.com/AksharP5/yt-music-gpui/commit/b0b6de9bd2fd5a064e9803b6a3c00289887ece55) in guest mode with a fresh profile:
+Measured on real hardware, an Arch Linux desktop (Intel Core i5-14400F, NVIDIA RTX 5060, Hyprland on Wayland), with a release build of [commit `f641e57`](https://github.com/AksharP5/yt-music-gpui/commit/f641e579b5d69843dc18e30f82f4c0c30c053acf) in guest mode with a fresh profile:
 
 | Action | Median | Runs |
 | --- | ---: | ---: |
-| Launch to first frame | 549 ms | 7 |
-| Launch to Home with shelves, live from YouTube Music | 590 ms | 7 |
-| Play the restored queue's song, about 5 s after Home | 151 ms | 5 |
-| Next song, after 15 s of playback | 51 ms | 5 |
+| Launch to first frame | 603 ms | 7 |
+| Launch to Home with shelves, live from YouTube Music | 641 ms | 7 |
+| Play the restored queue's song, about 5 s after Home | 206 ms | 5 |
+| Next song, after 15 s of playback | 50 ms | 5 |
 
-Launch times run from starting the process to the app's frame marks (built with `--cfg ytm_perf`, see [Performance checks](CONTRIBUTING.md#performance-checks)), after one warm-up launch; artwork can still be loading at Home. Play and Next were sent over MPRIS and timed until mpv's playback clock advanced, with silent output, so they measure playback start, not audible sound, at mpv's roughly 50 ms reporting granularity.
+Launch times run from starting the process to the app's frame marks (built with `--cfg ytm_perf`, see [Performance checks](CONTRIBUTING.md#performance-checks)), after one warm-up launch; artwork can still be loading at Home. Play and Next were sent over MPRIS and timed until mpv's playback clock advanced, with muted output (`volume: 0`, `muted: true`), so they measure playback start at mpv's roughly 50 ms reporting granularity. The stripped Linux release binary is 34.5 MB (`34,567,008` bytes).
 
 This is an independent client using YouTube Music's unofficial API. YouTube changes can break playback or account features.
 
@@ -71,7 +71,7 @@ To upgrade, install the update in-app (see [Updates](#updates)) or replace the a
 
 Installed builds check GitHub Releases for newer stable versions and show a banner when one is available (configurable in **Settings > About**). Version 0.2.53 and earlier can't check, so upgrade from them once the way you installed them. On a Mac, 0.2.55 and earlier can't install updates, so replace the app from a newer `.dmg` once.
 
-On x86_64 Linux home-folder installs created with `install.sh`, you can install verified updates in-app (automatic installs are opt-in and off by default). This needs `gh` 2.68.0 or newer on your `PATH`, the first version with the verification options the updater uses; Ubuntu 24.04 and Debian 13 package older versions. Updates verify both SHA-256 and signed GitHub build provenance, with no checksum-only fallback. If `gh` is unavailable, verification fails or a release changes helpers or system libraries, your install stays untouched and **Open release** appears; run `install.sh` again to upgrade. The app remembers a release that changes helpers and keeps offering **Open release** for it. The new version starts when you click **Restart to update** or next open the app. Windows and Linux system packages are notify-only. See [SECURITY.md](SECURITY.md) for details.
+On x86_64 Linux home-folder installs created with `install.sh`, you can install verified updates in-app (automatic installs are opt-in and off by default). This needs `gh` 2.68.0 or newer on your `PATH` (including `mise`-managed installs, resolved via `mise which` rather than run through a shim), the first version with the verification options the updater uses; Ubuntu 24.04 and Debian 13 package older versions. Updates verify both SHA-256 and signed GitHub build provenance, with no checksum-only fallback. If `gh` is unavailable, verification fails or a release changes helpers or system libraries, your install stays untouched and **Open release** appears; run `install.sh` again to upgrade. The app remembers a release that changes helpers and keeps offering **Open release** for it. The new version starts when you click **Restart to update** or next open the app. Windows and Linux system packages are notify-only. See [SECURITY.md](SECURITY.md) for details.
 
 On Apple silicon Macs, the app installs verified updates the same way. This also needs `gh` 2.68.0 or newer, which the app looks for on your `PATH` and in Homebrew's `/opt/homebrew/bin` and `/usr/local/bin`, since apps opened from Finder don't get your shell's `PATH`. Without `gh`, or if the app's folder isn't writable, the app offers **Open release** instead of **Install update** and says why in **Settings > About**. The new version is copied beside the app and takes its place when you click **Restart to update** or quit. If macOS doesn't let it replace the app, the previous version keeps running, the next launch offers **Open release** for that version, and automatic installs skip it. Replace the app from the release's `.dmg` instead. After an update, macOS may ask for your login password before the new version can read your saved sign-in (see [Sign in](#sign-in)).
 
