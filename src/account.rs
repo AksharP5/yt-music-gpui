@@ -2894,15 +2894,26 @@ mod tests {
             .send_blocking(Command::Restore(operation.clone()))
             .unwrap();
         let event = events.recv_blocking().unwrap();
-        assert!(matches!(
-            event,
-            Event::Connected {
-                operation: returned,
-                result: Ok(None),
-                save_session: false,
-            } if returned.matches(&operation)
-        ));
-        assert!(!operation.is_cancelled());
+        if auth::ACCOUNT_LOGIN_ENABLED {
+            assert!(matches!(
+                event,
+                Event::Connected {
+                    operation: returned,
+                    result: Ok(None),
+                    save_session: false,
+                } if returned.matches(&operation)
+            ));
+            assert!(!operation.is_cancelled());
+        } else {
+            assert!(matches!(
+                event,
+                Event::Connected {
+                    operation: returned,
+                    result: Err(_),
+                    save_session: false,
+                } if returned.matches(&operation)
+            ));
+        }
         worker.finish().unwrap();
     }
 }
