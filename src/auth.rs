@@ -884,6 +884,7 @@ impl AccountProcess {
         operation: Option<&Operation>,
     ) -> Result<std::process::ExitStatus> {
         let deadline = Instant::now() + timeout;
+        let mut delay = Duration::from_millis(1);
         loop {
             ensure!(
                 !operation.is_some_and(Operation::is_cancelled),
@@ -892,8 +893,10 @@ impl AccountProcess {
             if let Some(status) = self.0.try_wait()? {
                 return Ok(status);
             }
-            ensure!(Instant::now() < deadline, "The account helper timed out");
-            thread::sleep(Duration::from_millis(25));
+            let now = Instant::now();
+            ensure!(now < deadline, "The account helper timed out");
+            thread::sleep(delay.min(deadline - now));
+            delay = (delay * 2).min(Duration::from_millis(25));
         }
     }
 }

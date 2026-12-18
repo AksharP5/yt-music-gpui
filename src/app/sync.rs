@@ -753,7 +753,7 @@ impl Music {
             self.back
                 .iter_mut()
                 .chain(&mut self.forward)
-                .filter_map(|state| Some((state.page.as_mut()?, &state.route))),
+                .filter_map(|state| Some((Arc::make_mut(state.page.as_mut()?), &state.route))),
         )
     }
 
@@ -768,7 +768,9 @@ impl Music {
                     .iter()
                     .rev()
                     .chain(self.forward.iter().rev())
-                    .filter_map(|state| Some((state.page.as_ref()?, &state.route, state.coverage))),
+                    .filter_map(|state| {
+                        Some((state.page.as_deref()?, &state.route, state.coverage))
+                    }),
             )
             .filter_map(move |(page, route, coverage)| {
                 (page.header.is_some()
@@ -979,10 +981,16 @@ impl Music {
         } else {
             self.revalidate_page(cx);
         }
-        self.sync.page_reload = Some(PageReload {
-            anchor: self.page_anchor(),
-            rows: self.rows.len(),
-        });
+        if self.pending_navigation.is_none()
+            && self.catalog_requests.is_loading(CatalogTarget::Page)
+        {
+            self.sync.page_reload = Some(PageReload {
+                anchor: self.page_anchor(),
+                rows: self.rows.len(),
+            });
+        } else {
+            self.sync.page_reload = None;
+        }
     }
 
     pub(super) fn continue_page_reload(&mut self, cx: &mut Context<Self>) {
@@ -1006,7 +1014,9 @@ impl Music {
                 },
                 cx,
             );
-            self.sync.page_reload = Some(reload);
+            if self.catalog_requests.is_loading(CatalogTarget::Page) {
+                self.sync.page_reload = Some(reload);
+            }
         }
     }
 
@@ -1267,6 +1277,7 @@ impl Music {
     pub(super) fn revalidate_page(&mut self, cx: &mut Context<Self>) {
         // The page on screen is about to give way, and a read now would drop the navigation.
         if self.pending_navigation.is_some() {
+            self.sync.page_reload = None;
             return;
         }
         let query = self.route.page_query(&self.page);

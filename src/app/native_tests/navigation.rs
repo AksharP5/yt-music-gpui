@@ -1673,7 +1673,7 @@ fn back_owns_each_visits_loaded_page_and_ignores_forward_cache() -> Result<()> {
             account_revision: view.account_revision,
             account_generation: view.account_generation,
             history_generation: view.history_generation,
-            page: page("Must not restore from forward cache", "wrong-tail"),
+            page: Arc::new(page("Must not restore from forward cache", "wrong-tail")),
             fetched_at: Instant::now(),
             coverage: Default::default(),
         });
@@ -4344,5 +4344,77 @@ fn a_new_query_searches_every_category_again() -> Result<()> {
                 "A new query must leave the previous category, as on the web"
             );
         });
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn navigation_shares_page_arc_between_cache_and_back_without_cloning() -> Result<()> {
+    check_cache(|view, _, cx| {
+        let playlist = Route::Browse(BrowseLink::new("VLlarge", "Large playlist"));
+        view.navigate(playlist.clone(), cx);
+        let large = crate::app::sync::tests::response(
+            &[("Songs", (0..1000).collect())],
+            Some("large-tail"),
+            true,
+        );
+        reply(view, large, cx);
+        assert_eq!(view.rows.len(), 1000);
+
+        let started = Instant::now();
+        view.navigate(Route::Explore, cx);
+        let leave_elapsed = started.elapsed();
+
+        let cached = view
+            .page_cache
+            .iter()
+            .find(|entry| entry.route == playlist)
+            .expect("leaving a loaded playlist must cache it");
+        let back = view
+            .back
+            .last()
+            .expect("leaving a loaded playlist must push Back history");
+        let back_page = back.page.as_ref().expect("Back state must keep the page");
+        assert!(
+            Arc::ptr_eq(&cached.page, back_page),
+            "page_cache and back must share the same Arc<Page> without deep-cloning"
+        );
+        assert_eq!(Arc::strong_count(&cached.page), 2);
+        println!("NAV_LEAVE_1000_TRACKS_US {}", leave_elapsed.as_micros());
+
+        // Forward cache restore and Back restore both unpack cleanly.
+        view.navigate(playlist, cx);
+        assert_eq!(view.rows.len(), 1000);
+        view.go_back(cx);
+        assert!(view.route == Route::Explore);
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn failed_page_reload_clears_reload_state_so_press_link_keeps_working() -> Result<()> {
+    check_cache(|view, _, cx| {
+        view.reload_current_page(cx);
+        assert!(view.sync.page_reload.is_some());
+        let reload_job = take_page_request(view);
+        deliver_page(view, reload_job, Err("Synthetic reload failure".into()), cx);
+        assert!(
+            view.sync.page_reload.is_none(),
+            "failed reload must clear sync.page_reload"
+        );
+
+        let target = Route::Browse(BrowseLink::new("VLafter-reload", "After reload"));
+        view.press_link(target.clone(), cx);
+        assert!(
+            matches!(&view.pending_navigation, Some(PendingNavigation::Pressed { route, .. }) if *route == target),
+            "press_link must keep working after a failed page reload"
+        );
+
+        // Reload while a link press is pending must not leave sync.page_reload stuck.
+        view.reload_current_page(cx);
+        assert!(view.sync.page_reload.is_none());
+        view.drop_press();
+        assert!(view.pending_navigation.is_none());
+        assert!(view.sync.page_reload.is_none());
     })
 }

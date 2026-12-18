@@ -517,7 +517,7 @@ pub(in crate::app) struct CachedPage {
     pub(in crate::app) account_revision: u64,
     pub(in crate::app) account_generation: u64,
     pub(in crate::app) history_generation: u64,
-    pub(in crate::app) page: Page,
+    pub(in crate::app) page: Arc<Page>,
     pub(in crate::app) fetched_at: Instant,
     pub(in crate::app) coverage: sync::PageCoverage,
 }
@@ -543,7 +543,7 @@ impl ForwardPage {
 
 pub(in crate::app) struct NavigationState {
     pub(in crate::app) route: Route,
-    pub(in crate::app) page: Option<Page>,
+    pub(in crate::app) page: Option<Arc<Page>>,
     pub(in crate::app) fetched_at: Option<Instant>,
     pub(in crate::app) coverage: sync::PageCoverage,
     pub(in crate::app) page_error: Option<String>,
@@ -769,7 +769,7 @@ impl Music {
                         first_page_len: page.shelves.len(),
                         continued: false,
                     },
-                    page,
+                    page: Arc::new(page),
                 }
             })
             .or(cached);
@@ -843,6 +843,7 @@ impl Music {
             Some(PendingNavigation::Pressed { .. })
         ) {
             self.pending_navigation = None;
+            self.sync.page_reload = None;
             self.catalog_requests.cancel(CatalogTarget::Page);
         }
     }
@@ -867,31 +868,48 @@ impl Music {
 
     /// Keeps the page on screen for Back and the page cache, as it gives way to `route`.
     fn leave_page(&mut self, route: &Route) {
-        if let Some(active) = &self.forward_page
-            && active.list_id == self.list_id
-            && let Some(fetched_at) = active.fetched_at
-            && self.sync.page_error.is_none()
-            && self.page_is_usable(
-                active.account_generation,
-                active.history_generation,
-                &self.route,
-            )
+        let cache = self
+            .forward_page
+            .as_ref()
+            .filter(|active| {
+                active.list_id == self.list_id
+                    && self.sync.page_error.is_none()
+                    && self.page_is_usable(
+                        active.account_generation,
+                        active.history_generation,
+                        &self.route,
+                    )
+            })
+            .and_then(|active| {
+                Some((
+                    active.account_generation,
+                    active.history_generation,
+                    active.fetched_at?,
+                ))
+            });
+        let push_back = self.route != *route;
+        let snapshot_for_back = push_back && self.can_snapshot_page();
+        let shared = (cache.is_some() || snapshot_for_back)
+            .then(|| Arc::new(std::mem::take(&mut self.page)));
+        if let Some((account_generation, history_generation, fetched_at)) = cache
+            && let Some(page) = &shared
         {
             self.page_cache.push_back(CachedPage {
                 route: self.route.clone(),
                 account_revision: self.account_revision,
-                account_generation: active.account_generation,
-                history_generation: active.history_generation,
-                page: self.page.clone(),
+                account_generation,
+                history_generation,
+                page: Arc::clone(page),
                 fetched_at,
                 coverage: self.sync.page_coverage,
             });
         }
         self.playlist_find = None;
         self.selected_songs.clear();
-        if self.route != *route {
+        if push_back {
             self.forward.clear();
-            let state = self.take_navigation_state();
+            let state =
+                self.take_navigation_state_with(snapshot_for_back.then_some(()).and(shared));
             self.back.push(state);
             if self.back.len() > 12 {
                 self.back.remove(0);
@@ -919,19 +937,30 @@ impl Music {
         self.notice = notice;
     }
 
+    fn can_snapshot_page(&self) -> bool {
+        let local = self.account.is_none() && self.route.library_section().is_some();
+        let loaded = !self.rows.is_empty()
+            || (!self.catalog_requests.is_loading(CatalogTarget::Page)
+                && self.sync.page_error.is_none());
+        loaded && !local
+    }
+
     fn take_navigation_state(&mut self) -> NavigationState {
+        let page = self
+            .can_snapshot_page()
+            .then(|| Arc::new(std::mem::take(&mut self.page)));
+        self.take_navigation_state_with(page)
+    }
+
+    fn take_navigation_state_with(&mut self, page: Option<Arc<Page>>) -> NavigationState {
         let related = self
             .suggestions
             .take_if(|s| self.account.is_none() && !s.related.is_empty())
             .map(Box::new);
         self.clear_suggestions();
-        let local = self.account.is_none() && self.route.library_section().is_some();
-        let loaded = !self.rows.is_empty()
-            || (!self.catalog_requests.is_loading(CatalogTarget::Page)
-                && self.sync.page_error.is_none());
         NavigationState {
             route: self.route.clone(),
-            page: (loaded && !local).then(|| std::mem::take(&mut self.page)),
+            page,
             fetched_at: self.sync.page_fetched_at,
             coverage: self.sync.page_coverage,
             page_error: self.sync.page_error.take(),
@@ -981,7 +1010,7 @@ impl Music {
         self.show_route(route, cx);
         if let Some(entry) = cached {
             self.catalog_requests.cancel(CatalogTarget::Page);
-            self.page = entry.page;
+            self.page = Arc::unwrap_or_clone(entry.page);
             self.sync.page_fetched_at = Some(entry.fetched_at);
             self.sync.page_coverage = entry.coverage;
             self.forward_page = Some(ForwardPage {
@@ -1252,7 +1281,7 @@ impl Music {
             };
             self.search
                 .update(cx, |input, cx| input.set_query(query, cx));
-            self.page = page;
+            self.page = Arc::unwrap_or_clone(page);
             self.sync.page_fetched_at = state.fetched_at;
             self.sync.page_coverage = state.coverage;
             self.sync.page_error = state.page_error;
@@ -1510,7 +1539,7 @@ impl Music {
                 account_revision: self.account_revision,
                 account_generation: result.job.account_generation,
                 history_generation: result.job.history_generation,
-                page,
+                page: Arc::new(page),
                 fetched_at,
                 coverage,
             });
@@ -1690,6 +1719,7 @@ impl Music {
                 }
             }
             Err(error) => {
+                self.sync.page_reload = None;
                 if let Some(active) = &mut self.forward_page
                     && active.list_id == self.list_id
                 {
@@ -1719,18 +1749,83 @@ impl Music {
     }
 }
 
-/// The guest Home, requested while the window opens.
-pub struct HomePrefetch(mpsc::Receiver<anyhow::Result<Page>>);
+/// Startup data requested while GPUI opens the window: guest Home, or the saved
+/// account's keyring session and initial Home/sidebar reads.
+pub enum HomePrefetch {
+    Guest(mpsc::Receiver<anyhow::Result<Page>>),
+    Account {
+        session: account::SessionPrefetch,
+        home: mpsc::Receiver<(Arc<Session>, anyhow::Result<Page>)>,
+        sidebar: mpsc::Receiver<(Arc<Session>, anyhow::Result<Page>)>,
+    },
+}
+
+pub(super) enum CatalogPrefetch {
+    Guest(mpsc::Receiver<anyhow::Result<Page>>),
+    Account {
+        home: Option<mpsc::Receiver<(Arc<Session>, anyhow::Result<Page>)>>,
+        sidebar: Option<mpsc::Receiver<(Arc<Session>, anyhow::Result<Page>)>>,
+    },
+}
+
+enum PrefetchedHome {
+    Guest(mpsc::Receiver<anyhow::Result<Page>>),
+    Account(mpsc::Receiver<(Arc<Session>, anyhow::Result<Page>)>),
+}
 
 impl HomePrefetch {
-    /// Start loading Home now when startup will show the guest Home, so the
-    /// request overlaps opening the window instead of following it.
+    /// Start loading startup data now so it overlaps opening the window instead
+    /// of waiting for GPUI and worker startup to finish.
     pub fn start(startup: Startup) -> Option<Self> {
         if startup == Startup::Restore
             && auth::ACCOUNT_LOGIN_ENABLED
             && Session::has_saved_account()
         {
-            return None;
+            let operation = Operation::default();
+            let load_op = operation.clone();
+            let (session_tx, session_rx) = mpsc::channel();
+            let (home_tx, home_rx) = mpsc::channel();
+            let (sidebar_tx, sidebar_rx) = mpsc::channel();
+            thread::Builder::new()
+                .name("session-prefetch".into())
+                .spawn(move || {
+                    let loaded = Session::load(&load_op).map(|session| session.map(Arc::new));
+                    let candidate = match &loaded {
+                        Ok(Some(session)) if !load_op.is_cancelled() => Some(session.clone()),
+                        _ => None,
+                    };
+                    let _ = session_tx.send(loaded);
+                    let Some(session) = candidate else {
+                        return;
+                    };
+                    let home_session = session.clone();
+                    let home_op = load_op.clone();
+                    let _ = thread::Builder::new()
+                        .name("home-prefetch".into())
+                        .spawn(move || {
+                            if home_op.is_cancelled() {
+                                return;
+                            }
+                            let result = Catalog::new().and_then(|catalog| {
+                                catalog.for_session(Some(home_session.clone())).home()
+                            });
+                            let _ = home_tx.send((home_session, result));
+                        });
+                    if !load_op.is_cancelled() {
+                        let result = Catalog::new().and_then(|catalog| {
+                            catalog
+                                .for_session(Some(session.clone()))
+                                .library(Section::Playlists)
+                        });
+                        let _ = sidebar_tx.send((session, result));
+                    }
+                })
+                .ok()?;
+            return Some(Self::Account {
+                session: account::SessionPrefetch::new(operation, session_rx),
+                home: home_rx,
+                sidebar: sidebar_rx,
+            });
         }
         let (sender, receiver) = mpsc::channel();
         thread::Builder::new()
@@ -1739,7 +1834,24 @@ impl HomePrefetch {
                 let _ = sender.send(Catalog::new().and_then(|catalog| catalog.home()));
             })
             .ok()?;
-        Some(Self(receiver))
+        Some(Self::Guest(receiver))
+    }
+
+    pub(super) fn split(self) -> (Option<account::SessionPrefetch>, CatalogPrefetch) {
+        match self {
+            Self::Guest(home) => (None, CatalogPrefetch::Guest(home)),
+            Self::Account {
+                session,
+                home,
+                sidebar,
+            } => (
+                Some(session),
+                CatalogPrefetch::Account {
+                    home: Some(home),
+                    sidebar: Some(sidebar),
+                },
+            ),
+        }
     }
 }
 
@@ -1778,7 +1890,7 @@ impl CatalogRequests {
         self
     }
 
-    pub(super) fn start(cx: &mut Context<Music>, home: Option<HomePrefetch>) -> Self {
+    pub(super) fn start(cx: &mut Context<Music>, home: Option<CatalogPrefetch>) -> Self {
         let catalog_requests = CatalogRequests::new();
         let (results, completed) = async_channel::unbounded::<CatalogEvent>();
         let generations = catalog_requests.generations.clone();
@@ -1823,26 +1935,78 @@ impl CatalogRequests {
                             Query::Revalidate(query) => query.as_ref(),
                             query => query,
                         };
-                        // The first Home job takes the prefetch, and uses it only as a guest.
-                        let prefetched = matches!(query, Query::Home)
+                        // Match each startup prefetch strictly to its mode and exact Arc<Session>.
+                        let prefetched_home = matches!(query, Query::Home)
                             .then(|| {
-                                prefetch
-                                    .lock()
-                                    .unwrap_or_else(PoisonError::into_inner)
-                                    .take()
+                                let mut guard =
+                                    prefetch.lock().unwrap_or_else(PoisonError::into_inner);
+                                match guard.as_mut()? {
+                                    CatalogPrefetch::Guest(_) if job.session.is_none() => {
+                                        let Some(CatalogPrefetch::Guest(receiver)) = guard.take()
+                                        else {
+                                            return None;
+                                        };
+                                        Some(PrefetchedHome::Guest(receiver))
+                                    }
+                                    CatalogPrefetch::Account { home, .. }
+                                        if job.session.is_some() =>
+                                    {
+                                        home.take().map(PrefetchedHome::Account)
+                                    }
+                                    _ => None,
+                                }
                             })
-                            .flatten()
-                            .filter(|_| job.session.is_none());
+                            .flatten();
+                        let prefetched_sidebar = matches!(query, Query::SidebarPlaylists)
+                            .then(|| {
+                                let mut guard =
+                                    prefetch.lock().unwrap_or_else(PoisonError::into_inner);
+                                match guard.as_mut()? {
+                                    CatalogPrefetch::Account { sidebar, .. }
+                                        if job.session.is_some() =>
+                                    {
+                                        sidebar.take()
+                                    }
+                                    _ => None,
+                                }
+                            })
+                            .flatten();
                         let result = match catalog {
                             Err(error) => Err(error),
                             Ok(catalog) => match query {
-                                Query::Home => prefetched
-                                    .and_then(|home| home.0.recv().ok())
+                                Query::Home => prefetched_home
+                                    .and_then(|home| match home {
+                                        PrefetchedHome::Guest(receiver) => receiver.recv().ok(),
+                                        PrefetchedHome::Account(receiver) => receiver
+                                            .recv()
+                                            .ok()
+                                            .and_then(|(prefetched_session, result)| {
+                                                job.session
+                                                    .as_ref()
+                                                    .is_some_and(|current| {
+                                                        Arc::ptr_eq(current, &prefetched_session)
+                                                    })
+                                                    .then_some(result)
+                                            }),
+                                    })
                                     .unwrap_or_else(|| catalog.home()),
                                 Query::Explore => catalog.explore(),
                                 Query::Library(section) => catalog.library(*section),
                                 Query::PrefetchHistory => catalog.library(Section::History),
-                                Query::SidebarPlaylists => catalog.library(Section::Playlists),
+                                Query::SidebarPlaylists => prefetched_sidebar
+                                    .and_then(|receiver| {
+                                        receiver.recv().ok().and_then(
+                                            |(prefetched_session, result)| {
+                                                job.session
+                                                    .as_ref()
+                                                    .is_some_and(|current| {
+                                                        Arc::ptr_eq(current, &prefetched_session)
+                                                    })
+                                                    .then_some(result)
+                                            },
+                                        )
+                                    })
+                                    .unwrap_or_else(|| catalog.library(Section::Playlists)),
                                 Query::SidebarMore(token) => catalog.more(token),
                                 Query::Reload(token) => {
                                     catalog.reload(token).map(|page| page.with_reload(token))

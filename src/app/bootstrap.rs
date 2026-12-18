@@ -48,20 +48,64 @@ pub(in crate::app) fn coalesce_player_event(batch: &mut Vec<PlayerEvent>, event:
 }
 
 impl Music {
-    /// `home` is the guest Home that `HomePrefetch::start` began loading, if any.
+    /// `home` is the guest Home or saved-account startup prefetch that `HomePrefetch::start`
+    /// began loading while GPUI opened the window, if any.
     pub fn new(
         startup: Startup,
         home: Option<HomePrefetch>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new_with_workers(startup, window, cx, Player::new, account::start, |cx| {
-            CatalogRequests::start(cx, home)
-        })
+        let (session_prefetch, catalog_prefetch) = match home {
+            Some(prefetch) => {
+                let (session, catalog) = prefetch.split();
+                (session, Some(catalog))
+            }
+            None => (None, None),
+        };
+        let restore_operation = session_prefetch
+            .as_ref()
+            .map(account::SessionPrefetch::operation);
+        Self::new_with_workers_and_operation(
+            startup,
+            restore_operation,
+            window,
+            cx,
+            Player::new,
+            move |session| account::start_with_prefetch(session, session_prefetch),
+            |cx| CatalogRequests::start(cx, catalog_prefetch),
+        )
     }
 
+    #[cfg(test)]
     pub(in crate::app) fn new_with_workers(
         startup: Startup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        start_player: impl FnOnce(PlayerOptions) -> anyhow::Result<Player>,
+        start_account: impl FnOnce(
+            SharedSession,
+        ) -> (
+            async_channel::Sender<account::Command>,
+            async_channel::Receiver<account::Event>,
+            account::Worker,
+        ),
+        start_catalog: impl FnOnce(&mut Context<Self>) -> CatalogRequests,
+    ) -> Self {
+        Self::new_with_workers_and_operation(
+            startup,
+            None,
+            window,
+            cx,
+            start_player,
+            start_account,
+            start_catalog,
+        )
+    }
+
+    fn new_with_workers_and_operation(
+        startup: Startup,
+        restore_operation: Option<Operation>,
         window: &mut Window,
         cx: &mut Context<Self>,
         start_player: impl FnOnce(PlayerOptions) -> anyhow::Result<Player>,
@@ -106,7 +150,11 @@ impl Music {
         let (account_commands, account_events, account_worker) = start_account(session.clone());
         let account_operation =
             (auth::ACCOUNT_LOGIN_ENABLED && startup != Startup::Guest).then(|| {
-                let operation = Operation::default();
+                let operation = if startup == Startup::Restore {
+                    restore_operation.unwrap_or_default()
+                } else {
+                    Operation::default()
+                };
                 let command = if startup == Startup::Connect {
                     account::Command::Connect(operation.clone())
                 } else {

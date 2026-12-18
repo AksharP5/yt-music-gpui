@@ -21,6 +21,23 @@ pub struct PlaybackTracking {
     cpn: String,
 }
 
+#[cfg(test)]
+impl PlaybackTracking {
+    pub(crate) fn synthetic(video_id: &str, resume_seconds: Option<f64>) -> Self {
+        Self {
+            resume_seconds,
+            video_id: video_id.into(),
+            watchtime: HistoryUrl::parse_path(
+                &format!("https://s.youtube.com/api/stats/watchtime?docid={video_id}"),
+                video_id,
+                "/api/stats/watchtime",
+            )
+            .expect("synthetic watchtime URL"),
+            cpn: "synthetic-cpn".into(),
+        }
+    }
+}
+
 pub struct Watchtime {
     pub playback_id: u64,
     pub video_id: String,

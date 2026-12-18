@@ -369,6 +369,11 @@ impl Music {
         self.drop_overlay(cx);
         self.overlay_subscription = None;
         self.drag = None;
+        self.player_page.reorder = None;
+        self.player_page.press = None;
+        self.player_page.drag_pointer = Point::default();
+        self.player_page.grab = Point::default();
+        self.player_page.autoscrolling = false;
         self.video_click = None;
         self.video_fullscreen = VideoFullscreen::Off;
         if cfg!(target_os = "linux") && !self.is_playing() {
