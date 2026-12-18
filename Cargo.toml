@@ -93,9 +93,16 @@ debug = 0
 [profile.release]
 strip = true
 debug = 0
-# One codegen unit per crate lets LLVM inline and drop more code: 14% smaller,
-# with no measured change in startup, page opens or scrolling.
+# One codegen unit per crate + fat LTO lets LLVM inline and drop cross-crate
+# dead code, reclaiming ~6% of the stripped binary under the 36 MiB cap.
 codegen-units = 1
+lto = "fat"
+
+# CI's performance check compiles the unit test harness with `--profile bench`;
+# it measures local mpv timings and request counts, not binary size, so skip
+# cross-crate fat LTO there to keep CI build times bounded.
+[profile.bench]
+lto = false
 
 [lints.rust]
 # bin/check-performance builds with `--cfg ytm_perf` for startup timestamps.
