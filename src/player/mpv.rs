@@ -574,6 +574,25 @@ pub(super) struct EmittedBuffered {
     at: Instant,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum PauseSync {
+    #[default]
+    Synced,
+    /// Reapply `target` once the current file finishes loading.
+    AfterLoad { target: bool },
+    /// Waiting for `pause:{revision}` confirmation after applying `target`.
+    AwaitingAck { target: bool, revision: u64 },
+}
+
+impl PauseSync {
+    fn target(self) -> Option<bool> {
+        match self {
+            Self::Synced => None,
+            Self::AfterLoad { target } | Self::AwaitingAck { target, .. } => Some(target),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PlaybackState {
     pub(super) file_active: bool,
@@ -582,12 +601,12 @@ pub(super) struct PlaybackState {
     pub(super) current: Option<u64>,
     pub(super) entries: HashMap<u64, u64>,
     pub(super) loaded: bool,
+    pub(super) metadata_requested: bool,
     pub(super) position: Option<f64>,
     pub(super) duration: Option<f64>,
     pub(super) seekable: bool,
     pub(super) paused: bool,
-    pub(super) pause_target: Option<bool>,
-    pub(super) pause_after_load: bool,
+    pub(super) pause_sync: PauseSync,
     pub(super) pause_revision: u64,
     pub(super) restarted: bool,
     pub(super) seek: Option<ActiveSeek>,
@@ -619,6 +638,77 @@ fn release_freed_memory() {
 }
 
 impl PlaybackState {
+    pub(super) fn loaded_track(&self) -> Option<u64> {
+        self.current
+            .filter(|id| self.loaded && Some(*id) == self.desired)
+    }
+
+    pub(super) fn set_desired(&mut self, desired: Option<u64>) {
+        self.desired = desired;
+        if self.current != desired {
+            self.loaded = false;
+            self.metadata_requested = false;
+            self.captions_added = false;
+        }
+    }
+
+    pub(super) fn set_paused(
+        &mut self,
+        paused: bool,
+        connection: &mut MpvConnection,
+    ) -> Result<()> {
+        self.pause_revision += 1;
+        self.paused = paused;
+        self.pause_sync = if self.loaded_track().is_some() {
+            PauseSync::AwaitingAck {
+                target: paused,
+                revision: self.pause_revision,
+            }
+        } else {
+            PauseSync::AfterLoad { target: paused }
+        };
+        connection.pause(paused, self.pause_revision)
+    }
+
+    pub(super) fn pause_after_load(&mut self, paused: bool) {
+        self.paused = paused;
+        self.pause_sync = PauseSync::AfterLoad { target: paused };
+    }
+
+    /// Reconcile post-load metadata, captions, and deferred pause state once
+    /// the desired file is loaded. Called both from `read_messages` and once per
+    /// actor loop iteration so `file-loaded` arriving during a synchronous
+    /// `MpvConnection::request` can never stall post-load sync.
+    pub(super) fn sync_loaded_file(&mut self, connection: &mut MpvConnection) -> Result<()> {
+        let Some(track_id) = self.loaded_track() else {
+            return Ok(());
+        };
+        let need_metadata = !self.metadata_requested;
+        if need_metadata {
+            self.metadata_requested = true;
+            connection.command(
+                json!(["get_property", "seekable"]),
+                Some(json!(format!("loaded-seekable:{track_id}"))),
+            )?;
+            connection.command(
+                json!(["get_property", "duration"]),
+                Some(json!(format!("loaded-duration:{track_id}"))),
+            )?;
+        }
+        if let PauseSync::AfterLoad { target } = self.pause_sync {
+            self.pause_revision += 1;
+            self.pause_sync = PauseSync::AwaitingAck {
+                target,
+                revision: self.pause_revision,
+            };
+            connection.pause(target, self.pause_revision)?;
+        }
+        if need_metadata {
+            self.apply_captions(connection)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn read_messages(
         &mut self,
         connection: &mut MpvConnection,
@@ -634,25 +724,7 @@ impl PlaybackState {
         while let Some(message) = connection.take_message() {
             let Ok(message) = message else { continue };
             self.message(message, events);
-            if self.loaded && self.pause_after_load {
-                self.pause_after_load = false;
-                if let Some(track_id) = self.current {
-                    connection.command(
-                        json!(["get_property", "seekable"]),
-                        Some(json!(format!("loaded-seekable:{track_id}"))),
-                    )?;
-                    connection.command(
-                        json!(["get_property", "duration"]),
-                        Some(json!(format!("loaded-duration:{track_id}"))),
-                    )?;
-                }
-                if let Some(paused) = self.pause_target {
-                    self.pause_revision += 1;
-                    connection.pause(paused, self.pause_revision)?;
-                }
-                self.captions_added = false;
-                self.apply_captions(connection)?;
-            }
+            self.sync_loaded_file(connection)?;
             self.write_seek(connection)?;
         }
         ensure!(
@@ -706,6 +778,8 @@ impl PlaybackState {
             self.current = None;
         }
         self.loaded = false;
+        self.metadata_requested = false;
+        self.captions_added = false;
         self.reset_telemetry();
     }
 
@@ -864,6 +938,9 @@ impl PlaybackState {
             }
             Some("start-file") => {
                 self.file_active = true;
+                self.loaded = false;
+                self.metadata_requested = false;
+                self.captions_added = false;
                 self.seekable = false;
                 self.position = None;
                 self.duration = None;
@@ -875,10 +952,8 @@ impl PlaybackState {
                 if self.current.is_some() && self.current == self.upcoming {
                     self.desired = self.current;
                     self.upcoming = None;
-                    self.loaded = false;
                     self.paused = false;
-                    self.pause_target = Some(false);
-                    self.pause_after_load = true;
+                    self.pause_sync = PauseSync::AfterLoad { target: false };
                     self.invalidate_seeks();
                 }
             }
@@ -886,6 +961,8 @@ impl PlaybackState {
                 if let Some(track_id) = self.current.filter(|id| Some(*id) == self.desired) =>
             {
                 self.loaded = true;
+                self.metadata_requested = false;
+                self.captions_added = false;
                 self.reset_telemetry();
                 if std::mem::take(&mut self.release_memory_on_load) {
                     release_freed_memory();
@@ -903,11 +980,18 @@ impl PlaybackState {
                 }
             }
             Some("end-file") => {
-                self.file_active = false;
-                let track_id = value["playlist_entry_id"]
+                let ended_track = value["playlist_entry_id"]
                     .as_u64()
                     .and_then(|id| self.entries.remove(&id));
-                if let Some(track_id) = track_id.filter(|id| Some(*id) == self.desired) {
+                let ended_current = match (ended_track, self.current) {
+                    (Some(ended), Some(current)) => ended == current,
+                    (None, None) | (Some(_), None) => true,
+                    (None, Some(_)) => value["playlist_entry_id"].is_null(),
+                };
+                if ended_current {
+                    self.file_active = false;
+                }
+                if let Some(track_id) = ended_track.filter(|id| Some(*id) == self.desired) {
                     let reason = value["reason"].as_str();
                     // The IPC event carries only libmpv's text for MPV_ERROR_AO_INIT_FAILED.
                     let no_audio_output =
@@ -943,7 +1027,16 @@ impl PlaybackState {
                         }
                         _ => {}
                     }
+                    self.current = None;
                     self.loaded = false;
+                    self.metadata_requested = false;
+                    self.captions_added = false;
+                    self.reset_telemetry();
+                } else if ended_current {
+                    self.current = None;
+                    self.loaded = false;
+                    self.metadata_requested = false;
+                    self.captions_added = false;
                     self.reset_telemetry();
                 }
             }
@@ -1046,23 +1139,22 @@ impl PlaybackState {
                 }
             }
             ("pause", revision) => {
-                if revision == self.pause_revision
-                    && self.loaded
-                    && !self.pause_after_load
+                if let Some(track_id) = self.loaded_track()
+                    && matches!(
+                        self.pause_sync,
+                        PauseSync::AwaitingAck { revision: expected, .. } if expected == revision
+                    )
                     && value["error"] == "success"
                     && let Some(paused) = value["data"].as_bool()
-                    && self.pause_target.is_some()
                 {
-                    self.pause_target = None;
+                    self.pause_sync = PauseSync::Synced;
                     self.paused = paused;
-                    if let Some(track_id) = self.current.filter(|id| Some(*id) == self.desired) {
-                        if paused {
-                            self.flush_position_for_pause(track_id, events);
-                        } else {
-                            self.last_position = None;
-                        }
-                        let _ = events.send_blocking(PlayerEvent::Paused { track_id, paused });
+                    if paused {
+                        self.flush_position_for_pause(track_id, events);
+                    } else {
+                        self.last_position = None;
                     }
+                    let _ = events.send_blocking(PlayerEvent::Paused { track_id, paused });
                 }
             }
             _ => return false,
@@ -1150,7 +1242,11 @@ impl PlaybackState {
             && self.current == self.desired
             && let Some(paused) = value["data"].as_bool()
         {
-            if self.pause_target.is_some_and(|target| target != paused) {
+            if self
+                .pause_sync
+                .target()
+                .is_some_and(|target| target != paused)
+            {
                 return;
             }
             self.paused = paused;
@@ -1907,8 +2003,10 @@ pub(super) mod tests {
             playback.state.seek.is_none()
                 && playback.state.next_seek.is_none()
                 && !playback.state.restarted
+                && playback.state.current.is_none()
         );
 
+        playback.state.current = Some(1);
         playback.state.loaded = true;
         playback.state.restarted = true;
         playback.seek(5, 10.);
@@ -2016,8 +2114,9 @@ pub(super) mod tests {
                 current: Some(1),
                 desired: Some(1),
                 paused: override_pause.unwrap_or(requested),
-                pause_target: Some(override_pause.unwrap_or(requested)),
-                pause_after_load: true,
+                pause_sync: PauseSync::AfterLoad {
+                    target: override_pause.unwrap_or(requested),
+                },
                 ..Default::default()
             });
             if let Some(paused) = observed {
@@ -2038,8 +2137,7 @@ pub(super) mod tests {
             current: Some(1),
             desired: Some(1),
             paused: true,
-            pause_target: Some(true),
-            pause_after_load: true,
+            pause_sync: PauseSync::AfterLoad { target: true },
             pause_revision: 1,
             ..Default::default()
         });
@@ -2048,7 +2146,10 @@ pub(super) mod tests {
         assert!(playback.received.try_recv().is_err());
         playback.message(json!({"event":"property-change","name":"pause","data":true}));
         playback.message(json!({"request_id":"pause:1","error":"success","data":true}));
-        assert_eq!(playback.state.pause_target, Some(true));
+        assert_eq!(
+            playback.state.pause_sync,
+            PauseSync::AfterLoad { target: true }
+        );
         playback.message(json!({"event":"file-loaded"}));
         assert!(matches!(
             playback.received.try_recv(),
@@ -2056,14 +2157,23 @@ pub(super) mod tests {
         ));
 
         // The worker reapplies the target after per-file options, even for a no-op.
-        playback.state.pause_after_load = false;
         playback.state.pause_revision = 2;
+        playback.state.pause_sync = PauseSync::AwaitingAck {
+            target: true,
+            revision: 2,
+        };
         playback.message(json!({"event":"property-change","name":"pause","data":false}));
         playback.message(json!({"request_id":"pause:1","error":"success","data":true}));
         assert!(playback.received.try_recv().is_err());
-        assert_eq!(playback.state.pause_target, Some(true));
+        assert_eq!(
+            playback.state.pause_sync,
+            PauseSync::AwaitingAck {
+                target: true,
+                revision: 2,
+            }
+        );
         playback.message(json!({"request_id":"pause:2","error":"success","data":true}));
-        assert_eq!(playback.state.pause_target, None);
+        assert_eq!(playback.state.pause_sync, PauseSync::Synced);
         assert!(matches!(
             playback.received.try_recv(),
             Ok(PlayerEvent::Paused { paused: true, .. })
@@ -2071,14 +2181,17 @@ pub(super) mod tests {
 
         // A newer opposite request supersedes both old replies and observations.
         playback.state.pause_revision = 3;
-        playback.state.pause_target = Some(false);
+        playback.state.pause_sync = PauseSync::AwaitingAck {
+            target: false,
+            revision: 3,
+        };
         playback.state.paused = false;
         playback.message(json!({"request_id":"pause:2","error":"success","data":true}));
         playback.message(json!({"event":"property-change","name":"pause","data":true}));
         assert!(playback.received.try_recv().is_err());
         assert!(!playback.state.paused);
         playback.message(json!({"request_id":"pause:3","error":"success","data":false}));
-        assert_eq!(playback.state.pause_target, None);
+        assert_eq!(playback.state.pause_sync, PauseSync::Synced);
         assert!(matches!(
             playback.received.try_recv(),
             Ok(PlayerEvent::Paused { paused: false, .. })
@@ -2093,9 +2206,12 @@ pub(super) mod tests {
 
         // An external pause can win between the set and its confirmation query.
         playback.state.pause_revision = 4;
-        playback.state.pause_target = Some(true);
+        playback.state.pause_sync = PauseSync::AwaitingAck {
+            target: true,
+            revision: 4,
+        };
         playback.message(json!({"request_id":"pause:4","error":"success","data":false}));
-        assert_eq!(playback.state.pause_target, None);
+        assert_eq!(playback.state.pause_sync, PauseSync::Synced);
         assert!(!playback.state.paused);
         assert!(matches!(
             playback.received.try_recv(),
@@ -2143,13 +2259,18 @@ pub(super) mod tests {
 
     #[test]
     fn external_stop_reports_the_current_load_without_finishing_or_stopping_a_replacement() {
-        for desired in [Some(1), Some(2), None] {
+        for (desired, current, loaded) in [
+            (Some(1), Some(1), true),
+            (Some(2), Some(2), true),
+            (Some(2), Some(1), false),
+            (None, Some(1), false),
+        ] {
             let mut playback = Playback::new(PlaybackState {
                 desired,
-                current: Some(1),
+                current,
                 entries: HashMap::from([(10, 1)]),
-                loaded: true,
-                restarted: true,
+                loaded,
+                restarted: loaded,
                 ..Default::default()
             });
             playback.end_file(10, "stop");
@@ -2158,15 +2279,25 @@ pub(super) mod tests {
                     playback.received.try_recv(),
                     Ok(PlayerEvent::Stopped { track_id: 1 })
                 ));
-                assert!(!playback.state.loaded && !playback.state.restarted);
+                assert!(
+                    !playback.state.loaded
+                        && !playback.state.restarted
+                        && playback.state.current.is_none()
+                );
                 assert_eq!(playback.state.desired, None);
-            } else {
+            } else if current == Some(2) {
                 assert!(playback.state.loaded);
+                assert_eq!(playback.state.current, Some(2));
+                assert_eq!(playback.state.desired, Some(2));
+            } else {
+                assert!(!playback.state.loaded && playback.state.current.is_none());
                 assert_eq!(playback.state.desired, desired);
             }
             assert!(playback.received.try_recv().is_err());
-            playback.time_pos(1, 30.);
-            assert!(playback.received.try_recv().is_err());
+            if current != Some(2) {
+                playback.time_pos(1, 30.);
+                assert!(playback.received.try_recv().is_err());
+            }
         }
     }
 
@@ -2243,7 +2374,6 @@ pub(super) mod tests {
         };
         let mut playback = Playback::new(PlaybackState {
             desired: Some(2),
-            pause_after_load: true,
             entries: HashMap::from([(5, 2)]),
             ..Default::default()
         });
@@ -2315,7 +2445,6 @@ pub(super) mod tests {
             current: Some(2),
             desired: Some(2),
             loaded: true,
-            pause_after_load: true,
             ..Default::default()
         });
         socket.pending = b"{\"event\":\"playback-restart\"}\n".to_vec();
@@ -2556,5 +2685,100 @@ pub(super) mod tests {
                 seconds
             }) if seconds == 35.
         ));
+    }
+
+    #[test]
+    fn file_loaded_during_synchronous_request_completes_post_load_sync() {
+        let (socket, mut mpv) = IpcStream::pair().unwrap();
+        let mut connection = MpvConnection::new(socket);
+        mpv.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let captions = "https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&lang=en&fmt=vtt";
+        let mut playback = Playback::new(PlaybackState {
+            desired: Some(1),
+            entries: HashMap::from([(10, 1)]),
+            paused: true,
+            pause_sync: PauseSync::AfterLoad { target: true },
+            captions: HashMap::from([(1, captions.into())]),
+            captions_enabled: true,
+            ..Default::default()
+        });
+        playback.start_file(10);
+
+        // Keep `mpv` on the worker thread for every read: exiting a thread on Windows cancels
+        // any pending overlapped `ReadFile` that thread started on the named pipe.
+        let (synced_tx, synced_rx) = std::sync::mpsc::channel();
+        let (again_tx, again_rx) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || {
+            let request = socket_message(&mut mpv);
+            assert_eq!(request["command"], json!(["set_property", "vid", "auto"]));
+            // file-loaded arrives before the synchronous request's reply, then mpv goes silent.
+            let messages = format!(
+                "{}\n{}\n",
+                json!({"event": "file-loaded"}),
+                json!({"request_id": request["request_id"], "error": "success", "data": null}),
+            );
+            mpv.write_all(messages.as_bytes()).unwrap();
+            synced_rx.recv().unwrap();
+            mpv.set_read_timeout(Some(Duration::from_millis(100)))
+                .unwrap();
+            let mut drain_commands = || {
+                let (mut bytes, mut chunk) = (Vec::new(), [0; 4096]);
+                while let Ok(count @ 1..) = mpv.read(&mut chunk) {
+                    bytes.extend_from_slice(&chunk[..count]);
+                }
+                bytes
+                    .split(|byte| *byte == b'\n')
+                    .filter(|line| !line.is_empty())
+                    .map(|line| serde_json::from_slice::<Value>(line).unwrap())
+                    .collect::<Vec<_>>()
+            };
+            let first = drain_commands();
+            again_rx.recv().unwrap();
+            let second = drain_commands();
+            (first, second, mpv)
+        });
+        connection
+            .request(json!(["set_property", "vid", "auto"]), |value| {
+                playback.message(value);
+            })
+            .unwrap();
+        assert!(!connection.has_message());
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Started {
+                track_id: 1,
+                paused: true,
+                captions: true,
+            })
+        ));
+
+        // Unconditional sync step sends seekable, duration, pause ack, and captions.
+        playback.state.sync_loaded_file(&mut connection).unwrap();
+        assert_eq!(
+            playback.state.pause_sync,
+            PauseSync::AwaitingAck {
+                target: true,
+                revision: 1,
+            }
+        );
+        synced_tx.send(()).unwrap();
+
+        // Subsequent sync iterations are idempotent and send nothing.
+        playback.state.sync_loaded_file(&mut connection).unwrap();
+        again_tx.send(()).unwrap();
+
+        let (sent, repeated, _mpv) = worker.join().unwrap();
+        assert_eq!(
+            sent,
+            [
+                json!({"command": ["get_property", "seekable"], "request_id": "loaded-seekable:1"}),
+                json!({"command": ["get_property", "duration"], "request_id": "loaded-duration:1"}),
+                json!({"command": ["set_property", "pause", true]}),
+                json!({"command": ["get_property", "pause"], "request_id": "pause:1"}),
+                json!({"command": ["sub-add", captions, "select"]}),
+                json!({"command": ["set_property", "sub-visibility", true]}),
+            ]
+        );
+        assert!(repeated.is_empty());
     }
 }
