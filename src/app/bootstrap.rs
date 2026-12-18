@@ -77,7 +77,7 @@ impl Music {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(in crate::app) fn new_with_workers(
         startup: Startup,
         window: &mut Window,
