@@ -54,7 +54,7 @@ pub(super) async fn wait_for_quiescence(
                         .into_iter()
                         .all(|target| !music.catalog_requests.is_loading(target))
                     && music.watch_pending.is_none()
-                    && !music.radio_loading
+                    && music.radio_request.is_none()
                     && !music.queue_source.can_continue();
                 (render_counts(music, cx), idle)
             })
@@ -3659,6 +3659,28 @@ fn song_and_video_select_the_requested_mode_and_escape_dismisses_help_first() ->
 struct SongTextRetry(Option<gpui::Bounds<gpui::Pixels>>);
 impl gpui::Global for SongTextRetry {}
 
+#[derive(Default)]
+struct OverlayBounds([Option<gpui::Bounds<gpui::Pixels>>; 2]);
+
+impl gpui::Global for OverlayBounds {}
+
+pub(in crate::app) fn observe_overlay_bounds(
+    slot: usize,
+    element: gpui::AnyElement,
+) -> gpui::AnyElement {
+    use gpui::{IntoElement as _, ParentElement as _, Styled as _};
+    gpui::div()
+        .absolute()
+        .inset_0()
+        .on_children_prepainted(move |children, _, cx| {
+            if cx.has_global::<OverlayBounds>() {
+                cx.global_mut::<OverlayBounds>().0[slot] = children.first().copied();
+            }
+        })
+        .child(element)
+        .into_any_element()
+}
+
 pub(in crate::app) fn observe_song_text_retry(body: gpui::Div) -> gpui::Div {
     body.on_children_prepainted(|children, _, cx| {
         if cx.has_global::<SongTextRetry>() {
@@ -3713,9 +3735,9 @@ fn timed_lyrics_follow_the_playing_line_until_the_user_scrolls() -> Result<()> {
         ui.frame().await;
         ui.frame().await;
         let on_screen = |music: &Music, line: usize| {
-            let scroll = &music.player_page.lyrics_follow.scroll;
-            let shown = scroll.bounds();
-            let line = scroll.bounds_for_item(line).unwrap() + scroll.offset();
+            let list = &music.player_page.lyrics_follow.list;
+            let shown = list.viewport_bounds();
+            let line = list.bounds_for_item(line)?;
             (line.top() >= shown.top() && line.bottom() <= shown.bottom()).then_some(line)
         };
         let lyrics = ui.update(|music, window, cx| {
@@ -3725,7 +3747,12 @@ fn timed_lyrics_follow_the_playing_line_until_the_user_scrolls() -> Result<()> {
                 "Lyrics follow the playing line"
             );
             window.focus(&music.focus, cx);
-            music.player_page.lyrics_follow.scroll.bounds().center()
+            music
+                .player_page
+                .lyrics_follow
+                .list
+                .viewport_bounds()
+                .center()
         });
         // The user scrolls back to the top with Home, which counts as scrolling like the wheel.
         ui.hover(lyrics).await;
@@ -3757,9 +3784,10 @@ fn timed_lyrics_follow_the_playing_line_until_the_user_scrolls() -> Result<()> {
                 "Clicking a line plays from it"
             );
             assert_eq!(music.player_page.lyrics_follow.line, Some(6));
-            let scroll = &music.player_page.lyrics_follow.scroll;
+            let list = &music.player_page.lyrics_follow.list;
             assert!(
-                scroll.offset().y < px(0.) && on_screen(music, 6).is_some(),
+                list.logical_scroll_top() != gpui::ListOffset::default()
+                    && on_screen(music, 6).is_some(),
                 "Following resumes from the clicked line"
             );
         });
@@ -3903,8 +3931,8 @@ fn paused_lyrics_keep_the_current_line_visible_after_rewrapping() -> Result<()> 
                 assert_eq!(window.viewport_size().width, px(width));
                 let follow = &music.player_page.lyrics_follow;
                 assert_eq!(follow.line, Some(30));
-                let pane = follow.scroll.bounds();
-                let line = follow.scroll.bounds_for_item(30).unwrap() + follow.scroll.offset();
+                let pane = follow.list.viewport_bounds();
+                let line = follow.list.bounds_for_item(30).unwrap();
                 assert!(
                     line.top() >= pane.top() && line.bottom() <= pane.bottom(),
                     "Current lyric at {width}px: {line:?} outside {pane:?}"
@@ -5754,4 +5782,283 @@ fn targeted_repaints_isolate_volume_seek_hover_scroll_keys_and_toast() -> Result
             })
         },
     )
+}
+
+#[test]
+#[ignore = "requires an isolated native window; synthetic overlays only"]
+fn toast_and_selection_bar_lift_above_offline_banner() -> Result<()> {
+    use crate::app::window::Network;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        resize_for_render(&mut ui, (1240., 700.), |music, _, cx| {
+            cx.set_global(OverlayBounds::default());
+            let tracks = music.page.tracks();
+            music.library.queue.replace(tracks[..1].to_vec(), 0);
+            music.selected_songs = tracks[..2].to_vec();
+            music.player_open = false;
+            music.network = Network::Online;
+            music.show_toast("Saved to playlist", cx);
+            cx.notify();
+        });
+        ui.cx
+            .background_executor()
+            .timer(Duration::from_millis(350))
+            .await;
+        ui.frame().await;
+        let online = ui.update(|_, _, cx| cx.global::<OverlayBounds>().0);
+        let online_selection = online[0].expect("selection bar painted while online");
+        let online_toast = online[1].expect("toast painted while online");
+
+        ui.update(|music, _, cx| {
+            music.network =
+                Network::Offline(Instant::now().checked_sub(Duration::from_secs(2)).unwrap());
+            cx.notify();
+        });
+        ui.frame().await;
+        let offline = ui.update(|_, _, cx| cx.global::<OverlayBounds>().0);
+        let offline_selection = offline[0].expect("selection bar painted while offline");
+        let offline_toast = offline[1].expect("toast painted while offline");
+
+        let lift = px(Network::HEIGHT);
+        assert!(
+            (online_selection.bottom() - offline_selection.bottom() - lift).abs() < px(1.),
+            "selection bar must lift by banner height ({lift:?}): online={online_selection:?} offline={offline_selection:?}"
+        );
+        assert!(
+            (online_toast.bottom() - offline_toast.bottom() - lift).abs() < px(1.),
+            "toast must lift by banner height ({lift:?}): online={online_toast:?} offline={offline_toast:?}"
+        );
+        assert!(
+            offline_toast.bottom() <= px(700. - 72. - Network::HEIGHT),
+            "toast must stay above lifted player bar and offline banner: {offline_toast:?}"
+        );
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window; synthetic lyrics and shelves only"]
+fn virtualized_lyrics_and_grid_shelf_isolate_repaints_to_content_view() -> Result<()> {
+    use crate::{
+        app::pages::shelves::LAST_GRID_ROWS_RENDERED,
+        catalog::{BrowseLink, Item, Page, Shelf, ShelfLayout, Track},
+        song_text::{Lyrics, LyricsText, TimedLine},
+    };
+    use std::sync::atomic::Ordering;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let counts = |music: &mut Music, _: &mut Window, cx: &mut Context<Music>| {
+            let content = music.content_view.read(cx);
+            (
+                music.renders,
+                content.renders,
+                content.header_view.read(cx).renders,
+                content.sidebar_view.read(cx).renders,
+                music.player_bar.read(cx).renders,
+            )
+        };
+
+        // 1. Virtualized 200-line timed lyrics + targeted content_view repaint on line advance.
+        resize_for_render(&mut ui, (1240., 700.), |music, _, cx| {
+            let song = prepare_panel_song(music);
+            music.position = 751.;
+            music.active_id = Some(77);
+            music.playback = Playback::Loaded {
+                paused: false,
+                buffering: false,
+            };
+            music.now_playing = Some(Watch {
+                lyrics: Some("MPLYlong".into()),
+                ..watch_without_panels(song)
+            });
+            music.select_player_tab(PlayerTab::Lyrics, cx);
+            let lines = (0..200)
+                .map(|line| TimedLine {
+                    start_seconds: f64::from(line) * 5. + 0.5,
+                    text: format!("Synthetic lyric line {line}"),
+                })
+                .collect();
+            music.player_page.show_lyrics(
+                "MPLYlong",
+                Lyrics {
+                    text: LyricsText::Timed(lines),
+                    source: Some("Source: synthetic".into()),
+                },
+            );
+        });
+        ui.frame().await;
+        ui.frame().await;
+
+        let lyrics_rendered = ui.update(|music, _, _| {
+            let follow = &music.player_page.lyrics_follow;
+            assert_eq!(follow.line, Some(150));
+            assert!(
+                follow.list.bounds_for_item(150).is_some(),
+                "active line 150 must be laid out"
+            );
+            assert!(
+                follow.list.bounds_for_item(0).is_none(),
+                "far-offscreen line 0 must not be laid out"
+            );
+            follow.lines_rendered.get()
+        });
+        assert!(
+            lyrics_rendered > 0 && lyrics_rendered < 45,
+            "200-line song should only render visible lines + overdraw, got {lyrics_rendered}"
+        );
+
+        // Advance within the same integer second (755.1 -> 755.6) so only lyrics_line_changed fires.
+        ui.update(|music, _, _| {
+            music.position = 755.1;
+        });
+        let before_lyric = ui.update(counts);
+        ui.update(|music, _, cx| {
+            music.player_event(
+                PlayerEvent::Position {
+                    track_id: 77,
+                    seconds: 755.6,
+                },
+                cx,
+            );
+        });
+        ui.frame().await;
+        let after_lyric = ui.update(counts);
+        assert!(
+            after_lyric.1 > before_lyric.1,
+            "lyrics line change must redraw content_view"
+        );
+        assert_eq!(
+            after_lyric.2, before_lyric.2,
+            "lyrics line change must not redraw header"
+        );
+        assert_eq!(
+            after_lyric.3, before_lyric.3,
+            "lyrics line change must not redraw sidebar"
+        );
+        assert_eq!(
+            after_lyric.4, before_lyric.4,
+            "sub-second lyrics line change must not redraw player bar"
+        );
+
+        // 2. Virtualized 200-item grid_shelf + targeted content_view repaint on carousel scroll.
+        let mood_items: Vec<Item> = (0..200)
+            .map(|i| {
+                Item::Navigation(BrowseLink::new(
+                    format!("FEmusic_mood_{i}"),
+                    format!("Mood {i}"),
+                ))
+            })
+            .collect();
+        let carousel_items: Vec<Item> = (0..24)
+            .map(|i| {
+                Item::Track(
+                    serde_json::from_value::<Track>(serde_json::json!({
+                        "id": format!("car{i:08}"),
+                        "title": format!("Carousel Song {i}"),
+                        "artist": format!("Artist {i}"),
+                    }))
+                    .unwrap(),
+                )
+            })
+            .collect();
+        resize_for_render(&mut ui, (1240., 700.), move |music, _, cx| {
+            music.close_player_page();
+            music.route = Route::Home;
+            music.page = Page {
+                title: "Home".into(),
+                shelves: vec![
+                    Shelf {
+                        rows_per_column: None,
+                        strapline: String::new(),
+                        title: "Carousel".into(),
+                        thumbnail: None,
+                        layout: ShelfLayout::Cards,
+                        more: None,
+                        items: carousel_items,
+                    },
+                    Shelf {
+                        rows_per_column: None,
+                        strapline: String::new(),
+                        title: "Moods".into(),
+                        thumbnail: None,
+                        layout: ShelfLayout::Grid,
+                        more: None,
+                        items: mood_items,
+                    },
+                ],
+                ..Page::default()
+            };
+            music.rebuild_rows();
+            LAST_GRID_ROWS_RENDERED.store(0, Ordering::Relaxed);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.frame().await;
+
+        let grid_rows = LAST_GRID_ROWS_RENDERED.load(Ordering::Relaxed);
+        assert!(
+            grid_rows > 0 && grid_rows < 25,
+            "200-item grid shelf (50 rows) must virtualize to visible rows, got {grid_rows}"
+        );
+
+        // Focus a card in the carousel. The first keystroke flips GPUI into keyboard-focus
+        // mode (one window refresh); subsequent carousel scroll keys must redraw only
+        // content_view, leaving header, sidebar, and player bar cached.
+        ui.update(|music, _, cx| {
+            music.card_focus = Some(0);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.frame().await;
+        key(ui.window, ui.cx, "right").await;
+        let offset_after_first = ui.update(|music, _, _| music.shelf_scroll[&0].offset().x);
+        assert!(
+            offset_after_first < px(0.),
+            "first Right key on focused carousel must scroll the carousel"
+        );
+        let before_key_scroll = ui.update(counts);
+        for name in ["right", "right", "left"] {
+            key(ui.window, ui.cx, name).await;
+        }
+        let (after_key_scroll, key_offset) = ui.update(|music, window, cx| {
+            (counts(music, window, cx), music.shelf_scroll[&0].offset().x)
+        });
+        assert!(
+            key_offset < offset_after_first,
+            "steady Right/Left keys on focused carousel must keep scrolling ({key_offset:?} vs {offset_after_first:?})"
+        );
+        assert!(
+            after_key_scroll.1 > before_key_scroll.1,
+            "carousel scroll must redraw content_view"
+        );
+        assert_eq!(
+            after_key_scroll.2, before_key_scroll.2,
+            "carousel scroll must not redraw header (before={before_key_scroll:?}, after={after_key_scroll:?})"
+        );
+        assert_eq!(
+            after_key_scroll.3, before_key_scroll.3,
+            "carousel scroll must not redraw sidebar"
+        );
+        assert_eq!(
+            after_key_scroll.4, before_key_scroll.4,
+            "carousel scroll must not redraw player bar"
+        );
+
+        // Also verify clicking the carousel Next arrow scrolls further.
+        let arrow_pos = ui.update(|music, _, _| {
+            let shelf = music.detail_list.state.bounds_for_item(1).unwrap();
+            let carousel = music.shelf_scroll[&0].bounds();
+            point(carousel.right() - px(18.), shelf.top() + px(48.))
+        });
+        ui.click(arrow_pos, gpui::MouseButton::Left);
+        ui.frame().await;
+        let arrow_offset = ui.update(|music, _, _| music.shelf_scroll[&0].offset().x);
+        assert!(
+            arrow_offset < key_offset,
+            "clicking shelf Next arrow must scroll the carousel further ({arrow_offset:?} vs {key_offset:?})"
+        );
+
+        println!(
+            "VIRTUALIZE_OK lyrics_rendered={lyrics_rendered}/200 grid_rows={grid_rows}/50 lyric_chrome_delta=0 carousel_chrome_delta=0"
+        );
+    })
 }

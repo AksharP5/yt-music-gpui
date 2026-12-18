@@ -370,7 +370,7 @@ impl Music {
         self.overlay_subscription = None;
         self.drag = None;
         self.video_click = None;
-        self.video_fullscreen = false;
+        self.video_fullscreen = VideoFullscreen::Off;
         if cfg!(target_os = "linux") && !self.is_playing() {
             cx.quit();
             return;

@@ -107,26 +107,40 @@ impl Render for MusicContent {
         {
             self.renders += 1;
         }
-        let body_width = self
+        let element = self
+            .music
+            .update(cx, |music, cx| music.render_page(window, cx))
+            .unwrap_or_else(|_| div().into_any_element());
+        let list_body_width = self
             .music
             .read_with(cx, |music, _| {
+                let player_page = music.player_open
+                    && music.library.queue.current().is_some()
+                    && music.player_slide.is_none();
+                if player_page
+                    || !matches!(
+                        &music.scroll_areas.page,
+                        Some(Scroller::List(list)) if list.item_count() > 0
+                    )
+                {
+                    return None;
+                }
                 let width: f32 = window.viewport_size().width.into();
-                (width - music.sidebar_width(width)).max(0.)
+                Some((width - music.sidebar_width(width)).max(0.))
             })
-            .unwrap_or(0.);
+            .unwrap_or(None);
         // Changing the page column width resets GPUI's list row-height estimates;
         // schedule one page-only follow-up render so scrollbar metrics settle while
         // header, sidebar and player bar stay cached.
-        if self
-            .last_body_width
-            .replace(body_width)
-            .is_some_and(|previous| (previous - body_width).abs() > 0.5)
+        if let Some(body_width) = list_body_width
+            && self
+                .last_body_width
+                .replace(body_width)
+                .is_some_and(|previous| (previous - body_width).abs() > 0.5)
         {
             cx.defer_in(window, |_, _, cx| cx.notify());
         }
-        self.music
-            .update(cx, |music, cx| music.render_page(window, cx))
-            .unwrap_or_else(|_| div().into_any_element())
+        element
     }
 }
 
@@ -316,16 +330,17 @@ impl Render for Music {
         {
             self.renders += 1;
         }
-        if self.video_fullscreen && !(self.player_open && self.library.video) {
-            self.video_fullscreen = false;
-            if window.is_fullscreen() {
-                self.request_fullscreen_toggle(window);
+        if self.video_fullscreen != VideoFullscreen::Off {
+            let (fullscreen_state, sync) = self.video_fullscreen.sync(
+                self.player_open && self.library.video,
+                window.is_fullscreen(),
+                Instant::now(),
+            );
+            self.video_fullscreen = fullscreen_state;
+            if sync.toggle_window {
+                window.toggle_fullscreen();
             }
-        }
-        if let Some(by) = self.fullscreen_reply_by {
-            if window.is_fullscreen() == self.video_fullscreen || Instant::now() >= by {
-                self.fullscreen_reply_by = None;
-            } else {
+            if sync.request_frame {
                 window.request_animation_frame();
             }
         }
@@ -406,7 +421,11 @@ impl Render for Music {
         };
         let fullscreen =
             has_player && self.player_open && self.library.video && window.is_fullscreen();
-        let (banner, _) = self.network.shown(Instant::now());
+        let (banner, banner_moving) = if self.network == Network::Online {
+            (0., false)
+        } else {
+            self.network.shown(Instant::now())
+        };
         let banner_height = Network::HEIGHT * banner;
         let reserved_player_height = if fullscreen {
             fullscreen_video_inset(player_height, banner_height, fullscreen_overlay)
@@ -581,13 +600,19 @@ impl Render for Music {
                 .when(!more_menu, |layer| layer.occlude())
                 .child(overlay)
         });
-        let selection = (!page_open && !fullscreen && !self.video_fullscreen)
-            .then(|| self.selection_bar(player_height, width, cx))
+        let overlay_bottom = player_height + banner_height;
+        let selection = (!page_open && !fullscreen && !self.video_fullscreen.is_active())
+            .then(|| self.selection_bar(overlay_bottom, width, cx))
             .flatten();
+        #[cfg(all(test, unix))]
+        let selection = selection.map(|bar| native_tests::render::observe_overlay_bounds(0, bar));
         let drag_view = cx.weak_entity();
         let autoplay_notice = self
             .autoplay_notice_open
-            .then(|| self.autoplay_notice(player_height, width, cx));
+            .then(|| self.autoplay_notice(overlay_bottom, width, cx));
+        let show_page_progress = self.page_loading() || self.page_progress.read(cx).is_active();
+        let show_network_banner = banner > 0. || banner_moving;
+        let show_scrollbars = !(fullscreen && self.overlay.is_none());
         div()
             .size_full()
             .relative()
@@ -655,17 +680,21 @@ impl Render for Music {
                 }),
             )
             .child(content)
-            .child(self.page_progress.clone())
+            .when(show_page_progress, |view| {
+                view.child(self.page_progress.clone())
+            })
             .children(slide_under_bar)
             .children(player)
             .children(slide_over_bar)
-            .child(self.network_banner.clone())
+            .when(show_network_banner, |view| {
+                view.child(self.network_banner.clone())
+            })
             .children(drawer)
             .children(selection)
             .children(autoplay_notice)
             .children(overlay)
             .child(self.toast_view.clone())
-            .child(self.scrollbars.clone())
+            .when(show_scrollbars, |view| view.child(self.scrollbars.clone()))
     }
 }
 
@@ -770,6 +799,7 @@ impl Music {
 /// dismissal redraw only the toast, not the page or chrome under it.
 pub(super) struct ToastView {
     music: WeakEntity<Music>,
+    had_toast: bool,
     _subscription: Subscription,
     #[cfg(test)]
     pub(super) renders: usize,
@@ -777,9 +807,16 @@ pub(super) struct ToastView {
 
 impl ToastView {
     pub(super) fn new(music: Entity<Music>, cx: &mut Context<Self>) -> Self {
-        let subscription = cx.observe(&music, |_, _, cx| cx.notify());
+        let subscription = cx.observe(&music, |view, music, cx| {
+            let has_toast = music.read(cx).toast.is_some();
+            if has_toast || view.had_toast {
+                view.had_toast = has_toast;
+                cx.notify();
+            }
+        });
         Self {
             music: music.downgrade(),
+            had_toast: false,
             _subscription: subscription,
             #[cfg(test)]
             renders: 0,
@@ -794,12 +831,15 @@ impl Render for ToastView {
             self.renders += 1;
         }
         let Some(music) = self.music.upgrade() else {
+            self.had_toast = false;
             return div().into_any_element();
         };
         let music = music.read(cx);
         let Some(toast) = music.toast.as_ref() else {
+            self.had_toast = false;
             return div().into_any_element();
         };
+        self.had_toast = true;
         let width: f32 = window.viewport_size().width.into();
         let mobile = width < MOBILE_BELOW;
         let page_open = music.player_open && music.library.queue.current().is_some();
@@ -810,9 +850,19 @@ impl Render for ToastView {
         } else {
             0.
         };
-        toast
-            .render(player_height, width, &self.music)
-            .into_any_element()
+        let (banner, _) = if music.network == Network::Online {
+            (0., false)
+        } else {
+            music.network.shown(Instant::now())
+        };
+        let banner_height = Network::HEIGHT * banner;
+        let element = toast
+            .render(player_height + banner_height, width, &self.music)
+            .into_any_element();
+        #[cfg(all(test, unix))]
+        return native_tests::render::observe_overlay_bounds(1, element);
+        #[cfg(not(all(test, unix)))]
+        element
     }
 }
 
@@ -826,7 +876,11 @@ pub(super) struct NetworkBanner {
 
 impl NetworkBanner {
     pub(super) fn new(music: Entity<Music>, cx: &mut Context<Self>) -> Self {
-        let subscription = cx.observe(&music, |_, _, cx| cx.notify());
+        let subscription = cx.observe(&music, |banner, music, cx| {
+            if music.read(cx).network != Network::Online || banner.wake.is_some() {
+                cx.notify();
+            }
+        });
         Self {
             music: music.downgrade(),
             wake: None,
@@ -841,6 +895,10 @@ impl Render for NetworkBanner {
             return div();
         };
         let network = music.read(cx).network;
+        if network == Network::Online {
+            self.wake = None;
+            return div();
+        }
         let now = Instant::now();
         let (shown, moving) = network.shown(now);
         if moving {
@@ -953,12 +1011,20 @@ pub(super) struct PageProgress {
 impl PageProgress {
     pub(super) fn new(music: Entity<Music>, cx: &mut Context<Self>) -> Self {
         // Music's changes start and finish the bar, which otherwise draws only its own frames.
-        let subscription = cx.observe(&music, |_, _, cx| cx.notify());
+        let subscription = cx.observe(&music, |progress, music, cx| {
+            if progress.run.is_some() || music.read(cx).page_loading() {
+                cx.notify();
+            }
+        });
         Self {
             music: music.downgrade(),
             run: None,
             _subscription: subscription,
         }
+    }
+
+    pub(super) fn is_active(&self) -> bool {
+        self.run.is_some()
     }
 }
 
@@ -997,8 +1063,11 @@ impl Render for PageProgress {
             return div();
         };
         let music = music.read(cx);
-        let now = Instant::now();
         let loading = music.page_loading();
+        if self.run.is_none() && !loading {
+            return div();
+        }
+        let now = Instant::now();
         match &mut self.run {
             Some(run) if loading && run.done.is_some() => {
                 *run = ProgressRun {

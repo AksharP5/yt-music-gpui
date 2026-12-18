@@ -126,7 +126,7 @@ impl Music {
     ) -> Option<AnyElement> {
         if self.selected_songs.is_empty()
             || (self.player_open && self.library.queue.current().is_some())
-            || self.video_fullscreen
+            || self.video_fullscreen.is_active()
         {
             return None;
         }

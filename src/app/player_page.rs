@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::catalog::CreditRun;
-use crate::song_text::{LyricsText, TimedLine, current_line};
+use crate::song_text::{LyricsText, current_line};
 use pages::shelves::visible_cards;
 use queue_panel::Reorder;
 
@@ -55,28 +55,38 @@ pub(in crate::app) struct LyricsFollow {
     /// The lyrics this state belongs to, so another song starts at its top.
     id: String,
     pub(in crate::app) scroll: ScrollHandle,
+    pub(in crate::app) list: ListState,
     pub(in crate::app) line: Option<usize>,
     viewport: Size<Pixels>,
-    /// The offset after the last frame. A different one means the user scrolled.
-    seen: Option<Pixels>,
+    /// The list scroll top after the last prepaint. A different one means the user scrolled.
+    seen: Rc<Cell<Option<ListOffset>>>,
     /// Set while the user reads elsewhere; following resumes when it fires.
     resume: Option<Task<()>>,
     /// Avoid looping animation frames if the lyrics pane remains unlaid-out.
     layout_retry: bool,
+    #[cfg(all(test, unix))]
+    pub(in crate::app) lines_rendered: Rc<Cell<usize>>,
 }
 
 const LYRICS_RESUME_DELAY: Duration = Duration::from_secs(3);
+const TIMED_LYRICS_OVERDRAW: f32 = 320.;
+/// Approximate single-line height (28px line-height + 12px vertical padding) used
+/// when jumping across unlaid-out lines far from the current viewport.
+const TIMED_LYRIC_ESTIMATE: f32 = 40.;
 
 impl LyricsFollow {
     fn new(id: String) -> Self {
         Self {
             id,
             scroll: ScrollHandle::new(),
+            list: ListState::new(0, ListAlignment::Top, px(TIMED_LYRICS_OVERDRAW)),
             line: None,
             viewport: Size::default(),
-            seen: None,
+            seen: Rc::new(Cell::new(None)),
             resume: None,
             layout_retry: false,
+            #[cfg(all(test, unix))]
+            lines_rendered: Rc::new(Cell::new(0)),
         }
     }
 
@@ -398,6 +408,7 @@ impl Music {
     pub(in crate::app) fn close_player_page(&mut self) {
         self.cancel_queue_drag();
         self.player_open = false;
+        self.open_player_on_queue = false;
         self.player_page.sheet_open = false;
         self.player_page.sheet_slide = None;
     }
@@ -824,7 +835,7 @@ impl Music {
             .max_h(px(edge))
             .aspect_ratio(1.)
             .flex_shrink_0()
-            .rounded(px(8.))
+            .rounded(px(4.))
             .overflow_hidden()
             .bg(self.theme.raised)
             .flex()
@@ -834,7 +845,7 @@ impl Music {
                 Some(image) => art.child(
                     img(image)
                         .size_full()
-                        .rounded(px(8.))
+                        .rounded(px(4.))
                         .object_fit(ObjectFit::Cover),
                 ),
                 None => art.child(icon("music", 64., self.theme.muted)),
@@ -1078,12 +1089,12 @@ impl Music {
             .size(px(48.))
             .flex_shrink_0()
             .bg(self.theme.bg)
-            .on_click(cx.listener(move |_, _, _, cx| {
+            .on_click(cx.listener(move |view, _, _, cx| {
                 scroll.set_offset(point(
                     if back { px(0.) } else { -scroll.max_offset().x },
                     px(0.),
                 ));
-                cx.notify();
+                view.content_view.update(cx, |_, cx| cx.notify());
             }))
         });
         div()
@@ -1195,26 +1206,29 @@ impl Music {
                 if follow.id != loaded.id {
                     *follow = LyricsFollow::new(loaded.id.clone());
                 }
-                // Timed lyrics take a key's scroll as the user's, as they do the wheel's.
-                self.scroll_areas.page = Some(Scroller::Div(follow.scroll.clone()));
                 match &lyrics.text {
-                    LyricsText::Plain(text) => Self::lyrics_tab(
-                        &loaded.id,
-                        &follow.scroll,
-                        text,
-                        lyrics.source.as_ref(),
-                        self.theme,
-                    ),
-                    LyricsText::Timed(lines) => Self::timed_lyrics_tab(
-                        &loaded.id,
-                        lines,
-                        lyrics.source.as_ref(),
-                        position,
-                        follow,
-                        self.theme,
-                        window,
-                        cx,
-                    ),
+                    LyricsText::Plain(text) => {
+                        self.scroll_areas.page = Some(Scroller::Div(follow.scroll.clone()));
+                        Self::lyrics_tab(
+                            &loaded.id,
+                            &follow.scroll,
+                            text,
+                            lyrics.source.as_ref(),
+                            self.theme,
+                        )
+                    }
+                    LyricsText::Timed(lines) => {
+                        let item_count = lines.len() + usize::from(lyrics.source.is_some());
+                        if follow.list.item_count() != item_count {
+                            follow.list.reset(item_count);
+                            follow.seen.set(None);
+                            follow.layout_retry = false;
+                        }
+                        self.scroll_areas.page = Some(Scroller::List(follow.list.clone()));
+                        let id = loaded.id.clone();
+                        let current = current_line(lines, position);
+                        self.timed_lyrics_tab(&id, current, item_count, window, cx)
+                    }
                 }
             }
             Some(Ok(SongText::Related(_))) => self.related_tab(width, side, cx),
@@ -1264,22 +1278,18 @@ impl Music {
     }
 
     /// Lyrics that highlight the playing line and keep it in view, as YouTube Music's apps
-    /// do. Clicking a line plays from it.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the lyrics borrow from the page while their follow state is updated"
-    )]
+    /// do. Clicking a line plays from it. Virtualized through GPUI's `ListState` so long
+    /// songs only build and measure lines in the viewport.
     fn timed_lyrics_tab(
+        &mut self,
         id: &str,
-        lines: &[TimedLine],
-        source: Option<&String>,
-        position: f64,
-        follow: &mut LyricsFollow,
-        theme: Theme,
+        current: Option<usize>,
+        item_count: usize,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let current = current_line(lines, position);
+        let theme = self.theme;
+        let follow = &mut self.player_page.lyrics_follow;
         let viewport = window.viewport_size();
         let resized = follow.viewport != viewport;
         if follow.line != current || resized {
@@ -1287,67 +1297,185 @@ impl Music {
         }
         follow.line = current;
         follow.viewport = viewport;
-        let scroll = follow.scroll.clone();
-        let offset = scroll.offset().y;
-        if follow
-            .seen
-            .is_some_and(|seen| seen.max(-scroll.max_offset().y) != offset)
-        {
+        let top = follow.list.logical_scroll_top();
+        if !resized && follow.seen.get().is_some_and(|seen| seen != top) {
             follow.resume = Some(cx.spawn(async move |view, cx| {
                 cx.background_executor().timer(LYRICS_RESUME_DELAY).await;
                 let _ = view.update(cx, |view, cx| {
                     view.player_page.lyrics_follow.resume = None;
-                    cx.notify();
+                    view.content_view.update(cx, |_, cx| cx.notify());
                 });
             }));
         }
-        if follow.resume.is_none() {
-            match scroll.bounds_for_item(current.unwrap_or(0)) {
-                Some(line) if !resized => {
-                    follow.layout_retry = false;
-                    // Keep the playing line a third of the way down, with the lines before it in view.
-                    let view = scroll.bounds();
-                    let target = (line.top() - view.top() - view.size.height / 3.)
-                        .clamp(px(0.), scroll.max_offset().y);
-                    // Subtracting from zero keeps the top at +0, not -0.
-                    scroll.set_offset(point(scroll.offset().x, px(0.) - target));
+        if follow.resume.is_none() && item_count > 0 {
+            let target_line = current.unwrap_or(0).min(item_count - 1);
+            let pane = follow.list.viewport_bounds();
+            let pane_h = f32::from(pane.size.height);
+            if resized {
+                if follow.request_layout_retry() {
+                    window.request_animation_frame();
                 }
-                _ if follow.request_layout_retry() => window.request_animation_frame(),
-                _ => {}
+            } else if pane_h <= 0. {
+                let lead = ((f32::from(viewport.height) / 3.) / TIMED_LYRIC_ESTIMATE)
+                    .floor()
+                    .max(0.) as usize;
+                follow.list.scroll_to(ListOffset {
+                    item_ix: target_line.saturating_sub(lead),
+                    offset_in_item: px(0.),
+                });
+                if follow.request_layout_retry() {
+                    window.request_animation_frame();
+                }
+            } else if let Some(line) = follow.list.bounds_for_item(target_line) {
+                follow.layout_retry = false;
+                // Keep the playing line a third of the way down, with the lines before it in view.
+                let desired_top = pane.top() + pane.size.height / 3.;
+                let delta = line.top() - desired_top;
+                if delta.abs() > px(1.) {
+                    follow.list.scroll_by(delta);
+                }
+            } else {
+                let lead = ((pane_h / 3.) / TIMED_LYRIC_ESTIMATE).floor().max(0.) as usize;
+                follow.list.scroll_to(ListOffset {
+                    item_ix: target_line.saturating_sub(lead),
+                    offset_in_item: px(0.),
+                });
+                if follow.request_layout_retry() {
+                    window.request_animation_frame();
+                }
             }
         }
-        follow.seen = Some(scroll.offset().y);
-        Self::lyrics_pane(id, &scroll, theme)
-            .text_size(px(20.))
-            .line_height(px(28.))
-            .font_weight(FontWeight::BOLD)
-            .children(lines.iter().enumerate().map(|(index, line)| {
-                let start = line.start_seconds;
+        let paused = follow.resume.is_some();
+        let list_state = follow.list.clone();
+        let list_for_seen = follow.list.clone();
+        let seen = follow.seen.clone();
+        #[cfg(all(test, unix))]
+        let lines_rendered = {
+            follow.lines_rendered.set(0);
+            follow.lines_rendered.clone()
+        };
+        let pane = div()
+            .id(SharedString::from(format!("lyrics-{id}")))
+            .tab_index(0)
+            // Like a browser's outline, the ring stays outside the lyrics, clear of their first
+            // letters, and the margin keeps its bottom edge above the player bar.
+            .focus_visible(move |style| {
+                style.shadow(vec![
+                    BoxShadow::new(px(0.), px(0.), theme.text).spread_radius(px(4.)),
+                    BoxShadow::new(px(0.), px(0.), theme.bg).spread_radius(px(2.)),
+                ])
+            })
+            .flex_1()
+            .min_h_0()
+            .mb(px(8.))
+            .flex()
+            .flex_col()
+            .child(
                 div()
-                    .id(index)
-                    .py(px(6.))
-                    .cursor_pointer()
-                    .map(|line| match Some(index) == current {
-                        true => line.text_color(theme.text),
-                        // Brighter, but short of the playing line, so only one line reads as current.
-                        false => line
-                            .text_color(theme.muted)
-                            .hover(|line| line.text_color(theme.text.opacity(0.85))),
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .on_children_prepainted(move |_, _, _| {
+                        seen.set(Some(list_for_seen.logical_scroll_top()));
                     })
-                    .child(line.text.clone())
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.player_page.lyrics_follow.resume = None;
-                        view.play_from_timestamp(None, start, cx);
-                    }))
-            }))
-            .when_some(source.cloned(), |body, source| {
-                body.child(
+                    .child(
+                        list(
+                            list_state,
+                            cx.processor(move |view, index: usize, _, cx| {
+                                let Some(Ok(SongText::Lyrics(lyrics))) = view
+                                    .player_page
+                                    .lyrics
+                                    .as_ref()
+                                    .and_then(|loaded| loaded.result.as_ref())
+                                else {
+                                    return div().into_any_element();
+                                };
+                                let LyricsText::Timed(lines) = &lyrics.text else {
+                                    return div().into_any_element();
+                                };
+                                if let Some(line) = lines.get(index) {
+                                    #[cfg(all(test, unix))]
+                                    lines_rendered.set(lines_rendered.get() + 1);
+                                    let start = line.start_seconds;
+                                    let text = line.text.clone();
+                                    let theme = view.theme;
+                                    return div()
+                                        .id(("lyric-line", index))
+                                        .text_size(px(20.))
+                                        .line_height(px(28.))
+                                        .font_weight(FontWeight::BOLD)
+                                        .pt(px(if index == 0 { 22. } else { 6. }))
+                                        .pb(px(if index + 1 == item_count { 30. } else { 6. }))
+                                        .cursor_pointer()
+                                        .map(|line| match Some(index) == current {
+                                            true => line.text_color(theme.text),
+                                            // Brighter, but short of the playing line, so only one line reads as current.
+                                            false => line.text_color(theme.muted).hover(|line| {
+                                                line.text_color(theme.text.opacity(0.85))
+                                            }),
+                                        })
+                                        .child(text)
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            view.player_page.lyrics_follow.resume = None;
+                                            view.play_from_timestamp(None, start, cx);
+                                        }))
+                                        .into_any_element();
+                                }
+                                if index == lines.len()
+                                    && let Some(source) = lyrics.source.as_ref()
+                                {
+                                    return div()
+                                        .my(px(16.))
+                                        .pb(px(24.))
+                                        .text_size(px(14.))
+                                        .line_height(px(19.6))
+                                        .font_weight(FontWeight::NORMAL)
+                                        .text_color(view.theme.muted)
+                                        .child(source.clone())
+                                        .into_any_element();
+                                }
+                                div().into_any_element()
+                            }),
+                        )
+                        .flex_1()
+                        .min_h_0(),
+                    ),
+            );
+        div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .flex()
+            .flex_col()
+            .child(pane)
+            .when(paused, |wrapper| {
+                wrapper.child(
                     div()
-                        .my(px(16.))
+                        .id("sync-lyrics")
+                        .keyboard_control(theme)
+                        .absolute()
+                        .right(px(16.))
+                        .bottom(px(16.))
+                        .h(px(36.))
+                        .px(px(16.))
+                        .rounded_full()
+                        .bg(theme.raised)
+                        .border_1()
+                        .border_color(gpui::white().opacity(0.2))
+                        .flex()
+                        .items_center()
                         .text_size(px(14.))
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(theme.muted)
-                        .child(source),
+                        .line_height(px(20.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text)
+                        .cursor_pointer()
+                        .hover(|button| button.bg(gpui::white().opacity(0.2)))
+                        .child("Sync lyrics")
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.player_page.lyrics_follow.resume = None;
+                            view.content_view.update(cx, |_, cx| cx.notify());
+                        })),
                 )
             })
             .into_any_element()
@@ -1487,13 +1615,13 @@ impl Music {
                 .opacity(if enabled { 1. } else { 0.4 })
                 .when(!enabled, |button| button.cursor_default())
                 .when(enabled, |button| {
-                    button.on_click(cx.listener(move |_, _, _, cx| {
+                    button.on_click(cx.listener(move |view, _, _, cx| {
                         let offset = scroll.offset();
                         scroll.set_offset(point(
                             (offset.x + px(step)).clamp(-scroll.max_offset().x, px(0.)),
                             offset.y,
                         ));
-                        cx.notify();
+                        view.content_view.update(cx, |_, cx| cx.notify());
                     }))
                 })
         };
@@ -1787,7 +1915,7 @@ impl Music {
         let artist =
             matches!(item, Item::Collection(collection) if collection.id.starts_with("UC"));
         let card_id = id.0 * 1000 + id.1;
-        let radius = if artist { RELATED_CARD / 2. } else { 8. };
+        let radius = if artist { RELATED_CARD / 2. } else { 4. };
         let play = match item {
             Item::Collection(collection) => {
                 PlaybackQuery::collection(collection, PlaybackOrder::Original)

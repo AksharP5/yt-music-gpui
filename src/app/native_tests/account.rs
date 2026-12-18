@@ -553,7 +553,7 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
 
                     assert_eq!(view.library.queue.index, Some(0), "A deferred Next belongs to the new queue");
                     assert_eq!(view.playback, Playback::Stopped, "A failed queue start must stay stopped");
-                    assert!(view.active_id.is_none() && view.watch_pending.is_none() && view.queue_waiting.is_none());
+                    assert!(view.active_id.is_none() && view.watch_pending.is_none() && view.pending_advance.is_none());
                     assert!(view.error.as_deref().is_some_and(|error| error.contains("playback details connection stopped")));
                     assert!(commands.is_empty());
                 }
@@ -579,7 +579,7 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                 view.playback_request(PlaybackQuery::Watch { track: Box::new(track("invalid-first")), mode: WatchMode::Issued }, cx);
                 let job = view.playback_jobs.captured().try_recv().unwrap();
                 view.next(false, cx);
-                assert!(view.queue_waiting.is_some_and(|intent| !intent.playback.is_paused()), "Next from pause plays the song it reaches");
+                assert!(view.pending_advance.is_some_and(|pending| pending.is_queue() && !pending.intent().playback.is_paused()), "Next from pause plays the song it reaches");
                 view.playback_result(job.watch_result(Err(anyhow::Error::new(RejectedSession).context("Synthetic rejected playlist read"))), cx);
                 let account::Command::Refresh { operation, .. } = commands.try_recv().unwrap() else { panic!("Issued rejection must retain the advance while refreshing"); };
                 view.account_event(account::Event::Connected { operation, result: Err("Synthetic unavailable refresh".into()), save_session: false }, Some(window), cx);
@@ -591,13 +591,13 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                 let job = view.playback_jobs.captured().try_recv().unwrap();
                 assert!(matches!(&job.query, PlaybackQuery::Watch { track, mode: WatchMode::Issued } if track.id == "invalid-first"));
                 assert!(job.session.as_ref().is_some_and(|session| Arc::ptr_eq(session, &original)));
-                assert!(view.queue_waiting.is_some_and(|intent| intent.playback.is_paused()) && view.playback.is_paused(), "Recovery must keep the pause pressed while it failed");
+                assert!(view.pending_advance.is_some_and(|pending| pending.is_queue() && pending.intent().playback.is_paused()) && view.playback.is_paused(), "Recovery must keep the pause pressed while it failed");
                 assert!(view.error.is_none() && commands.is_empty());
                 let watch = Watch { current: Some(track("invalid-first")), current_index: Some(0), queue: vec![track("invalid-first"), track("invalid-second")], source: None, lyrics: None, related: None, comments: None, alternatives: None, continuation: None, source_target: None, shuffle: None, chips: Vec::new() };
                 view.playback_result(job.watch_result(Ok(watch)), cx);
                 assert_eq!(view.library.queue.index, Some(1));
                 assert_eq!(view.library.queue.current().unwrap().id, "invalid-second");
-                assert!(view.queue_waiting.is_none() && view.active_id.is_none());
+                assert!(view.pending_advance.is_none() && view.active_id.is_none());
                 assert!(view.error.as_deref().is_some_and(|error| error.contains("invalid YouTube video ID")));
 
                 view.stop_playback(cx);
@@ -682,7 +682,7 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                     if case == "stopped" { assert!(view.error.is_none()); assert_eq!(view.position, 0.); }
                     else if case == "radio" {
                         assert!(view.error.is_none());
-                        assert!(view.playback.is_paused() && view.queue_waiting.is_some());
+                        assert!(view.playback.is_paused() && view.pending_advance.is_some_and(crate::app::PendingAdvance::is_queue));
                         let job = view.playback_jobs.captured().try_recv().unwrap();
                         assert!(job.session.as_ref().is_some_and(|session| Arc::ptr_eq(session, &replacement)));
                         assert!(matches!(job.query, PlaybackQuery::Watch { track, mode: WatchMode::Radio } if track.id == "invalid-radio"));

@@ -267,10 +267,20 @@ const EPISODE_CONTROLS: usize = 3;
 /// loaded rows remain below the view, so a quick scroll doesn't stall.
 const LIST_ROWS_AHEAD: usize = 39;
 
+/// Scroll and item-bounds snapshot captured before GPUI's `List::prepaint`
+/// borrows `ListState`'s internal `RefCell` while invoking item renderers.
+#[derive(Default)]
+pub(in crate::app) struct ListViewportSnapshot {
+    pub(in crate::app) viewport: Bounds<Pixels>,
+    pub(in crate::app) top: ListOffset,
+    pub(in crate::app) item_bounds: Vec<(usize, Bounds<Pixels>)>,
+}
+
 pub(in crate::app) struct DetailList {
     pub(in crate::app) state: ListState,
     pub(in crate::app) inline_header: bool,
     pub(in crate::app) episode_focus: VirtualListFocus,
+    pub(in crate::app) viewport_snapshot: ListViewportSnapshot,
     artist_about: Option<artist::ArtistAbout>,
     /// One per item, in list order. GPUI keeps rendering an item that holds keyboard focus
     /// after it scrolls out of view only if the item came with a focus handle, so a focused
@@ -286,6 +296,7 @@ impl DetailList {
             state: ListState::new(0, ListAlignment::Top, px(DETAIL_OVERDRAW)),
             inline_header: false,
             episode_focus: VirtualListFocus::default(),
+            viewport_snapshot: ListViewportSnapshot::default(),
             artist_about: None,
             focus: Vec::new(),
             needs_focus_handles: false,
@@ -895,6 +906,7 @@ impl Music {
         self.detail_list
             .estimate
             .apply(&self.detail_list.state, window);
+        self.capture_grid_viewport();
         self.scroll_areas.page = Some(Scroller::List(self.detail_list.state.clone()));
         list(
             self.detail_list.state.clone(),

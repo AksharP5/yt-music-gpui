@@ -113,7 +113,7 @@ impl Music {
         let recommendations = self.autoplay_tracks.iter().any(|track| !skip(track))
             || self.radio.is_some()
             || self.watch_pending.is_some()
-            || self.radio_loading
+            || self.radio_request.is_some()
             || seed_available;
         let transport = Transport::new(
             &self.library,

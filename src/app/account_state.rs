@@ -101,7 +101,7 @@ impl Music {
         self.sidebar_scroll = UniformListScrollHandle::new();
         self.sidebar_error = None;
         self.queue_source.cancel();
-        self.queue_waiting = None;
+        self.pending_advance = None;
         let session = self
             .account
             .as_ref()
@@ -174,7 +174,10 @@ impl Music {
                 if let Some(mut intent) = resume.advance {
                     intent.playback = intent.playback.with_pause(resume.paused);
                     if same_account && resume.mode == WatchMode::Issued {
-                        self.queue_waiting = Some(intent);
+                        self.pending_advance = Some(PendingAdvance::Queue {
+                            intent,
+                            failed: false,
+                        });
                         self.playback = intent.playback;
                         if let Some(track) = self.library.queue.current().cloned() {
                             self.playback_request(
@@ -237,7 +240,7 @@ impl Music {
                     && self.now_playing.is_none()
                     && let Some(track) = self.library.queue.current().cloned()
                 {
-                    self.autoplay_waiting = Some(intent);
+                    self.pending_advance = Some(PendingAdvance::Autoplay(intent));
                     self.playback = intent.waiting_playback();
                     self.playback_request(
                         PlaybackQuery::Watch {
@@ -301,7 +304,7 @@ impl Music {
             operation: operation.clone(),
             expected: account.session.clone(),
         };
-        let advance = self.queue_waiting.take().or(self.autoplay_waiting.take());
+        let advance = self.pending_advance.take().map(PendingAdvance::intent);
         let pending_query = self.watch_pending.take().map(|pending| pending.request);
         if pending_query.is_some() {
             self.playback_generation.fetch_add(1, Ordering::Relaxed);
@@ -873,7 +876,7 @@ impl Music {
                 }
                 let pending = pending.or_else(|| {
                     renewing
-                        .then(|| self.queue_waiting.take().or(self.autoplay_waiting.take()))
+                        .then(|| self.pending_advance.take().map(PendingAdvance::intent))
                         .flatten()
                         .map(PlaybackIntent::Advance)
                 });
@@ -981,7 +984,7 @@ impl Music {
                         self.notice = Some("Preparing account playback…".into());
                         self.cancel_playback_lookup();
                         self.reset_radio();
-                        self.queue_waiting = None;
+                        self.pending_advance = None;
                         self.retire_stream();
                         cx.spawn(async move |view, cx| {
                             let result = response.recv().await.unwrap_or_else(|_| Err("The player stopped before confirming the account. Restart the app.".into()));
