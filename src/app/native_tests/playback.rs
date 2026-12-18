@@ -128,7 +128,7 @@ fn check_radio_tail(view: &mut Music, cx: &mut gpui::Context<Music>) {
                 "tail={tail} paged={paged}"
             );
             assert_eq!(view.playback, Playback::Stopped);
-            assert!(view.autoplay_waiting.is_none());
+            assert!(view.pending_advance.is_none());
         }
     }
 }
@@ -1350,7 +1350,10 @@ fn removing_the_last_loaded_song_updates_desktop_metadata_while_loading_more() -
         assert_eq!(current(), ("Song 2".into(), 232_000_000));
         ui.update(|view, _, cx| {
             view.remove_queue_track(1, cx);
-            assert!(view.queue_waiting.is_some());
+            assert!(
+                view.pending_advance
+                    .is_some_and(crate::app::PendingAdvance::is_queue)
+            );
         });
         assert_eq!(current(), ("Song 1".into(), 83_000_000));
 
@@ -2358,7 +2361,8 @@ fn natural_advancement_retries_a_failed_prefetch_and_continues_the_queue() -> Re
             assert_eq!(view.library.queue.index, Some(99));
             view.next(true, cx);
             assert!(
-                view.queue_waiting.is_some(),
+                view.pending_advance
+                    .is_some_and(crate::app::PendingAdvance::is_queue),
                 "A natural end must retry the failed prefetch"
             );
             assert!(view.queue_source.error().is_none());
@@ -2370,7 +2374,7 @@ fn natural_advancement_retries_a_failed_prefetch_and_continues_the_queue() -> Re
             assert_eq!(view.library.queue.current().unwrap().id, "00000000100");
             assert_eq!(view.library.queue.tracks.len(), 102);
             assert!(!view.library.queue.incomplete);
-            assert!(view.queue_waiting.is_none());
+            assert!(view.pending_advance.is_none());
             assert!(view.error.is_none());
         });
     })
@@ -2427,7 +2431,7 @@ fn queue_retry_keeps_the_next_intent_and_a_stopped_retry_cannot_play() -> Result
                 "Failed prefetch must not change the current song's pause state"
             );
             view.next(false, cx);
-            let intent = view.queue_waiting.unwrap().playback;
+            let intent = view.pending_advance.unwrap().intent().playback;
             assert!(
                 intent != Playback::Stopped && !intent.is_paused(),
                 "Next from pause plays the song it reaches, as on the web"
@@ -2437,7 +2441,13 @@ fn queue_retry_keeps_the_next_intent_and_a_stopped_retry_cannot_play() -> Result
         ui.update(move |view, _, cx| {
             view.queue_source_result(event, cx);
             assert_eq!(view.playback, Playback::Stopped);
-            assert!(!view.queue_waiting.unwrap().playback.is_paused());
+            assert!(matches!(
+                view.pending_advance,
+                Some(crate::app::PendingAdvance::Queue {
+                    intent,
+                    failed: true
+                }) if !intent.playback.is_paused()
+            ));
             assert!(view.queue_source.error().is_some());
             assert!(view.library.queue.incomplete);
             assert_eq!(view.library.queue.index, Some(0));
@@ -2448,7 +2458,13 @@ fn queue_retry_keeps_the_next_intent_and_a_stopped_retry_cannot_play() -> Result
                 view.queue_source.error().is_none(),
                 "Clicking Retry must dispatch a new continuation request"
             );
-            assert!(!view.queue_waiting.unwrap().playback.is_paused());
+            assert!(matches!(
+                view.pending_advance,
+                Some(crate::app::PendingAdvance::Queue {
+                    intent,
+                    failed: false
+                }) if !intent.playback.is_paused()
+            ));
             assert!(
                 matches!(view.playback, Playback::Loading { paused: false, .. }),
                 "Retry must preserve the queue's intent"
@@ -2462,7 +2478,7 @@ fn queue_retry_keeps_the_next_intent_and_a_stopped_retry_cannot_play() -> Result
             assert_eq!(view.library.queue.index, Some(0));
             assert_eq!(view.playback, Playback::Stopped);
             assert!(view.active_id.is_none());
-            assert!(view.queue_waiting.is_none());
+            assert!(view.pending_advance.is_none());
             assert!(view.error.is_none());
         });
     })
@@ -2804,5 +2820,179 @@ fn switching_from_longer_video_to_shorter_song_clamps_position() -> Result<()> {
             view.set_video_mode(false, cx);
         });
         assert_eq!(requests(), [(245., true), (179., true)]);
+    })
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playback only"]
+fn playback_state_machines_clear_empty_player_open_can_pause_chip_and_reload() -> Result<()> {
+    use crate::{
+        app::{PendingAdvance, Playback, PlaybackQuery, RadioRequest, SeekIntent},
+        player::record_play_requests,
+        watch::{Watch, WatchMode},
+    };
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let connection = start_test_desktop_controls(window, ui.cx).await;
+        let mpris = zbus::blocking::proxy::Builder::<zbus::blocking::Proxy<'_>>::new(&connection)
+            .destination(DESKTOP_PLAYER_NAME)
+            .unwrap()
+            .path("/org/mpris/MediaPlayer2")
+            .unwrap()
+            .interface("org.mpris.MediaPlayer2.Player")
+            .unwrap()
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .unwrap();
+        let (player, _requests) = record_play_requests();
+        let (source, events) = crate::queue_source::Worker::with_page_loader(|| {
+            Err(anyhow::anyhow!("synthetic continuation failure"))
+        });
+
+        // 1. start_queue failure on an empty queue never leaves player_open stuck true.
+        ui.update(|view, _, cx| {
+            view.account = None;
+            view.account_operation = None;
+            view.player = Some(player);
+            view.library.queue = Default::default();
+            view.player_open = false;
+            let (jobs, pending) = async_channel::bounded(2);
+            view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
+            let seed = continuation_page(0..1, None).tracks().remove(0);
+            view.start_queue(
+                PlaybackQuery::Watch {
+                    track: Box::new(seed),
+                    mode: WatchMode::Radio,
+                },
+                cx,
+            );
+            assert!(
+                !view.player_open && !view.header_solid(),
+                "empty-queue start_queue must not mark player_open while loading"
+            );
+            let job = view.playback_jobs.captured().try_recv().unwrap();
+            view.playback_result(job.watch_result(Err(anyhow::anyhow!("network down"))), cx);
+            assert!(
+                !view.player_open,
+                "failed empty start_queue must clear player_open"
+            );
+            assert!(!view.open_player_on_queue);
+            assert!(!view.header_solid());
+            assert_eq!(view.playback, Playback::Stopped);
+
+            // Succeeding on an empty queue opens the player page once tracks arrive.
+            let seed = continuation_page(0..1, None).tracks().remove(0);
+            view.start_queue(
+                PlaybackQuery::Watch {
+                    track: Box::new(seed.clone()),
+                    mode: WatchMode::Radio,
+                },
+                cx,
+            );
+            let job = view.playback_jobs.captured().try_recv().unwrap();
+            view.playback_result(
+                job.watch_result(Ok(Watch {
+                    current: Some(seed.clone()),
+                    current_index: Some(0),
+                    queue: vec![seed],
+                    ..Watch::default()
+                })),
+                cx,
+            );
+            assert!(
+                view.player_open,
+                "successful empty start_queue opens player_open"
+            );
+        });
+
+        // 2. RadioRequest::Chip survives discarding a stale queued More job.
+        ui.update(|view, _, cx| {
+            let (jobs, pending) = async_channel::bounded(2);
+            view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
+            view.radio_request = None;
+            let continuation =
+                crate::queue_source::tests::watch(&["00000000000"], Some("tok"), None)
+                    .continuation
+                    .unwrap();
+            view.playback_request(PlaybackQuery::More(continuation), cx);
+            let Some(RadioRequest::More(more_id)) = view.radio_request else {
+                panic!("expected RadioRequest::More");
+            };
+            // Simulate a newer Chip request superseding radio_generation while the stale More
+            // job still sits in playback_jobs' pending slot.
+            let chip_id = view
+                .radio_generation
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                + 1;
+            view.radio_request = Some(RadioRequest::Chip(chip_id));
+            view.discard_pending_playback();
+            assert_eq!(
+                view.radio_request,
+                Some(RadioRequest::Chip(chip_id)),
+                "discarding a stale More job must not clear an active Chip fetch"
+            );
+            assert_ne!(more_id, chip_id);
+        });
+
+        // 3. reload_stream clears stale pending_seek, captions_track, buffered, and audio_output_reopen.
+        ui.update(|view, _, _| {
+            let old_id = view.active_id.unwrap();
+            view.pending_seek = Some(SeekIntent {
+                track_id: old_id,
+                revision: 3,
+                seconds: 42.,
+            });
+            view.captions_track = Some(old_id);
+            view.buffered = Some((old_id, 60.));
+            view.audio_output_reopen = Some(old_id);
+            view.reload_stream().unwrap();
+            assert_ne!(view.active_id, Some(old_id));
+            assert!(view.pending_seek.is_none());
+            assert!(view.captions_track.is_none());
+            assert!(view.buffered.is_none());
+            assert!(view.audio_output_reopen.is_none());
+        });
+
+        // 4. PendingAdvance::Queue { failed: true } stops advertising CanPause: true over MPRIS.
+        ui.update(move |view, _, cx| {
+            view.library.autoplay = false;
+            view.queue_source = source;
+            view.queue_source.replace_queue(
+                &mut view.library.queue,
+                &continuation_page(0..1, Some("tail")),
+                0,
+                PageRequest::Collection("VLfailed-advance".into()),
+                None,
+            );
+            view.active_id = Some(99);
+            view.playback = Playback::Loaded {
+                paused: false,
+                buffering: false,
+            };
+            view.next(false, cx);
+            assert!(matches!(
+                view.pending_advance,
+                Some(PendingAdvance::Queue { failed: false, .. })
+            ));
+        });
+        assert!(
+            mpris.get_property::<bool>("CanPause").unwrap(),
+            "an active pending queue advance may still be paused"
+        );
+        let event = events.recv().await.unwrap();
+        ui.update(move |view, _, cx| {
+            view.queue_source_result(event, cx);
+            assert_eq!(view.playback, Playback::Stopped);
+            assert!(matches!(
+                view.pending_advance,
+                Some(PendingAdvance::Queue { failed: true, .. })
+            ));
+        });
+        assert!(
+            !mpris.get_property::<bool>("CanPause").unwrap(),
+            "a failed stopped queue advance must not advertise CanPause: true"
+        );
     })
 }

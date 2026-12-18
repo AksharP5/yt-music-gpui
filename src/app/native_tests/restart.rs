@@ -123,7 +123,7 @@ fn partial_playlist_continues_after_process_restart() -> Result<()> {
                             filtered = true;
                             continue;
                         }
-                        let filtered_saved = !chip || window.update(cx, |music, _, _| !music.radio_loading && music.library.queue.chips.iter().any(|chip| chip.selected && chip.label == "Popular"))?;
+                        let filtered_saved = !chip || window.update(cx, |music, _, _| music.radio_request.is_none() && music.library.queue.chips.iter().any(|chip| chip.selected && chip.label == "Popular"))?;
                         if playing && ready && phase == "save-autoplay" && !advanced {
                             cx.update_window(window.into(), |_, window, cx| window.dispatch_keystroke(gpui::Keystroke::parse("ctrl-right").unwrap(), cx))?;
                             advanced = true;

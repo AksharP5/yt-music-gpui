@@ -406,7 +406,7 @@ impl Music {
                 let scroll = scroll.clone();
                 // As in a browser, Left and Right scroll the shelf holding focus a line,
                 // where elsewhere they seek.
-                cx.listener(move |_, event: &KeyDownEvent, _, cx| {
+                cx.listener(move |view, event: &KeyDownEvent, _, cx| {
                     let step = match event.keystroke.key.as_str() {
                         "left" => px(scrolling::LINE),
                         "right" => px(-scrolling::LINE),
@@ -418,7 +418,7 @@ impl Music {
                     cx.stop_propagation();
                     let offset = scroll.offset();
                     scroll.set_offset(point((offset.x + step).clamp(-end, px(0.)), offset.y));
-                    cx.notify();
+                    view.content_view.update(cx, |_, cx| cx.notify());
                 })
             })
             .child(
@@ -550,7 +550,7 @@ impl Music {
                         };
                         view.card_focus = Some(start + column.max(0.) as usize * rows);
                     }
-                    cx.notify();
+                    view.content_view.update(cx, |_, cx| cx.notify());
                 }))
             })
         };
@@ -751,8 +751,60 @@ impl Music {
         self.play_track(track, cx);
     }
 
+    pub(in crate::app) fn capture_grid_viewport(&mut self) {
+        let viewport = self.detail_list.state.viewport_bounds();
+        let top = self.detail_list.state.logical_scroll_top();
+        let mut item_bounds = std::mem::take(&mut self.detail_list.viewport_snapshot.item_bounds);
+        item_bounds.clear();
+        let home = self.route.is_home() || matches!(self.route, Route::Explore);
+        if home {
+            for (shelf_index, shelf) in self.page.shelves.iter().enumerate() {
+                if shelf.layout == ShelfLayout::Grid {
+                    let list_item = shelf_index + 1;
+                    if let Some(bounds) = self.detail_list.state.bounds_for_item(list_item) {
+                        item_bounds.push((list_item, bounds));
+                    }
+                }
+            }
+        } else {
+            let header = usize::from(self.detail_list.inline_header);
+            for (row_index, row) in self.list_rows.iter().enumerate() {
+                let shelf_index = match *row {
+                    ListRow::Shelf(index) => index,
+                    ListRow::Related(index) => self.page.shelves.len() + index,
+                    _ => continue,
+                };
+                if self
+                    .display_shelf(shelf_index)
+                    .is_some_and(|shelf| shelf.layout == ShelfLayout::Grid)
+                {
+                    let list_item = row_index + header;
+                    if let Some(bounds) = self.detail_list.state.bounds_for_item(list_item) {
+                        item_bounds.push((list_item, bounds));
+                    }
+                }
+            }
+        }
+        self.detail_list.viewport_snapshot.viewport = viewport;
+        self.detail_list.viewport_snapshot.top = top;
+        self.detail_list.viewport_snapshot.item_bounds = item_bounds;
+    }
+
+    fn shelf_list_item(&self, shelf_index: usize) -> Option<usize> {
+        if self.route.is_home() || matches!(self.route, Route::Explore) {
+            return Some(shelf_index + 1);
+        }
+        let row = self.list_rows.iter().position(|row| match *row {
+            ListRow::Shelf(index) => index == shelf_index,
+            ListRow::Related(index) => self.page.shelves.len() + index == shelf_index,
+            _ => false,
+        })?;
+        Some(row + usize::from(self.detail_list.inline_header))
+    }
+
     /// A shelf the web lays out in rows that wrap: Moods & genres' buttons,
-    /// or the cards that open New releases.
+    /// or the cards that open New releases. Only visible rows (plus one above
+    /// and below for scrolling and keyboard focus) are cloned and built.
     fn grid_shelf(
         &mut self,
         index: usize,
@@ -764,24 +816,101 @@ impl Music {
             return div().into_any_element();
         };
         let title = shelf.title.clone();
-        let items = shelf.items.clone();
+        let item_count = shelf.items.len();
+        let is_moods = shelf
+            .items
+            .iter()
+            .all(|item| matches!(item, Item::Navigation(_)));
         let start = self.first_item(index);
         let page = self.page_layout(window);
-        let (columns, width, gap) = if items.iter().all(|item| matches!(item, Item::Navigation(_)))
-        {
+        let (columns, width, gap, row_height) = if is_moods {
             let columns = page.mood_columns();
             let width = (page.column - (columns - 1) as f32 * 16.) / columns as f32;
-            (columns, width, 16.)
+            (columns, width, 16., 48.)
         } else {
             let (width, gap) = (page.card_width(), page.card_gap());
             let columns = ((page.column + gap) / (width + gap)).floor().max(1.) as usize;
-            (columns, width, gap)
+            let size = ShelfSize::new(width, page.text_size(), ShelfLayout::Cards, &self.route);
+            let height = if let Some(cached) =
+                self.shelf_heights.get(index).and_then(Option::as_ref)
+                && cached.size == size
+            {
+                cached.height
+            } else {
+                let height = measure_shelf_height(shelf, size, window);
+                if self.shelf_heights.len() <= index {
+                    self.shelf_heights.resize_with(index + 1, || None);
+                }
+                self.shelf_heights[index] = Some(ShelfHeight { size, height });
+                height
+            };
+            (columns, width, gap, height.max(1.))
         };
-        let rows = items.len().div_ceil(columns);
-        let mut cards = items.into_iter().enumerate().map(|(offset, item)| {
+        let rows = item_count.div_ceil(columns);
+        let narrow = page.tier == Tier::Narrow;
+        let heading_height = if title.is_empty() {
+            0.
+        } else {
+            (if narrow { 20. } else { 24. }) * 1.2 + 24.
+        };
+        let stride = row_height + gap;
+        let viewport = self.detail_list.viewport_snapshot.viewport;
+        let top = self.detail_list.viewport_snapshot.top;
+        let measured_height = f32::from(viewport.size.height);
+        let viewport_height = if measured_height > 0. {
+            measured_height
+        } else {
+            f32::from(window.viewport_size().height)
+        };
+        let (top_offset, visible_height) = self
+            .shelf_list_item(index)
+            .map(|list_item| {
+                let item_bounds = self
+                    .detail_list
+                    .viewport_snapshot
+                    .item_bounds
+                    .iter()
+                    .find_map(|&(item, bounds)| (item == list_item).then_some(bounds));
+                if top.item_ix == list_item {
+                    let offset = (f32::from(top.offset_in_item) - heading_height).max(0.);
+                    (offset, viewport_height)
+                } else if let Some(bounds) = item_bounds
+                    && measured_height > 0.
+                {
+                    let rows_top = f32::from(bounds.top()) + heading_height;
+                    let offset = (f32::from(viewport.top()) - rows_top).max(0.);
+                    let visible = (f32::from(viewport.bottom())
+                        - rows_top.max(f32::from(viewport.top())))
+                    .clamp(0., viewport_height);
+                    (offset, visible)
+                } else if top.item_ix > list_item {
+                    let total = (rows as f32 * stride - gap).max(0.);
+                    ((total - viewport_height).max(0.), viewport_height)
+                } else {
+                    (0., viewport_height)
+                }
+            })
+            .unwrap_or((0., viewport_height));
+        let visible_rows = visible_grid_rows(rows, top_offset, visible_height, stride);
+        #[cfg(all(test, unix))]
+        LAST_GRID_ROWS_RENDERED.store(visible_rows.len(), std::sync::atomic::Ordering::Relaxed);
+        let first_item = visible_rows.start * columns;
+        let visible_items = self
+            .display_shelf(index)
+            .map(|shelf| {
+                shelf
+                    .items
+                    .iter()
+                    .skip(first_item)
+                    .take(visible_rows.len() * columns)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let mut cards = visible_items.into_iter().enumerate().map(|(offset, item)| {
             self.card(
                 item,
-                start + offset,
+                start + first_item + offset,
                 width,
                 ShelfLayout::Cards,
                 page,
@@ -789,7 +918,36 @@ impl Music {
                 cx,
             )
         });
-        let narrow = page.tier == Tier::Narrow;
+        let top_spacer =
+            (visible_rows.start > 0).then(|| (visible_rows.start as f32 * stride - gap).max(0.));
+        let bottom_spacer = (visible_rows.end < rows)
+            .then(|| ((rows - visible_rows.end) as f32 * stride - gap).max(0.));
+        let mut body = div().flex().flex_col().gap(px(gap));
+        if visible_rows.is_empty() && rows > 0 {
+            let total = (rows as f32 * row_height + (rows - 1) as f32 * gap).max(0.);
+            body = body.child(div().h(px(total)).flex_shrink_0());
+        } else {
+            body = body
+                .when_some(top_spacer, |body, height| {
+                    body.child(div().h(px(height)).flex_shrink_0())
+                })
+                .children(visible_rows.map(|_| {
+                    div()
+                        .min_h(px(row_height))
+                        .flex()
+                        .items_start()
+                        .gap(px(gap))
+                        .children(cards.by_ref().take(columns).map(|card| {
+                            div()
+                                .w(relative(width / page.column))
+                                .flex_shrink_0()
+                                .child(card)
+                        }))
+                }))
+                .when_some(bottom_spacer, |body, height| {
+                    body.child(div().h(px(height)).flex_shrink_0())
+                });
+        }
         div()
             .id(("grid-shelf", index))
             .w_full()
@@ -805,22 +963,7 @@ impl Music {
                         .child(left_to_right(title)),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(gap))
-                    .children((0..rows).map(|_| {
-                        div().flex().items_start().gap(px(gap)).children(
-                            cards.by_ref().take(columns).map(|card| {
-                                div()
-                                    .w(relative(width / page.column))
-                                    .flex_shrink_0()
-                                    .child(card)
-                            }),
-                        )
-                    })),
-            )
+            .child(body)
             .into_any_element()
     }
 }
@@ -1003,6 +1146,25 @@ fn carousel_columns(
     range.start.saturating_sub(1)..range.end
 }
 
+#[cfg(all(test, unix))]
+pub(in crate::app) static LAST_GRID_ROWS_RENDERED: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+pub(in crate::app) fn visible_grid_rows(
+    rows: usize,
+    offset: f32,
+    viewport: f32,
+    stride: f32,
+) -> std::ops::Range<usize> {
+    if rows == 0 || stride <= 0. {
+        return 0..0;
+    }
+    let offset = offset.max(0.);
+    let start = ((offset / stride).floor() as usize).saturating_sub(1);
+    let end = ((offset + viewport.max(0.)) / stride).ceil() as usize + 1;
+    start.min(rows)..end.min(rows)
+}
+
 pub(in crate::app) fn visible_cards(
     count: usize,
     offset: f32,
@@ -1015,4 +1177,17 @@ pub(in crate::app) fn visible_cards(
     let start = (offset / stride) as usize;
     let end = ((offset + viewport) / stride).ceil() as usize + 1;
     start.min(count)..end.min(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::visible_grid_rows;
+
+    #[test]
+    fn visible_grid_rows_limits_rendered_rows_to_viewport_plus_overdraw() {
+        assert_eq!(visible_grid_rows(0, 0., 640., 64.), 0..0);
+        assert_eq!(visible_grid_rows(100, 0., 640., 64.), 0..11);
+        assert_eq!(visible_grid_rows(100, 2560., 640., 64.), 39..51);
+        assert_eq!(visible_grid_rows(100, 6000., 640., 64.), 92..100);
+    }
 }

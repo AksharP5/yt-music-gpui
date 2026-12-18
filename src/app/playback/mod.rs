@@ -150,7 +150,7 @@ pub(in crate::app) struct SeekIntent {
     pub(in crate::app) seconds: f64,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(in crate::app) struct QueueAdvance {
     pub(in crate::app) natural: bool,
     pub(in crate::app) playback: Playback,
@@ -161,6 +161,220 @@ impl QueueAdvance {
         match self.playback {
             Playback::Stopped => Playback::Stopped,
             playback => Playback::loading(playback.is_paused()),
+        }
+    }
+}
+
+/// An advance waiting for more songs from either the queue source or autoplay.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::app) enum PendingAdvance {
+    Queue { intent: QueueAdvance, failed: bool },
+    Autoplay(QueueAdvance),
+}
+
+impl PendingAdvance {
+    pub(in crate::app) fn intent(self) -> QueueAdvance {
+        match self {
+            Self::Queue { intent, .. } | Self::Autoplay(intent) => intent,
+        }
+    }
+
+    pub(in crate::app) fn intent_mut(&mut self) -> &mut QueueAdvance {
+        match self {
+            Self::Queue { intent, .. } | Self::Autoplay(intent) => intent,
+        }
+    }
+
+    pub(in crate::app) fn is_active(self) -> bool {
+        !matches!(self, Self::Queue { failed: true, .. })
+    }
+
+    pub(in crate::app) fn is_autoplay(self) -> bool {
+        matches!(self, Self::Autoplay(_))
+    }
+
+    #[cfg(all(test, unix))]
+    pub(in crate::app) fn is_queue(self) -> bool {
+        matches!(self, Self::Queue { .. })
+    }
+}
+
+/// An in-flight radio request, keyed by its generation so discarding a queued
+/// continuation never clears an active chip reload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum RadioRequest {
+    More(u64),
+    Chip(u64),
+}
+
+/// Explicit state machine for video fullscreen transitions and WM reply tracking.
+/// X11 records the window manager's reply without a redraw, which a window already
+/// the screen's size never gets, so `Entering` and `Exiting` keep requesting frames
+/// until the window manager responds or the timeout expires.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum VideoFullscreen {
+    Off,
+    Entering { reply_by: Instant },
+    Active,
+    Exiting { reply_by: Instant, toggled: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) struct FullscreenSync {
+    pub(in crate::app) toggle_window: bool,
+    pub(in crate::app) request_frame: bool,
+}
+
+impl VideoFullscreen {
+    pub(in crate::app) const REPLY_TIMEOUT: Duration = Duration::from_secs(1);
+
+    pub(in crate::app) fn is_active(self) -> bool {
+        matches!(self, Self::Entering { .. } | Self::Active)
+    }
+
+    pub(in crate::app) fn toggle(
+        self,
+        allowed: bool,
+        window_fullscreen: bool,
+        now: Instant,
+    ) -> (Self, bool) {
+        if !allowed {
+            return (self, false);
+        }
+        let reply_by = now + Self::REPLY_TIMEOUT;
+        match self {
+            Self::Entering { .. } if !window_fullscreen => (
+                Self::Exiting {
+                    reply_by,
+                    toggled: false,
+                },
+                false,
+            ),
+            Self::Exiting { toggled: false, .. } if !window_fullscreen => {
+                (Self::Entering { reply_by }, false)
+            }
+            _ if window_fullscreen => (
+                Self::Exiting {
+                    reply_by,
+                    toggled: true,
+                },
+                true,
+            ),
+            _ => (Self::Entering { reply_by }, true),
+        }
+    }
+
+    pub(in crate::app) fn sync(
+        self,
+        allowed: bool,
+        window_fullscreen: bool,
+        now: Instant,
+    ) -> (Self, FullscreenSync) {
+        let idle = FullscreenSync {
+            toggle_window: false,
+            request_frame: false,
+        };
+        match self {
+            Self::Off => (Self::Off, idle),
+            Self::Entering { reply_by } => {
+                if !allowed {
+                    if window_fullscreen {
+                        (
+                            Self::Exiting {
+                                reply_by: now + Self::REPLY_TIMEOUT,
+                                toggled: true,
+                            },
+                            FullscreenSync {
+                                toggle_window: true,
+                                request_frame: true,
+                            },
+                        )
+                    } else if now >= reply_by {
+                        (Self::Off, idle)
+                    } else {
+                        (
+                            Self::Exiting {
+                                reply_by,
+                                toggled: false,
+                            },
+                            FullscreenSync {
+                                toggle_window: false,
+                                request_frame: true,
+                            },
+                        )
+                    }
+                } else if window_fullscreen {
+                    (Self::Active, idle)
+                } else if now >= reply_by {
+                    (Self::Off, idle)
+                } else {
+                    (
+                        self,
+                        FullscreenSync {
+                            toggle_window: false,
+                            request_frame: true,
+                        },
+                    )
+                }
+            }
+            Self::Active => {
+                if !allowed {
+                    if window_fullscreen {
+                        (
+                            Self::Exiting {
+                                reply_by: now + Self::REPLY_TIMEOUT,
+                                toggled: true,
+                            },
+                            FullscreenSync {
+                                toggle_window: true,
+                                request_frame: true,
+                            },
+                        )
+                    } else {
+                        (Self::Off, idle)
+                    }
+                } else if !window_fullscreen {
+                    (Self::Off, idle)
+                } else {
+                    (Self::Active, idle)
+                }
+            }
+            Self::Exiting { reply_by, toggled } => {
+                if !toggled {
+                    if window_fullscreen {
+                        (
+                            Self::Exiting {
+                                reply_by: now + Self::REPLY_TIMEOUT,
+                                toggled: true,
+                            },
+                            FullscreenSync {
+                                toggle_window: true,
+                                request_frame: true,
+                            },
+                        )
+                    } else if now >= reply_by {
+                        (Self::Off, idle)
+                    } else {
+                        (
+                            self,
+                            FullscreenSync {
+                                toggle_window: false,
+                                request_frame: true,
+                            },
+                        )
+                    }
+                } else if !window_fullscreen || now >= reply_by {
+                    (Self::Off, idle)
+                } else {
+                    (
+                        self,
+                        FullscreenSync {
+                            toggle_window: false,
+                            request_frame: true,
+                        },
+                    )
+                }
+            }
         }
     }
 }
@@ -406,7 +620,7 @@ impl Music {
             self.finish_deferred_playback_input(cx);
             return;
         }
-        self.queue_waiting = None;
+        self.pending_advance = None;
         let Some(track) = self.library.queue.current().cloned() else {
             return;
         };
@@ -424,7 +638,6 @@ impl Music {
         if track.details.episode.is_some() {
             self.reset_radio();
         }
-        self.autoplay_waiting = None;
         self.notice = None;
         self.cancel_playback_lookup();
         // The queue may already name a different recording. Retire the old load
@@ -503,7 +716,7 @@ impl Music {
         }) {
             self.cancel_queue_drag();
             self.queue_source.cancel();
-            self.queue_waiting = None;
+            self.pending_advance = None;
             self.reset_radio();
             self.now_playing = None;
             self.library.queue.replace(vec![track], 0);
@@ -606,7 +819,9 @@ impl Music {
             cx.notify();
             return;
         }
-        self.player_open |= open_player;
+        if self.library.queue.current().is_some() {
+            self.player_open |= open_player;
+        }
         self.video_error = None;
         let changed = self.library.video != enabled;
         let position = self.playback_position();
@@ -684,17 +899,18 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !(self.player_open && self.library.video) {
+        let allowed = self.player_open && self.library.video;
+        let (next, toggle) =
+            self.video_fullscreen
+                .toggle(allowed, window.is_fullscreen(), Instant::now());
+        if next == self.video_fullscreen && !toggle {
             return;
         }
-        self.video_fullscreen = !window.is_fullscreen();
-        self.request_fullscreen_toggle(window);
+        self.video_fullscreen = next;
+        if toggle {
+            window.toggle_fullscreen();
+        }
         self.notify_playback(cx);
-    }
-
-    pub(in crate::app) fn request_fullscreen_toggle(&mut self, window: &mut Window) {
-        self.fullscreen_reply_by = Some(Instant::now() + Duration::from_secs(1));
-        window.toggle_fullscreen();
     }
 
     fn reload_after_stream_change(&mut self) {
@@ -749,6 +965,11 @@ impl Music {
         }
         self.active_id = Some(id);
         self.seekable = false;
+        self.pending_seek = None;
+        self.captions_track = None;
+        self.buffered = None;
+        self.buffered_redraw = None;
+        self.audio_output_reopen = None;
         self.position = start;
         self.playback = Playback::Loading {
             paused,
@@ -787,18 +1008,17 @@ impl Music {
             return;
         }
 
-        if self.queue_waiting.is_some() && self.queue_source.error().is_some() {
-            if let Some(intent) = &mut self.queue_waiting {
-                intent.playback = intent.playback.with_pause(false);
-            }
+        if let Some(PendingAdvance::Queue {
+            intent,
+            failed: true,
+        }) = &mut self.pending_advance
+        {
+            intent.playback = intent.playback.with_pause(false);
             self.retry_queue(cx);
             return;
         }
-        if let Some(intent) = self
-            .queue_waiting
-            .as_mut()
-            .or(self.autoplay_waiting.as_mut())
-        {
+        if let Some(pending) = &mut self.pending_advance {
+            let intent = pending.intent_mut();
             intent.playback = intent.playback.toggled();
             self.playback = intent.waiting_playback();
             self.notify_playback(cx);
@@ -824,7 +1044,9 @@ impl Music {
             if self.library.queue.index.is_none() {
                 self.library.queue.select(0);
             }
-            self.player_open |= self.library.video;
+            if self.library.queue.current().is_some() {
+                self.player_open |= self.library.video;
+            }
             self.play_current(cx);
         }
     }
@@ -844,7 +1066,11 @@ impl Music {
         self.playback = Playback::Stopped;
         self.position = 0.;
         self.notice = None;
-        self.queue_waiting = None;
+        self.pending_advance = None;
+        self.open_player_on_queue = false;
+        if self.library.queue.current().is_none() {
+            self.close_player_page();
+        }
         self.reset_radio();
         self.cancel_playback_lookup();
         self.now_playing = None;
@@ -856,8 +1082,7 @@ impl Music {
         // mpv may already have started the appended entry.
         self.stop_stream();
         self.error = message;
-        self.autoplay_waiting = None;
-        self.queue_waiting = None;
+        self.pending_advance = None;
         self.playback = Playback::Stopped;
         // Play and the seek bar pick up where the stream stopped, as after a restart.
         self.listening.restored = self
@@ -999,7 +1224,7 @@ impl Music {
                     self.buffered_redraw = None;
                     self.player_bar.update(cx, |_, cx| cx.notify());
                     if self.mobile_page_shows_progress() {
-                        cx.notify();
+                        self.content_view.update(cx, |_, cx| cx.notify());
                     }
                 }
                 if self.player_open
@@ -1007,7 +1232,7 @@ impl Music {
                         .player_page
                         .lyrics_line_changed(self.current_watch(), seconds)
                 {
-                    cx.notify();
+                    self.content_view.update(cx, |_, cx| cx.notify());
                 }
                 return;
             }
@@ -1192,7 +1417,8 @@ fn clamped_switch_position(position: f64, duration: Option<u64>) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::clamped_switch_position;
+    use super::{FullscreenSync, VideoFullscreen, clamped_switch_position};
+    use std::time::{Duration, Instant};
 
     #[test]
     fn switching_to_a_shorter_media_clamps_the_carried_position() {
@@ -1203,5 +1429,78 @@ mod tests {
         assert_eq!(clamped_switch_position(245., None), 245.);
         assert_eq!(clamped_switch_position(245., Some(0)), 245.);
         assert_eq!(clamped_switch_position(-3., Some(180)), 0.);
+    }
+
+    #[test]
+    fn closing_player_while_entering_fullscreen_exits_once_wm_replies() {
+        let t0 = Instant::now();
+        let (state, toggle) = VideoFullscreen::Off.toggle(true, false, t0);
+        assert!(toggle);
+        assert!(matches!(state, VideoFullscreen::Entering { .. }));
+        assert!(state.is_active());
+
+        // Player page closes before the window manager applies fullscreen.
+        let (state, sync) = state.sync(false, false, t0 + Duration::from_millis(100));
+        assert!(matches!(
+            state,
+            VideoFullscreen::Exiting { toggled: false, .. }
+        ));
+        assert!(!state.is_active());
+        assert_eq!(
+            sync,
+            FullscreenSync {
+                toggle_window: false,
+                request_frame: true,
+            }
+        );
+
+        // Window manager responds by entering fullscreen; state machine toggles back out once.
+        let (state, sync) = state.sync(false, true, t0 + Duration::from_millis(200));
+        assert!(matches!(
+            state,
+            VideoFullscreen::Exiting { toggled: true, .. }
+        ));
+        assert_eq!(
+            sync,
+            FullscreenSync {
+                toggle_window: true,
+                request_frame: true,
+            }
+        );
+
+        // While waiting for the exit reply, do not send a second toggle.
+        let (state, sync) = state.sync(false, true, t0 + Duration::from_millis(300));
+        assert!(matches!(
+            state,
+            VideoFullscreen::Exiting { toggled: true, .. }
+        ));
+        assert_eq!(
+            sync,
+            FullscreenSync {
+                toggle_window: false,
+                request_frame: true,
+            }
+        );
+
+        // Window manager exits fullscreen and the machine settles cleanly to Off.
+        let (state, sync) = state.sync(false, false, t0 + Duration::from_millis(400));
+        assert_eq!(state, VideoFullscreen::Off);
+        assert_eq!(
+            sync,
+            FullscreenSync {
+                toggle_window: false,
+                request_frame: false,
+            }
+        );
+
+        // Normal enter -> Active -> external WM exit -> Off.
+        let (state, toggle) = VideoFullscreen::Off.toggle(true, false, t0);
+        assert!(toggle);
+        let (state, sync) = state.sync(true, true, t0 + Duration::from_millis(50));
+        assert_eq!(state, VideoFullscreen::Active);
+        assert!(!sync.toggle_window && !sync.request_frame);
+        let (state, sync) = state.sync(true, false, t0 + Duration::from_millis(100));
+        assert_eq!(state, VideoFullscreen::Off);
+        assert!(!sync.toggle_window && !sync.request_frame);
     }
 }

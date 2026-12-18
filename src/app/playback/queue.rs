@@ -28,8 +28,33 @@ fn prefetch_queue_source(
 }
 
 impl Music {
+    fn take_queue_advance(&mut self) -> Option<QueueAdvance> {
+        match self.pending_advance {
+            Some(PendingAdvance::Queue { intent, .. }) => {
+                self.pending_advance = None;
+                Some(intent)
+            }
+            _ => None,
+        }
+    }
+
+    fn take_autoplay_advance(&mut self) -> Option<QueueAdvance> {
+        match self.pending_advance {
+            Some(PendingAdvance::Autoplay(intent)) => {
+                self.pending_advance = None;
+                Some(intent)
+            }
+            _ => None,
+        }
+    }
+
     pub(in crate::app) fn start_queue(&mut self, query: PlaybackQuery, cx: &mut Context<Self>) {
-        self.player_open = true;
+        if self.library.queue.current().is_some() {
+            self.player_open = true;
+            self.open_player_on_queue = false;
+        } else {
+            self.open_player_on_queue = true;
+        }
         self.start_queue_with_pause(query, false, cx);
     }
 
@@ -66,7 +91,7 @@ impl Music {
         self.now_playing = None;
         self.media_pair = None;
         self.queue_source.cancel();
-        self.queue_waiting = None;
+        self.pending_advance = None;
         self.notice = Some("Loading music…".into());
         self.playback_request(query, cx);
     }
@@ -76,12 +101,14 @@ impl Music {
         query: PlaybackQuery,
         cx: &mut Context<Self>,
     ) {
-        let id = if matches!(query, PlaybackQuery::More(_)) {
-            if !self.playback_jobs.is_empty() || self.radio_loading {
+        let is_more = matches!(query, PlaybackQuery::More(_));
+        let id = if is_more {
+            if !self.playback_jobs.is_empty() || self.radio_request.is_some() {
                 return;
             }
-            self.radio_loading = true;
-            self.radio_generation.fetch_add(1, Ordering::Relaxed) + 1
+            let id = self.radio_generation.fetch_add(1, Ordering::Relaxed) + 1;
+            self.radio_request = Some(RadioRequest::More(id));
+            id
         } else {
             self.discard_pending_playback();
             self.watch_pending = Some(PendingSongRead::new(query.clone()));
@@ -97,9 +124,18 @@ impl Music {
             query,
             session,
         }) {
-            self.radio_loading = false;
-            self.watch_pending = None;
-            self.autoplay_waiting = None;
+            if is_more {
+                if self.radio_request == Some(RadioRequest::More(id)) {
+                    self.radio_request = None;
+                }
+            } else {
+                self.watch_pending = None;
+                self.open_player_on_queue = false;
+                if self.library.queue.current().is_none() {
+                    self.close_player_page();
+                }
+            }
+            self.take_autoplay_advance();
             if self.active_id.is_none() {
                 self.playback = Playback::Stopped;
                 self.notice = None;
@@ -119,20 +155,22 @@ impl Music {
 
     pub(in crate::app) fn discard_pending_playback(&mut self) {
         if let Some(PlaybackJob {
+            id,
             query: PlaybackQuery::More(_),
             ..
         }) = self.playback_jobs.discard_pending()
+            && self.radio_request == Some(RadioRequest::More(id))
         {
-            self.radio_loading = false;
+            self.radio_request = None;
         }
     }
 
     pub(in crate::app) fn reset_radio(&mut self) {
         self.radio_generation.fetch_add(1, Ordering::Relaxed);
         self.radio = None;
-        self.radio_loading = false;
+        self.radio_request = None;
         self.autoplay_seeded = false;
-        self.autoplay_waiting = None;
+        self.take_autoplay_advance();
         self.autoplay_tracks.clear();
         self.autoplay_chips.clear();
     }
@@ -149,7 +187,9 @@ impl Music {
         };
         // Once Next or a track end has exhausted the playable queue, even a
         // long tail of disliked rows needs its first recommendation now.
-        if self.autoplay_waiting.is_none()
+        if !self
+            .pending_advance
+            .is_some_and(PendingAdvance::is_autoplay)
             && self.library.queue.tracks.len().saturating_sub(index + 1) > 3
         {
             return;
@@ -185,7 +225,7 @@ impl Music {
     }
 
     pub(in crate::app) fn resume_autoplay(&mut self, cx: &mut Context<Self>) {
-        let Some(intent) = self.autoplay_waiting else {
+        let Some(PendingAdvance::Autoplay(intent)) = self.pending_advance else {
             return;
         };
         let autoplay = self.library.music_autoplay();
@@ -196,18 +236,18 @@ impl Music {
             &mut self.autoplay_tracks,
             |track| is_disliked(&self.ratings, track),
         ) {
-            self.autoplay_waiting = None;
+            self.pending_advance = None;
             self.follow_queue_selection(intent.playback, cx);
             return;
         }
         // A page of only disliked recommendations moves on to the next page.
-        if !self.radio_loading && self.watch_pending.is_none() && self.radio.is_some() {
+        if self.radio_request.is_none() && self.watch_pending.is_none() && self.radio.is_some() {
             self.extend_autoplay(cx);
         }
-        if self.radio_loading || self.watch_pending.is_some() {
+        if self.radio_request.is_some() || self.watch_pending.is_some() {
             self.playback = intent.waiting_playback();
         } else {
-            self.autoplay_waiting = None;
+            self.pending_advance = None;
             self.playback = Playback::Stopped;
         }
     }
@@ -242,7 +282,7 @@ impl Music {
                 }
                 let pending = self.watch_pending.take();
                 let advance = if update != QueueUpdate::Preserve {
-                    self.queue_waiting.take()
+                    self.take_queue_advance()
                 } else {
                     None
                 };
@@ -282,6 +322,10 @@ impl Music {
                                     if update == QueueUpdate::Replace || self.active_id.is_none() {
                                         self.playback = Playback::Stopped;
                                     }
+                                    self.open_player_on_queue = false;
+                                    if self.library.queue.current().is_none() {
+                                        self.close_player_page();
+                                    }
                                     self.notice = None;
                                     self.error = Some(error);
                                     self.notify_playback(cx);
@@ -302,9 +346,14 @@ impl Music {
                                 &watch,
                                 session,
                             );
-                            self.queue_waiting = None;
+                            self.pending_advance = None;
                             self.autoplay_seeded = true;
                             self.notice = None;
+                            if std::mem::take(&mut self.open_player_on_queue)
+                                && self.library.queue.current().is_some()
+                            {
+                                self.player_open = true;
+                            }
                         }
                         if fresh
                             && self.account.is_none()
@@ -341,7 +390,10 @@ impl Music {
                             .current()
                             .is_some_and(|track| track.details.episode.is_some())
                         {
-                            if self.autoplay_waiting.is_some() {
+                            if self
+                                .pending_advance
+                                .is_some_and(PendingAdvance::is_autoplay)
+                            {
                                 self.playback = Playback::Stopped;
                             }
                             self.reset_radio();
@@ -408,6 +460,10 @@ impl Music {
                             && (update == QueueUpdate::Replace || self.active_id.is_none()) =>
                     {
                         self.playback = Playback::Stopped;
+                        self.open_player_on_queue = false;
+                        if self.library.queue.current().is_none() {
+                            self.close_player_page();
+                        }
                         self.notice = None;
                         self.error = Some(error);
                     }
@@ -417,7 +473,7 @@ impl Music {
                         ));
                     }
                     Err(error) => {
-                        let waited = self.autoplay_waiting.take().is_some();
+                        let waited = self.take_autoplay_advance().is_some();
                         if waited {
                             self.playback = Playback::Stopped;
                         }
@@ -440,18 +496,19 @@ impl Music {
                 if id != self.radio_generation.load(Ordering::Relaxed) {
                     return;
                 }
+                if self.radio_request == Some(RadioRequest::More(id)) {
+                    self.radio_request = None;
+                }
                 if session_rejected {
                     self.refresh_session(false, cx);
                     if matches!(
                         self.account_operation,
                         Some(AccountOperation::Refreshing { .. })
                     ) {
-                        self.radio_loading = false;
                         self.notify_playback(cx);
                         return;
                     }
                 }
-                self.radio_loading = false;
                 match result {
                     Ok(page) => {
                         self.radio = page.continuation;
@@ -460,13 +517,17 @@ impl Music {
                             &mut self.autoplay_tracks,
                             page.queue,
                         );
-                        if self.autoplay_waiting.is_some() && self.autoplay_tracks.is_empty() {
+                        if self
+                            .pending_advance
+                            .is_some_and(PendingAdvance::is_autoplay)
+                            && self.autoplay_tracks.is_empty()
+                        {
                             self.extend_autoplay(cx);
                         }
                         self.resume_autoplay(cx);
                     }
                     Err(error) => {
-                        if self.autoplay_waiting.take().is_some() {
+                        if self.take_autoplay_advance().is_some() {
                             self.playback = Playback::Stopped;
                         }
                         self.error = Some(format!("Could not load more music: {error}"));
@@ -479,8 +540,7 @@ impl Music {
 
     pub(in crate::app) fn replace_page_queue(&mut self, selected: usize, cx: &mut Context<Self>) {
         self.cancel_queue_drag();
-        self.player_open = true;
-        self.queue_waiting = None;
+        self.pending_advance = None;
         self.reset_radio();
         self.now_playing = None;
         let request = match &self.route {
@@ -496,6 +556,8 @@ impl Music {
             request,
             session,
         );
+        self.open_player_on_queue = false;
+        self.player_open = self.library.queue.current().is_some();
         if let Route::Browse(link) = &self.route {
             self.library.queue.collection = self.page.header.as_ref().and_then(|header| {
                 queue_source::CollectionPlayback::new(
@@ -547,7 +609,7 @@ impl Music {
                     return;
                 }
                 self.save();
-                if let Some(intent) = self.queue_waiting.take() {
+                if let Some(intent) = self.take_queue_advance() {
                     self.advance_queue(intent, cx);
                 } else {
                     self.prefetch_queue(cx);
@@ -566,7 +628,8 @@ impl Music {
                         return;
                     }
                 }
-                if self.queue_waiting.is_some() {
+                if let Some(PendingAdvance::Queue { failed, .. }) = &mut self.pending_advance {
+                    *failed = true;
                     self.playback = Playback::Stopped;
                     self.notice = None;
                 }
@@ -589,7 +652,8 @@ impl Music {
                 if self.error.as_ref() == Some(&error) {
                     self.error = None;
                 }
-                if let Some(intent) = self.queue_waiting {
+                if let Some(PendingAdvance::Queue { intent, failed }) = &mut self.pending_advance {
+                    *failed = false;
                     self.playback = intent.waiting_playback();
                     self.notice = Some("Loading more queued songs".into());
                 }
@@ -632,7 +696,7 @@ impl Music {
         };
         // A newer radio request or a reset makes this answer stale.
         let id = self.radio_generation.fetch_add(1, Ordering::Relaxed) + 1;
-        self.radio_loading = true;
+        self.radio_request = Some(RadioRequest::Chip(id));
         let session = self.account.as_ref().map(|account| account.session.clone());
         let request_session = session.clone();
         let load = cx.background_executor().spawn(async move {
@@ -664,7 +728,9 @@ impl Music {
         if id != self.radio_generation.load(Ordering::Relaxed) {
             return;
         }
-        self.radio_loading = false;
+        if self.radio_request == Some(RadioRequest::Chip(id)) {
+            self.radio_request = None;
+        }
         let current = self.library.queue.current().map(|track| track.id.clone());
         let same_account = match (&session, &self.account) {
             (None, None) => true,
@@ -742,7 +808,10 @@ impl Music {
                 self.library.autoplay_notice_seen = true;
                 self.autoplay_notice_open = true;
             }
-            if self.autoplay_waiting.is_some() {
+            if self
+                .pending_advance
+                .is_some_and(PendingAdvance::is_autoplay)
+            {
                 self.playback = Playback::Stopped;
             }
             self.reset_radio();
@@ -792,10 +861,11 @@ impl Music {
         };
         self.reset_radio();
         self.queue_source.cancel();
-        self.queue_waiting = None;
+        self.pending_advance = None;
         self.now_playing = None;
         self.cancel_queue_drag();
         self.library.queue.replace(vec![track], 0);
+        self.open_player_on_queue = false;
         self.player_open = true;
         self.play_current_resuming(false, mode, cx);
     }
@@ -862,10 +932,9 @@ impl Music {
             return;
         }
         let playback = self
-            .queue_waiting
+            .pending_advance
             .take()
-            .or(self.autoplay_waiting.take())
-            .map_or(self.playback, |intent| intent.playback);
+            .map_or(self.playback, |pending| pending.intent().playback);
         let playback = chosen(playback);
         self.advance_queue(QueueAdvance { natural, playback }, cx);
     }
@@ -903,14 +972,17 @@ impl Music {
             self.position = self.transport().duration;
             self.notice = None;
             if wait_for_queue {
-                self.queue_waiting = Some(intent);
+                self.pending_advance = Some(PendingAdvance::Queue {
+                    intent,
+                    failed: false,
+                });
                 self.playback = intent.waiting_playback();
                 self.notice = Some("Loading more queued songs".into());
                 self.notify_playback(cx);
                 return;
             }
             if self.library.queue.incomplete {
-                self.autoplay_waiting = None;
+                self.take_autoplay_advance();
                 let session = self.account.as_ref().map(|account| &account.session);
                 self.queue_source.restore(&mut self.library.queue, session);
                 let error = self.queue_source.error().map(str::to_owned);
@@ -920,7 +992,10 @@ impl Music {
                         if self.error == error {
                             self.error = None;
                         }
-                        self.queue_waiting = Some(intent);
+                        self.pending_advance = Some(PendingAdvance::Queue {
+                            intent,
+                            failed: false,
+                        });
                         self.playback = intent.waiting_playback();
                         self.notice = Some("Loading more queued songs".into());
                     }
@@ -935,7 +1010,7 @@ impl Music {
                 return;
             }
             if autoplay {
-                self.autoplay_waiting = Some(intent);
+                self.pending_advance = Some(PendingAdvance::Autoplay(intent));
                 self.extend_autoplay(cx);
                 self.resume_autoplay(cx);
             }
@@ -948,10 +1023,9 @@ impl Music {
             return;
         }
         let playback = self
-            .queue_waiting
+            .pending_advance
             .take()
-            .or(self.autoplay_waiting.take())
-            .map_or(self.playback, |intent| intent.playback);
+            .map_or(self.playback, |pending| pending.intent().playback);
         let restart = self.playback_position() > PREVIOUS_RESTART_SECONDS;
         if self.active_id.is_none() {
             let playback = if !restart && self.library.queue.previous() {
@@ -1089,7 +1163,7 @@ impl Music {
     }
 
     pub(in crate::app) fn queue_changed(&mut self, cx: &mut Context<Self>) {
-        if let Some(intent) = self.queue_waiting.take() {
+        if let Some(intent) = self.take_queue_advance() {
             self.advance_queue(intent, cx);
         } else {
             self.resume_autoplay(cx);
@@ -1139,10 +1213,9 @@ impl Music {
             }
             self.finish_listening(false);
             let playback = self
-                .queue_waiting
+                .pending_advance
                 .take()
-                .or(self.autoplay_waiting.take())
-                .map_or(self.playback, |intent| intent.playback);
+                .map_or(self.playback, |pending| pending.intent().playback);
             self.advance_queue(
                 QueueAdvance {
                     natural: false,

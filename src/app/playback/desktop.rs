@@ -30,9 +30,9 @@ impl Music {
         };
         let transport = self.transport();
         let queue = &self.library.queue;
-        let waiting = self.queue_waiting.is_some()
-            || self.autoplay_waiting.is_some()
-            || self.waiting_for_watch();
+        let waiting =
+            self.pending_advance.is_some_and(PendingAdvance::is_active) || self.waiting_for_watch();
+        let resumable = self.pending_advance.is_some() || self.waiting_for_watch();
         service.publish(media_controls::State {
             playback: transport.status,
             metadata: queue
@@ -47,7 +47,7 @@ impl Music {
             rate: self.library.speed,
             repeat: self.library.repeat,
             shuffle: self.shuffle_state(),
-            can_play: self.player.is_some() && (!queue.tracks.is_empty() || waiting),
+            can_play: self.player.is_some() && (!queue.tracks.is_empty() || resumable),
             can_pause: self.active_id.is_some() || waiting,
             can_go_next: transport.can_go_next,
             can_go_previous: transport.can_go_previous,

@@ -2221,14 +2221,14 @@ fn selection_bar_hides_over_player_page_and_fits_narrow_windows() -> anyhow::Res
             view.library.queue.replace(tracks[..1].to_vec(), 0);
             view.selected_songs = tracks[..2].to_vec();
             view.player_open = false;
-            view.video_fullscreen = false;
+            view.video_fullscreen = crate::app::VideoFullscreen::Off;
             assert!(view.selection_bar(72., 360., cx).is_some());
             view.player_open = true;
             assert!(view.selection_bar(72., 360., cx).is_none());
             view.player_open = false;
-            view.video_fullscreen = true;
+            view.video_fullscreen = crate::app::VideoFullscreen::Active;
             assert!(view.selection_bar(72., 360., cx).is_none());
-            view.video_fullscreen = false;
+            view.video_fullscreen = crate::app::VideoFullscreen::Off;
             cx.notify();
         });
         ui.frame().await;

@@ -220,11 +220,10 @@ pub struct Music {
     media_pair: Option<Box<MediaPair>>,
     radio: Option<WatchContinuation>,
     radio_generation: Arc<AtomicU64>,
-    radio_loading: bool,
+    radio_request: Option<RadioRequest>,
     autoplay_seeded: bool,
-    autoplay_waiting: Option<QueueAdvance>,
+    pending_advance: Option<PendingAdvance>,
     queue_source: queue_source::Worker,
-    queue_waiting: Option<QueueAdvance>,
     autoplay_tracks: VecDeque<Track>,
     /// Filters for the autoplay songs of a song played on its own.
     autoplay_chips: Vec<QueueChip>,
@@ -244,6 +243,8 @@ pub struct Music {
     video: Option<VideoAttachment>,
     /// The full-window player page, showing artwork or video beside its tabs.
     player_open: bool,
+    /// Open the player page once a queue replacement requested on an empty queue succeeds.
+    open_player_on_queue: bool,
     /// Whether the player page was open at the last frame, to see when it opens or closes.
     player_page_shown: bool,
     player_slide: Option<Slide>,
@@ -257,10 +258,7 @@ pub struct Music {
     playlist_find: Option<pages::PlaylistFind>,
     /// Album and playlist songs ticked for the selection toolbar, in the order chosen.
     selected_songs: Vec<Track>,
-    video_fullscreen: bool,
-    /// Until when to keep redrawing after a fullscreen request. X11 records the window
-    /// manager's reply without a redraw, which a window already the screen's size never gets.
-    fullscreen_reply_by: Option<Instant>,
+    video_fullscreen: VideoFullscreen,
     video_transparent: bool,
     /// What the window is titled, "Song | YouTube Music" while a song plays, as the web's tab.
     window_title: String,

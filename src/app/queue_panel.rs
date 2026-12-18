@@ -975,11 +975,10 @@ impl Music {
                 return;
             }
             self.player_page.press = None;
-            cx.notify();
         }
         self.player_page.drag_pointer = position;
         // The floating row follows every move.
-        cx.notify();
+        self.content_view.update(cx, |_, cx| cx.notify());
         if self.queue_edge_speed() != 0. && !self.player_page.autoscrolling {
             self.player_page.autoscrolling = true;
             cx.spawn(async move |view, cx| {
@@ -1081,7 +1080,7 @@ impl Music {
             }
             handle.set_offset(point(offset.x, y));
         }
-        cx.notify();
+        self.content_view.update(cx, |_, cx| cx.notify());
         true
     }
 
