@@ -1486,9 +1486,10 @@ impl Music {
         let album = collection.id.starts_with("MPRE");
         let playlist = collection.id.starts_with("VL");
         let podcast = collection.id.starts_with("MPSP");
-        // An album or public playlist's own header menu omits Save to library
-        // because the Save button sits beside it.
-        let header = on_page && (album || playlist) && !self.page.editable;
+        // An album or playlist's own header menu omits Save to library because public
+        // ones show the Save button beside it and owned ones cannot be saved.
+        let header = on_page && (album || playlist);
+        let owned = self.is_owned_playlist(collection);
         let podcast_header = on_page && podcast;
         let artist = if header {
             self.page
@@ -1516,6 +1517,7 @@ impl Music {
                 local_likes,
                 artist_header,
                 header,
+                owned,
                 podcast_header,
                 search_row: matches!(self.route, Route::Search(_)),
                 has_artist: artist.is_some(),
@@ -2305,6 +2307,7 @@ struct CollectionMenuPlace {
     local_likes: bool,
     artist_header: bool,
     header: bool,
+    owned: bool,
     podcast_header: bool,
     /// A row of search results, where the web leaves Subscribe out of artist and
     /// profile menus.
@@ -2355,7 +2358,8 @@ fn collection_actions(
         actions.push(AddToQueue);
     }
     let channel = collection.id.starts_with("UC");
-    if !place.header && !(channel && place.search_row) {
+    let owned = place.owned || collection.details.editable;
+    if !place.header && !owned && !(channel && place.search_row) {
         let label = if channel {
             if place.saved {
                 "Unsubscribe"
@@ -2532,6 +2536,38 @@ mod tests {
                 }
             ),
             [ShufflePlay, StartMix, Share]
+        );
+        let mut owned_playlist = collection("VLPLowned");
+        owned_playlist.details.editable = true;
+        assert_eq!(
+            collection_actions(
+                &owned_playlist,
+                CollectionMenuPlace {
+                    header: true,
+                    owned: true,
+                    ..Default::default()
+                }
+            ),
+            [
+                ShufflePlay,
+                Find("Find in playlist"),
+                StartMix,
+                PlayNext,
+                AddToQueue,
+                SaveToPlaylist,
+                Share,
+            ]
+        );
+        assert_eq!(
+            collection_actions(&owned_playlist, CollectionMenuPlace::default()),
+            [
+                ShufflePlay,
+                StartMix,
+                PlayNext,
+                AddToQueue,
+                SaveToPlaylist,
+                Share,
+            ]
         );
     }
 

@@ -2167,3 +2167,116 @@ fn listen_again_shelf_header_avatar_pins_and_sidebar_active_highlight() -> anyho
         });
     })
 }
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn owned_playlist_offers_find_in_playlist_without_save_to_library() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let header = crate::catalog::parse_page(
+            &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
+                "title":{"simpleText":"My Mix"}
+            }},"contents":[]}),
+            "My Mix",
+        )
+        .unwrap()
+        .header;
+        ui.update(|view, win, cx| {
+            win.resize(size(px(1200.), px(650.)));
+            view.account = None;
+            view.route = Route::Browse(BrowseLink::new("VLPLowned", "My Mix"));
+            view.page = page(20, false);
+            view.page.editable = true;
+            view.page.header = header;
+            view.rebuild_rows();
+            let collection = view.page_collection().unwrap();
+            assert!(collection.details.editable);
+            assert!(view.is_owned_playlist(&collection));
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|view, win, cx| {
+            view.open_collection_menu(view.page_collection().unwrap(), win, cx);
+        });
+        ui.frame().await;
+        // Find in playlist is the first menu action when there is no Shuffle play target.
+        key(ui.window, ui.cx, "home").await;
+        key(ui.window, ui.cx, "enter").await;
+        ui.update(|view, _, _| {
+            assert!(view.overlay.is_none());
+            assert!(
+                view.playlist_find.is_some(),
+                "owned playlists must offer Find in playlist"
+            );
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn selection_bar_hides_over_player_page_and_fits_narrow_windows() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            win.resize(size(px(360.), px(640.)));
+            let tracks = page(5, false).tracks();
+            view.library.queue.replace(tracks[..1].to_vec(), 0);
+            view.selected_songs = tracks[..2].to_vec();
+            view.player_open = false;
+            view.video_fullscreen = false;
+            assert!(view.selection_bar(72., 360., cx).is_some());
+            view.player_open = true;
+            assert!(view.selection_bar(72., 360., cx).is_none());
+            view.player_open = false;
+            view.video_fullscreen = true;
+            assert!(view.selection_bar(72., 360., cx).is_none());
+            view.video_fullscreen = false;
+            cx.notify();
+        });
+        ui.frame().await;
+        // Clicking dismiss inside the 360px bar clears the selection cleanly.
+        ui.click(
+            point(px(40.), px(640. - 72. - 32. - 35.)),
+            MouseButton::Left,
+        );
+        ui.frame().await;
+        ui.update(|view, _, _| assert!(view.selected_songs.is_empty()));
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn captions_tooltip_describes_the_toggle_action() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            cx.set_global(ShownHint::default());
+            win.resize(size(px(1150.), px(700.)));
+            view.library.queue.replace(page(1, false).tracks(), 0);
+            view.library.video = true;
+            view.library.captions = false;
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            view.active_id = Some(1);
+            view.captions_track = Some(1);
+            cx.notify();
+        });
+        ui.frame().await;
+        let captions = point(px(1150. - 174.), px(700. - 36.));
+        for (expected_hint, expected_after) in [("Show captions", true), ("Hide captions", false)] {
+            ui.cx.update(|cx| cx.global_mut::<ShownHint>().0 = None);
+            ui.hover(point(px(10.), px(10.))).await;
+            ui.frame().await;
+            ui.hover(captions).await;
+            ui.cx
+                .background_executor()
+                .timer(std::time::Duration::from_millis(800))
+                .await;
+            ui.frame().await;
+            let shown = ui.cx.update(|cx| cx.global::<ShownHint>().0.clone());
+            assert_eq!(shown.as_deref(), Some(expected_hint));
+            ui.click(captions, MouseButton::Left);
+            ui.frame().await;
+            ui.update(|view, _, _| assert_eq!(view.library.captions, expected_after));
+        }
+    })
+}

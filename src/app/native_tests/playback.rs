@@ -2727,3 +2727,82 @@ fn check_older_watch_reply_after_song_menu_edit(library: bool, refresh: bool) ->
         );
     })
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playback only"]
+fn settings_speed_and_radio_shuffle_sync_to_desktop_controls() -> Result<()> {
+    use crate::{library::RadioShuffle, media_controls::Event, player::PlaybackSpeed};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let connection = start_test_desktop_controls(window, ui.cx).await;
+        let player = zbus::blocking::proxy::Builder::<zbus::blocking::Proxy<'_>>::new(&connection)
+            .destination(DESKTOP_PLAYER_NAME)
+            .unwrap()
+            .path("/org/mpris/MediaPlayer2")
+            .unwrap()
+            .interface("org.mpris.MediaPlayer2.Player")
+            .unwrap()
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .unwrap();
+
+        ui.update(|view, _, cx| {
+            view.account = None;
+            view.account_operation = None;
+            view.library.autoplay = false;
+            view.library
+                .queue
+                .replace(continuation_page(0..1, None).tracks(), 0);
+            view.library.video = false;
+            view.player_open = false;
+            view.set_playback_speed(PlaybackSpeed::try_from(1.5).unwrap(), cx);
+            view.set_video_preference(true, cx);
+            assert!(view.library.video);
+            assert!(
+                !view.player_open,
+                "toggling the video preference in Settings must not open the Player Page"
+            );
+        });
+        assert_eq!(player.get_property::<f64>("Rate").unwrap(), 1.5);
+
+        ui.update(|view, _, _| {
+            view.library.queue.radio_shuffle = Some(RadioShuffle::Autoplay(true));
+            view.publish_desktop();
+        });
+        assert!(player.get_property::<bool>("Shuffle").unwrap());
+
+        ui.update(|view, _, cx| {
+            view.desktop_event(Event::Shuffle(false), cx);
+        });
+        assert!(!player.get_property::<bool>("Shuffle").unwrap());
+    })
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn switching_from_longer_video_to_shorter_song_clamps_position() -> Result<()> {
+    use crate::{player::record_play_requests, watch::WatchMode};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let (player, requests) = record_play_requests();
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.player = Some(player);
+            let mut tracks = continuation_page(0..2, None).tracks();
+            let mut song = tracks.remove(0);
+            song.duration = Some(180);
+            let mut video = tracks.remove(0);
+            video.duration = Some(300);
+            view.library.queue.replace(vec![video.clone()], 0);
+            view.library.video = true;
+            view.media_pair = Some(Box::new(crate::watch::MediaPair { song, video }));
+            view.play_current_at(Some(245.), true, WatchMode::Details, cx);
+            view.set_video_mode(false, cx);
+        });
+        assert_eq!(requests(), [(245., true), (179., true)]);
+    })
+}

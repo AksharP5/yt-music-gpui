@@ -207,13 +207,47 @@ impl Music {
             return None;
         }
         let header = self.page.header.as_ref()?;
+        let mut details = header.collection.clone();
+        details.editable |= self.page.editable;
         Some(Collection {
             id: link.id.clone(),
             title: self.page.title.clone(),
             subtitle: header.subtitle.clone(),
             thumbnail: header.thumbnail.clone(),
-            details: header.collection.clone(),
+            details,
         })
+    }
+
+    pub(in crate::app) fn is_owned_playlist(&self, collection: &Collection) -> bool {
+        if !collection.id.starts_with("VL") {
+            return false;
+        }
+        if collection.details.editable || matches!(collection.id.as_str(), "VLLM" | "VLSE") {
+            return true;
+        }
+        let on_page = matches!(&self.route, Route::Browse(link) if link.id == collection.id);
+        if !on_page {
+            return false;
+        }
+        if self.page.editable {
+            return true;
+        }
+        let Some(account) = self.account.as_ref().map(|connection| &connection.account) else {
+            return false;
+        };
+        let Some(header) = self.page.header.as_ref() else {
+            return false;
+        };
+        let authored_by_user = |author: &str| {
+            !author.is_empty()
+                && (author == account.name
+                    || (!account.handle.is_empty() && author == account.handle))
+        };
+        authored_by_user(&header.owner)
+            || header.artist.as_ref().is_some_and(|artist| match artist {
+                HeaderArtist::Link(link) => authored_by_user(&link.title),
+                HeaderArtist::Text(text) => authored_by_user(text),
+            })
     }
 
     pub(super) fn page_episode(&self) -> Option<&Track> {
@@ -660,55 +694,58 @@ impl Music {
                         })),
                 );
             }
-            let selected = collection.clone();
-            let saved = self.is_saved(collection);
-            let filled = podcast && !saved;
-            let (foreground, background, hover) = if filled {
-                (
-                    rgb(0x0f0f0f).into(),
-                    rgb(0xf1f1f1).into(),
-                    rgb(0xd9d9d9).into(),
-                )
-            } else if podcast {
-                (self.theme.text, self.theme.panel, self.theme.raised)
-            } else {
-                let fill = gpui::white().opacity(0.1);
-                (self.theme.text, fill, fill)
-            };
-            let label = if saved {
-                "Remove from library"
-            } else {
-                "Save to library"
-            };
-            actions = actions.child(
-                tinted_button_with_hover(
-                    "save-collection",
-                    if saved { "bookmark-filled" } else { "bookmark" },
-                    if podcast { label } else { "" },
-                    foreground,
-                    hover,
-                    self.theme,
-                )
-                .aria_label(label)
-                .bg(background)
-                .text_color(foreground)
-                .when(podcast, |button| {
-                    button
-                        .w_auto()
-                        .h(px(36.))
-                        .px(px(22.5))
-                        .gap(px(8.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(if saved {
-                            "Saved to library"
-                        } else {
-                            "Save to library"
+            if !self.is_owned_playlist(collection) {
+                let selected = collection.clone();
+                let saved = self.is_saved(collection);
+                let filled = podcast && !saved;
+                let (foreground, background, hover) = if filled {
+                    (
+                        rgb(0x0f0f0f).into(),
+                        rgb(0xf1f1f1).into(),
+                        rgb(0xd9d9d9).into(),
+                    )
+                } else if podcast {
+                    (self.theme.text, self.theme.panel, self.theme.raised)
+                } else {
+                    let fill = gpui::white().opacity(0.1);
+                    (self.theme.text, fill, fill)
+                };
+                let label = if saved {
+                    "Remove from library"
+                } else {
+                    "Save to library"
+                };
+                actions =
+                    actions.child(
+                        tinted_button_with_hover(
+                            "save-collection",
+                            if saved { "bookmark-filled" } else { "bookmark" },
+                            if podcast { label } else { "" },
+                            foreground,
+                            hover,
+                            self.theme,
+                        )
+                        .aria_label(label)
+                        .bg(background)
+                        .text_color(foreground)
+                        .when(podcast, |button| {
+                            button
+                                .w_auto()
+                                .h(px(36.))
+                                .px(px(22.5))
+                                .gap(px(8.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(if saved {
+                                    "Saved to library"
+                                } else {
+                                    "Save to library"
+                                })
                         })
-                })
-                .on_click(
-                    cx.listener(move |view, _, _, cx| view.save_collection(selected.clone(), cx)),
-                ),
-            );
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.save_collection(selected.clone(), cx)
+                        })),
+                    );
+            }
         }
         if episode.is_some() && self.account.is_none() {
             // The web's "Queue to Episodes for Later" asks a guest to sign in, from under the button.

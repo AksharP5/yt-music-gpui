@@ -367,21 +367,24 @@ impl Music {
         }
     }
 
-    fn radio_shuffle_active(&self) -> bool {
+    pub(in crate::app) fn shuffle_state(&self) -> Option<bool> {
+        if let Some(collection) = self.collection_playback() {
+            return Some(collection.order == PlaybackOrder::Shuffled);
+        }
         match &self.library.queue.radio_shuffle {
-            Some(RadioShuffle::Autoplay(shuffled)) => *shuffled,
+            Some(RadioShuffle::Autoplay(shuffled)) => Some(*shuffled),
             Some(RadioShuffle::Issued(shuffle)) => {
                 if let Some(PlaybackQuery::Playlist(target)) = self.pending_playback_query() {
                     if Arc::ptr_eq(target, &shuffle.actions.shuffle) {
-                        return true;
+                        return Some(true);
                     }
                     if Arc::ptr_eq(target, &shuffle.actions.play) {
-                        return false;
+                        return Some(false);
                     }
                 }
-                shuffle.shuffled
+                Some(shuffle.shuffled)
             }
-            None => false,
+            None => None,
         }
     }
 
@@ -393,7 +396,7 @@ impl Music {
             return;
         }
         if let Some(RadioShuffle::Issued(shuffle)) = &self.library.queue.radio_shuffle {
-            let target = if self.radio_shuffle_active() {
+            let target = if self.shuffle_state().unwrap_or(false) {
                 &shuffle.actions.play
             } else {
                 &shuffle.actions.shuffle
@@ -1125,9 +1128,9 @@ impl Music {
                 "captions"
             },
             if self.library.captions {
-                "Captions"
+                "Hide captions"
             } else {
-                "Captions • On"
+                "Show captions"
             },
             rgb(INACTIVE),
             self.theme,
@@ -1277,10 +1280,7 @@ impl Music {
                 "shuffle",
                 "shuffle",
                 "Shuffle",
-                if self.collection_playback().map_or_else(
-                    || self.radio_shuffle_active(),
-                    |collection| collection.order == PlaybackOrder::Shuffled,
-                ) {
+                if self.shuffle_state().unwrap_or(false) {
                     theme.text
                 } else {
                     rgb(INACTIVE).into()

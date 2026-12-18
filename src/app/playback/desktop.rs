@@ -4,8 +4,9 @@ use super::super::*;
 
 impl Music {
     pub(in crate::app) fn publish_discord(&mut self) {
-        if self.library.discord_presence
-            && self.playback.is_advancing()
+        if !self.library.discord_presence {
+            self.discord = None;
+        } else if self.playback.is_advancing()
             && let Some(track) = self.library.queue.current()
         {
             let duration = transport::track_duration(track, self.measured_duration.as_ref());
@@ -18,7 +19,7 @@ impl Music {
                 self.library.speed.into(),
             );
         } else {
-            self.discord = None;
+            crate::discord::Presence::clear(&mut self.discord);
         }
     }
 
@@ -45,9 +46,7 @@ impl Music {
             volume: self.library.effective_volume(),
             rate: self.library.speed,
             repeat: self.library.repeat,
-            shuffle: self
-                .collection_playback()
-                .map(|collection| collection.order == queue_source::PlaybackOrder::Shuffled),
+            shuffle: self.shuffle_state(),
             can_play: self.player.is_some() && (!queue.tracks.is_empty() || waiting),
             can_pause: self.active_id.is_some() || waiting,
             can_go_next: transport.can_go_next,
@@ -113,9 +112,7 @@ impl Music {
                 self.save_preferences();
             }
             media_controls::Event::Shuffle(shuffle) => {
-                if self.collection_playback().is_some_and(|collection| {
-                    (collection.order == queue_source::PlaybackOrder::Shuffled) != shuffle
-                }) {
+                if self.shuffle_state().is_some_and(|active| active != shuffle) {
                     self.shuffle_queue(cx);
                 }
                 return;

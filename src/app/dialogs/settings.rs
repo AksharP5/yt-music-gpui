@@ -612,7 +612,7 @@ impl Music {
                             "Don't play music videos",
                             toggle_switch("audio-only-setting", !self.library.video, self.theme)
                                 .on_click(cx.listener(|view, _, _, cx| {
-                                    view.set_video_mode(!view.library.video, cx)
+                                    view.set_video_preference(!view.library.video, cx)
                                 })),
                         )),
                     )
@@ -979,11 +979,7 @@ impl Music {
                             view.close_settings_menu(window, cx);
                             match kind {
                                 SettingMenu::Speed => {
-                                    let speed = PlaybackSpeed::ALL[index];
-                                    view.library.speed = speed;
-                                    view.player_command(|player| player.set_speed(speed));
-                                    view.save_preferences();
-                                    cx.notify();
+                                    view.set_playback_speed(PlaybackSpeed::ALL[index], cx)
                                 }
                                 SettingMenu::AudioQuality => {
                                     view.set_audio_quality(AudioQuality::ALL[index], cx)

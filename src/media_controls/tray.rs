@@ -14,7 +14,7 @@ use zbus::{
     MessageStream, blocking,
     message::{Header, Message, Type as MessageType},
     names::WellKnownName,
-    zvariant::{ObjectPath, SerializeDict, Type, as_value},
+    zvariant::{ObjectPath, SerializeDict, Type, Value, as_value},
 };
 
 const ITEM: &str = "org.kde.StatusNotifierItem";
@@ -171,18 +171,41 @@ async fn answer(
             bus.reply(header, &()).await
         }
         (MENU_PATH, MENU, "AboutToShow") => bus.reply(header, &(false,)).await,
-        (ITEM_PATH, PROPERTIES, "GetAll") if body.deserialize::<(&str,)>()?.0 == ITEM => {
-            let icon_pixmap = [32, 64].into_iter().filter_map(pixmap).collect();
+        (ITEM_PATH, PROPERTIES, "Get") => {
+            let (interface, name): (&str, &str) = body.deserialize()?;
+            match (interface == ITEM || interface.is_empty())
+                .then(|| item_property(name))
+                .flatten()
+            {
+                Some(value) => bus.reply(header, &(value,)).await,
+                None => unknown_property(bus, header, name).await,
+            }
+        }
+        (MENU_PATH, PROPERTIES, "Get") => {
+            let (interface, name): (&str, &str) = body.deserialize()?;
+            match (interface == MENU || interface.is_empty())
+                .then(|| menu_property(name))
+                .flatten()
+            {
+                Some(value) => bus.reply(header, &(value,)).await,
+                None => unknown_property(bus, header, name).await,
+            }
+        }
+        (ITEM_PATH, PROPERTIES, "GetAll")
+            if matches!(body.deserialize::<(&str,)>()?.0, ITEM | "") =>
+        {
             bus.reply(
                 header,
                 &(ItemProperties {
-                    icon_pixmap,
+                    icon_pixmap: icon_pixmaps(),
                     ..ITEM_PROPERTIES
                 },),
             )
             .await
         }
-        (MENU_PATH, PROPERTIES, "GetAll") if body.deserialize::<(&str,)>()?.0 == MENU => {
+        (MENU_PATH, PROPERTIES, "GetAll")
+            if matches!(body.deserialize::<(&str,)>()?.0, MENU | "") =>
+        {
             bus.reply(header, &(MENU_PROPERTIES,)).await
         }
         (ITEM_PATH, "org.freedesktop.DBus.Introspectable", "Introspect") => {
@@ -206,6 +229,45 @@ async fn invalid(bus: &zbus::Connection, header: &Header<'_>) -> zbus::Result<()
         &("No such menu item",),
     )
     .await
+}
+
+async fn unknown_property(
+    bus: &zbus::Connection,
+    header: &Header<'_>,
+    name: &str,
+) -> zbus::Result<()> {
+    bus.reply_error(
+        header,
+        "org.freedesktop.DBus.Error.UnknownProperty",
+        &(name,),
+    )
+    .await
+}
+
+fn icon_pixmaps() -> Vec<(i32, i32, Vec<u8>)> {
+    [32, 64].into_iter().filter_map(pixmap).collect()
+}
+
+fn item_property(name: &str) -> Option<Value<'static>> {
+    match name {
+        "Category" => Some(ITEM_PROPERTIES.category.into()),
+        "Id" => Some(ITEM_PROPERTIES.id.into()),
+        "Title" => Some(ITEM_PROPERTIES.title.into()),
+        "Status" => Some(ITEM_PROPERTIES.status.into()),
+        "IconName" => Some(ITEM_PROPERTIES.icon_name.into()),
+        "IconPixmap" => Some(icon_pixmaps().into()),
+        "ItemIsMenu" => Some(ITEM_PROPERTIES.item_is_menu.into()),
+        "Menu" => Some(ITEM_PROPERTIES.menu.clone().into()),
+        _ => None,
+    }
+}
+
+fn menu_property(name: &str) -> Option<Value<'static>> {
+    match name {
+        "Version" => Some(MENU_PROPERTIES.version.into()),
+        "Status" => Some(MENU_PROPERTIES.status.into()),
+        _ => None,
+    }
 }
 
 fn send(events: &async_channel::Sender<Event>, event: Event) {
@@ -320,5 +382,47 @@ fn layout(id: i32) -> Option<&'static Layout> {
         SHOW => Some(&SHOW_ITEM),
         QUIT => Some(&QUIT_ITEM),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use zbus::zvariant::{Endian, OwnedValue, serialized::Context};
+
+    fn round_trip_dict<T: Serialize + Type>(value: &T) -> HashMap<String, OwnedValue> {
+        let context = Context::new_dbus(Endian::Little, 0);
+        let bytes = zbus::zvariant::to_bytes(context, value).unwrap();
+        let (dict, _): (HashMap<String, OwnedValue>, _) = bytes.deserialize().unwrap();
+        dict
+    }
+
+    #[test]
+    fn properties_get_matches_every_item_and_menu_property() {
+        let all_item = round_trip_dict(&ItemProperties {
+            icon_pixmap: icon_pixmaps(),
+            ..ITEM_PROPERTIES
+        });
+        assert!(!all_item.is_empty());
+        for (name, expected) in &all_item {
+            let got = OwnedValue::try_from(
+                item_property(name).unwrap_or_else(|| panic!("missing item property {name}")),
+            )
+            .unwrap();
+            assert_eq!(&got, expected, "item property {name} diverged from GetAll");
+        }
+        assert!(item_property("UnknownProperty").is_none());
+
+        let all_menu = round_trip_dict(&MENU_PROPERTIES);
+        assert!(!all_menu.is_empty());
+        for (name, expected) in &all_menu {
+            let got = OwnedValue::try_from(
+                menu_property(name).unwrap_or_else(|| panic!("missing menu property {name}")),
+            )
+            .unwrap();
+            assert_eq!(&got, expected, "menu property {name} diverged from GetAll");
+        }
+        assert!(menu_property("UnknownProperty").is_none());
     }
 }
