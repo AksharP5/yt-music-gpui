@@ -2704,6 +2704,10 @@ pub(super) mod tests {
         });
         playback.start_file(10);
 
+        // Keep `mpv` on the worker thread for every read: exiting a thread on Windows cancels
+        // any pending overlapped `ReadFile` that thread started on the named pipe.
+        let (synced_tx, synced_rx) = mpsc::channel();
+        let (again_tx, again_rx) = mpsc::channel();
         let worker = thread::spawn(move || {
             let request = socket_message(&mut mpv);
             assert_eq!(request["command"], json!(["set_property", "vid", "auto"]));
@@ -2714,14 +2718,30 @@ pub(super) mod tests {
                 json!({"request_id": request["request_id"], "error": "success", "data": null}),
             );
             mpv.write_all(messages.as_bytes()).unwrap();
-            mpv
+            synced_rx.recv().unwrap();
+            mpv.set_read_timeout(Some(Duration::from_millis(100)))
+                .unwrap();
+            let mut drain_commands = || {
+                let (mut bytes, mut chunk) = (Vec::new(), [0; 4096]);
+                while let Ok(count @ 1..) = mpv.read(&mut chunk) {
+                    bytes.extend_from_slice(&chunk[..count]);
+                }
+                bytes
+                    .split(|byte| *byte == b'\n')
+                    .filter(|line| !line.is_empty())
+                    .map(|line| serde_json::from_slice::<Value>(line).unwrap())
+                    .collect::<Vec<_>>()
+            };
+            let first = drain_commands();
+            again_rx.recv().unwrap();
+            let second = drain_commands();
+            (first, second, mpv)
         });
         connection
             .request(json!(["set_property", "vid", "auto"]), |value| {
                 playback.message(value);
             })
             .unwrap();
-        let mut mpv = worker.join().unwrap();
         assert!(!connection.has_message());
         assert!(matches!(
             playback.received.try_recv(),
@@ -2734,20 +2754,20 @@ pub(super) mod tests {
 
         // Unconditional sync step sends seekable, duration, pause ack, and captions.
         playback.state.sync_loaded_file(&mut connection).unwrap();
-        mpv.set_read_timeout(Some(Duration::from_millis(100)))
-            .unwrap();
-        let mut drain_commands = || {
-            let (mut bytes, mut chunk) = (Vec::new(), [0; 4096]);
-            while let Ok(count @ 1..) = mpv.read(&mut chunk) {
-                bytes.extend_from_slice(&chunk[..count]);
+        assert_eq!(
+            playback.state.pause_sync,
+            PauseSync::AwaitingAck {
+                target: true,
+                revision: 1,
             }
-            bytes
-                .split(|byte| *byte == b'\n')
-                .filter(|line| !line.is_empty())
-                .map(|line| serde_json::from_slice::<Value>(line).unwrap())
-                .collect::<Vec<_>>()
-        };
-        let sent = drain_commands();
+        );
+        synced_tx.send(()).unwrap();
+
+        // Subsequent sync iterations are idempotent and send nothing.
+        playback.state.sync_loaded_file(&mut connection).unwrap();
+        again_tx.send(()).unwrap();
+
+        let (sent, repeated, _mpv) = worker.join().unwrap();
         assert_eq!(
             sent,
             [
@@ -2759,16 +2779,6 @@ pub(super) mod tests {
                 json!({"command": ["set_property", "sub-visibility", true]}),
             ]
         );
-        assert_eq!(
-            playback.state.pause_sync,
-            PauseSync::AwaitingAck {
-                target: true,
-                revision: 1,
-            }
-        );
-
-        // Subsequent sync iterations are idempotent and send nothing.
-        playback.state.sync_loaded_file(&mut connection).unwrap();
-        assert!(drain_commands().is_empty());
+        assert!(repeated.is_empty());
     }
 }
