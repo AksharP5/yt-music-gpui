@@ -344,7 +344,7 @@ impl Music {
                     })),
             );
         }
-        if self.account.is_some() {
+        if self.account.is_some() && self.sync.has_saved_episodes {
             let episodes_route = Route::Library(Section::Episodes);
             let active = self.route == episodes_route;
             sidebar = sidebar.child(
@@ -426,7 +426,7 @@ impl Music {
                                 })
                                 .child(entry_lines(
                                     playlist.title.clone(),
-                                    playlist.subtitle.clone(),
+                                    sidebar_subtitle(&playlist.subtitle).to_owned(),
                                     playlist.details.pinned,
                                     view.theme,
                                 ))
@@ -467,6 +467,29 @@ impl Music {
             );
         }
         sidebar.into_any_element()
+    }
+}
+
+/// The left guide shows only the playlist owner/label (`nymadeap`, `Auto playlist`,
+/// `YouTube Music`), omitting trailing track/song counts kept for Library grids.
+pub(in crate::app) fn sidebar_subtitle(subtitle: &str) -> &str {
+    let Some((prefix, tail)) = subtitle.rsplit_once(" • ") else {
+        return subtitle;
+    };
+    let is_count = [" track", " tracks", " song", " songs"]
+        .iter()
+        .find_map(|suffix| tail.strip_suffix(suffix))
+        .is_some_and(|count| {
+            count.eq_ignore_ascii_case("no")
+                || (!count.is_empty()
+                    && count
+                        .chars()
+                        .all(|ch| ch.is_ascii_digit() || matches!(ch, ',' | '.' | '+' | 'K' | 'M')))
+        });
+    if is_count && !prefix.is_empty() {
+        prefix
+    } else {
+        subtitle
     }
 }
 

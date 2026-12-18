@@ -65,12 +65,12 @@ fn guest_settings_menu_follows_the_header_on_resize() -> anyhow::Result<()> {
         ui.click(point(px(686.), px(32.)), MouseButton::Left);
         ui.frame().await;
         ui.update(|view, window, _| {
-            assert!(matches!(view.overlay, Some(Overlay::Account)));
+            assert!(matches!(view.overlay_kind(), Some(Overlay::Account)));
             window.resize(size(px(1600.), px(960.)));
         });
         ui.frame().await;
         ui.click(point(px(1200.), px(120.)), MouseButton::Left);
-        ui.update(|view, _, _| assert!(matches!(view.overlay, Some(Overlay::Settings))));
+        ui.update(|view, _, _| assert!(matches!(view.overlay_kind(), Some(Overlay::Settings))));
     })
 }
 
@@ -880,7 +880,7 @@ fn collection_columns_share_extra_width_and_scroll_from_either_side() -> anyhow:
                 ui.click(position, MouseButton::Right);
                 ui.update(|view, win, cx| {
                     assert_eq!(
-                        matches!(view.overlay, Some(Overlay::Track { .. })),
+                        matches!(view.overlay_kind(), Some(Overlay::Track { .. })),
                         inside,
                         "track column edge at {width}: {position:?}"
                     );
@@ -1338,7 +1338,7 @@ fn song_menu_tracks_the_player_bar_and_stays_usable_when_it_folds() -> anyhow::R
         ui.click(more, MouseButton::Left);
         ui.frame().await;
         ui.update(|view, window, _| {
-            assert!(matches!(view.overlay, Some(Overlay::Track { .. })));
+            assert!(matches!(view.overlay_kind(), Some(Overlay::Track { .. })));
             window.resize(size(px(1600.), px(960.)));
         });
         ui.frame().await;
@@ -1359,7 +1359,7 @@ fn song_menu_tracks_the_player_bar_and_stays_usable_when_it_folds() -> anyhow::R
         ui.key("end").await;
         ui.key("enter").await;
         ui.update(|view, _, cx| {
-            let Some(Overlay::Share(share)) = &view.overlay else {
+            let Some(Overlay::Share(share)) = view.overlay_kind() else {
                 panic!("Share should open for the original song");
             };
             assert_eq!(
@@ -1865,7 +1865,7 @@ fn popular_episodes_more_lays_out_cards_in_row_order() -> anyhow::Result<()> {
         }
         ui.click(point(px(583.), px(194.)), MouseButton::Right);
         ui.update(|view, _, _| {
-            let Some(Overlay::Track { track, .. }) = &view.overlay else {
+            let Some(Overlay::Track { track, .. }) = view.overlay_kind() else {
                 panic!("expected the second episode's menu");
             };
             assert_eq!(track.id, "episode0001");
@@ -1898,7 +1898,7 @@ fn hovering_an_episode_title_reveals_play_and_a_centered_menu() -> anyhow::Resul
         assert!(frame.get_pixel(414, 194)[0] > 240, "Play should appear");
         ui.click(point(px(577.), px(194.)), MouseButton::Left);
         ui.update(|view, _, _| {
-            assert!(matches!(view.overlay, Some(Overlay::Track { .. })));
+            assert!(matches!(view.overlay_kind(), Some(Overlay::Track { .. })));
         });
     })
 }
@@ -1956,7 +1956,7 @@ fn popular_episodes_open_the_matching_row_across_columns() -> anyhow::Result<()>
                 );
                 ui.click(position, MouseButton::Right);
                 ui.update(|view, win, cx| {
-                    let Some(Overlay::Track { track, .. }) = &view.overlay else {
+                    let Some(Overlay::Track { track, .. }) = view.overlay_kind() else {
                         panic!("expected an episode menu at {position:?}")
                     };
                     assert_eq!(track.id, format!("episode{:04}", 3 * col + row));
@@ -2133,10 +2133,15 @@ fn listen_again_shelf_header_avatar_pins_and_sidebar_active_highlight() -> anyho
                 ..Default::default()
             },
         };
+        assert_eq!(
+            crate::app::sidebar::sidebar_subtitle(&sidebar_playlist.subtitle),
+            "nymadeap"
+        );
         ui.update(|view, win, cx| {
             win.resize(size(px(1440.), px(820.)));
             view.account = Some(super::account::connection(super::account::session("test")));
-            view.sidebar_playlists = vec![sidebar_playlist];
+            view.sync.has_saved_episodes = false;
+            view.sidebar_playlists = vec![sidebar_playlist.clone()];
             view.route = Route::Home;
             view.page = page;
             view.rebuild_rows();
@@ -2147,16 +2152,96 @@ fn listen_again_shelf_header_avatar_pins_and_sidebar_active_highlight() -> anyho
             super::render::capture(win, "home-listen-again");
         });
 
-        // Verify sidebar active states for Episodes for Later and user playlists render cleanly.
+        // Without VLSE, Episodes for Later is hidden and the first user playlist sits right
+        // below Liked Music (y = 373..429).
+        let pending_route = |view: &Music| match &view.pending_navigation {
+            Some(
+                crate::app::PendingNavigation::Pressed { route, .. }
+                | crate::app::PendingNavigation::Opening(route),
+            ) => Some(route.clone()),
+            None => None,
+        };
+        ui.click(point(px(120.), px(401.)), MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            let scroll = view.sidebar_scroll.0.borrow();
+            let list_bounds = scroll.base_handle.bounds();
+            let item_size = scroll.last_item_size;
+            drop(scroll);
+            assert!(
+                pending_route(view).as_ref() == Some(&Route::Browse(BrowseLink::new("VLPL0", "Real"))),
+                "Without VLSE, the slot below Liked Music opens the first user playlist (playlists={}, pending={}, list_bounds={list_bounds:?}, item_size={item_size:?})",
+                view.sidebar_playlists.len(),
+                view.pending_navigation.is_some()
+            );
+        });
+
+        // When VLSE is present, Episodes for Later appears directly below Liked Music and
+        // shifts the user playlist down.
+        let guide_with_episodes = crate::catalog::Page {
+            shelves: vec![crate::catalog::Shelf {
+                rows_per_column: None,
+                strapline: String::new(),
+                title: String::new(),
+                thumbnail: None,
+                items: vec![
+                    crate::catalog::Item::Collection(Collection {
+                        id: "VLLM".into(),
+                        title: "Liked Music".into(),
+                        subtitle: "Auto playlist".into(),
+                        thumbnail: None,
+                        details: Default::default(),
+                    }),
+                    crate::catalog::Item::Collection(Collection {
+                        id: "VLSE".into(),
+                        title: "Episodes for Later".into(),
+                        subtitle: "Auto playlist".into(),
+                        thumbnail: None,
+                        details: Default::default(),
+                    }),
+                    crate::catalog::Item::Collection(sidebar_playlist),
+                ],
+                layout: ShelfLayout::Songs,
+                more: None,
+            }],
+            ..Default::default()
+        };
         ui.update(|view, _, cx| {
+            view.pending_navigation = None;
+            view.sync.update_sidebar(
+                &mut view.sidebar_playlists,
+                guide_with_episodes,
+                false,
+                false,
+            );
+            assert!(view.sync.has_saved_episodes);
+            view.route = Route::Home;
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.click(point(px(120.), px(401.)), MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(
+                pending_route(view).as_ref() == Some(&Route::Library(Section::Episodes)),
+                "With VLSE present, Episodes for Later appears below Liked Music"
+            );
+        });
+        ui.update(|view, _, cx| {
+            view.pending_navigation = None;
             view.route = Route::Library(Section::Episodes);
             cx.notify();
         });
         ui.frame().await;
-        ui.update(|view, _, _| {
-            assert!(view.route == Route::Library(Section::Episodes));
-        });
+        ui.click(point(px(120.), px(457.)), MouseButton::Left);
+        ui.frame().await;
         ui.update(|view, _, cx| {
+            assert!(
+                pending_route(view).as_ref()
+                    == Some(&Route::Browse(BrowseLink::new("VLPL0", "Real"))),
+                "User playlist sits below Episodes for Later when VLSE is present"
+            );
+            view.pending_navigation = None;
             view.route = Route::Browse(BrowseLink::new("VLPL0", "Real"));
             cx.notify();
         });

@@ -367,7 +367,6 @@ impl Music {
         self._subscriptions.clear();
         // What belonged to the closed window: its dialogs, drags and fullscreen.
         self.drop_overlay(cx);
-        self.overlay_subscription = None;
         self.drag = None;
         self.player_page.reorder = None;
         self.player_page.press = None;

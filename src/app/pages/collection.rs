@@ -490,13 +490,13 @@ impl Music {
                         .w(size.width)
                         .h(size.height)
                         .flex_shrink_0()
-                        .rounded(px(12.))
+                        .rounded(px(8.))
                         .object_fit(ObjectFit::Cover)
                         .into_any_element(),
                     None => div()
                         .w(size.width)
                         .h(size.height)
-                        .rounded(px(12.))
+                        .rounded(px(8.))
                         .bg(self.theme.raised)
                         .into_any_element(),
                 });
@@ -772,7 +772,12 @@ impl Music {
                 .on_click(cx.listener(move |view, _, window, cx| {
                     let button = bounds.get();
                     view.open_sign_in_prompt(SignInPrompt::SaveToLibrary, window, cx);
-                    view.overlay_anchor = Some(point(button.left(), button.bottom()));
+                    if let Some(overlay) = &mut view.overlay {
+                        overlay.placement = Some(OverlayPlacement::Pointer(point(
+                            button.left(),
+                            button.bottom(),
+                        )));
+                    }
                 })),
             );
         }
@@ -1209,7 +1214,9 @@ impl Music {
                         )
                         .on_click(cx.listener(move |view, _, window, cx| {
                             view.country_picker(window, cx);
-                            view.overlay_button = Some(bounds.get());
+                            if let Some(overlay) = &mut view.overlay {
+                                overlay.placement = Some(OverlayPlacement::Button(bounds.get()));
+                            }
                         })),
                 )
             })

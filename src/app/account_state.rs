@@ -136,7 +136,6 @@ impl Music {
         self.now_playing = None;
         self.media_pair = None;
         self.drop_overlay(cx);
-        self.overlay_subscription = None;
         for collection in &mut self.library.saved {
             collection.details.play = None;
             collection.details.shuffle = None;
@@ -445,7 +444,7 @@ impl Music {
         }
         // Signing in by hand replaces any pending retry of the saved account.
         self.restore_retries = 0;
-        if !matches!(self.overlay, Some(Overlay::SignIn { .. })) {
+        if !matches!(self.overlay_kind(), Some(Overlay::SignIn { .. })) {
             self.open_overlay(Overlay::SignIn { error: None }, window, cx);
         }
         let operation = Operation::default();
@@ -509,7 +508,7 @@ impl Music {
     }
 
     fn set_sign_in_error(&mut self, error: Option<String>) {
-        if let Some(Overlay::SignIn { error: current }) = &mut self.overlay {
+        if let Some(Overlay::SignIn { error: current }) = self.overlay_kind_mut() {
             *current = error;
         }
     }
@@ -1040,7 +1039,7 @@ impl Music {
                                             view.pending_mutations.clear();
                                             view.clear_suggestions();
                                             for track in view.library.queue.tracks_mut() { track.details.clear_account_state(); }
-                                            match &mut view.overlay {
+                                            match view.overlay_kind_mut() {
                                                 Some(Overlay::PlaylistPicker { tracks, error }) => {
                                                     for track in tracks {
                                                         track.details.clear_account_state();

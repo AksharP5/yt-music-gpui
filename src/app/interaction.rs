@@ -254,10 +254,13 @@ impl Music {
             }
             "enter" => {
                 let modifiers = event.keystroke.modifiers;
-                self.prompt_enter = !modifiers.control
+                let prompt_enter = !modifiers.control
                     && !modifiers.alt
                     && !modifiers.platform
                     && self.focus_left_prompt(window, cx);
+                if let Some(overlay) = &mut self.overlay {
+                    overlay.prompt_enter = prompt_enter;
+                }
             }
             // On the web Space plays or pauses wherever focus is, short of a text field. It
             // never clicks the focused control, and an open menu, prompt or dialog stays open.
@@ -279,16 +282,22 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.keystroke.key != "enter" || !self.prompt_enter {
+        if event.keystroke.key != "enter"
+            || !self
+                .overlay
+                .as_ref()
+                .is_some_and(|overlay| overlay.prompt_enter)
+        {
             return;
         }
         let view = cx.weak_entity();
         window.defer(cx, move |window, cx| {
             let _ = view.update(cx, |view, cx| {
                 // An overlay the control opened clears the flag and stays.
-                if std::mem::take(&mut view.prompt_enter)
-                    && matches!(view.overlay, Some(Overlay::SignInPrompt(_)))
-                {
+                if view.overlay.as_mut().is_some_and(|overlay| {
+                    std::mem::take(&mut overlay.prompt_enter)
+                        && matches!(overlay.kind, Overlay::SignInPrompt(_))
+                }) {
                     view.close_overlay(window, cx);
                 }
             });
@@ -309,17 +318,18 @@ impl Music {
             return;
         }
         let tab = key == "tab" && !modifiers.control && !modifiers.alt && !modifiers.platform;
-        if let Some(overlay) = &self.overlay
+        if let Some(overlay) = self.overlay_kind()
             && key != "escape"
             && !self.focus_left_prompt(window, cx)
         {
             if tab && overlay.is_more_menu() {
                 // The web closes a More menu on Tab or Shift+Tab, back on its button, or on
                 // its song row's Like when the menu was opened with a key.
-                let like = self
-                    .menu_tab_target
-                    .take()
-                    .filter(|_| !self.overlay_clicked);
+                let like = self.overlay.as_mut().and_then(|overlay| {
+                    (!overlay.opened_by_click)
+                        .then(|| overlay.menu_tab_target.take())
+                        .flatten()
+                });
                 self.close_overlay(window, cx);
                 if let Some(like) = like {
                     window.focus(&like, cx);
@@ -467,7 +477,7 @@ impl Music {
             ("f", false) => self.toggle_video_fullscreen(window, cx),
             ("q", false) => self.toggle_player_page(cx),
             ("escape", false) => {
-                if matches!(self.overlay, Some(Overlay::SettingChoices(..))) {
+                if matches!(self.overlay_kind(), Some(Overlay::SettingChoices(..))) {
                     self.close_settings_menu(window, cx);
                     return;
                 }
@@ -481,15 +491,14 @@ impl Music {
                     return;
                 }
                 if self.guide_drawer {
-                    self.guide_drawer = false;
-                    cx.notify();
+                    self.close_guide_drawer(window, cx);
                     return;
                 }
                 if cx.stop_active_drag(window) || self.cancel_queue_drag() {
                     cx.notify();
                     return;
                 }
-                if self.player_open && window.is_fullscreen() {
+                if self.player_open && self.library.video && window.is_fullscreen() {
                     self.toggle_video_fullscreen(window, cx);
                     return;
                 }

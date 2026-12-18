@@ -502,7 +502,7 @@ fn related_playlist_cards_open_the_rendered_collection() -> Result<()> {
                 .unwrap();
             ui.frame().await;
             ui.update(|view, _, _| {
-                assert!(matches!(&view.overlay, Some(Overlay::Collection(collection)) if collection.id == "VLPLrelated"));
+                assert!(matches!(view.overlay_kind(), Some(Overlay::Collection(collection)) if collection.id == "VLPLrelated"));
                 assert_eq!(view.page.tracks().len(), if keyboard { 3 } else { 4 });
             });
             ui.key("escape").await;

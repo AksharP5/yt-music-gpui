@@ -227,6 +227,7 @@ impl Music {
                         body.child(
                             div()
                                 .id("retry-video")
+                                .keyboard_control(self.theme)
                                 .px(px(16.))
                                 .py(px(10.))
                                 .text_color(self.theme.text)

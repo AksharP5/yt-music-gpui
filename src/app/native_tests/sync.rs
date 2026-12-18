@@ -2023,7 +2023,7 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
             window.update(cx,|view,_,cx| {
                 view.detail_list.state.scroll_to(ListOffset { item_ix:450, offset_in_item:px(0.) });
                 let track = view.page.tracks()[450].clone();
-                view.overlay = Some(Overlay::Track { track, index: Some(450), queue_entry: None });
+                view.overlay = Some(crate::app::OpenOverlay::new(Overlay::Track { track, index: Some(450), queue_entry: None }));
                 cx.notify();
             }).unwrap();
             cx.background_executor().timer(Duration::from_millis(600)).await;
@@ -2038,7 +2038,7 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 assert!(matches!(job.query,Query::Revalidate(_)));
                 view.catalog_result(CatalogResult::fixture(job, Ok(page(50,true))), cx);
                 assert_eq!(view.rows.len(),500);
-                assert!(matches!(view.overlay,Some(Overlay::Track { index:Some(450),.. })));
+                assert!(matches!(view.overlay_kind(),Some(Overlay::Track { index:Some(450),.. })));
                 assert_eq!(super::page_top(view), scroll);
                 view.overlay = None;
                 assert!(view.error.is_none(),"Synthetic fixture error: {:?}",view.error);
@@ -2153,7 +2153,7 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
             window.update(cx,|view,window,cx| {
                 window.focus(&view.focus,cx);
                 let track = view.page.tracks()[450].clone();
-                view.overlay = Some(Overlay::Track { track,index:Some(450),queue_entry:None });
+                view.overlay = Some(crate::app::OpenOverlay::new(Overlay::Track { track,index:Some(450),queue_entry:None }));
                 // The keyboard ignores refresh while a menu is open; the reload
                 // method also supports keeping an already-open menu anchored.
                 view.reload_current_page(cx);
@@ -2167,7 +2167,7 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 assert!(matches!(job.query,Query::More { ref token,.. } if token.token()=="fresh-page-2"));
                 view.catalog_result(CatalogResult::fixture(job, Ok(response(&[("Songs",(50..500).rev().collect())],Some("fresh-tail"),true))), cx);
                 assert_eq!(view.row_at(0).id(),format!("{:011}",900));
-                assert!(matches!(view.overlay,Some(Overlay::Track { index:Some(99),.. })),"Menu follows the occurrence after the server reorder");
+                assert!(matches!(view.overlay_kind(),Some(Overlay::Track { index:Some(99),.. })),"Menu follows the occurrence after the server reorder");
                 assert!(view.sync.page_reload.is_none());
                 view.overlay = None;
                 assert_eq!(super::page_top(view),(99,px(0.)),"Scroll follows occurrence 450 into row 99");
@@ -2194,7 +2194,7 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 view.rebuild_rows();
                 view.detail_list.state.scroll_to(ListOffset { item_ix:401,offset_in_item:px(8.) });
                 let track = view.page.tracks()[400].clone();
-                view.overlay = Some(Overlay::Track { track,index:Some(400),queue_entry:None });
+                view.overlay = Some(crate::app::OpenOverlay::new(Overlay::Track { track,index:Some(400),queue_entry:None }));
                 cx.notify();
             }).unwrap();
             cx.background_executor().timer(Duration::from_millis(400)).await;
@@ -2210,7 +2210,7 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 let after = view.detail_list.state.logical_scroll_top();
                 assert_eq!(after.item_ix,100,"Collection scroll follows occurrence 400 into row 99, after its heading");
                 assert_eq!(after.offset_in_item,before.offset_in_item);
-                assert!(matches!(view.overlay,Some(Overlay::Track { index:Some(99),.. })));
+                assert!(matches!(view.overlay_kind(),Some(Overlay::Track { index:Some(99),.. })));
                 (after.item_ix,after.offset_in_item)
             }).unwrap();
             cx.background_executor().timer(Duration::from_millis(400)).await;

@@ -153,7 +153,7 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.overlay.as_ref().is_none_or(Overlay::is_more_menu)
+        if self.overlay_kind().is_none_or(Overlay::is_more_menu)
             && let MouseButton::Navigate(direction) = event.button
         {
             self.close_overlay(window, cx);
@@ -568,7 +568,7 @@ impl Render for Music {
         let covers = self.player_page.video_covers.clone();
         let dimmed = self.player_page.video_dimmed.clone();
         let view = cx.weak_entity();
-        let more_menu = self.overlay.as_ref().is_some_and(Overlay::is_more_menu);
+        let more_menu = self.overlay_kind().is_some_and(Overlay::is_more_menu);
         let overlay = overlay.map(|overlay| {
             div()
                 // Runs once the dialog or menu inside has reported where it covers the video.
@@ -857,7 +857,12 @@ impl Render for ToastView {
         };
         let banner_height = Network::HEIGHT * banner;
         let element = toast
-            .render(player_height + banner_height, width, &self.music)
+            .render(
+                player_height + banner_height,
+                width,
+                music.theme,
+                &self.music,
+            )
             .into_any_element();
         #[cfg(all(test, unix))]
         return native_tests::render::observe_overlay_bounds(1, element);

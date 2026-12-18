@@ -990,7 +990,7 @@ impl Music {
             title: route.loading_title(),
             ..Page::default()
         };
-        if self.overlay.as_ref().is_some_and(Overlay::in_page) {
+        if self.overlay_kind().is_some_and(Overlay::in_page) {
             self.drop_overlay(cx);
         }
         self.rows.clear();
@@ -1072,7 +1072,9 @@ impl Music {
         self.rows.clear();
         self.list_rows.clear();
         self.append_rows(0);
-        if let Some(Overlay::Track { track, index, .. }) = &mut self.overlay {
+        if let Some(overlay) = &mut self.overlay
+            && let Overlay::Track { track, index, .. } = &mut overlay.kind
+        {
             *index = self.rows.iter(&self.page.shelves).position(|item| matches!(item, Item::Track(current) if current.id == track.id && current.details.set_video_id == track.details.set_video_id));
         }
         if self.route.is_home() || matches!(self.route, Route::Explore) {
@@ -1316,7 +1318,7 @@ impl Music {
         let Query::PlaylistChoices(video_ids) = &response.job.query else {
             return;
         };
-        let Some(Overlay::PlaylistPicker { tracks, .. }) = &self.overlay else {
+        let Some(Overlay::PlaylistPicker { tracks, .. }) = self.overlay_kind() else {
             return;
         };
         if response.job.account_revision != self.account_revision
@@ -1694,7 +1696,7 @@ impl Music {
                         continued: false,
                     });
                     self.page = page;
-                    if matches!(self.overlay, Some(Overlay::Track { .. })) {
+                    if matches!(self.overlay_kind(), Some(Overlay::Track { .. })) {
                         self.drop_overlay(cx);
                     }
                     self.rebuild_rows();

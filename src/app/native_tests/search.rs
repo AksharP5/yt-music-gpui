@@ -1133,7 +1133,7 @@ fn song_suggestion_actions_never_open_sign_in_for_a_guest() -> anyhow::Result<()
 
         click(ui.cx, 789.).await;
         ui.update(|music, _, _| {
-            assert!(matches!(music.overlay, Some(Overlay::Track { .. })));
+            assert!(matches!(music.overlay_kind(), Some(Overlay::Track { .. })));
         });
     })
 }

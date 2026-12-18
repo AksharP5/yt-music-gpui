@@ -154,6 +154,60 @@ impl Overlay {
     }
 }
 
+#[derive(Clone)]
+pub(in crate::app) enum OverlayPlacement {
+    /// Where a right-click or anchored popover opened.
+    Pointer(Point<Pixels>),
+    /// Static bounds of the control that opened a menu or popover.
+    Button(Bounds<Pixels>),
+    /// Live bounds of the "More options" button whose menu is open, so the menu tracks it.
+    MoreButton(ElementId, Rc<Cell<Bounds<Pixels>>>),
+}
+
+pub(in crate::app) struct OpenOverlay {
+    pub(in crate::app) kind: Overlay,
+    pub(in crate::app) placement: Option<OverlayPlacement>,
+    /// The control focused when the overlay opened, which regains focus when it closes.
+    pub(in crate::app) opener: Option<FocusHandle>,
+    /// A click on a More button opened the overlay, rather than a key.
+    pub(in crate::app) opened_by_click: bool,
+    /// Where Tab goes from a More menu opened with a key: a song row's Like, as on the web.
+    pub(in crate::app) menu_tab_target: Option<FocusHandle>,
+    /// Enter went to a page control while a sign-in prompt stayed open. Like a click
+    /// outside, it closes the prompt once the control has acted, as on the web.
+    pub(in crate::app) prompt_enter: bool,
+    pub(in crate::app) _subscription: Option<Subscription>,
+}
+
+impl OpenOverlay {
+    pub(in crate::app) fn new(kind: Overlay) -> Self {
+        Self {
+            kind,
+            placement: None,
+            opener: None,
+            opened_by_click: false,
+            menu_tab_target: None,
+            prompt_enter: false,
+            _subscription: None,
+        }
+    }
+
+    pub(in crate::app) fn button_bounds(&self) -> Option<Bounds<Pixels>> {
+        match &self.placement {
+            Some(OverlayPlacement::MoreButton(_, bounds)) => Some(bounds.get()),
+            Some(OverlayPlacement::Button(bounds)) => Some(*bounds),
+            _ => None,
+        }
+    }
+
+    pub(in crate::app) fn pointer(&self) -> Option<Point<Pixels>> {
+        match self.placement {
+            Some(OverlayPlacement::Pointer(point)) => Some(point),
+            _ => None,
+        }
+    }
+}
+
 fn overlay_surface() -> Div {
     div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
@@ -183,6 +237,14 @@ fn dialog_shadow() -> Vec<BoxShadow> {
 }
 
 impl Music {
+    pub(in crate::app) fn overlay_kind(&self) -> Option<&Overlay> {
+        self.overlay.as_ref().map(|overlay| &overlay.kind)
+    }
+
+    pub(in crate::app) fn overlay_kind_mut(&mut self) -> Option<&mut Overlay> {
+        self.overlay.as_mut().map(|overlay| &mut overlay.kind)
+    }
+
     pub(in crate::app) fn playlist_form(
         &mut self,
         edit: bool,
@@ -221,38 +283,40 @@ impl Music {
         let form = cx.new(|cx| PlaylistForm::new(title, description, privacy, cx));
         self.open_overlay(Overlay::PlaylistForm { form: form.clone() }, window, cx);
         let edit_id = id.clone();
-        self.overlay_subscription = Some(cx.subscribe_in(
-            &form,
-            window,
-            move |view, _, event, window, cx| match event {
-                PlaylistFormEvent::Save {
-                    title,
-                    description,
-                    privacy,
-                } => {
-                    let mutation = match &edit_id {
-                        Some(id) => Mutation::EditPlaylist {
-                            id: id.clone(),
-                            title: title.clone(),
-                            description: description.clone(),
-                            privacy: *privacy,
-                        },
-                        None => Mutation::CreatePlaylist {
-                            title: title.clone(),
-                            description: description.clone(),
-                            privacy: *privacy,
-                            initial_video_ids: initial_video_ids.clone(),
-                        },
-                    };
-                    if view.mutate(mutation, cx) {
+        if let Some(overlay) = &mut self.overlay {
+            overlay._subscription = Some(cx.subscribe_in(
+                &form,
+                window,
+                move |view, _, event, window, cx| match event {
+                    PlaylistFormEvent::Save {
+                        title,
+                        description,
+                        privacy,
+                    } => {
+                        let mutation = match &edit_id {
+                            Some(id) => Mutation::EditPlaylist {
+                                id: id.clone(),
+                                title: title.clone(),
+                                description: description.clone(),
+                                privacy: *privacy,
+                            },
+                            None => Mutation::CreatePlaylist {
+                                title: title.clone(),
+                                description: description.clone(),
+                                privacy: *privacy,
+                                initial_video_ids: initial_video_ids.clone(),
+                            },
+                        };
+                        if view.mutate(mutation, cx) {
+                            view.close_overlay(window, cx);
+                        }
+                    }
+                    PlaylistFormEvent::Cancel => {
                         view.close_overlay(window, cx);
                     }
-                }
-                PlaylistFormEvent::Cancel => {
-                    view.close_overlay(window, cx);
-                }
-            },
-        ));
+                },
+            ));
+        }
         window.focus(&form.focus_handle(cx), cx);
         self.error = None;
         cx.notify();
@@ -280,7 +344,7 @@ impl Music {
     }
 
     pub(in crate::app) fn refresh_playlist_choices(&mut self, cx: &mut Context<Self>) {
-        let Some(Overlay::PlaylistPicker { tracks, .. }) = &self.overlay else {
+        let Some(Overlay::PlaylistPicker { tracks, .. }) = self.overlay_kind() else {
             return;
         };
         let video_ids = tracks.iter().map(|track| track.id.clone()).collect();
@@ -317,7 +381,7 @@ impl Music {
         if let Some(choices) = &self.catalog_requests.playlist_choices {
             return ChoiceList::Server(choices);
         }
-        let tracks = match &self.overlay {
+        let tracks = match self.overlay_kind() {
             Some(Overlay::PlaylistPicker { tracks, .. }) => tracks.as_slice(),
             _ => &[],
         };
@@ -364,7 +428,7 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(Overlay::PlaylistPicker { tracks, .. }) = &self.overlay else {
+        let Some(Overlay::PlaylistPicker { tracks, .. }) = self.overlay_kind() else {
             return;
         };
         let mutation = match destination {
@@ -383,13 +447,15 @@ impl Music {
                 }
             }
         };
-        if let Some(Overlay::PlaylistPicker { error, .. }) = &mut self.overlay {
+        if let Some(Overlay::PlaylistPicker { error, .. }) = self.overlay_kind_mut() {
             *error = None;
         }
         self.error = None;
         if self.mutate(mutation, cx) {
             self.close_overlay(window, cx);
-        } else if let Some(Overlay::PlaylistPicker { error, .. }) = &mut self.overlay {
+        } else if let Some(overlay) = &mut self.overlay
+            && let Overlay::PlaylistPicker { error, .. } = &mut overlay.kind
+        {
             *error = self.error.take();
         }
     }
@@ -432,8 +498,11 @@ impl Music {
     }
 
     pub(in crate::app) fn run_toast_action(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(ToastAction::AddDuplicate { id, tracks }) =
-            self.toast.as_ref().and_then(|toast| toast.action.clone())
+        let Some(ToastAction::AddDuplicate { id, tracks }) = self
+            .toast
+            .as_ref()
+            .filter(|toast| !toast.closing)
+            .and_then(|toast| toast.action.clone())
         else {
             return false;
         };
@@ -516,17 +585,20 @@ impl Music {
             )
         });
         self.open_overlay(Overlay::CountryPicker(picker.clone()), window, cx);
-        self.overlay_subscription = Some(cx.subscribe_in(
-            &picker,
-            window,
-            |view, picker, CountryPickerEvent::Choose(target), window, cx| {
-                if !matches!(&view.overlay, Some(Overlay::CountryPicker(current)) if current == picker) {
-                    return;
-                }
-                view.close_overlay(window, cx);
-                view.navigate(Route::Browse(target.clone()), cx);
-            },
-        ));
+        if let Some(overlay) = &mut self.overlay {
+            overlay._subscription = Some(cx.subscribe_in(
+                &picker,
+                window,
+                |view, picker, CountryPickerEvent::Choose(target), window, cx| {
+                    if !matches!(view.overlay_kind(), Some(Overlay::CountryPicker(current)) if current == picker)
+                    {
+                        return;
+                    }
+                    view.close_overlay(window, cx);
+                    view.navigate(Route::Browse(target.clone()), cx);
+                },
+            ));
+        }
         window.focus(&picker.focus_handle(cx), cx);
     }
 
@@ -555,8 +627,9 @@ impl Music {
             window,
             cx,
         );
-        self.overlay_anchor = Some(window.mouse_position());
-        self.overlay_button = None;
+        if let Some(overlay) = &mut self.overlay {
+            overlay.placement = Some(OverlayPlacement::Pointer(window.mouse_position()));
+        }
         self.menu_scroll = ScrollHandle::new();
     }
 
@@ -580,20 +653,21 @@ impl Music {
         cx: &mut Context<Self>,
     ) {
         self.open_overlay(Overlay::Collection(collection), window, cx);
-        self.overlay_anchor = Some(window.mouse_position());
-        self.overlay_button = None;
+        if let Some(overlay) = &mut self.overlay {
+            overlay.placement = Some(OverlayPlacement::Pointer(window.mouse_position()));
+        }
         self.menu_scroll = ScrollHandle::new();
     }
 
     /// As on the web, Tab moves on from a sign-in prompt into the page and leaves the prompt
     /// open; the page then takes keys as usual until Escape or a click closes the prompt.
     pub(in crate::app) fn focus_left_prompt(&self, window: &Window, cx: &App) -> bool {
-        matches!(self.overlay, Some(Overlay::SignInPrompt(_)))
+        matches!(self.overlay_kind(), Some(Overlay::SignInPrompt(_)))
             && !self.overlay_focus.contains_focused(window, cx)
     }
 
     pub(in crate::app) fn focus_scope(&self, window: &Window) -> &FocusHandle {
-        match self.overlay {
+        match self.overlay_kind() {
             Some(Overlay::SettingChoices(..)) => &self.settings_focus,
             Some(_) => &self.overlay_focus,
             None if self.guide_drawer
@@ -611,7 +685,7 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let picker = matches!(self.overlay, Some(Overlay::PlaylistPicker { .. }));
+        let picker = matches!(self.overlay_kind(), Some(Overlay::PlaylistPicker { .. }));
         if picker
             && let Some(current) = self.picker_focus.focused(window)
             && let Some(index) = self.playlist_picker_choices().index_of(&current)
@@ -642,7 +716,7 @@ impl Music {
             controls.push(focus);
             window.focus_next(cx);
         }
-        if matches!(self.overlay, Some(Overlay::Settings)) {
+        if matches!(self.overlay_kind(), Some(Overlay::Settings)) {
             let stop = from_category
                 .or(self.settings_category_stop.filter(|_| backward))
                 .unwrap_or(self.settings_section);
@@ -662,7 +736,7 @@ impl Music {
             index.map_or(0, |index| (index + 1) % controls.len())
         };
         window.focus(&controls[next], cx);
-        if matches!(self.overlay, Some(Overlay::Settings)) {
+        if matches!(self.overlay_kind(), Some(Overlay::Settings)) {
             self.reveal_about_control(window);
             cx.notify();
         }
@@ -671,7 +745,7 @@ impl Music {
             self.settings_category_stop = to_category;
         }
         // The scroll children start with the hidden title and optional episode subtitle.
-        let menu_preamble = match &self.overlay {
+        let menu_preamble = match self.overlay_kind() {
             Some(Overlay::Track { track, .. }) => {
                 Some(1 + usize::from(track_menu_subtitle(track).is_some()))
             }
@@ -720,7 +794,7 @@ impl Music {
         match window {
             Some(window) => self.open_overlay(overlay, window, cx),
             None => {
-                self.overlay = Some(overlay);
+                self.overlay = Some(OpenOverlay::new(overlay));
                 cx.notify();
             }
         }
@@ -750,12 +824,11 @@ impl Music {
                 | Overlay::Selection
                 | Overlay::PageSort(_)
         );
-        self.overlay_opener = window.focused(cx);
-        self.overlay_clicked = false;
         self.quiet_menu_button = false;
-        self.prompt_enter = false;
-        self.menu_tab_target = None;
-        self.overlay = Some(overlay);
+        self.overlay = Some(OpenOverlay {
+            opener: window.focused(cx),
+            ..OpenOverlay::new(overlay)
+        });
         self.overlay_scroll = ScrollHandle::new();
         window.focus(&self.overlay_focus, cx);
         if first_item {
@@ -778,30 +851,27 @@ impl Music {
         let Some(overlay) = self.overlay.take() else {
             return;
         };
-        if matches!(overlay, Overlay::SignIn { .. }) {
+        if matches!(overlay.kind, Overlay::SignIn { .. }) {
             self.cancel_connection(cx);
         }
         self.song_text.cancel();
         self.catalog_requests.cancel(CatalogTarget::PlaylistChoices);
-        self.overlay_anchor = None;
-        self.overlay_button = None;
-        self.more_button = None;
-        self.overlay_subscription = None;
-        let opener = self.overlay_opener.take();
+        let opener = overlay.opener;
         return_focus(opener.clone(), &self.focus, window, cx);
-        self.quiet_menu_button = std::mem::take(&mut self.overlay_clicked)
-            && opener.is_some_and(|opener| opener.is_focused(window));
+        self.quiet_menu_button =
+            overlay.opened_by_click && opener.is_some_and(|opener| opener.is_focused(window));
         cx.notify();
     }
 
     /// Close an overlay that a reply or page change made stale, where no window is at hand.
-    /// Unlike `close_overlay` it cancels nothing; focus returns before the next frame.
+    /// Unlike `close_overlay` it cancels only song text (not sign-in or playlist-choice requests),
+    /// and returns focus before the next frame.
     pub(in crate::app) fn drop_overlay(&mut self, cx: &mut Context<Self>) {
-        if self.overlay.take().is_none() {
+        let Some(overlay) = self.overlay.take() else {
             return;
-        }
-        self.more_button = None;
-        let opener = self.overlay_opener.take();
+        };
+        self.song_text.cancel();
+        let opener = overlay.opener;
         let view = cx.weak_entity();
         cx.defer(move |cx| {
             // An overlay opened meanwhile keeps the focus it took.
@@ -828,13 +898,16 @@ impl Music {
         cx: &mut Context<Self>,
     ) {
         let button = self.menu_button_bounds();
-        if self.overlay.as_ref().is_some_and(Overlay::is_menu) {
+        if self.overlay_kind().is_some_and(Overlay::is_menu) {
             self.close_overlay(window, cx);
         }
         action(self, window, cx);
         // A sign-in prompt from a menu hangs from the menu's button, as on the web.
-        if matches!(self.overlay, Some(Overlay::SignInPrompt(_))) {
-            self.overlay_button = button;
+        if let Some(overlay) = &mut self.overlay
+            && matches!(overlay.kind, Overlay::SignInPrompt(_))
+            && let Some(button) = button
+        {
+            overlay.placement = Some(OverlayPlacement::Button(button));
         }
         cx.notify();
     }
@@ -1054,8 +1127,8 @@ impl Music {
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let kind = self.overlay.as_ref()?;
-        Some(match kind {
+        let overlay = self.overlay.as_ref()?;
+        Some(match &overlay.kind {
             Overlay::Account => self.account_popup(window, cx),
             Overlay::SongText { content, .. } => {
                 let content = content.clone();
@@ -1070,7 +1143,7 @@ impl Music {
             Overlay::PageSort(_) | Overlay::CommentSort => return None,
             Overlay::CountryPicker(picker) => {
                 // Like the web, the dropdown opens 8px below its button.
-                let position = self.overlay_button.map_or_else(
+                let position = overlay.button_bounds().map_or_else(
                     || {
                         let viewport = window.viewport_size();
                         point(
@@ -1177,10 +1250,7 @@ impl Music {
     }
 
     fn menu_button_bounds(&self) -> Option<Bounds<Pixels>> {
-        self.more_button
-            .as_ref()
-            .map(|(_, bounds)| bounds.get())
-            .or(self.overlay_button)
+        self.overlay.as_ref().and_then(OpenOverlay::button_bounds)
     }
 
     fn action_menu(
@@ -1197,10 +1267,21 @@ impl Music {
             px(MENU_WIDTH),
             px(34. + 48. * actions.len() as f32 + if subtitle.is_some() { 36. } else { 0. }),
         );
-        let place = match (self.menu_button_bounds(), self.overlay_anchor) {
-            (Some(button), _) => menu_bounds(MenuTarget::Button(button), menu, viewport),
-            (None, Some(pointer)) => menu_bounds(MenuTarget::Pointer(pointer), menu, viewport),
-            (None, None) => Bounds::new(point(viewport.width / 2., viewport.height / 3.), menu),
+        let place = match self
+            .overlay
+            .as_ref()
+            .and_then(|overlay| overlay.placement.as_ref())
+        {
+            Some(OverlayPlacement::MoreButton(_, bounds)) => {
+                menu_bounds(MenuTarget::Button(bounds.get()), menu, viewport)
+            }
+            Some(OverlayPlacement::Button(button)) => {
+                menu_bounds(MenuTarget::Button(*button), menu, viewport)
+            }
+            Some(OverlayPlacement::Pointer(pointer)) => {
+                menu_bounds(MenuTarget::Pointer(*pointer), menu, viewport)
+            }
+            None => Bounds::new(point(viewport.width / 2., viewport.height / 3.), menu),
         };
         let body = self
             .overlay_frame()
@@ -1654,7 +1735,7 @@ impl Music {
     fn playlist_picker_dialog(&mut self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let theme = self.theme;
         let divider = gpui::white().opacity(0.1);
-        let submission_error = match &self.overlay {
+        let submission_error = match self.overlay_kind() {
             Some(Overlay::PlaylistPicker { error, .. }) => error.clone(),
             _ => None,
         };
@@ -1998,7 +2079,7 @@ impl Music {
                 .child(icon("plus", 24., rgb(0x0f0f0f).into()))
                 .child("New playlist")
                 .on_click(cx.listener(|view, _, window, cx| {
-                    let Some(Overlay::PlaylistPicker { tracks, .. }) = &view.overlay else {
+                    let Some(Overlay::PlaylistPicker { tracks, .. }) = view.overlay_kind() else {
                         return;
                     };
                     let video_ids = tracks.iter().map(|track| track.id.clone()).collect();
@@ -2031,10 +2112,12 @@ impl Toast {
         &self,
         player_height: f32,
         width: f32,
+        theme: Theme,
         music: &WeakEntity<Music>,
     ) -> impl IntoElement {
         let margin = if player_height > 0. { 12. } else { 16. };
         let bottom = player_height + margin;
+        let max_width = (width - 2. * margin).max(0.);
         let (name, closing) = if self.closing {
             ("toast-closing", true)
         } else {
@@ -2043,11 +2126,12 @@ impl Toast {
         let has_action = self.action.is_some();
         let action_music = music.clone();
         let close_music = music.clone();
+        let surface: Hsla = rgb(0xf1f1f1).into();
         div()
             .absolute()
             .left(px(margin))
-            .min_w(px(288.))
-            .max_w(px(width - 2. * margin))
+            .min_w(px(288.0_f32.min(max_width)))
+            .max_w(px(max_width))
             .min_h(px(48.))
             .pl(px(24.))
             .pr(px(if has_action { 14. } else { 24. }))
@@ -2072,6 +2156,7 @@ impl Toast {
                         .child(
                             div()
                                 .id("toast-action")
+                                .when(!closing, |btn| btn.keyboard_control_on(theme, surface))
                                 .px(px(6.))
                                 .py(px(4.))
                                 .rounded(px(4.))
@@ -2082,6 +2167,9 @@ impl Toast {
                                 .active(|btn| btn.bg(gpui::black().opacity(0.12)))
                                 .child("Add anyway")
                                 .on_click(move |_, _, cx| {
+                                    if closing {
+                                        return;
+                                    }
                                     let _ = action_music.update(cx, |view, cx| {
                                         view.run_toast_action(cx);
                                     });
@@ -2090,6 +2178,8 @@ impl Toast {
                         .child(
                             div()
                                 .id("toast-close")
+                                .when(!closing, |btn| btn.keyboard_control_on(theme, surface))
+                                .aria_label("Dismiss")
                                 .size(px(28.))
                                 .rounded_full()
                                 .flex()
@@ -2100,6 +2190,9 @@ impl Toast {
                                 .active(|btn| btn.bg(gpui::black().opacity(0.14)))
                                 .child(icon("close", 20., rgb(0x0f0f0f).into()))
                                 .on_click(move |_, _, cx| {
+                                    if closing {
+                                        return;
+                                    }
                                     let _ = close_music.update(cx, |view, cx| {
                                         view.dismiss_toast(cx);
                                     });

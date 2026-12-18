@@ -696,7 +696,10 @@ impl Music {
                 window.focus(&view.focus, cx);
                 if view.account.is_none() {
                     view.open_sign_in_prompt(SignInPrompt::Subscribe, window, cx);
-                    view.overlay_button = Some(bounds.get().dilate(px(1.)));
+                    if let Some(overlay) = &mut view.overlay {
+                        overlay.placement =
+                            Some(OverlayPlacement::Button(bounds.get().dilate(px(1.))));
+                    }
                     return;
                 }
                 let Route::Browse(link) = &view.route else {
