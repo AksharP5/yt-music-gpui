@@ -2706,8 +2706,8 @@ pub(super) mod tests {
 
         // Keep `mpv` on the worker thread for every read: exiting a thread on Windows cancels
         // any pending overlapped `ReadFile` that thread started on the named pipe.
-        let (synced_tx, synced_rx) = mpsc::channel();
-        let (again_tx, again_rx) = mpsc::channel();
+        let (synced_tx, synced_rx) = std::sync::mpsc::channel();
+        let (again_tx, again_rx) = std::sync::mpsc::channel();
         let worker = thread::spawn(move || {
             let request = socket_message(&mut mpv);
             assert_eq!(request["command"], json!(["set_property", "vid", "auto"]));
