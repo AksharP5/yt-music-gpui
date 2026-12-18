@@ -721,10 +721,11 @@ pub(super) mod tests {
     use crate::auth::PlaybackCredentials;
     #[cfg(unix)]
     use crate::os::IpcStream;
+    use crate::player::command_channel;
     #[cfg(unix)]
     use crate::player::{
         actor::wait_for_player_input,
-        command_channel, find_ytdlp,
+        find_ytdlp,
         ytdlp::{
             tests::{alive, signed_in, synthetic_account, synthetic_credentials},
             write_account_extractor,
