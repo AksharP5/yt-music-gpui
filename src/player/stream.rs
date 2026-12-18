@@ -8,6 +8,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
+        atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     thread,
@@ -239,13 +240,30 @@ impl StreamKey {
     }
 }
 
+fn resolve_native_stream(lookup: &native::Lookup, key: StreamKey) -> Result<ResolvedStream> {
+    let url = reqwest::Url::parse(&key.url)?;
+    let id = url
+        .query_pairs()
+        .find_map(|(name, value)| (name == "v").then(|| value.into_owned()))
+        .context("Missing video ID")?;
+    let selection = lookup.lookup(&id, key.quality, key.video)?;
+    ResolvedStream::select(key, selection)
+}
+
+struct NativeWorker {
+    requests: Sender<(u64, StreamKey)>,
+    #[cfg(test)]
+    thread: thread::JoinHandle<()>,
+}
+
 pub(super) struct NativeResolver {
     pub(super) lookup: native::Lookup,
     wake: Arc<Waker>,
+    worker: Option<NativeWorker>,
     sender: Sender<(u64, Result<ResolvedStream>)>,
     receiver: Receiver<(u64, Result<ResolvedStream>)>,
     target: Option<PreparedTarget>,
-    generation: u64,
+    generation: Arc<AtomicU64>,
     started: Instant,
 }
 
@@ -255,12 +273,54 @@ impl NativeResolver {
         Self {
             lookup,
             wake,
+            worker: None,
             sender,
             receiver,
             target: None,
-            generation: 0,
+            generation: Arc::new(AtomicU64::new(0)),
             started: Instant::now(),
         }
+    }
+
+    fn cancel(&mut self) {
+        if self.target.take().is_some() {
+            self.generation.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    fn spawn_worker(&mut self) -> Result<&NativeWorker> {
+        let (requests, jobs) = mpsc::channel::<(u64, StreamKey)>();
+        let lookup = self.lookup.clone();
+        let sender = self.sender.clone();
+        let wake = self.wake.clone();
+        let latest = self.generation.clone();
+        let thread = thread::Builder::new()
+            .name("stream-lookup".into())
+            .spawn(move || {
+                while let Ok(mut job) = jobs.recv() {
+                    // Drain superseded requests queued while the previous lookup ran.
+                    while let Ok(newer) = jobs.try_recv() {
+                        job = newer;
+                    }
+                    let (generation, key) = job;
+                    if generation != latest.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    let result = resolve_native_stream(&lookup, key);
+                    if generation == latest.load(Ordering::Acquire)
+                        && sender.send((generation, result)).is_ok()
+                    {
+                        wake.wake();
+                    }
+                }
+            })?;
+        #[cfg(not(test))]
+        drop(thread);
+        Ok(self.worker.insert(NativeWorker {
+            requests,
+            #[cfg(test)]
+            thread,
+        }))
     }
 
     fn start(&mut self, target: PreparedTarget) -> Result<()> {
@@ -273,36 +333,28 @@ impl NativeResolver {
             return Ok(());
         }
         self.target = None;
-        self.generation += 1;
-        let generation = self.generation;
+        let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         let key = target.key.clone();
-        let lookup = self.lookup.clone();
-        let sender = self.sender.clone();
-        let wake = self.wake.clone();
-        thread::Builder::new()
-            .name("stream-lookup".into())
-            .spawn(move || {
-                let result = (|| {
-                    let url = reqwest::Url::parse(&key.url)?;
-                    let id = url
-                        .query_pairs()
-                        .find_map(|(name, value)| (name == "v").then(|| value.into_owned()))
-                        .context("Missing video ID")?;
-                    let selection = lookup.lookup(&id, key.quality, key.video)?;
-                    ResolvedStream::select(key, selection)
-                })();
-                if sender.send((generation, result)).is_ok() {
-                    wake.wake();
-                }
-            })?;
+        let sent = self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| worker.requests.send((generation, key.clone())).is_ok());
+        if !sent {
+            self.worker = None;
+            self.spawn_worker()?
+                .requests
+                .send((generation, key))
+                .map_err(|_| anyhow::anyhow!("Native lookup worker stopped"))?;
+        }
         self.started = Instant::now();
         self.target = Some(target);
         Ok(())
     }
 
     fn finish(&mut self) -> Option<(PreparedTarget, Result<ResolvedStream>, Instant)> {
+        let current_generation = self.generation.load(Ordering::Acquire);
         while let Ok((generation, result)) = self.receiver.try_recv() {
-            if generation == self.generation
+            if generation == current_generation
                 && let Some(target) = self.target.take()
             {
                 return Some((target, result, self.started));
@@ -311,6 +363,7 @@ impl NativeResolver {
         if self.started.elapsed() >= native::BUDGET
             && let Some(target) = self.target.take()
         {
+            self.generation.fetch_add(1, Ordering::AcqRel);
             self.lookup.stalled();
             return Some((
                 target,
@@ -319,6 +372,13 @@ impl NativeResolver {
             ));
         }
         None
+    }
+}
+
+impl Drop for NativeResolver {
+    fn drop(&mut self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.worker.take();
     }
 }
 
@@ -413,7 +473,7 @@ impl StreamResolver {
 
     pub(super) fn stop(&mut self) {
         if let Some(native) = &mut self.native {
-            native.target = None;
+            native.cancel();
         }
         self.warm.take();
         self.one_shot.take();
@@ -422,7 +482,7 @@ impl StreamResolver {
 
     pub(super) fn cancel(&mut self) {
         if let Some(native) = &mut self.native {
-            native.target = None;
+            native.cancel();
         }
         self.one_shot.take();
         if self.target.take().is_some()
@@ -451,7 +511,7 @@ impl StreamResolver {
                 .as_ref()
                 .is_some_and(|current| current.key == target.key)
         {
-            native.target = None;
+            native.cancel();
         }
         // Python only runs full lookups, so its result can satisfy either lane.
         if self
@@ -535,7 +595,7 @@ impl StreamResolver {
             {
                 current.track_id = target.track_id;
             } else {
-                native.target = None;
+                native.cancel();
             }
         }
     }
@@ -1116,7 +1176,10 @@ YtMusicAccountIE._real_extract = extract
             SystemTime::now(),
         )
         .unwrap();
-        native.sender.send((native.generation, Ok(stream))).unwrap();
+        native
+            .sender
+            .send((native.generation.load(Ordering::Acquire), Ok(stream)))
+            .unwrap();
         resolver.native = Some(native);
         target.lane = ResolverLane::Full;
         resolver.start(target, None).unwrap();
@@ -1674,5 +1737,118 @@ YtMusicAccountIE._real_extract = extract
         );
         assert!(stalled.warm.is_some());
         assert_ne!(stalled.warm.as_ref().unwrap().child.id(), stalled_pid);
+    }
+
+    #[test]
+    fn persistent_native_resolver_reuses_worker_across_sequential_and_cancelled_lookups() {
+        use std::{
+            io::{BufRead, BufReader, Read, Write},
+            net::TcpListener,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let lookup =
+            native::tests::lookup_at(&format!("http://{}", listener.local_addr().unwrap()));
+        let (in_flight_tx, in_flight_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let mut served = Vec::new();
+            for step in 0..4 {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut input = BufReader::new(&stream);
+                let mut line = String::new();
+                input.read_line(&mut line).unwrap();
+                let mut content_length = 0usize;
+                loop {
+                    let mut header = String::new();
+                    input.read_line(&mut header).unwrap();
+                    if header == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = header.trim().split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        content_length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; content_length];
+                input.read_exact(&mut body).unwrap();
+                let video_id = serde_json::from_slice::<Value>(&body)
+                    .ok()
+                    .and_then(|json| json["videoId"].as_str().map(str::to_owned));
+                let response = if line.starts_with("GET / ") {
+                    native::tests::homepage()
+                } else {
+                    let id = video_id.clone().unwrap();
+                    served.push(id.clone());
+                    if step == 2 {
+                        // Hold the cancelled lookup open until the caller cancels and queues the next one.
+                        in_flight_tx.send(()).unwrap();
+                        release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                    }
+                    let mut player = native::tests::fixture();
+                    player["videoDetails"]["videoId"] = json!(id);
+                    player.to_string()
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+                    response.len()
+                )
+                .unwrap();
+            }
+            served
+        });
+
+        let (commands, _received) = command_channel().unwrap();
+        let mut native = NativeResolver::new(lookup, commands.wake);
+        let wait_result = |native: &mut NativeResolver| -> (PreparedTarget, ResolvedStream) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some((target, result, _)) = native.finish() {
+                    return (target, result.unwrap());
+                }
+                assert!(Instant::now() < deadline, "native resolver did not answer");
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+
+        let first = resolver_target("track111111", 1);
+        native.start(first).unwrap();
+        let (target, stream) = wait_result(&mut native);
+        assert_eq!(target.track_id, 1);
+        assert!(stream.url.contains("itag=251"));
+        let worker_id = native.worker.as_ref().unwrap().thread.thread().id();
+
+        // Cancel an in-flight lookup, queue a superseded one, then submit the final target.
+        native.start(resolver_target("track222222", 2)).unwrap();
+        in_flight_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        native.cancel();
+        native.start(resolver_target("track333333", 3)).unwrap();
+        native.start(resolver_target("track444444", 4)).unwrap();
+        release_tx.send(()).unwrap();
+
+        let (target, stream) = wait_result(&mut native);
+        assert_eq!(target.track_id, 4);
+        assert!(stream.url.contains("itag=251"));
+        assert_eq!(
+            native.worker.as_ref().unwrap().thread.thread().id(),
+            worker_id,
+            "sequential and cancelled lookups must reuse the same worker thread"
+        );
+        // The worker must have skipped track333333 completely because track444444 superseded it.
+        assert_eq!(
+            server.join().unwrap(),
+            vec!["track111111", "track222222", "track444444"]
+        );
+
+        // Dropping the request sender shuts the persistent worker thread down cleanly.
+        native.cancel();
+        let worker = native.worker.take().unwrap();
+        drop(worker.requests);
+        worker.thread.join().unwrap();
     }
 }

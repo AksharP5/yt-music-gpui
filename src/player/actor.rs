@@ -109,6 +109,42 @@ struct PendingPlay {
     stream: Option<ResolvedStream>,
 }
 
+enum NextTrack {
+    None,
+    Resolving(PreparedTarget),
+    Resolved {
+        target: PreparedTarget,
+        stream: ResolvedStream,
+    },
+    Appended {
+        target: PreparedTarget,
+        stream: ResolvedStream,
+    },
+}
+
+impl NextTrack {
+    fn resolving(&self) -> Option<&PreparedTarget> {
+        match self {
+            Self::Resolving(target) => Some(target),
+            _ => None,
+        }
+    }
+
+    fn resolved(&self) -> Option<(&PreparedTarget, &ResolvedStream)> {
+        match self {
+            Self::Resolved { target, stream } | Self::Appended { target, stream } => {
+                Some((target, stream))
+            }
+            _ => None,
+        }
+    }
+
+    fn matches_resolved(&self, track_id: u64, key: &StreamKey) -> bool {
+        self.resolved()
+            .is_some_and(|(target, stream)| target.track_id == track_id && stream.matches(key))
+    }
+}
+
 enum AccountSupport {
     Unknown,
     Probing(std::thread::JoinHandle<bool>),
@@ -230,11 +266,9 @@ pub(super) fn run(
         connection,
         video: None,
         paused_stream: None,
-        prepared: None,
-        next_target: None,
+        next: NextTrack::None,
         pending_play: None,
         resolver,
-        core,
         credentials,
         account_supported,
         account_warned: false,
@@ -257,12 +291,7 @@ pub(super) fn run(
                     options,
                 }) => actor.play(track_id, url, title, options)?,
                 Ok(PlayerCommand::Pause(paused)) => {
-                    let state = &mut actor.state;
-                    state.pause_revision += 1;
-                    state.pause_target = Some(paused);
-                    state.paused = paused;
-                    state.pause_after_load = !state.loaded;
-                    actor.connection.pause(paused, state.pause_revision)?;
+                    actor.state.set_paused(paused, &mut actor.connection)?;
                 }
                 Ok(PlayerCommand::Captions(enabled)) => {
                     actor.state.captions_enabled = enabled;
@@ -273,7 +302,7 @@ pub(super) fn run(
                 Ok(PlayerCommand::Credentials { next, reply }) => {
                     actor.replace_credentials(next, reply)?
                 }
-                Ok(PlayerCommand::AttachVideo { video }) => actor.attach_video(video),
+                Ok(PlayerCommand::AttachVideo { video }) => actor.attach_video(&core, video),
                 Ok(PlayerCommand::DetachVideo { video, reply }) => {
                     actor.detach_video(&video, reply)
                 }
@@ -293,8 +322,9 @@ pub(super) fn run(
         actor.enable_video();
         actor.deliver_account_notice();
         actor.state.write_seek(&mut actor.connection)?;
-        ensure!(!actor.core.is_shutdown(), "mpv stopped unexpectedly");
+        ensure!(!core.is_shutdown(), "mpv stopped unexpectedly");
         actor.watch_paused_stream();
+        actor.state.sync_loaded_file(&mut actor.connection)?;
         let deadline = actor
             .resolver
             .deadline()
@@ -312,7 +342,8 @@ pub(super) fn run(
 
 /// What the actor loop keeps between iterations. Fields drop in declaration
 /// order: the renderer before the resolver, and the resolver, which may hold
-/// the account in a running extractor, before the core and the credentials.
+/// the account in a running extractor, before the credentials. `run` owns
+/// `MpvCore` outside `Actor`, so `Actor` always drops before `core`.
 struct Actor<'a> {
     state: PlaybackState,
     connection: MpvConnection,
@@ -320,12 +351,10 @@ struct Actor<'a> {
     video: Option<AttachedVideo>,
     // The paused song and when its stream must be refreshed, once per pause.
     paused_stream: Option<(u64, Option<SystemTime>)>,
-    prepared: Option<(PreparedTarget, ResolvedStream)>,
-    next_target: Option<PreparedTarget>,
+    next: NextTrack,
     pending_play: Option<PendingPlay>,
     // Cancel/reap the resolver before credentials or the core can drop.
     resolver: StreamResolver,
-    core: MpvCore,
     credentials: Option<ExtractorCredentials>,
     account_supported: AccountSupport,
     account_warned: bool,
@@ -340,29 +369,30 @@ struct Actor<'a> {
 
 impl Actor<'_> {
     fn prepare(&mut self, target: Option<PreparedTarget>) -> Result<()> {
-        if target.as_ref().is_some_and(|target| {
-            self.prepared.as_ref().is_some_and(|(current, stream)| {
-                current.track_id == target.track_id && stream.matches(&target.key)
-            })
-        }) {
+        if target
+            .as_ref()
+            .is_some_and(|target| self.next.matches_resolved(target.track_id, &target.key))
+        {
             return Ok(());
         }
         if let Some(target) = &target {
             self.quality = target.key.quality;
             self.video_quality = target.key.video;
         }
-        self.next_target = target.map(|mut target| {
-            target.lane = target.key.lane(true, self.credentials.is_some());
-            target.preparing = true;
-            target
-        });
-        self.prepared = None;
+        self.next = match target {
+            Some(mut target) => {
+                target.lane = target.key.lane(true, self.credentials.is_some());
+                target.preparing = true;
+                NextTrack::Resolving(target)
+            }
+            None => NextTrack::None,
+        };
         self.state.discard_upcoming();
         self.connection.command(json!(["playlist-clear"]), None)?;
         // A queue render can prepare the following song while Play is
         // resolving. Interactive playback keeps the single request slot.
         if self.pending_play.is_none() {
-            if let Some(target) = self.next_target.clone() {
+            if let Some(target) = self.next.resolving().cloned() {
                 let _ = self.resolver.start(target, self.credentials.as_ref());
             } else {
                 self.resolver.cancel();
@@ -389,37 +419,46 @@ impl Actor<'_> {
         // A reload that skips the fast lookup must not get its stream back.
         // Any other play of the prepared song, such as resuming the restored
         // song partway in, loads the prepared stream under its own ID.
-        let resolved = self.prepared.take().filter(|(target, stream)| {
-            stream.matches(&key) && (target.track_id == track_id || !options.full_lookup)
-        });
+        let (resolved, was_appended) = match std::mem::replace(&mut self.next, NextTrack::None) {
+            NextTrack::Resolved { target, stream }
+                if stream.matches(&key)
+                    && (target.track_id == track_id || !options.full_lookup) =>
+            {
+                (Some((target, stream)), false)
+            }
+            NextTrack::Appended { target, stream }
+                if stream.matches(&key)
+                    && (target.track_id == track_id || !options.full_lookup) =>
+            {
+                (Some((target, stream)), true)
+            }
+            _ => (None, false),
+        };
         // mpv moves to an appended entry only from a file it is playing.
         // An idle player, as at startup, loads the prepared stream instead.
-        let prefetched = resolved
-            .as_ref()
-            .is_some_and(|(target, _)| target.track_id == track_id)
+        let prefetched = was_appended
+            && resolved
+                .as_ref()
+                .is_some_and(|(target, _)| target.track_id == track_id)
             && state.file_active
             && state.entries.values().any(|entry| *entry == track_id);
-        self.next_target = None;
         self.pending_play = None;
         let already_restarted = prefetched && state.restarted && state.current == Some(track_id);
         state.invalidate_seeks();
         state.restarted = already_restarted;
-        state.desired = Some(track_id);
-        state.paused = options.paused;
-        state.pause_target = Some(options.paused);
-        // Adoption must refresh metadata even if file-loaded preceded Play.
-        state.pause_after_load = true;
-        state.upcoming = None;
+        state.set_desired(Some(track_id));
+        state.discard_upcoming();
         if prefetched {
             self.resolver.cancel();
             if state.current != Some(track_id) {
-                state.loaded = false;
-                state.pause_after_load = true;
                 // mpv may have reached this last prepared entry before
                 // its start-file event reaches us. Weak leaves it playing.
                 self.connection
                     .command(json!(["playlist-next", "weak"]), None)?;
-            } else if state.loaded {
+            } else if state.loaded_track() == Some(track_id) {
+                // Adoption must refresh metadata even if file-loaded preceded Play,
+                // without re-adding captions to the already-loaded file.
+                state.metadata_requested = false;
                 // EOF may have transitioned before the UI consumed Ended.
                 let _ = self.events.send_blocking(PlayerEvent::Started {
                     track_id,
@@ -427,9 +466,9 @@ impl Actor<'_> {
                     captions: state.captions.contains_key(&track_id),
                 });
             }
-            state.pause_revision += 1;
-            return self.connection.pause(options.paused, state.pause_revision);
+            return state.set_paused(options.paused, &mut self.connection);
         }
+        state.pause_after_load(options.paused);
         state.replace_entry(track_id);
         #[cfg(test)]
         if Path::new(&url).is_absolute() {
@@ -483,8 +522,7 @@ impl Actor<'_> {
         // Reap even an idle resolver: it holds the old account in memory.
         self.resolver.stop();
         self.pending_play = None;
-        self.next_target = None;
-        self.prepared = None;
+        self.next = NextTrack::None;
         self.state.upcoming = None;
         let ytdlp = self.ytdlp;
         let next = account_credentials(
@@ -494,8 +532,7 @@ impl Actor<'_> {
             &mut self.account_notice,
         );
         self.state.invalidate_seeks();
-        self.state.desired = None;
-        self.state.loaded = false;
+        self.state.set_desired(None);
         let result = replace_playback_credentials(
             &mut self.connection,
             &mut self.credentials,
@@ -523,10 +560,10 @@ impl Actor<'_> {
         result
     }
 
-    fn attach_video(&mut self, next: Arc<NativeVideo>) {
+    fn attach_video(&mut self, core: &MpvCore, next: Arc<NativeVideo>) {
         let result: Result<()> = (|| {
             ensure!(self.video.is_none(), "A video surface is already attached");
-            next.start(self.core.handle.as_ptr(), self.wake)?;
+            next.start(core.handle.as_ptr(), self.wake)?;
             let attached = AttachedVideo {
                 video: next,
                 ready: false,
@@ -567,12 +604,10 @@ impl Actor<'_> {
     fn stop(&mut self) -> Result<()> {
         self.resolver.cancel();
         self.pending_play = None;
-        self.next_target = None;
-        self.prepared = None;
+        self.next = NextTrack::None;
         self.state.upcoming = None;
         self.state.invalidate_seeks();
-        self.state.desired = None;
-        self.state.loaded = false;
+        self.state.set_desired(None);
         self.connection.command(json!(["stop"]), None)
     }
 
@@ -580,7 +615,7 @@ impl Actor<'_> {
     fn load_resolved(&mut self) -> Result<()> {
         self.resolver.retain(
             self.pending_play.as_ref().map(|play| &play.target),
-            self.next_target.as_ref(),
+            self.next.resolving(),
         );
         let Some((target, result)) = self.resolver.finish(
             self.pending_play.as_ref().map(|play| &play.target),
@@ -600,17 +635,20 @@ impl Actor<'_> {
                 }
                 Err(error) => {
                     self.pending_play = None;
-                    self.next_target = None;
+                    self.next = NextTrack::None;
+                    self.state.discard_upcoming();
                     stream_error(target.track_id, &error, self.events);
                 }
             }
         } else if self
-            .next_target
-            .as_ref()
+            .next
+            .resolving()
             .is_some_and(|next| next.track_id == target.track_id && next.key == target.key)
-            && let Ok(stream) = result
         {
-            self.prepared = Some((target, stream));
+            match result {
+                Ok(stream) => self.next = NextTrack::Resolved { target, stream },
+                Err(_) => self.next = NextTrack::None,
+            }
         }
         Ok(())
     }
@@ -640,12 +678,10 @@ impl Actor<'_> {
             load_command(&stream.url, &title, stream.gain_db, options),
             Some(json!(target.track_id)),
         )?;
-        if let Some(target) = self.next_target.clone()
-            && !self.prepared.as_ref().is_some_and(|(current, stream)| {
-                current.track_id == target.track_id && stream.matches(&target.key)
-            })
-        {
-            let _ = self.resolver.start(target, self.credentials.as_ref());
+        if let NextTrack::Resolving(target) = &self.next {
+            let _ = self
+                .resolver
+                .start(target.clone(), self.credentials.as_ref());
         }
         Ok(())
     }
@@ -656,7 +692,10 @@ impl Actor<'_> {
             .pending_play
             .as_ref()
             .and_then(|play| play.stream.as_ref());
-        let prepared = self.prepared.as_ref().map(|(_, stream)| stream);
+        let prepared = match &self.next {
+            NextTrack::Resolved { stream, .. } => Some(stream),
+            _ => None,
+        };
         play.into_iter()
             .chain(prepared)
             .filter_map(ResolvedStream::opens_at)
@@ -667,45 +706,68 @@ impl Actor<'_> {
     fn append_prepared(&mut self) -> Result<()> {
         // A full preparation can finish while a native click is resolving. Hold
         // it until that click loads, so append cannot replace its pending load.
-        if self.pending_play.is_none()
-            && let Some((target, stream)) = &self.prepared
-            && self.state.upcoming != Some(target.track_id)
-            // After a natural transition the prepared song is already playing.
-            && self.state.current != Some(target.track_id)
-            // mpv would open it at the end of the current song, maybe too early.
-            && stream.opens_at().is_none()
-        {
-            let mut command = load_command(
-                &stream.url,
-                "",
-                stream.gain_db,
-                PlayOptions {
-                    quality: target.key.quality,
-                    video: target.key.video,
-                    ..Default::default()
-                },
-            );
-            command["flags"] = json!("append");
-            self.state.upcoming = Some(target.track_id);
-            self.state.load_captions(target.track_id, stream);
-            self.connection
-                .command(command, Some(json!(format!("prepare:{}", target.track_id))))?;
-            #[cfg(test)]
-            let _ = self.events.send_blocking(PlayerEvent::Prepared {
-                video_id: stream.key.url.rsplit_once("v=").unwrap().1.to_owned(),
-            });
+        if self.pending_play.is_some() {
+            return Ok(());
         }
+        let ready = matches!(
+            &self.next,
+            NextTrack::Resolved { target, stream }
+                if self.state.current != Some(target.track_id) && stream.opens_at().is_none()
+        );
+        if !ready {
+            return Ok(());
+        }
+        let NextTrack::Resolved { target, stream } =
+            std::mem::replace(&mut self.next, NextTrack::None)
+        else {
+            return Ok(());
+        };
+        let mut command = load_command(
+            &stream.url,
+            "",
+            stream.gain_db,
+            PlayOptions {
+                quality: target.key.quality,
+                video: target.key.video,
+                ..Default::default()
+            },
+        );
+        command["flags"] = json!("append");
+        let track_id = target.track_id;
+        #[cfg(test)]
+        let video_id = stream.key.url.rsplit_once("v=").unwrap().1.to_owned();
+        self.state.upcoming = Some(track_id);
+        self.state.load_captions(track_id, &stream);
+        self.next = NextTrack::Appended { target, stream };
+        self.connection
+            .command(command, Some(json!(format!("prepare:{track_id}"))))?;
+        #[cfg(test)]
+        let _ = self
+            .events
+            .send_blocking(PlayerEvent::Prepared { video_id });
         Ok(())
     }
 
     fn refresh_expired_preparation(&mut self) -> Result<()> {
-        if let Some((target, _)) = self.prepared.take_if(|(target, stream)| {
+        let expired = self.next.resolved().is_some_and(|(target, stream)| {
             self.state.current != Some(target.track_id) && SystemTime::now() >= stream.expires
-        }) {
-            self.state.discard_upcoming();
-            self.connection.command(json!(["playlist-clear"]), None)?;
-            let _ = self.resolver.start(target, self.credentials.as_ref());
+        });
+        if !expired {
+            return Ok(());
         }
+        let (NextTrack::Resolved { target, .. } | NextTrack::Appended { target, .. }) =
+            std::mem::replace(&mut self.next, NextTrack::None)
+        else {
+            return Ok(());
+        };
+        self.state.discard_upcoming();
+        self.connection.command(json!(["playlist-clear"]), None)?;
+        if self.pending_play.is_none() {
+            let _ = self
+                .resolver
+                .start(target.clone(), self.credentials.as_ref());
+        }
+        self.next = NextTrack::Resolving(target);
         Ok(())
     }
 
@@ -748,8 +810,7 @@ impl Actor<'_> {
     }
 
     fn deliver_account_notice(&mut self) {
-        if self.state.loaded
-            && self.state.current == self.state.desired
+        if self.state.loaded_track().is_some()
             && let Some(message) = self.account_notice.take()
         {
             // Activation and stream replacement clear transient UI notices.
@@ -765,12 +826,9 @@ impl Actor<'_> {
     /// reload it, still paused, at the same position.
     fn watch_paused_stream(&mut self) {
         let state = &self.state;
-        let paused_track = state.current.filter(|id| {
-            state.paused
-                && state.loaded
-                && state.desired == Some(*id)
-                && self.pending_play.is_none()
-        });
+        let paused_track = state
+            .loaded_track()
+            .filter(|_| state.paused && self.pending_play.is_none());
         if paused_track != self.paused_stream.map(|(id, _)| id) {
             self.paused_stream = paused_track.map(|id| {
                 let path = self
@@ -808,8 +866,8 @@ impl Actor<'_> {
     /// wall-clock time, which a monotonic wait doesn't follow across clock
     /// changes or suspend, so recheck it at least once a minute.
     fn expiry(&self) -> Option<Instant> {
-        self.prepared
-            .as_ref()
+        self.next
+            .resolved()
             .filter(|(target, _)| self.state.current != Some(target.track_id))
             .map(|(_, stream)| stream.expires)
             .into_iter()
@@ -1410,6 +1468,246 @@ pub(super) mod tests {
             true,
             AudioQuality::Normal,
             Some(VideoQuality::P2160)
+        ));
+    }
+
+    fn drain_socket_commands(mpv: &mut IpcStream) -> Vec<Value> {
+        mpv.set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let (mut bytes, mut chunk) = (Vec::new(), [0; 4096]);
+        while let Ok(count @ 1..) = mpv.read(&mut chunk) {
+            bytes.extend_from_slice(&chunk[..count]);
+        }
+        bytes
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice::<Value>(line).unwrap())
+            .collect()
+    }
+
+    fn test_actor<'a>(
+        connection: MpvConnection,
+        resolver: StreamResolver,
+        wake: &'a Arc<Waker>,
+        events: &'a async_channel::Sender<PlayerEvent>,
+        ytdlp: &'a Path,
+    ) -> Actor<'a> {
+        Actor {
+            state: PlaybackState::default(),
+            connection,
+            video: None,
+            paused_stream: None,
+            next: NextTrack::None,
+            pending_play: None,
+            resolver,
+            credentials: None,
+            account_supported: AccountSupport::Unknown,
+            account_warned: false,
+            account_notice: None,
+            quality: AudioQuality::Normal,
+            video_quality: None,
+            plugin_dir: PathBuf::new(),
+            wake,
+            events,
+            ytdlp,
+        }
+    }
+
+    #[test]
+    fn failed_pending_play_clears_resolved_next_track_and_never_appends() {
+        let (client, mut mpv) = IpcStream::pair().unwrap();
+        let (commands, _received) = command_channel().unwrap();
+        let (events, received) = async_channel::unbounded();
+        let (lookup, server) = native::tests::server(vec![
+            native::tests::homepage(),
+            include_str!("fixtures/age_restricted_player.json").into(),
+        ]);
+        let resolver = StreamResolver::new(
+            Path::new("unused"),
+            None,
+            Some(NativeResolver::new(lookup, commands.wake.clone())),
+        );
+        let mut actor = test_actor(
+            MpvConnection::new(client),
+            resolver,
+            &commands.wake,
+            &events,
+            Path::new("unused"),
+        );
+
+        actor
+            .play(
+                1,
+                "https://music.youtube.com/watch?v=dqRZDebPIGs".into(),
+                "Track 1".into(),
+                PlayOptions::default(),
+            )
+            .unwrap();
+        // Drain the initial stop command from play().
+        assert_eq!(socket_message(&mut mpv)["command"], json!(["stop"]));
+
+        // Simulate Track 2 already resolved while Track 1 is still pending.
+        let track_2_key = StreamKey {
+            url: "https://music.youtube.com/watch?v=abcdefghijk".into(),
+            quality: AudioQuality::Normal,
+            video: None,
+        };
+        let track_2 = PreparedTarget {
+            lane: ResolverLane::Full,
+            key: track_2_key.clone(),
+            track_id: 2,
+            preparing: true,
+        };
+        let stream_2 = ResolvedStream {
+            key: track_2_key,
+            url: "https://rr1.googlevideo.com/track2".into(),
+            gain_db: 0.,
+            expires: SystemTime::now() + Duration::from_secs(600),
+            available: None,
+            captions: None,
+        };
+        actor.next = NextTrack::Resolved {
+            target: track_2,
+            stream: stream_2,
+        };
+
+        // Wait for Track 1's lookup to fail.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            actor.load_resolved().unwrap();
+            if let Ok(event) = received.try_recv() {
+                assert!(matches!(event, PlayerEvent::AgeRestricted { track_id: 1 }));
+                break;
+            }
+            assert!(Instant::now() < deadline, "Track 1 lookup did not fail");
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        assert!(matches!(actor.next, NextTrack::None));
+        actor.append_prepared().unwrap();
+        assert!(
+            drain_socket_commands(&mut mpv).is_empty(),
+            "failed pending_play must never append Track 2 into a stopped mpv"
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn adopting_already_loaded_prefetched_track_does_not_duplicate_sub_add() {
+        let (client, mut mpv) = IpcStream::pair().unwrap();
+        let (commands, _received) = command_channel().unwrap();
+        let (events, received) = async_channel::unbounded();
+        let resolver = StreamResolver::new(
+            Path::new("unused"),
+            None,
+            Some(NativeResolver::new(
+                native::Lookup::new().unwrap(),
+                commands.wake.clone(),
+            )),
+        );
+        let mut actor = test_actor(
+            MpvConnection::new(client),
+            resolver,
+            &commands.wake,
+            &events,
+            Path::new("unused"),
+        );
+        actor.state.captions_enabled = true;
+
+        let captions = "https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&lang=en&fmt=vtt";
+        let key = StreamKey {
+            url: "https://music.youtube.com/watch?v=dQw4w9WgXcQ".into(),
+            quality: AudioQuality::Normal,
+            video: Some(VideoQuality::P720),
+        };
+        let target = PreparedTarget {
+            lane: ResolverLane::Fast,
+            key: key.clone(),
+            track_id: 2,
+            preparing: true,
+        };
+        let stream = ResolvedStream {
+            key,
+            url: "https://rr1.googlevideo.com/video".into(),
+            gain_db: 0.,
+            expires: SystemTime::now() + Duration::from_secs(600),
+            available: None,
+            captions: Some(captions.into()),
+        };
+        actor.next = NextTrack::Resolved { target, stream };
+        actor.append_prepared().unwrap();
+        let _ = drain_socket_commands(&mut mpv);
+
+        // mpv acknowledges the appended entry and transitions to it naturally.
+        actor.state.message(
+            json!({"request_id": "prepare:2", "error": "success", "data": {"playlist_entry_id": 11}}),
+            &events,
+        );
+        actor.state.message(
+            json!({"event": "start-file", "playlist_entry_id": 11}),
+            &events,
+        );
+        actor
+            .state
+            .message(json!({"event": "file-loaded"}), &events);
+        actor.state.sync_loaded_file(&mut actor.connection).unwrap();
+        let initial = drain_socket_commands(&mut mpv);
+        assert_eq!(
+            initial
+                .iter()
+                .filter(|msg| msg["command"][0] == "sub-add")
+                .count(),
+            1,
+            "initial load should send sub-add once: {initial:?}"
+        );
+        while received.try_recv().is_ok() {}
+
+        // UI adopts the already-loaded prefetched track.
+        actor
+            .play(
+                2,
+                "https://music.youtube.com/watch?v=dQw4w9WgXcQ".into(),
+                "Track 2".into(),
+                PlayOptions {
+                    quality: AudioQuality::Normal,
+                    video: Some(VideoQuality::P720),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        actor.state.sync_loaded_file(&mut actor.connection).unwrap();
+        let adopted = drain_socket_commands(&mut mpv);
+        assert!(
+            !adopted.iter().any(|msg| msg["command"][0] == "sub-add"),
+            "adopting an already-loaded prefetched track must not duplicate sub-add: {adopted:?}"
+        );
+        assert!(
+            adopted
+                .iter()
+                .any(|msg| msg["request_id"] == "loaded-seekable:2"),
+            "adoption must still refresh seekable: {adopted:?}"
+        );
+        assert!(
+            adopted
+                .iter()
+                .any(|msg| msg["request_id"] == "loaded-duration:2"),
+            "adoption must still refresh duration: {adopted:?}"
+        );
+        assert_eq!(
+            adopted
+                .iter()
+                .filter(|msg| msg["command"] == json!(["set_property", "pause", false]))
+                .count(),
+            1,
+            "adoption must send pause once: {adopted:?}"
+        );
+        assert!(matches!(
+            received.try_recv(),
+            Ok(PlayerEvent::Started {
+                track_id: 2,
+                paused: false,
+                captions: true,
+            })
         ));
     }
 }

@@ -100,9 +100,17 @@ impl Lookup {
     pub(super) fn warm_up(&self) -> Result<()> {
         let epoch = self.epoch()?;
         let deadline = Instant::now() + BUDGET;
-        self.visitor_data(false, deadline, epoch)?;
         let empty = reqwest::Url::parse(&self.player)?.join("/generate_204")?;
-        self.send(self.client.head(empty), deadline).map(drop)
+        let (visitor, preconnect) = std::thread::scope(|scope| {
+            let preconnect = scope.spawn(|| self.send(self.client.head(empty), deadline).map(drop));
+            let visitor = self.visitor_data(false, deadline, epoch);
+            let preconnect = preconnect
+                .join()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Native preconnect thread panicked")));
+            (visitor, preconnect)
+        });
+        visitor?;
+        preconnect
     }
 
     /// The current account session, unless a failure paused native lookups.
@@ -1111,7 +1119,65 @@ pub(super) mod tests {
 
     #[test]
     fn warm_up_caches_the_visitor_for_the_first_click_and_waits_out_a_pause() {
-        let (lookup, server) = self::server(vec![homepage(), String::new(), fixture().to_string()]);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let lookup = lookup_at(&format!("http://{}", listener.local_addr().unwrap()));
+        let server = thread::spawn(move || {
+            let read_request = |stream: &mut std::net::TcpStream| -> Value {
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut input = BufReader::new(&*stream);
+                let mut line = String::new();
+                input.read_line(&mut line).unwrap();
+                let mut headers = serde_json::Map::new();
+                loop {
+                    let mut header = String::new();
+                    input.read_line(&mut header).unwrap();
+                    if header == "\r\n" {
+                        break;
+                    }
+                    let (name, value) = header.trim().split_once(':').unwrap();
+                    headers.insert(name.to_lowercase(), json!(value.trim()));
+                }
+                assert!(!headers.contains_key("cookie"));
+                let count = headers
+                    .get("content-length")
+                    .and_then(Value::as_str)
+                    .map_or(0, |length| length.parse().unwrap());
+                let mut body = vec![0; count];
+                input.read_exact(&mut body).unwrap();
+                let body = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
+                json!({"request": line, "headers": headers, "body": body})
+            };
+            let reply = |stream: &mut std::net::TcpStream, body: &str| {
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            };
+            // Accept both warm-up connections before replying to either, proving
+            // visitor fetch and player-host preconnect run concurrently.
+            let (mut first, _) = listener.accept().unwrap();
+            let first_request = read_request(&mut first);
+            let (mut second, _) = listener.accept().unwrap();
+            let second_request = read_request(&mut second);
+            for (stream, request) in [(&mut first, &first_request), (&mut second, &second_request)]
+            {
+                let line = request["request"].as_str().unwrap();
+                let body = if line.starts_with("GET / ") {
+                    homepage()
+                } else {
+                    String::new()
+                };
+                reply(stream, &body);
+            }
+            let (mut third, _) = listener.accept().unwrap();
+            let third_request = read_request(&mut third);
+            reply(&mut third, &fixture().to_string());
+            vec![first_request, second_request, third_request]
+        });
         lookup.warm_up().unwrap();
         // The click sends only the player request. A second page load would get
         // the player response and fail.
@@ -1119,18 +1185,20 @@ pub(super) mod tests {
             .lookup("abcdefghijk", AudioQuality::Normal, None)
             .unwrap();
         let requests = server.join().unwrap();
+        let warm_up_lines: Vec<_> = requests[..2]
+            .iter()
+            .map(|request| request["request"].as_str().unwrap())
+            .collect();
         assert!(
-            requests[0]["request"]
-                .as_str()
-                .unwrap()
-                .starts_with("GET / ")
+            warm_up_lines.iter().any(|line| line.starts_with("GET / ")),
+            "{warm_up_lines:?}"
         );
         // Warming up opens the player host's connection with an empty request.
         assert!(
-            requests[1]["request"]
-                .as_str()
-                .unwrap()
-                .starts_with("HEAD /generate_204 ")
+            warm_up_lines
+                .iter()
+                .any(|line| line.starts_with("HEAD /generate_204 ")),
+            "{warm_up_lines:?}"
         );
         assert_eq!(
             requests[2]["headers"]["x-goog-visitor-id"],
