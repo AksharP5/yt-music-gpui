@@ -1,5 +1,5 @@
 use crate::{
-    app::{HEADER_HEIGHT, Hinted, icon, left_to_right},
+    app::{HEADER_HEIGHT, Hinted, KeyboardControl, icon, left_to_right},
     auth::{self, Session},
     catalog::{Catalog, CreditRun, Item, Rating, Track},
     input::{InputEvent, SearchInput},
@@ -1038,6 +1038,7 @@ impl Render for SearchBox {
                 view.pl(px(10.)).child(
                     div()
                         .id("search-back")
+                        .icon_keyboard_control()
                         .size(px(32.))
                         .mr(px(-5.))
                         .flex_shrink_0()

@@ -721,7 +721,9 @@ impl Music {
             return;
         };
         self.open_track_menu(track, None, window, cx);
-        if let Some(Overlay::Track { queue_entry, .. }) = &mut self.overlay {
+        if let Some(overlay) = &mut self.overlay
+            && let Overlay::Track { queue_entry, .. } = &mut overlay.kind
+        {
             *queue_entry = Some(dialogs::QueueMenuEntry {
                 index,
                 tracks: Arc::downgrade(&self.library.queue.tracks),
@@ -775,9 +777,9 @@ impl Music {
             }
             cx.stop_propagation();
             view.open_track_menu(key_track.clone(), None, window, cx);
-            if view.overlay.is_some() {
+            if let Some(overlay) = &mut view.overlay {
                 // Under the row, as a menu button's menu opens under the button.
-                view.overlay_button = Some(bounds.get());
+                overlay.placement = Some(OverlayPlacement::Button(bounds.get()));
             }
         }))
         .on_click(cx.listener(move |view, _, _, cx| view.play_recommendation(index, cx)))

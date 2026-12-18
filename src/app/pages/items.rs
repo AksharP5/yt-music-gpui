@@ -938,7 +938,7 @@ impl Music {
             // A guest's Dislike opens its sign-in prompt over the button. GPUI keeps a
             // tooltip showing while the still pointer rests on a covered control, so the
             // button gives its tooltip up while the prompt is open.
-            if matches!(self.overlay, Some(Overlay::SignInPrompt(_))) {
+            if matches!(self.overlay_kind(), Some(Overlay::SignInPrompt(_))) {
                 ""
             } else if disliked {
                 "Remove dislike"
@@ -954,10 +954,14 @@ impl Music {
             // The web hangs a guest's sign-in prompt below the Like and Dislike pair. From
             // the keyboard the pointer may be anywhere, so anchor to the pair instead.
             if let ClickEvent::Keyboard(key) = click
-                && matches!(view.overlay, Some(Overlay::SignInPrompt(_)))
+                && let Some(overlay) = &mut view.overlay
+                && matches!(overlay.kind, Overlay::SignInPrompt(_))
             {
                 let pair_left = key.bounds.left() - px(36. + 2.5);
-                view.overlay_anchor = Some(point(pair_left, key.bounds.bottom()));
+                overlay.placement = Some(OverlayPlacement::Pointer(point(
+                    pair_left,
+                    key.bounds.bottom(),
+                )));
             }
         }));
         (like, dislike)
@@ -1232,12 +1236,12 @@ impl Music {
             .relative()
             .w(px(width))
             .h(px(height))
-            .rounded(px(8.))
+            .rounded(px(4.))
             .when(artist, |d| d.rounded_full())
             .overflow_hidden()
             .bg(self.theme.raised);
         // GPUI clips children to rectangles, so the image carries its own corners.
-        let radius = if artist { width / 2. } else { 8. };
+        let radius = if artist { width / 2. } else { 4. };
         art = if let Some(image) = image {
             art.child(
                 img(image)
@@ -1919,7 +1923,9 @@ impl Music {
         let menu = self
             .row_menu_button(("track-menu", index), cx, move |view, window, cx| {
                 view.open_track_menu(menu_track.clone(), Some(index), window, cx);
-                view.menu_tab_target = menu_like.clone();
+                if let Some(overlay) = &mut view.overlay {
+                    overlay.menu_tab_target = menu_like.clone();
+                }
             })
             .size(px(36.));
         if menu_only {

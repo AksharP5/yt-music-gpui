@@ -839,7 +839,7 @@ impl Music {
 
     /// A dialog's scrolling body. Menus move between their items, and text fields keep the keys.
     fn dialog_scroller(&self) -> Option<Scroller> {
-        match self.overlay.as_ref()? {
+        match self.overlay_kind()? {
             Overlay::PlaylistPicker { .. } => Some(Scroller::from(&self.picker_scroll)),
             Overlay::Help
             | Overlay::Settings

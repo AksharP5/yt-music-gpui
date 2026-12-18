@@ -273,7 +273,9 @@ impl Music {
     ) {
         let anchor = window.mouse_position();
         self.open_overlay(Overlay::SignInPrompt(prompt), window, cx);
-        self.overlay_anchor = Some(anchor);
+        if let Some(overlay) = &mut self.overlay {
+            overlay.placement = Some(OverlayPlacement::Pointer(anchor));
+        }
     }
 
     /// music.youtube.com's anchored blue sign-in popover before launching browser sign-in.
@@ -341,7 +343,7 @@ impl Music {
         // The web hangs the prompt from the menu button that opened it: below the button,
         // or above when there's no room, lined up with its left edge, or with its right edge
         // when that would run past the window.
-        if let Some(button) = self.overlay_button {
+        if let Some(button) = self.overlay.as_ref().and_then(OpenOverlay::button_bounds) {
             let left = if button.left() + px(WIDTH) <= viewport.width {
                 button.left()
             } else {
@@ -369,7 +371,7 @@ impl Music {
                 .into_any_element();
         }
         let ratings = self.rating_bounds.get();
-        let (position, anchor) = match self.overlay_anchor {
+        let (position, anchor) = match self.overlay.as_ref().and_then(OpenOverlay::pointer) {
             Some(pointer) => (pointer, Anchor::TopLeft),
             // Only the player bar's Dislike opens without a pointer anchor. The web shows
             // its prompt just above the bar's Like and Dislike.

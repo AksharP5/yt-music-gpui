@@ -287,7 +287,7 @@ pub struct Music {
     /// A pending redraw of the seek bar for a buffering change, at most one a second.
     buffered_redraw: Option<Task<()>>,
     player_page: PlayerPage,
-    overlay: Option<Overlay>,
+    overlay: Option<OpenOverlay>,
     settings_section: SettingsSection,
     /// Below 616px Settings opens on its list of sections, as on the web, until one is picked.
     settings_listed: bool,
@@ -299,10 +299,6 @@ pub struct Music {
     /// About's update action, its two toggles and Project website, so Tab can bring the
     /// focused one into view.
     about_controls: [FocusHandle; 4],
-    overlay_anchor: Option<Point<Pixels>>,
-    /// The "More options" button whose menu is open, so the menu can align to it.
-    overlay_button: Option<Bounds<Pixels>>,
-    more_button: Option<(ElementId, Rc<Cell<Bounds<Pixels>>>)>,
     overlay_focus: FocusHandle,
     menu_scroll: ScrollHandle,
     /// The open dialog's scrolling body.
@@ -312,19 +308,9 @@ pub struct Music {
     picker_scroll: UniformListScrollHandle,
     settings_focus: FocusHandle,
     settings_selection_focus: FocusHandle,
-    /// The control focused when the overlay opened, which regains focus when it closes.
-    overlay_opener: Option<FocusHandle>,
-    /// A click on a More button opened the overlay, rather than a key.
-    overlay_clicked: bool,
     /// A click opened the menu that just closed and handed focus back to its More button.
     /// The web shows no focus ring there, so More buttons hide theirs until Tab moves on.
     quiet_menu_button: bool,
-    /// Enter went to a page control while a sign-in prompt stayed open. Like a click
-    /// outside, it closes the prompt once the control has acted, as on the web.
-    prompt_enter: bool,
-    /// Where Tab goes from a More menu opened with a key: a song row's Like, as on the web.
-    menu_tab_target: Option<FocusHandle>,
-    overlay_subscription: Option<Subscription>,
     drag: Option<Drag>,
     seek_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// The player bar's Like and Dislike pair, empty while it is hidden.

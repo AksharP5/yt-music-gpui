@@ -692,7 +692,7 @@ impl Music {
     ) -> Div {
         let theme = self.theme;
         let playlist = kind == PageSort::Playlist;
-        let open = matches!(self.overlay, Some(Overlay::PageSort(open)) if open == kind);
+        let open = matches!(self.overlay_kind(), Some(Overlay::PageSort(open)) if *open == kind);
         let owner = open.then(|| cx.weak_entity());
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let measured = bounds.clone();
@@ -710,8 +710,10 @@ impl Music {
                             let owner = owner.clone();
                             window.defer(cx, move |window, cx| {
                                 let _ = owner.update(cx, |view, cx| {
-                                    if matches!(view.overlay, Some(Overlay::PageSort(open)) if open == kind) {
-                                        view.overlay_opener = None;
+                                    if let Some(overlay) = &mut view.overlay
+                                        && matches!(overlay.kind, Overlay::PageSort(open) if open == kind)
+                                    {
+                                        overlay.opener = None;
                                         view.close_overlay(window, cx);
                                     }
                                 });
@@ -724,7 +726,7 @@ impl Music {
                 .inset_0(),
             )
             .on_click(cx.listener(move |view, _, window, cx| {
-                if matches!(view.overlay, Some(Overlay::PageSort(open)) if open == kind) {
+                if matches!(view.overlay_kind(), Some(Overlay::PageSort(open)) if *open == kind) {
                     view.close_overlay(window, cx);
                 } else {
                     view.open_overlay(Overlay::PageSort(kind), window, cx);
@@ -1245,7 +1247,7 @@ impl Music {
         if (!guest_empty || filtered) && !title_scrolls {
             content = self.library_filters(content, inset, false, cx);
         }
-        if !matches!(self.overlay, Some(Overlay::SignIn { .. }))
+        if !matches!(self.overlay_kind(), Some(Overlay::SignIn { .. }))
             && let Some(error) = self
                 .error
                 .as_ref()

@@ -225,9 +225,11 @@ impl Music {
             while let Ok(event) = text_events.recv().await {
                 if view
                     .update(cx, |view, cx| {
-                        if matches!(&view.overlay, Some(Overlay::SongText { id, .. }) if *id == event.id) {
+                        if matches!(view.overlay_kind(), Some(Overlay::SongText { id, .. }) if *id == event.id)
+                        {
                             if event.session_rejected { view.refresh_session(false, cx); }
-                            if let Some(Overlay::SongText { content, .. }) = &mut view.overlay {
+                            if let Some(Overlay::SongText { content, .. }) = view.overlay_kind_mut()
+                            {
                                 *content = Some(event.result);
                             }
                             cx.notify();
@@ -473,15 +475,13 @@ impl Music {
             buffered: None,
             buffered_redraw: None,
             player_page: PlayerPage::start(cx),
-            overlay: (startup == Startup::Connect).then_some(Overlay::SignIn { error: None }),
+            overlay: (startup == Startup::Connect)
+                .then(|| OpenOverlay::new(Overlay::SignIn { error: None })),
             settings_section: SettingsSection::General,
             settings_listed: true,
             settings_categories: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             settings_category_stop: None,
             about_controls: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
-            overlay_anchor: None,
-            overlay_button: None,
-            more_button: None,
             overlay_focus: cx.focus_handle(),
             page_start: cx.focus_handle(),
             menu_scroll: ScrollHandle::new(),
@@ -491,12 +491,7 @@ impl Music {
             picker_scroll: UniformListScrollHandle::new(),
             settings_focus: cx.focus_handle(),
             settings_selection_focus: cx.focus_handle().tab_stop(true),
-            overlay_opener: None,
-            overlay_clicked: false,
             quiet_menu_button: false,
-            prompt_enter: false,
-            menu_tab_target: None,
-            overlay_subscription: None,
             drag: None,
             seek_bounds: Rc::new(Cell::new(Bounds::default())),
             rating_bounds: Rc::new(Cell::new(Bounds::default())),

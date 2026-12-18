@@ -342,7 +342,7 @@ impl Music {
             if self.player_page.tab == PlayerTab::Comments && self.player_page.comments.cancel() {
                 self.player_page.worker.cancel();
             }
-            if matches!(self.overlay, Some(Overlay::CommentSort)) {
+            if matches!(self.overlay_kind(), Some(Overlay::CommentSort)) {
                 self.drop_overlay(cx);
             }
             self.player_page.tab = tab;
@@ -736,7 +736,7 @@ impl Music {
     /// A playback error over the media, unless Up next or a dialog already shows it.
     fn player_error(&self, cx: &mut Context<Self>) -> Option<Div> {
         let error = self.error.as_deref().filter(|error| {
-            !matches!(self.overlay, Some(Overlay::SignIn { .. }))
+            !matches!(self.overlay_kind(), Some(Overlay::SignIn { .. }))
                 && self.visible_queue_error() != Some(*error)
         })?;
         Some(
@@ -1124,7 +1124,7 @@ impl Music {
             match self.player_page.tab {
                 PlayerTab::UpNext => return self.up_next(window, cx),
                 PlayerTab::Comments => {
-                    self.load_comments();
+                    self.load_comments(cx);
                     return self.comments_tab(side, window, cx);
                 }
                 PlayerTab::Lyrics => (

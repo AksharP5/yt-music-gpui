@@ -304,7 +304,10 @@ impl Music {
                                         window,
                                         cx,
                                     );
-                                    view.overlay_button = Some(save_bounds.get());
+                                    if let Some(overlay) = &mut view.overlay {
+                                        overlay.placement =
+                                            Some(OverlayPlacement::Button(save_bounds.get()));
+                                    }
                                     return;
                                 }
                                 view.playlist_picker(vec![track.clone()], window, cx);

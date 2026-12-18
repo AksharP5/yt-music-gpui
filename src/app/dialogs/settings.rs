@@ -449,9 +449,11 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(Overlay::SettingChoices(_, opener, _)) = &mut self.overlay {
+        if let Some(overlay) = &mut self.overlay
+            && let Overlay::SettingChoices(_, opener, _) = &mut overlay.kind
+        {
             return_focus(opener.take(), &self.overlay_focus, window, cx);
-            self.overlay = Some(Overlay::Settings);
+            overlay.kind = Overlay::Settings;
             cx.notify();
         }
     }
@@ -462,7 +464,7 @@ impl Music {
         kind: SettingMenu,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let (field_bounds, open) = match &self.overlay {
+        let (field_bounds, open) = match self.overlay_kind() {
             Some(Overlay::SettingChoices(menu, _, bounds)) if *menu == kind => {
                 (bounds.clone(), true)
             }
@@ -525,11 +527,13 @@ impl Music {
                         Transformation::rotate(Radians(-std::f32::consts::FRAC_PI_2)),
                     ))
                     .on_click(cx.listener(move |view, _, window, cx| {
-                        view.overlay = Some(Overlay::SettingChoices(
-                            kind,
-                            window.focused(cx),
-                            field_bounds.clone(),
-                        ));
+                        if let Some(overlay) = &mut view.overlay {
+                            overlay.kind = Overlay::SettingChoices(
+                                kind,
+                                window.focused(cx),
+                                field_bounds.clone(),
+                            );
+                        }
                         view.menu_scroll = ScrollHandle::new();
                         if let Some(index) = kind.selected_index(&view.library) {
                             view.menu_scroll.scroll_to_item(index);
@@ -583,7 +587,9 @@ impl Music {
                         view.settings_section = section;
                         view.settings_category_stop = None;
                         view.settings_listed = false;
-                        view.overlay = Some(Overlay::Settings);
+                        if let Some(overlay) = &mut view.overlay {
+                            overlay.kind = Overlay::Settings;
+                        }
                         cx.notify();
                     })),
             );
@@ -921,7 +927,8 @@ impl Music {
             .absolute()
             .inset_0()
             .child(self.backdrop(body.into_any_element(), cx));
-        if let Some(Overlay::SettingChoices(kind, _, ref field)) = self.overlay {
+        if let Some(Overlay::SettingChoices(kind, _, field)) = self.overlay_kind() {
+            let kind = *kind;
             let field = field.get();
             let selected = kind.selected_index(&self.library);
             let choices = match kind {

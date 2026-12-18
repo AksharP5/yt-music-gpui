@@ -626,25 +626,31 @@ impl Music {
         true
     }
 
-    pub(super) fn load_comments(&mut self) {
+    pub(super) fn load_comments(&mut self, cx: &mut Context<Self>) {
         let Some(current) = self.library.queue.current() else {
             return;
         };
         let track = current.id.clone();
         let session = self.account.as_ref().map(|account| account.session.clone());
-        let state = &mut self.player_page.comments;
-        if state.track != track || !same_session(state.session.as_ref(), session.as_ref()) {
-            if state.cancel() {
-                self.player_page.worker.cancel();
+        let reset = {
+            let state = &mut self.player_page.comments;
+            if state.track != track || !same_session(state.session.as_ref(), session.as_ref()) {
+                if state.cancel() {
+                    self.player_page.worker.cancel();
+                }
+                *state = State::new();
+                state.track = track;
+                state.session = session;
+                true
+            } else {
+                false
             }
-            *state = State::new();
-            state.track = track;
-            state.session = session;
-            if matches!(self.overlay, Some(Overlay::CommentSort)) {
-                // Its options belonged to the previous song; focus falls back to the page.
-                self.overlay = None;
-            }
+        };
+        if reset && matches!(self.overlay_kind(), Some(Overlay::CommentSort)) {
+            // Its options belonged to the previous song; focus falls back to the page.
+            self.drop_overlay(cx);
         }
+        let state = &self.player_page.comments;
         if state.loaded || state.pending.is_some() || state.error.is_some() {
             return;
         }
@@ -749,7 +755,7 @@ impl Music {
                 )
             })
             .collect::<Vec<_>>();
-        let menu = matches!(self.overlay, Some(Overlay::CommentSort));
+        let menu = matches!(self.overlay_kind(), Some(Overlay::CommentSort));
         let sort_bounds = state.sort_bounds.clone();
         let rows = state.list.clone();
         let timer_fired = state.image_timer_fired.clone();
@@ -960,7 +966,7 @@ impl Music {
                                 .justify_center()
                                 .child(icon("sort", 24., rgb(0xf1f1f1).into()).flex_shrink_0())
                                 .on_click(cx.listener(|view, _, window, cx| {
-                                    if matches!(view.overlay, Some(Overlay::CommentSort)) {
+                                    if matches!(view.overlay_kind(), Some(Overlay::CommentSort)) {
                                         view.close_overlay(window, cx);
                                     } else {
                                         view.open_overlay(Overlay::CommentSort, window, cx);
@@ -2146,7 +2152,7 @@ mod tests {
                     })?;
                     wait_for_presented_frame(window, cx).await;
                     window.update(cx, |music, window, _| {
-                        assert!(matches!(music.overlay, Some(Overlay::CommentSort)));
+                        assert!(matches!(music.overlay_kind(), Some(Overlay::CommentSort)));
                         assert!(music.player_page.comments.sorts[0].selected);
                         assert!(music.player_page.comments.focus[&Control::SortOption(0)].is_focused(window));
                         capture_panel(music, window, "sort");

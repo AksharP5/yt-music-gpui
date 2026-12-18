@@ -422,7 +422,7 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                 assert_eq!(serde_json::to_value(requested).unwrap(), serde_json::to_value(&profile).unwrap());
                 view.read_browser_account(cx);
                 assert!(commands.is_empty(), "Repeated activation must not duplicate an in-flight read");
-                view.overlay = Some(Overlay::SignIn { error: None });
+                view.overlay = Some(crate::app::OpenOverlay::new(Overlay::SignIn { error: None }));
                 view.close_overlay(window, cx);
                 assert!(view.overlay.is_none());
                 assert!(cancelled.is_cancelled());
@@ -1317,7 +1317,7 @@ fn guest_startup(startup: Startup) -> Result<()> {
                     let account::Command::Connect(operation) = commands.try_recv().unwrap() else {
                         panic!("Connect must open sign-in without restoring saved credentials")
                     };
-                    assert!(matches!(view.overlay, Some(Overlay::SignIn { .. })));
+                    assert!(matches!(view.overlay_kind(), Some(Overlay::SignIn { .. })));
                     operation
                 } else {
                     assert!(commands.is_empty(), "Guest must not read saved credentials");
@@ -1616,7 +1616,7 @@ fn missing_keyring_offers_to_save_the_session_in_a_file() -> Result<()> {
                         cx,
                     );
                     assert!(
-                        matches!(&view.overlay, Some(Overlay::NoKeyring(offered)) if Arc::ptr_eq(offered, &current))
+                        matches!(view.overlay_kind(), Some(Overlay::NoKeyring(offered)) if Arc::ptr_eq(offered, &current))
                     );
                     assert!(view.error.is_none());
                 })
@@ -1631,7 +1631,7 @@ fn missing_keyring_offers_to_save_the_session_in_a_file() -> Result<()> {
                     !matches!(view.route, Route::Search(_)),
                     "Enter must not submit a search behind the account-storage prompt"
                 );
-                assert!(matches!(view.overlay, Some(Overlay::NoKeyring(_))));
+                assert!(matches!(view.overlay_kind(), Some(Overlay::NoKeyring(_))));
                 assert!(commands.is_empty());
             })
             .unwrap();
@@ -1692,7 +1692,7 @@ fn browser_open_failure_stays_in_its_sign_in_dialog() -> Result<()> {
                         cx,
                     );
                     assert!(view.account_operation.is_none());
-                    assert!(matches!(&view.overlay, Some(Overlay::SignIn { error }) if error.as_deref() == Some(SIGN_IN_ERROR)));
+                    assert!(matches!(view.overlay_kind(), Some(Overlay::SignIn { error }) if error.as_deref() == Some(SIGN_IN_ERROR)));
                 })
                 .unwrap();
             wait_for_presented_frame(window, cx).await;
@@ -1733,7 +1733,7 @@ fn browser_sign_in_can_be_checked_without_refocusing_the_app() -> Result<()> {
         };
         window
             .update(cx, |view, window, cx| {
-                assert!(matches!(view.overlay, Some(Overlay::SignIn { .. })));
+                assert!(matches!(view.overlay_kind(), Some(Overlay::SignIn { .. })));
                 let profile: BrowserProfile = serde_json::from_value(json!({
                     "browser":"Synthetic browser", "name":"Synthetic profile", "path":"/synthetic/profile"
                 })).unwrap();
@@ -1864,7 +1864,7 @@ fn playlist_picker_keeps_its_selection_when_the_account_reconnects() -> Result<(
                 &view.account.as_ref().unwrap().session,
                 &renewed
             ));
-            let Some(Overlay::PlaylistPicker { tracks, .. }) = &view.overlay else {
+            let Some(Overlay::PlaylistPicker { tracks, .. }) = view.overlay_kind() else {
                 panic!("Reconnecting the same account closed the destination picker");
             };
             assert_eq!(tracks[0].title, "00000000000");
@@ -1940,7 +1940,7 @@ fn restoring_an_account_dismisses_the_open_settings_dropdown() -> Result<()> {
         key(window, cx, "?").await;
         window
             .update(cx, |view, _, _| {
-                assert!(matches!(view.overlay, Some(Overlay::Help)))
+                assert!(matches!(view.overlay_kind(), Some(Overlay::Help)))
             })
             .unwrap();
         key(window, cx, "escape").await;

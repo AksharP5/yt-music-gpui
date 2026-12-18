@@ -153,7 +153,7 @@ fn menu_keys_open_a_focused_autoplay_songs_menu() -> anyhow::Result<()> {
             });
             ui.frame().await;
             ui.key(menu_key).await;
-            ui.update(|view, _, _| match &view.overlay {
+            ui.update(|view, _, _| match view.overlay_kind() {
                 Some(Overlay::Track { track, .. }) => assert_eq!(track.title, "Autoplay 3"),
                 _ => panic!("{menu_key} must open the focused autoplay song's menu"),
             });
@@ -235,7 +235,7 @@ fn tab_reaches_a_stacked_playlist_header_before_its_songs() -> anyhow::Result<()
         ui.update(|view, _, _| {
             assert!(matches!(&view.route, Route::Browse(link) if link.id == "VLtest"));
             assert!(
-                matches!(view.overlay, Some(Overlay::Collection(_))),
+                matches!(view.overlay_kind(), Some(Overlay::Collection(_))),
                 "Shift+Tab from the songs must reach the header's menu"
             );
         });
@@ -354,7 +354,7 @@ fn settings_dropdown_arrows_start_at_the_selected_option() -> anyhow::Result<()>
                 }
                 ui.update(|view, _, _| {
                     assert!(
-                        matches!(view.overlay, Some(Overlay::SettingChoices(..))),
+                        matches!(view.overlay_kind(), Some(Overlay::SettingChoices(..))),
                         "{label} menu is open"
                     );
                     assert_eq!(current(view), before, "{label} before Enter");
@@ -363,7 +363,7 @@ fn settings_dropdown_arrows_start_at_the_selected_option() -> anyhow::Result<()>
                 ui.update(|view, window, _| {
                     assert_eq!(current(view), after, "{label} after {keys:?} and Enter");
                     assert!(
-                        matches!(view.overlay, Some(Overlay::Settings)),
+                        matches!(view.overlay_kind(), Some(Overlay::Settings)),
                         "{label} menu closed"
                     );
                     assert!(opener.is_focused(window), "{label} focus returned");
@@ -391,7 +391,10 @@ fn open_playback_choices_follow_the_field_on_resize() -> anyhow::Result<()> {
         }
         ui.key("enter").await;
         ui.update(|view, window, _| {
-            assert!(matches!(view.overlay, Some(Overlay::SettingChoices(..))));
+            assert!(matches!(
+                view.overlay_kind(),
+                Some(Overlay::SettingChoices(..))
+            ));
             window.resize(size(px(1470.), px(800.)));
         });
         ui.frame().await;
@@ -400,7 +403,10 @@ fn open_playback_choices_follow_the_field_on_resize() -> anyhow::Result<()> {
         ui.key("escape").await;
         ui.key("enter").await;
         ui.update(|view, _, _| {
-            assert!(matches!(view.overlay, Some(Overlay::SettingChoices(..))));
+            assert!(matches!(
+                view.overlay_kind(),
+                Some(Overlay::SettingChoices(..))
+            ));
             assert_eq!(resized, view.menu_scroll.bounds());
         });
     })
@@ -446,7 +452,7 @@ fn settings_categories_are_one_tab_stop_moved_with_arrows() -> anyhow::Result<()
         ui.key("g").await;
         ui.key(",").await;
         ui.update(|view, _, _| {
-            assert!(matches!(view.overlay, Some(Overlay::Settings)));
+            assert!(matches!(view.overlay_kind(), Some(Overlay::Settings)));
             assert_eq!(view.settings_section, General);
         });
     })
@@ -1245,7 +1251,7 @@ mod focus_return {
                 prepare: sidebar_row,
                 tabs: 0,
                 open: Input::Keys(&["?"]),
-                opened: |view| matches!(view.overlay, Some(Overlay::Help)),
+                opened: |view| matches!(view.overlay_kind(), Some(Overlay::Help)),
                 close: ESCAPE,
                 back: Back::Opener,
             },
@@ -1254,7 +1260,7 @@ mod focus_return {
                 prepare: collection,
                 tabs: 10,
                 open: Input::Keys(&["enter"]),
-                opened: |view| matches!(view.overlay, Some(Overlay::Description { .. })),
+                opened: |view| matches!(view.overlay_kind(), Some(Overlay::Description { .. })),
                 close: ESCAPE,
                 back: Back::Opener,
             },
@@ -1263,7 +1269,7 @@ mod focus_return {
                 prepare: collection,
                 tabs: 13,
                 open: Input::Keys(&["enter"]),
-                opened: |view| matches!(view.overlay, Some(Overlay::Chapters(_))),
+                opened: |view| matches!(view.overlay_kind(), Some(Overlay::Chapters(_))),
                 close: BACKDROP,
                 back: Back::Opener,
             },
@@ -1272,7 +1278,7 @@ mod focus_return {
                 prepare: collection,
                 tabs: 12,
                 open: Input::Keys(&["enter"]),
-                opened: |view| matches!(view.overlay, Some(Overlay::Collection(_))),
+                opened: |view| matches!(view.overlay_kind(), Some(Overlay::Collection(_))),
                 close: ESCAPE,
                 back: Back::Opener,
             },
@@ -1281,7 +1287,7 @@ mod focus_return {
                 prepare: collection,
                 tabs: 12,
                 open: Input::Keys(&["enter"]),
-                opened: |view| matches!(view.overlay, Some(Overlay::Collection(_))),
+                opened: |view| matches!(view.overlay_kind(), Some(Overlay::Collection(_))),
                 close: &[Input::Keys(&["tab"])],
                 back: Back::Opener,
             },
@@ -1290,7 +1296,7 @@ mod focus_return {
                 prepare: collection,
                 tabs: 12,
                 open: Input::Keys(&["enter"]),
-                opened: |view| matches!(view.overlay, Some(Overlay::Collection(_))),
+                opened: |view| matches!(view.overlay_kind(), Some(Overlay::Collection(_))),
                 close: &[Input::Keys(&["shift-tab"])],
                 back: Back::Opener,
             },
@@ -1299,7 +1305,7 @@ mod focus_return {
                 prepare: collection,
                 tabs: 14,
                 open: Input::Keys(&["enter"]),
-                opened: |view| matches!(view.overlay, Some(Overlay::PlaylistForm { .. })),
+                opened: |view| matches!(view.overlay_kind(), Some(Overlay::PlaylistForm { .. })),
                 close: ESCAPE,
                 back: Back::Opener,
             },
@@ -1308,7 +1314,7 @@ mod focus_return {
                 prepare: collection,
                 tabs: 15,
                 open: Input::Keys(&["enter"]),
-                opened: |view| matches!(view.overlay, Some(Overlay::DeletePlaylist { .. })),
+                opened: |view| matches!(view.overlay_kind(), Some(Overlay::DeletePlaylist { .. })),
                 close: &[Input::Keys(&["shift-tab", "enter"])],
                 back: Back::Opener,
             },
@@ -1317,7 +1323,7 @@ mod focus_return {
                 prepare: countries,
                 tabs: 10,
                 open: Input::Keys(&["enter"]),
-                opened: |view| matches!(view.overlay, Some(Overlay::CountryPicker(_))),
+                opened: |view| matches!(view.overlay_kind(), Some(Overlay::CountryPicker(_))),
                 close: ESCAPE,
                 back: Back::Opener,
             },
@@ -1326,7 +1332,7 @@ mod focus_return {
                 prepare: songs,
                 tabs: 0,
                 open: Input::Call(open_menu),
-                opened: |view| matches!(view.overlay, Some(Overlay::Track { .. })),
+                opened: |view| matches!(view.overlay_kind(), Some(Overlay::Track { .. })),
                 close: &[Input::Keys(&["home", "down", "down", "enter"])],
                 back: Back::Opener,
             },
@@ -1335,7 +1341,7 @@ mod focus_return {
                 prepare: collection,
                 tabs: 0,
                 open: Input::Call(|view, window, cx| view.open_item_menu(0, window, cx)),
-                opened: |view| matches!(view.overlay, Some(Overlay::Track { .. })),
+                opened: |view| matches!(view.overlay_kind(), Some(Overlay::Track { .. })),
                 close: &[Input::Keys(&["home", "down", "enter", "escape"])],
                 back: Back::Opener,
             },
@@ -1349,7 +1355,7 @@ mod focus_return {
                     view.keyboard_in_use = false;
                     view.open_track_menu(page(1, false).tracks()[0].clone(), None, window, cx)
                 }),
-                opened: |view| matches!(view.overlay, Some(Overlay::Track { .. })),
+                opened: |view| matches!(view.overlay_kind(), Some(Overlay::Track { .. })),
                 close: &[Input::Call(|view, _, cx| {
                     reply(view, page(2, false), cx);
                 })],
@@ -1360,7 +1366,7 @@ mod focus_return {
                 prepare: songs,
                 tabs: 0,
                 open: Input::Call(open_account),
-                opened: |view| matches!(view.overlay, Some(Overlay::Account)),
+                opened: |view| matches!(view.overlay_kind(), Some(Overlay::Account)),
                 close: BACKDROP,
                 back: Back::Opener,
             },
@@ -1369,7 +1375,7 @@ mod focus_return {
                 prepare: songs,
                 tabs: 0,
                 open: Input::Call(open_account),
-                opened: |view| matches!(view.overlay, Some(Overlay::Account)),
+                opened: |view| matches!(view.overlay_kind(), Some(Overlay::Account)),
                 close: &[Input::Keys(&[
                     "down", "down", "down", "down", "enter", "escape",
                 ])],
@@ -1384,7 +1390,7 @@ mod focus_return {
                 },
                 tabs: 3,
                 open: Input::Keys(&["enter"]),
-                opened: |view| matches!(view.overlay, Some(Overlay::SettingChoices(..))),
+                opened: |view| matches!(view.overlay_kind(), Some(Overlay::SettingChoices(..))),
                 close: ESCAPE,
                 back: Back::Opener,
             },
@@ -1395,7 +1401,7 @@ mod focus_return {
                 open: Input::Call(|view, window, cx| {
                     view.playlist_picker(vec![view.page.tracks()[0].clone()], window, cx)
                 }),
-                opened: |view| matches!(view.overlay, Some(Overlay::PlaylistPicker { .. })),
+                opened: |view| matches!(view.overlay_kind(), Some(Overlay::PlaylistPicker { .. })),
                 close: &[Input::Keys(&["shift-tab", "enter", "escape"])],
                 back: Back::Opener,
             },
@@ -1404,7 +1410,7 @@ mod focus_return {
                 prepare: featured,
                 tabs: 0,
                 open: Input::Click(featured_save),
-                opened: |view| matches!(view.overlay, Some(Overlay::PlaylistPicker { .. })),
+                opened: |view| matches!(view.overlay_kind(), Some(Overlay::PlaylistPicker { .. })),
                 close: ESCAPE,
                 back: Back::Opener,
             },
@@ -1417,7 +1423,7 @@ mod focus_return {
                     let ratings = view.rating_bounds.get();
                     point(ratings.right() + px(34.), ratings.center().y)
                 }),
-                opened: |view| matches!(view.overlay, Some(Overlay::Track { .. })),
+                opened: |view| matches!(view.overlay_kind(), Some(Overlay::Track { .. })),
                 close: ESCAPE,
                 back: Back::Opener,
             },
@@ -1430,7 +1436,7 @@ mod focus_return {
                 tabs: 0,
                 // The wide guide's New playlist button follows its three navigation rows.
                 open: Input::Click(|_, _| point(px(120.), px(283.))),
-                opened: |view| matches!(view.overlay, Some(Overlay::PlaylistForm { .. })),
+                opened: |view| matches!(view.overlay_kind(), Some(Overlay::PlaylistForm { .. })),
                 close: ESCAPE,
                 back: Back::Opener,
             },
@@ -1439,7 +1445,7 @@ mod focus_return {
                 prepare: sidebar_row,
                 tabs: 0,
                 open: Input::Keys(&["?"]),
-                opened: |view| matches!(view.overlay, Some(Overlay::Help)),
+                opened: |view| matches!(view.overlay_kind(), Some(Overlay::Help)),
                 close: &[
                     Input::Call(|view, _, cx| {
                         view.sidebar_playlists.clear();
@@ -1468,7 +1474,7 @@ mod focus_return {
                 let opened = ui.update(|view, _, _| {
                     (row.opened)(view)
                         .then_some(())
-                        .ok_or_else(|| view.overlay.as_ref().map(std::mem::discriminant))
+                        .ok_or_else(|| view.overlay_kind().map(std::mem::discriminant))
                 });
                 if let Err(overlay) = opened {
                     failures.push(format!("{}: did not open; open: {overlay:?}", row.name));
@@ -1508,8 +1514,15 @@ mod focus_return {
                 .await
                 .unwrap();
             let button = ui.update(|view, window, _| {
-                assert!(matches!(view.overlay, Some(Overlay::SignInPrompt(_))));
-                let button = view.overlay_button.unwrap();
+                assert!(matches!(
+                    view.overlay_kind(),
+                    Some(Overlay::SignInPrompt(_))
+                ));
+                let button = view
+                    .overlay
+                    .as_ref()
+                    .and_then(crate::app::OpenOverlay::button_bounds)
+                    .unwrap();
                 assert!(button.contains(&featured_save(view, window)));
                 button
             });
@@ -1519,8 +1532,16 @@ mod focus_return {
             ui.hover(point(px(1120.), px(52.))).await;
             ui.key("enter").await;
             ui.update(|view, _, _| {
-                assert!(matches!(view.overlay, Some(Overlay::SignInPrompt(_))));
-                assert_eq!(view.overlay_button, Some(button));
+                assert!(matches!(
+                    view.overlay_kind(),
+                    Some(Overlay::SignInPrompt(_))
+                ));
+                assert_eq!(
+                    view.overlay
+                        .as_ref()
+                        .and_then(crate::app::OpenOverlay::button_bounds),
+                    Some(button)
+                );
             });
         })
     }
@@ -1553,7 +1574,7 @@ mod focus_return {
                 }
                 ui.update(|view, window, cx| {
                     assert!(
-                        matches!(view.overlay, Some(Overlay::SignInPrompt(_))),
+                        matches!(view.overlay_kind(), Some(Overlay::SignInPrompt(_))),
                         "{keys:?} leaves the prompt open"
                     );
                     assert!(
@@ -2011,7 +2032,7 @@ fn help_blocks_background_keyboard_clicks_and_restores_focus() -> anyhow::Result
         for activation in ["enter", "space"] {
             ui.key(activation).await;
             ui.update(|music, _, _| {
-                assert!(matches!(music.overlay, Some(Overlay::Help)));
+                assert!(matches!(music.overlay_kind(), Some(Overlay::Help)));
                 assert!(
                     *destination(music) == Route::Explore,
                     "Keyboard activation inside Help must not open the background playlist"
@@ -2059,7 +2080,10 @@ fn escape_closes_the_top_visible_layer() -> anyhow::Result<()> {
         ui.key(",").await;
         for (settings, drawer) in [(true, true), (false, true), (false, false)] {
             ui.update(|music, _, _| {
-                assert_eq!(matches!(music.overlay, Some(Overlay::Settings)), settings);
+                assert_eq!(
+                    matches!(music.overlay_kind(), Some(Overlay::Settings)),
+                    settings
+                );
                 assert_eq!(music.guide_drawer, drawer);
                 assert!(music.player_open);
             });
@@ -3029,7 +3053,7 @@ fn tab_carries_on_from_a_focused_row_that_scrolled_away() -> anyhow::Result<()> 
             key(window, cx, "enter").await;
             window
                 .update(cx, |view, _, _| {
-                    assert!(matches!(&view.overlay, Some(Overlay::Track { track, .. }) if track.title == "Song 1"));
+                    assert!(matches!(view.overlay_kind(), Some(Overlay::Track { track, .. }) if track.title == "Song 1"));
                 })
                 .unwrap();
             key(window, cx, "escape").await;
@@ -3084,7 +3108,7 @@ fn tab_carries_on_from_a_focused_row_that_scrolled_away() -> anyhow::Result<()> 
         hide_song_two(ui.cx).await;
         keys(&["shift-tab", "?"], ui.cx).await;
         ui.update(|view, window, cx| {
-            assert!(matches!(view.overlay, Some(Overlay::Help)));
+            assert!(matches!(view.overlay_kind(), Some(Overlay::Help)));
             assert!(view.overlay_focus.contains_focused(window, cx));
         });
         ui.key("escape").await;
@@ -3252,7 +3276,7 @@ fn tab_from_a_song_menu_opened_with_a_key_lands_on_its_like() -> anyhow::Result<
         for close in ["tab", "shift-tab"] {
             ui.key("enter").await;
             ui.update(|view, _, _| {
-                assert!(matches!(&view.overlay, Some(Overlay::Track { track, .. }) if track.title == "Song 1"));
+                assert!(matches!(view.overlay_kind(), Some(Overlay::Track { track, .. }) if track.title == "Song 1"));
             });
             ui.key(close).await;
             ui.update(|view, _, _| assert!(view.overlay.is_none(), "{close} closes the menu"));
@@ -3576,7 +3600,7 @@ fn enter_on_a_page_control_closes_an_open_sign_in_prompt() -> anyhow::Result<()>
             ui.key("enter").await;
             ui.update(|view, window, cx| {
                 let focused = window.focused(cx);
-                (view.overlay.clone(), focused)
+                (view.overlay_kind().cloned(), focused)
             })
         };
 
@@ -3749,7 +3773,7 @@ fn a_long_share_link_shows_its_start() -> anyhow::Result<()> {
         });
         ui.frame().await;
         let link = |view: &crate::app::Music, window: &gpui::Window, cx: &gpui::App| {
-            let Some(Overlay::Share(share)) = &view.overlay else {
+            let Some(Overlay::Share(share)) = view.overlay_kind() else {
                 panic!("Share is open");
             };
             let link = share.link.read(cx);
@@ -3780,7 +3804,7 @@ fn a_long_share_link_shows_its_start() -> anyhow::Result<()> {
         );
         ui.key("end").await;
         ui.update(|view, _, cx| {
-            if let Some(Overlay::Share(share)) = &view.overlay {
+            if let Some(Overlay::Share(share)) = view.overlay_kind() {
                 share.link.update(cx, |input, cx| input.select_all_text(cx));
             }
         });
@@ -3790,5 +3814,113 @@ fn a_long_share_link_shows_its_start() -> anyhow::Result<()> {
             px(0.),
             "Copy's selection shows the start"
         );
+    })
+}
+
+/// `drop_overlay` tears down the whole `OpenOverlay` (placement and subscription) so a later
+/// `CountryPicker` or `SignInPrompt` can never inherit coordinates from a dropped overlay.
+#[test]
+#[ignore = "requires an isolated native window"]
+fn drop_overlay_clears_placement_and_subscription_before_next_overlay() -> anyhow::Result<()> {
+    use crate::app::{OverlayPlacement, dialogs::SignInPrompt};
+    use crate::catalog::{BrowseChoice, BrowseLink};
+    use gpui::{Bounds, Subscription, point, px, size};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    check_cache_window(async |mut ui| {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let mark_dropped = dropped.clone();
+        ui.update(|view, window, cx| {
+            view.page.countries = vec![BrowseChoice {
+                label: "United States".into(),
+                selected: true,
+                target: BrowseLink::new("FEmusic_charts_us", "United States"),
+            }];
+            view.open_overlay(Overlay::Help, window, cx);
+            let stale_bounds = Bounds::new(point(px(24.), px(32.)), size(px(40.), px(40.)));
+            if let Some(overlay) = &mut view.overlay {
+                overlay.placement = Some(OverlayPlacement::Button(stale_bounds));
+                overlay._subscription = Some(Subscription::new(move || {
+                    mark_dropped.store(true, Ordering::SeqCst);
+                }));
+            }
+            view.drop_overlay(cx);
+            assert!(view.overlay.is_none());
+            assert!(
+                dropped.load(Ordering::SeqCst),
+                "drop_overlay must drop the overlay's subscription immediately"
+            );
+
+            // Opening a CountryPicker or SignInPrompt afterwards must not inherit the dropped
+            // overlay's button coordinates.
+            view.country_picker(window, cx);
+            assert!(
+                matches!(view.overlay_kind(), Some(Overlay::CountryPicker(_))),
+                "CountryPicker should be open"
+            );
+            assert!(
+                view.overlay
+                    .as_ref()
+                    .and_then(crate::app::OpenOverlay::button_bounds)
+                    .is_none(),
+                "CountryPicker must not inherit a dropped overlay's placement"
+            );
+
+            let stale_bounds = Bounds::new(point(px(80.), px(90.)), size(px(40.), px(40.)));
+            if let Some(overlay) = &mut view.overlay {
+                overlay.placement = Some(OverlayPlacement::Button(stale_bounds));
+            }
+            view.drop_overlay(cx);
+            view.open_overlay(Overlay::SignInPrompt(SignInPrompt::Dislike), window, cx);
+            assert!(
+                view.overlay
+                    .as_ref()
+                    .and_then(|o| o.placement.as_ref())
+                    .is_none(),
+                "SignInPrompt must not inherit a dropped overlay's placement"
+            );
+        });
+    })
+}
+
+/// Escape through `Music::key_down` closes the guide drawer via `close_guide_drawer` so focus
+/// always returns to `guide_toggle`.
+#[test]
+#[ignore = "requires an isolated native window"]
+fn escape_closes_guide_drawer_and_returns_focus_to_guide_toggle() -> anyhow::Result<()> {
+    use gpui::{KeyDownEvent, Keystroke, Modifiers, px, size};
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            view.account = None;
+            window.resize(size(px(850.), px(600.)));
+            view.guide_drawer = true;
+            window.focus(&view.guide_focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|view, window, cx| {
+            assert!(view.guide_drawer);
+            assert!(view.guide_focus.contains_focused(window, cx));
+            // Exercise Music::key_down's Escape path directly (not only the panel's listener).
+            let escape = KeyDownEvent {
+                keystroke: Keystroke {
+                    key: "escape".into(),
+                    modifiers: Modifiers::default(),
+                    ..Default::default()
+                },
+                is_held: false,
+                prefer_character_input: false,
+            };
+            view.key_down(&escape, window, cx);
+            assert!(!view.guide_drawer, "Escape must close guide_drawer");
+            assert!(
+                view.guide_toggle.is_focused(window),
+                "Escape must return focus to guide_toggle"
+            );
+        });
     })
 }

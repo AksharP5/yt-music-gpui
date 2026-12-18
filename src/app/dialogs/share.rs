@@ -180,11 +180,13 @@ impl Music {
             start_at: false,
         };
         self.open_overlay(Overlay::Share(share), window, cx);
-        self.overlay_subscription = Some(Subscription::new(move || drop(subscriptions)));
+        if let Some(overlay) = &mut self.overlay {
+            overlay._subscription = Some(Subscription::new(move || drop(subscriptions)));
+        }
     }
 
     fn commit_share_start(&mut self, cx: &mut Context<Self>) {
-        if let Some(Overlay::Share(share)) = &mut self.overlay {
+        if let Some(Overlay::Share(share)) = self.overlay_kind_mut() {
             share.commit_start(cx);
             cx.notify();
         }
@@ -232,7 +234,7 @@ impl Music {
                     .active(|button| button.bg(gpui::white().opacity(0.28)))
                     .child("Copy")
                     .on_click(cx.listener(|view, _, window, cx| {
-                        let Some(Overlay::Share(share)) = &mut view.overlay else {
+                        let Some(Overlay::Share(share)) = view.overlay_kind_mut() else {
                             return;
                         };
                         // Clicking Copy ends any typing in Start at, as the web's blur does.
@@ -327,7 +329,7 @@ impl Music {
                         .child(checkbox)
                         .child("Start at")
                         .on_click(cx.listener(|view, _, _, cx| {
-                            if let Some(Overlay::Share(share)) = &mut view.overlay {
+                            if let Some(Overlay::Share(share)) = view.overlay_kind_mut() {
                                 share.start_at = !share.start_at;
                                 share.commit_start(cx);
                                 cx.notify();

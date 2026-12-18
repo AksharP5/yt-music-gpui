@@ -1183,7 +1183,7 @@ impl Music {
         cx: &Context<Self>,
         open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        let menu_open = self.overlay.as_ref().is_some_and(Overlay::is_more_menu);
+        let menu_open = self.overlay_kind().is_some_and(Overlay::is_more_menu);
         let theme = self.theme;
         self.more_trigger(id, dots, hover, cx, open)
             .when(!menu_open, |button| button.hint("More options", theme))
@@ -1209,8 +1209,14 @@ impl Music {
         open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
         let id = id.into();
-        let (bounds, menu_open) = match &self.more_button {
-            Some((opener, bounds)) if *opener == id => (bounds.clone(), true),
+        let (bounds, menu_open) = match self
+            .overlay
+            .as_ref()
+            .and_then(|overlay| overlay.placement.as_ref())
+        {
+            Some(OverlayPlacement::MoreButton(opener, bounds)) if *opener == id => {
+                (bounds.clone(), true)
+            }
             _ => (Rc::default(), false),
         };
         let measured = bounds.clone();
@@ -1236,9 +1242,10 @@ impl Music {
             .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 open(view, window, cx);
-                if view.overlay.is_some() {
-                    view.more_button = Some((id.clone(), bounds.clone()));
-                    view.overlay_clicked = !matches!(event, ClickEvent::Keyboard(_));
+                if let Some(overlay) = &mut view.overlay {
+                    overlay.placement =
+                        Some(OverlayPlacement::MoreButton(id.clone(), bounds.clone()));
+                    overlay.opened_by_click = !matches!(event, ClickEvent::Keyboard(_));
                 }
             }))
     }

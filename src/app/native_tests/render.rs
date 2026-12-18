@@ -426,7 +426,7 @@ async fn library_sort_and_compact_layouts(ui: &mut NativeWindow<'_>) {
     ui.key("enter").await;
     let first = ui.update(|music, window, cx| {
         assert!(matches!(
-            music.overlay,
+            music.overlay_kind(),
             Some(Overlay::PageSort(PageSort::Library))
         ));
         assert!(music.overlay_focus.contains_focused(window, cx));
@@ -669,7 +669,10 @@ async fn inline_links_follow_row_order(ui: &mut NativeWindow<'_>) {
                 ui.key("enter").await;
                 ui.update(|music, window, _| {
                     assert!(
-                        matches!(music.overlay, Some(crate::app::Overlay::Track { .. })),
+                        matches!(
+                            music.overlay_kind(),
+                            Some(crate::app::Overlay::Track { .. })
+                        ),
                         "The overlay menu must remain keyboard reachable"
                     );
                     capture(window, "track-controls-menu");
@@ -1399,7 +1402,7 @@ fn home_song_mixes_rows_rate_songs_on_hover() -> Result<()> {
         ui.update(|music, _, _| {
             assert!(
                 matches!(
-                    music.overlay,
+                    music.overlay_kind(),
                     Some(Overlay::SignInPrompt(SignInPrompt::Dislike))
                 ),
                 "A guest's Dislike asks them to sign in"
@@ -1506,7 +1509,7 @@ fn dislike_tooltip_stays_off_the_sign_in_prompt() -> Result<()> {
         ui.frame().await;
         ui.update(|music, _, _| {
             assert!(matches!(
-                music.overlay,
+                music.overlay_kind(),
                 Some(Overlay::SignInPrompt(SignInPrompt::Dislike))
             ));
         });
@@ -1543,13 +1546,16 @@ fn keyboard_dislike_prompt_hangs_below_the_rating_buttons() -> Result<()> {
         ui.update(|music, _, _| {
             assert!(
                 matches!(
-                    music.overlay,
+                    music.overlay_kind(),
                     Some(Overlay::SignInPrompt(SignInPrompt::Dislike))
                 ),
                 "Enter on Dislike asks a guest to sign in"
             );
             assert_eq!(
-                music.overlay_anchor,
+                music
+                    .overlay
+                    .as_ref()
+                    .and_then(crate::app::OpenOverlay::pointer),
                 Some(point(px(647.5), px(220.))),
                 "the prompt hangs below Like and Dislike, not at the pointer"
             );
@@ -3643,7 +3649,7 @@ fn song_and_video_select_the_requested_mode_and_escape_dismisses_help_first() ->
             key(ui.window, ui.cx, input).await;
             ui.update(|music, _, _| {
                 assert_eq!(
-                    matches!(music.overlay, Some(Overlay::Help)),
+                    matches!(music.overlay_kind(), Some(Overlay::Help)),
                     help,
                     "{input}"
                 );
@@ -4691,7 +4697,7 @@ fn show_all_top_songs_keeps_sort_and_selectable_rows() -> Result<()> {
         ui.key("enter").await;
         ui.update(|music, _, _| {
             assert!(matches!(
-                music.overlay,
+                music.overlay_kind(),
                 Some(Overlay::PageSort(PageSort::Playlist))
             ));
         });
@@ -4765,7 +4771,7 @@ fn scrolling_past_the_playlist_sort_button_restores_keyboard_controls() -> Resul
         key(ui.window, ui.cx, "enter").await;
         ui.update(|music, window, cx| {
             assert!(matches!(
-                music.overlay,
+                music.overlay_kind(),
                 Some(Overlay::PageSort(PageSort::Playlist))
             ));
             assert!(music.overlay_focus.contains_focused(window, cx));
@@ -4790,7 +4796,7 @@ fn scrolling_past_the_playlist_sort_button_restores_keyboard_controls() -> Resul
             );
         });
         key(ui.window, ui.cx, "?").await;
-        ui.update(|music, _, _| assert!(matches!(music.overlay, Some(Overlay::Help))));
+        ui.update(|music, _, _| assert!(matches!(music.overlay_kind(), Some(Overlay::Help))));
     })
 }
 
@@ -4991,7 +4997,12 @@ fn paused_video_stays_visible_under_menus() -> Result<()> {
                 .update(cx, |music, window, cx| {
                     let track = music.library.queue.current().unwrap().clone();
                     music.open_track_menu(track, None, window, cx);
-                    music.overlay_anchor = Some(point(video.center().x, video.top()));
+                    if let Some(overlay) = &mut music.overlay {
+                        overlay.placement = Some(crate::app::OverlayPlacement::Pointer(point(
+                            video.center().x,
+                            video.top(),
+                        )));
+                    }
                 })
                 .unwrap();
             settle(cx).await;

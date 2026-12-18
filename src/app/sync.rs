@@ -8,6 +8,7 @@ pub(in crate::app) struct SyncState {
     pub page_fetched_at: Option<Instant>,
     pub sidebar_continuation: Option<Continuation>,
     pub sidebar_coverage: PageCoverage,
+    pub has_saved_episodes: bool,
     pub rating_edits: HashMap<String, RatingEdit>,
     pub page_changes: Vec<PageChange>,
     pub page_coverage: PageCoverage,
@@ -383,14 +384,18 @@ impl SyncState {
         revalidate: bool,
     ) {
         let mut seen = HashSet::new();
+        let mut has_saved_episodes = false;
         let choices = page
             .shelves
             .into_iter()
             .flat_map(|shelf| shelf.items)
             .filter_map(|item| match item {
+                Item::Collection(collection) if collection.id == "VLSE" => {
+                    has_saved_episodes = true;
+                    None
+                }
                 Item::Collection(collection)
-                    if !matches!(collection.id.as_str(), "VLLM" | "VLSE")
-                        && seen.insert(collection.id.clone()) =>
+                    if collection.id != "VLLM" && seen.insert(collection.id.clone()) =>
                 {
                     Some(collection)
                 }
@@ -398,6 +403,7 @@ impl SyncState {
             })
             .collect::<Vec<_>>();
         if append {
+            self.has_saved_episodes |= has_saved_episodes;
             let mut loaded: HashSet<_> = playlists.iter().map(|item| item.id.clone()).collect();
             playlists.extend(
                 choices
@@ -407,6 +413,7 @@ impl SyncState {
             self.sidebar_coverage.continued = true;
             self.sidebar_continuation = page.continuation;
         } else {
+            self.has_saved_episodes = has_saved_episodes;
             if !revalidate {
                 self.sidebar_coverage = PageCoverage::default();
             }
@@ -1876,5 +1883,74 @@ pub(super) mod tests {
             loaded.tracks()[2].details.set_video_id.as_deref(),
             Some("occurrence-1")
         );
+    }
+
+    #[test]
+    fn sidebar_tracks_saved_episodes_presence_and_owner_only_subtitles() {
+        let mut sync = SyncState::default();
+        let mut playlists = Vec::new();
+        assert!(!sync.has_saved_episodes);
+
+        sync.update_sidebar(
+            &mut playlists,
+            sidebar_page(&["VLLM", "VLa"], None),
+            false,
+            false,
+        );
+        assert!(
+            !sync.has_saved_episodes,
+            "Episodes for Later stays hidden when VLSE is absent"
+        );
+        assert_eq!(playlists.len(), 1);
+
+        sync.update_sidebar(
+            &mut playlists,
+            sidebar_page(&["VLLM", "VLSE", "VLa"], Some("tail")),
+            false,
+            true,
+        );
+        assert!(
+            sync.has_saved_episodes,
+            "VLSE in the guide response enables Episodes for Later"
+        );
+        assert_eq!(
+            playlists.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["VLa"]
+        );
+
+        sync.update_sidebar(&mut playlists, sidebar_page(&["VLb"], None), true, false);
+        assert!(
+            sync.has_saved_episodes,
+            "Appending continuations preserves has_saved_episodes"
+        );
+
+        sync.update_sidebar(
+            &mut playlists,
+            sidebar_page(&["VLLM", "VLa"], None),
+            false,
+            true,
+        );
+        assert!(
+            !sync.has_saved_episodes,
+            "Refreshing without VLSE hides Episodes for Later again"
+        );
+
+        for (raw, expected) in [
+            ("nymadeap • 2,538 tracks", "nymadeap"),
+            ("nymadeap • 1 track", "nymadeap"),
+            ("nymadeap • 42 songs", "nymadeap"),
+            ("nymadeap • 1 song", "nymadeap"),
+            ("nymadeap • No tracks", "nymadeap"),
+            ("Auto playlist", "Auto playlist"),
+            ("YouTube Music", "YouTube Music"),
+            ("0 tracks", "0 tracks"),
+            ("Album • Artist", "Album • Artist"),
+        ] {
+            assert_eq!(
+                crate::app::sidebar::sidebar_subtitle(raw),
+                expected,
+                "sidebar_subtitle({raw:?})"
+            );
+        }
     }
 }

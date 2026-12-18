@@ -678,7 +678,7 @@ impl Music {
                 {
                     self.now_playing = None;
                     self.autoplay_seeded = false;
-                    if matches!(self.overlay, Some(Overlay::SongText { .. })) {
+                    if matches!(self.overlay_kind(), Some(Overlay::SongText { .. })) {
                         self.song_text.cancel();
                         self.drop_overlay(cx);
                     }
@@ -707,7 +707,7 @@ impl Music {
         seconds: f64,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.overlay = None;
+        self.drop_overlay(cx);
         if let Some(track) = track.filter(|track| {
             self.library
                 .queue
@@ -731,7 +731,7 @@ impl Music {
     /// Keep player preparation and desktop controls current even when no frame is drawn.
     pub(in crate::app) fn notify_playback(&mut self, cx: &mut Context<Self>) {
         if matches!(
-            &self.overlay,
+            self.overlay_kind(),
             Some(Overlay::Track { queue_entry: Some(entry), .. })
                 if !entry.belongs_to(&self.library.queue.tracks)
         ) {

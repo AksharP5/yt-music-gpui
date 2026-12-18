@@ -462,7 +462,7 @@ fn history_buttons_restore_visited_pages() -> Result<()> {
             );
         });
         ui.update(|view, _, cx| {
-            view.overlay = Some(crate::app::Overlay::Help);
+            view.overlay = Some(crate::app::OpenOverlay::new(crate::app::Overlay::Help));
             cx.notify();
         });
         ui.frame().await;
@@ -558,7 +558,7 @@ fn a_press_outside_a_song_menu_closes_it_and_still_acts() -> Result<()> {
                 })
                 .collect::<Vec<_>>()
         });
-        let menu_for = |view: &Music| match &view.overlay {
+        let menu_for = |view: &Music| match view.overlay_kind() {
             Some(Overlay::Track { track, .. }) => Some(track.title.clone()),
             _ => None,
         };
@@ -2637,7 +2637,7 @@ fn playlist_picker_scrolls_its_full_width_without_moving_the_background() -> Res
         ui.update(|view, _, _| {
             assert!(
                 matches!(
-                    view.overlay,
+                    view.overlay_kind(),
                     Some(crate::app::Overlay::PlaylistPicker { .. })
                 ),
                 "Right-clicking the dimmed page must not replace the dialog with a song menu"
@@ -3178,7 +3178,8 @@ fn playlist_picker_shows_a_rejected_save_inside_the_dialog() -> Result<()> {
         ui.key("enter").await;
         ui.frame().await;
         ui.update(|view, _, _| {
-            let Some(crate::app::Overlay::PlaylistPicker { error, .. }) = &view.overlay else {
+            let Some(crate::app::Overlay::PlaylistPicker { error, .. }) = view.overlay_kind()
+            else {
                 panic!("A rejected save must keep the picker open")
             };
             assert_eq!(
@@ -3373,7 +3374,7 @@ fn a_queue_can_create_its_first_playlist_without_losing_songs() -> Result<()> {
         ui.frame().await;
         ui.update(|view, _, _| {
             assert!(matches!(
-                &view.overlay,
+                view.overlay_kind(),
                 Some(crate::app::Overlay::PlaylistPicker { tracks, .. }) if tracks.len() == 3
             ));
         });
@@ -3383,7 +3384,10 @@ fn a_queue_can_create_its_first_playlist_without_losing_songs() -> Result<()> {
         }
         ui.update(|view, _, _| {
             assert!(
-                matches!(view.overlay, Some(crate::app::Overlay::PlaylistForm { .. })),
+                matches!(
+                    view.overlay_kind(),
+                    Some(crate::app::Overlay::PlaylistForm { .. })
+                ),
                 "New playlist must be available when saving a queue with no editable playlists"
             );
         });
@@ -3506,7 +3510,7 @@ fn background_play_next_cannot_retarget_an_open_queue_menu() -> Result<()> {
         ui.click(position, MouseButton::Right);
         ui.frame().await;
         ui.update(|view, _, _| {
-            assert!(matches!(&view.overlay, Some(crate::app::Overlay::Track { track, .. }) if track.title == "Song 2"));
+            assert!(matches!(view.overlay_kind(), Some(crate::app::Overlay::Track { track, .. }) if track.title == "Song 2"));
         });
 
         complete.send(inserted).await.unwrap();
@@ -3589,7 +3593,7 @@ fn removing_the_last_queued_song_leaves_back_available() -> Result<()> {
         ui.frame().await;
         ui.update(|view, _, _| {
             assert!(matches!(
-                view.overlay,
+                view.overlay_kind(),
                 Some(crate::app::Overlay::Track {
                     queue_entry: Some(crate::app::dialogs::QueueMenuEntry { index: 0, .. }),
                     ..
@@ -3780,7 +3784,7 @@ fn clicking_a_queued_row_plays_it_and_dragging_reorders() -> Result<()> {
         ui.frame().await;
         ui.update(|view, window, cx| {
             assert!(
-                matches!(&view.overlay, Some(crate::app::Overlay::Track { track, .. }) if track.id == ids[2]),
+                matches!(view.overlay_kind(), Some(crate::app::Overlay::Track { track, .. }) if track.id == ids[2]),
                 "Clicking More must open its row's menu"
             );
             assert_eq!(order(view), ids, "A click on More must not reorder the queue");
