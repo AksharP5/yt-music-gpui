@@ -252,6 +252,24 @@ impl MpvCore {
         if !core.set_optional(c"load-console", c"no")? {
             core.set_optional(c"load-osd-console", c"no")?;
         }
+        // On macOS OpenGL runs over AppleMetalOpenGLRenderer: avoid multi-pass
+        // separable scalers and intermediate float FBOs (collapsing each frame
+        // into a single GPU pass), and keep VideoToolbox on one decode thread
+        // so FFmpeg worker threads do not serialize on VTDecompressionSession.
+        #[cfg(target_os = "macos")]
+        for (name, value) in [
+            (c"hwdec-threads", c"1"),
+            (c"scale", c"bilinear"),
+            (c"dscale", c"bilinear"),
+            (c"cscale", c"bilinear"),
+            (c"dither", c"no"),
+            (c"correct-downscaling", c"no"),
+            (c"linear-downscaling", c"no"),
+            (c"sigmoid-upscaling", c"no"),
+            (c"hdr-compute-peak", c"no"),
+        ] {
+            core.set_optional(name, value)?;
+        }
         // Captions as the web draws them over video: white Roboto on a 75%
         // black box per line, 2% above the bottom, sized to 16/360 of the
         // player's height (mpv sizes at a 720-pixel-high window). mpv 0.38
@@ -348,6 +366,8 @@ impl MpvCore {
         }
         // Position observers use 1 + 6n; reserve zero for seekability.
         connection.command(json!(["observe_property", 0, "seekable"]), None)?;
+        #[cfg(target_os = "macos")]
+        connection.command(json!(["observe_property", 8, "video-params"]), None)?;
         Ok(connection)
     }
 
@@ -622,18 +642,28 @@ pub(super) struct PlaybackState {
     pub(super) captions_added: bool,
     /// Set when video detaches; the next file load returns its freed memory.
     pub(super) release_memory_on_load: bool,
+    /// Native display size (`dw`, `dh`) of the active video stream on macOS.
+    #[cfg(target_os = "macos")]
+    pub(super) video_source_size: Option<(i32, i32)>,
     pub(super) last_position: Option<EmittedPosition>,
     pub(super) last_buffered: Option<EmittedBuffered>,
 }
 
-/// glibc keeps freed memory resident, so the decoder and renderer buffers that
-/// leaving video frees would stay in the process. Trimming holds the allocator
-/// for several milliseconds and slows the switch frame if it overlaps it, so it
-/// waits for the next file load, after the old stream is gone.
-fn release_freed_memory() {
+/// glibc and macOS libmalloc keep freed memory resident, so the decoder and
+/// renderer buffers that leaving video frees would stay in the process.
+/// Trimming waits for the next file load (or macOS video detach off the UI
+/// thread) so it never slows a UI switch frame.
+pub(super) fn release_freed_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe {
         libc::malloc_trim(0);
+    }
+    #[cfg(target_os = "macos")]
+    unsafe {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut c_void, goal: usize) -> usize;
+        }
+        malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
     }
 }
 
@@ -945,6 +975,10 @@ impl PlaybackState {
                 self.position = None;
                 self.duration = None;
                 self.accepted_seek_target = None;
+                #[cfg(target_os = "macos")]
+                {
+                    self.video_source_size = None;
+                }
                 self.reset_telemetry();
                 self.current = value["playlist_entry_id"]
                     .as_u64()
@@ -990,6 +1024,10 @@ impl PlaybackState {
                 };
                 if ended_current {
                     self.file_active = false;
+                    #[cfg(target_os = "macos")]
+                    {
+                        self.video_source_size = None;
+                    }
                 }
                 if let Some(track_id) = ended_track.filter(|id| Some(*id) == self.desired) {
                     let reason = value["reason"].as_str();
@@ -1232,6 +1270,26 @@ impl PlaybackState {
             {
                 let _ = events.send_blocking(PlayerEvent::Speed(speed));
             }
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if value["name"] == "video-params" {
+            let width = value["data"]["dw"]
+                .as_i64()
+                .or_else(|| value["data"]["w"].as_i64())
+                .and_then(|value| i32::try_from(value).ok())
+                .filter(|value| *value > 0);
+            let height = value["data"]["dh"]
+                .as_i64()
+                .or_else(|| value["data"]["h"].as_i64())
+                .and_then(|value| i32::try_from(value).ok())
+                .filter(|value| *value > 0);
+            let rotated = value["data"]["rotate"]
+                .as_i64()
+                .is_some_and(|deg| deg.rem_euclid(180) == 90);
+            self.video_source_size = width
+                .zip(height)
+                .map(|(w, h)| if rotated { (h, w) } else { (w, h) });
             return;
         }
         if value["name"] == "seekable" && self.current.is_some() && self.current == self.desired {
@@ -2780,5 +2838,40 @@ pub(super) mod tests {
             ]
         );
         assert!(repeated.is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn tracks_video_source_size_across_rotation_and_track_changes() {
+        let mut playback = Playback::with_loaded_track(true);
+        playback.message(json!({
+            "event": "property-change",
+            "id": 8,
+            "name": "video-params",
+            "data": { "w": 1920, "h": 1080, "dw": 1920, "dh": 1080, "rotate": 0 }
+        }));
+        assert_eq!(playback.state.video_source_size, Some((1920, 1080)));
+
+        playback.message(json!({
+            "event": "property-change",
+            "id": 8,
+            "name": "video-params",
+            "data": { "w": 1920, "h": 1080, "dw": 1920, "dh": 1080, "rotate": 90 }
+        }));
+        assert_eq!(playback.state.video_source_size, Some((1080, 1920)));
+
+        playback.message(json!({ "event": "start-file", "playlist_entry_id": 2 }));
+        assert_eq!(playback.state.video_source_size, None);
+
+        playback.message(json!({
+            "event": "property-change",
+            "id": 8,
+            "name": "video-params",
+            "data": { "w": 1280, "h": 720 }
+        }));
+        assert_eq!(playback.state.video_source_size, Some((1280, 720)));
+
+        playback.message(json!({ "event": "end-file", "reason": "stop" }));
+        assert_eq!(playback.state.video_source_size, None);
     }
 }

@@ -55,6 +55,8 @@ pub(super) fn wait_for_player_input(
 struct AttachedVideo {
     video: Arc<NativeVideo>,
     ready: bool,
+    #[cfg(target_os = "macos")]
+    source_size: Option<(i32, i32)>,
 }
 
 impl Drop for AttachedVideo {
@@ -564,9 +566,19 @@ impl Actor<'_> {
         let result: Result<()> = (|| {
             ensure!(self.video.is_none(), "A video surface is already attached");
             next.start(core.handle.as_ptr(), self.wake)?;
+            #[cfg(target_os = "macos")]
+            let source_size = {
+                let size = self.state.video_source_size;
+                if let Some((width, height)) = size {
+                    next.set_source_size(width, height);
+                }
+                size
+            };
             let attached = AttachedVideo {
                 video: next,
                 ready: false,
+                #[cfg(target_os = "macos")]
+                source_size,
             };
             self.video = Some(attached);
             Ok(())
@@ -591,6 +603,8 @@ impl Actor<'_> {
                     self.state.message(value, self.events)
                 });
             self.video.take();
+            #[cfg(target_os = "macos")]
+            super::mpv::release_freed_memory();
             self.state.release_memory_on_load = true;
             if result.is_err() {
                 let _ = self.events.send_blocking(PlayerEvent::VideoError {
@@ -777,6 +791,12 @@ impl Actor<'_> {
         let Some(attached) = &mut self.video else {
             return;
         };
+        #[cfg(target_os = "macos")]
+        if attached.source_size != self.state.video_source_size {
+            let (width, height) = self.state.video_source_size.unwrap_or((0, 0));
+            attached.video.set_source_size(width, height);
+            attached.source_size = self.state.video_source_size;
+        }
         let result = attached.video.ready_for_player().and_then(|ready| {
             if ready && !attached.ready {
                 // A native lookup can load video before EGL/libmpv finishes
