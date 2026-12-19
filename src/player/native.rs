@@ -214,13 +214,9 @@ impl Lookup {
                 Ok(data)
             }
             Err(error) => {
-                // Timeouts get the shorter pause in lookup().
-                if !error.chain().any(|cause| {
-                    cause
-                        .downcast_ref::<reqwest::Error>()
-                        .is_some_and(|error| error.is_timeout())
-                }) && Instant::now() < deadline
-                {
+                // Reserve the long cooldown for HTTP 200 parse/schema failures
+                // and 4xx challenge responses, not transient transport/DNS/5xx errors.
+                if Instant::now() < deadline && should_cooldown_visitor_error(&error) {
                     self.pause(COOLDOWN, epoch);
                 }
                 Err(error)
@@ -276,6 +272,18 @@ impl Lookup {
         }
         bail!("Native player requires a bot check")
     }
+}
+
+fn should_cooldown_visitor_error(error: &anyhow::Error) -> bool {
+    if let Some(http) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<reqwest::Error>())
+    {
+        return http.status().is_some_and(|status| status.is_client_error());
+    }
+    !error
+        .chain()
+        .any(|cause| cause.downcast_ref::<std::io::Error>().is_some())
 }
 
 fn visitor_data(mut page: impl Read) -> Result<String> {
@@ -1419,5 +1427,98 @@ print('27 selectors matched')
         let _ = clone.prefer_h264();
         assert!(lookup.client.get().is_some());
         assert!(lookup.prefer_h264.get().is_some());
+    }
+
+    #[test]
+    fn transient_visitor_errors_do_not_trigger_long_cooldown() {
+        // 1. Connection refused on homepage must not disable native lookups for 10 minutes.
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+        let lookup = lookup_at(&format!("http://{closed_addr}"));
+        assert!(
+            lookup
+                .lookup("abcdefghijk", AudioQuality::Normal, None)
+                .is_err()
+        );
+        assert!(
+            lookup.visitor.lock().unwrap().paused_until.is_none(),
+            "connection error must not apply 10-minute cooldown"
+        );
+
+        // 2. Transient HTTP 503 on homepage must not apply 10-minute cooldown, so the
+        // next request succeeds immediately once the server recovers.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let lookup = lookup_at(&format!("http://{}", listener.local_addr().unwrap()));
+        let server = thread::spawn(move || {
+            for (status, body) in [
+                ("503 Service Unavailable", String::new()),
+                ("200 OK", homepage()),
+                ("200 OK", fixture().to_string()),
+                ("403 Forbidden", String::new()),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut input = BufReader::new(&stream);
+                let mut line = String::new();
+                input.read_line(&mut line).unwrap();
+                let mut length = 0usize;
+                loop {
+                    let mut header = String::new();
+                    input.read_line(&mut header).unwrap();
+                    if header == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = header.trim().split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut req_body = vec![0; length];
+                input.read_exact(&mut req_body).unwrap();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+
+        assert!(
+            lookup
+                .lookup("abcdefghijk", AudioQuality::Normal, None)
+                .is_err()
+        );
+        assert!(
+            lookup.visitor.lock().unwrap().paused_until.is_none(),
+            "HTTP 503 must not apply 10-minute cooldown"
+        );
+        lookup
+            .lookup("abcdefghijk", AudioQuality::Normal, None)
+            .unwrap();
+
+        // 3. HTTP 403 challenge response still applies the 10-minute cooldown.
+        lookup.reset();
+        assert!(
+            lookup
+                .lookup("abcdefghijk", AudioQuality::Normal, None)
+                .is_err()
+        );
+        assert!(
+            lookup
+                .visitor
+                .lock()
+                .unwrap()
+                .paused_until
+                .unwrap()
+                .saturating_duration_since(Instant::now())
+                > Duration::from_secs(590),
+            "HTTP 403 must still trigger the 10-minute cooldown"
+        );
+        server.join().unwrap();
     }
 }
