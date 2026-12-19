@@ -31,9 +31,32 @@ impl ShelfSize {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct ItemWidths {
+    title: Option<f32>,
+    subtitle: Option<f32>,
+}
+
+#[derive(Default)]
+struct UnwrappedWidths {
+    text_size: f32,
+    items: Vec<ItemWidths>,
+}
+
+impl UnwrappedWidths {
+    fn prepare(&mut self, text_size: f32, item_count: usize) {
+        if self.text_size != text_size || self.items.len() != item_count {
+            self.text_size = text_size;
+            self.items.clear();
+            self.items.resize(item_count, ItemWidths::default());
+        }
+    }
+}
+
 pub(in crate::app) struct ShelfHeight {
     size: ShelfSize,
     height: f32,
+    widths: UnwrappedWidths,
 }
 
 #[derive(Clone, Copy)]
@@ -46,39 +69,43 @@ struct ArrowScroll {
     viewport: f32,
 }
 
-fn measure_shelf_height(shelf: &Shelf, size: ShelfSize, window: &Window) -> f32 {
+fn measure_shelf_height_with(
+    shelf: &Shelf,
+    size: ShelfSize,
+    widths: &mut UnwrappedWidths,
+    mut measure_unwrapped: impl FnMut(&str, FontWeight) -> f32,
+    mut measure_wrapped: impl FnMut(&str, f32, FontWeight, usize) -> f32,
+) -> f32 {
     let line_height = size.text_size * 1.2;
-    let text_height = |text: &str, width: f32, weight, clamp| {
-        let run = TextRun {
-            len: text.len(),
-            font: Font { weight, ..roboto() },
-            ..Default::default()
-        };
-        match window.text_system().shape_text(
-            text.to_owned().into(),
-            px(size.text_size),
-            &[run],
-            Some(px(width)),
-            // GPUI caches a layout without its clamp, and a clamped last line doesn't
-            // wrap, so shaping clamped here would leave the card's own text unwrapped.
-            None,
-        ) {
-            Ok(lines) => lines
-                .iter()
-                .map(|line| f32::from(line.size(px(line_height)).height))
-                .sum::<f32>()
-                .min(line_height * clamp as f32),
-            Err(error) => {
-                eprintln!("Could not measure shelf text: {error:#}");
-                line_height * clamp as f32
+    widths.prepare(size.text_size, shelf.items.len());
+    let mut text_height =
+        |cached: &mut Option<f32>, text: &str, width: f32, weight: FontWeight, clamp: usize| {
+            if clamp <= 1 {
+                return line_height * clamp as f32;
             }
-        }
-    };
+            let unwrapped = *cached.get_or_insert_with(|| {
+                if text.contains('\n') {
+                    f32::INFINITY
+                } else {
+                    measure_unwrapped(text, weight)
+                }
+            });
+            if unwrapped <= width {
+                return line_height;
+            }
+            measure_wrapped(text, width, weight, clamp)
+        };
     let max_possible = size.art_height + 19. + line_height * (2 + size.subtitle_lines) as f32;
     let subtitle_ceiling = line_height * size.subtitle_lines as f32;
     let mut best = 0_f32;
-    for item in &shelf.items {
-        let title = text_height(item.title(), size.width, FontWeight::MEDIUM, 2);
+    for (item, item_widths) in shelf.items.iter().zip(&mut widths.items) {
+        let title = text_height(
+            &mut item_widths.title,
+            item.title(),
+            size.width,
+            FontWeight::MEDIUM,
+            2,
+        );
         // If even a full-height subtitle could not beat `best`, skip shaping it.
         if size.art_height + 19. + title + subtitle_ceiling <= best + 1e-3 {
             continue;
@@ -86,6 +113,7 @@ fn measure_shelf_height(shelf: &Shelf, size: ShelfSize, window: &Window) -> f32 
         let badge_width =
             if item.pinned() { 18. } else { 0. } + if item.explicit() { 20. } else { 0. };
         let subtitle = text_height(
+            &mut item_widths.subtitle,
             item.card_subtitle(),
             (size.width - badge_width).max(1.),
             FontWeight::NORMAL,
@@ -97,6 +125,59 @@ fn measure_shelf_height(shelf: &Shelf, size: ShelfSize, window: &Window) -> f32 
         }
     }
     best
+}
+
+fn measure_shelf_height(
+    shelf: &Shelf,
+    size: ShelfSize,
+    widths: &mut UnwrappedWidths,
+    window: &Window,
+) -> f32 {
+    let line_height = size.text_size * 1.2;
+    measure_shelf_height_with(
+        shelf,
+        size,
+        widths,
+        |text, weight| {
+            let run = TextRun {
+                len: text.len(),
+                font: Font { weight, ..roboto() },
+                ..Default::default()
+            };
+            f32::from(
+                window
+                    .text_system()
+                    .layout_line(text, px(size.text_size), &[run], None)
+                    .width,
+            )
+        },
+        |text, width, weight, clamp| {
+            let run = TextRun {
+                len: text.len(),
+                font: Font { weight, ..roboto() },
+                ..Default::default()
+            };
+            match window.text_system().shape_text(
+                text.to_owned().into(),
+                px(size.text_size),
+                &[run],
+                Some(px(width)),
+                // GPUI caches a layout without its clamp, and a clamped last line doesn't
+                // wrap, so shaping clamped here would leave the card's own text unwrapped.
+                None,
+            ) {
+                Ok(lines) => lines
+                    .iter()
+                    .map(|line| f32::from(line.size(px(line_height)).height))
+                    .sum::<f32>()
+                    .min(line_height * clamp as f32),
+                Err(error) => {
+                    eprintln!("Could not measure shelf text: {error:#}");
+                    line_height * clamp as f32
+                }
+            }
+        },
+    )
 }
 
 impl Music {
@@ -190,18 +271,7 @@ impl Music {
         let card_height =
             if !navigation && !matches!(layout, ShelfLayout::Songs | ShelfLayout::Episodes) {
                 let size = ShelfSize::new(width, page.text_size(), layout, &self.route);
-                if let Some(cached) = self.shelf_heights.get(index).and_then(Option::as_ref)
-                    && cached.size == size
-                {
-                    cached.height
-                } else {
-                    let height = measure_shelf_height(shelf, size, window);
-                    if self.shelf_heights.len() <= index {
-                        self.shelf_heights.resize_with(index + 1, || None);
-                    }
-                    self.shelf_heights[index] = Some(ShelfHeight { size, height });
-                    height
-                }
+                self.shelf_card_height(index, size, window)
             } else {
                 0.
             };
@@ -726,6 +796,33 @@ impl Music {
 }
 
 impl Music {
+    fn shelf_card_height(&mut self, index: usize, size: ShelfSize, window: &Window) -> f32 {
+        if let Some(cached) = self.shelf_heights.get(index).and_then(Option::as_ref)
+            && cached.size == size
+        {
+            return cached.height;
+        }
+        let mut widths = self
+            .shelf_heights
+            .get_mut(index)
+            .and_then(Option::as_mut)
+            .map(|cached| std::mem::take(&mut cached.widths))
+            .unwrap_or_default();
+        let height = self
+            .display_shelf(index)
+            .map(|shelf| measure_shelf_height(shelf, size, &mut widths, window))
+            .unwrap_or(0.);
+        if self.shelf_heights.len() <= index {
+            self.shelf_heights.resize_with(index + 1, || None);
+        }
+        self.shelf_heights[index] = Some(ShelfHeight {
+            size,
+            height,
+            widths,
+        });
+        height
+    }
+
     /// The page-wide index of a shelf's first item.
     fn first_item(&self, index: usize) -> usize {
         self.page.shelves[..index.min(self.page.shelves.len())]
@@ -831,19 +928,7 @@ impl Music {
             let (width, gap) = (page.card_width(), page.card_gap());
             let columns = ((page.column + gap) / (width + gap)).floor().max(1.) as usize;
             let size = ShelfSize::new(width, page.text_size(), ShelfLayout::Cards, &self.route);
-            let height = if let Some(cached) =
-                self.shelf_heights.get(index).and_then(Option::as_ref)
-                && cached.size == size
-            {
-                cached.height
-            } else {
-                let height = measure_shelf_height(shelf, size, window);
-                if self.shelf_heights.len() <= index {
-                    self.shelf_heights.resize_with(index + 1, || None);
-                }
-                self.shelf_heights[index] = Some(ShelfHeight { size, height });
-                height
-            };
+            let height = self.shelf_card_height(index, size, window);
             (columns, width, gap, height.max(1.))
         };
         let rows = item_count.div_ceil(columns);
@@ -1181,7 +1266,11 @@ pub(in crate::app) fn visible_cards(
 
 #[cfg(test)]
 mod tests {
-    use super::visible_grid_rows;
+    use super::{ShelfSize, UnwrappedWidths, measure_shelf_height_with, visible_grid_rows};
+    use crate::{
+        app::Route,
+        catalog::{BrowseLink, Item, Shelf, ShelfLayout},
+    };
 
     #[test]
     fn visible_grid_rows_limits_rendered_rows_to_viewport_plus_overdraw() {
@@ -1189,5 +1278,125 @@ mod tests {
         assert_eq!(visible_grid_rows(100, 0., 640., 64.), 0..11);
         assert_eq!(visible_grid_rows(100, 2560., 640., 64.), 39..51);
         assert_eq!(visible_grid_rows(100, 6000., 640., 64.), 92..100);
+    }
+
+    #[test]
+    fn measure_shelf_height_caches_unwrapped_widths_and_only_shapes_wrapping_cards() {
+        let shelf = Shelf {
+            layout: ShelfLayout::Cards,
+            items: vec![
+                Item::Collection(
+                    serde_json::from_value(serde_json::json!({
+                        "id": "MPRE1",
+                        "title": "Short",
+                        "subtitle": "Artist A"
+                    }))
+                    .unwrap(),
+                ),
+                Item::Collection(
+                    serde_json::from_value(serde_json::json!({
+                        "id": "MPRE2",
+                        "title": "Longer Title That Wraps When Narrow",
+                        "subtitle": "Artist B"
+                    }))
+                    .unwrap(),
+                ),
+                Item::Collection(
+                    serde_json::from_value(serde_json::json!({
+                        "id": "MPRE3",
+                        "title": "Line1\nLine2",
+                        "subtitle": "Artist C"
+                    }))
+                    .unwrap(),
+                ),
+            ],
+            ..Default::default()
+        };
+        let char_px = 8.;
+        let mut widths = UnwrappedWidths::default();
+        let mut layout_calls = 0usize;
+        let mut shape_calls = 0usize;
+        let route = Route::Home;
+
+        // Wide width: only item 2 (explicit newline) shapes; items 0 and 1 fit on 1 line.
+        let size_wide = ShelfSize::new(320., 16., ShelfLayout::Cards, &route);
+        let h_wide = measure_shelf_height_with(
+            &shelf,
+            size_wide,
+            &mut widths,
+            |text, _| {
+                layout_calls += 1;
+                text.len() as f32 * char_px
+            },
+            |text, width, _, clamp| {
+                shape_calls += 1;
+                let lines = text
+                    .split('\n')
+                    .map(|part| ((part.len() as f32 * char_px) / width).ceil().max(1.))
+                    .sum::<f32>()
+                    .min(clamp as f32);
+                lines * (16. * 1.2)
+            },
+        );
+        // Item 0 (title + subtitle), Item 1 (title + subtitle), Item 2 (newline skips layout_line, subtitle uses layout_line).
+        assert_eq!(layout_calls, 5);
+        assert_eq!(shape_calls, 1);
+        assert!((h_wide - (320. + 19. + (16. * 1.2) * 3.)).abs() < 1e-3);
+
+        // Resizing within the same text_size reuses cached unwrapped widths (0 layout_line calls)
+        // and shapes only the items that actually wrap at the narrower width.
+        layout_calls = 0;
+        shape_calls = 0;
+        let size_mid = ShelfSize::new(220., 16., ShelfLayout::Cards, &route);
+        let h_mid = measure_shelf_height_with(
+            &shelf,
+            size_mid,
+            &mut widths,
+            |text, _| {
+                layout_calls += 1;
+                text.len() as f32 * char_px
+            },
+            |text, width, _, clamp| {
+                shape_calls += 1;
+                let lines = text
+                    .split('\n')
+                    .map(|part| ((part.len() as f32 * char_px) / width).ceil().max(1.))
+                    .sum::<f32>()
+                    .min(clamp as f32);
+                lines * (16. * 1.2)
+            },
+        );
+        assert_eq!(layout_calls, 0);
+        // Item 1's title (35 * 8 = 280 > 220) and Item 2's newline title wrap; item 0 stays skipped.
+        assert_eq!(shape_calls, 2);
+        assert!((h_mid - (220. + 19. + (16. * 1.2) * 3.)).abs() < 1e-3);
+
+        // Changing text_size invalidates cached widths; album route clamps subtitles to 1 line without shaping.
+        layout_calls = 0;
+        shape_calls = 0;
+        let album_route = Route::Browse(BrowseLink::new("MPREalbum", "Album"));
+        let size_narrow = ShelfSize::new(320., 14., ShelfLayout::Cards, &album_route);
+        let h_narrow = measure_shelf_height_with(
+            &shelf,
+            size_narrow,
+            &mut widths,
+            |text, _| {
+                layout_calls += 1;
+                text.len() as f32 * char_px
+            },
+            |text, width, _, clamp| {
+                shape_calls += 1;
+                let lines = text
+                    .split('\n')
+                    .map(|part| ((part.len() as f32 * char_px) / width).ceil().max(1.))
+                    .sum::<f32>()
+                    .min(clamp as f32);
+                lines * (14. * 1.2)
+            },
+        );
+        // Only non-newline titles are measured (items 0 & 1); subtitles have clamp=1 and skip layout_line.
+        assert_eq!(layout_calls, 2);
+        assert_eq!(shape_calls, 1);
+        assert!((h_narrow - (320. + 19. + (14. * 1.2) * 3.)).abs() < 1e-3);
     }
 }

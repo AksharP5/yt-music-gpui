@@ -303,16 +303,21 @@ impl Music {
             while let Ok(first) = loaded.recv().await {
                 let pending_ref = pending_targets.clone();
                 let scheduled_ref = scheduled_window.clone();
-                let updated = Self::update_with_window(&view, cx, |view, window, cx| {
+                let updated = Self::update_with_window(&view, cx, |view, mut window, cx| {
                     let mut batch_targets = window::ArtworkTargets::default();
                     for item in
                         std::iter::once(first).chain(std::iter::from_fn(|| loaded.try_recv().ok()))
                     {
                         if item.is_loaded() {
-                            batch_targets.merge(view.artwork_targets(item.url(), cx));
+                            batch_targets.merge(view.artwork_targets(
+                                item.url(),
+                                item.is_wash(),
+                                window.as_deref(),
+                                cx,
+                            ));
                         }
                         for old in view.artwork.insert(item) {
-                            cx.drop_image(old, None);
+                            cx.drop_image(old, window.as_deref_mut());
                         }
                     }
                     if batch_targets.is_empty() {

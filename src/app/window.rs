@@ -74,11 +74,51 @@ impl Render for SidebarView {
     }
 }
 
+const RESIZE_SETTLE_DELAY: Duration = Duration::from_millis(60);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResizeFollowUp {
+    None,
+    Immediate,
+    Debounced,
+}
+
+#[derive(Default)]
+struct ResizeDebounce {
+    last_width: Option<f32>,
+    last_change: Option<Instant>,
+}
+
+impl ResizeDebounce {
+    fn observe(&mut self, width: Option<f32>, now: Instant) -> ResizeFollowUp {
+        let Some(width) = width else {
+            return ResizeFollowUp::None;
+        };
+        let changed = self
+            .last_width
+            .replace(width)
+            .is_some_and(|previous| (previous - width).abs() > 0.5);
+        if !changed {
+            return ResizeFollowUp::None;
+        }
+        let recent = self
+            .last_change
+            .replace(now)
+            .is_some_and(|previous| now.saturating_duration_since(previous) < RESIZE_SETTLE_DELAY);
+        if recent {
+            ResizeFollowUp::Debounced
+        } else {
+            ResizeFollowUp::Immediate
+        }
+    }
+}
+
 pub(super) struct MusicContent {
     music: WeakEntity<Music>,
     pub(super) header_view: Entity<HeaderView>,
     pub(super) sidebar_view: Entity<SidebarView>,
-    last_body_width: Option<f32>,
+    resize: ResizeDebounce,
+    resize_settle: Option<Task<()>>,
     _subscription: Subscription,
     #[cfg(test)]
     pub(super) renders: usize,
@@ -93,7 +133,8 @@ impl MusicContent {
             music: music.downgrade(),
             header_view,
             sidebar_view,
-            last_body_width: None,
+            resize: ResizeDebounce::default(),
+            resize_settle: None,
             _subscription: subscription,
             #[cfg(test)]
             renders: 0,
@@ -130,15 +171,27 @@ impl Render for MusicContent {
             })
             .unwrap_or(None);
         // Changing the page column width resets GPUI's list row-height estimates;
-        // schedule one page-only follow-up render so scrollbar metrics settle while
-        // header, sidebar and player bar stay cached.
-        if let Some(body_width) = list_body_width
-            && self
-                .last_body_width
-                .replace(body_width)
-                .is_some_and(|previous| (previous - body_width).abs() > 0.5)
-        {
-            cx.defer_in(window, |_, _, cx| cx.notify());
+        // schedule a page-only follow-up render so scrollbar metrics settle while
+        // header, sidebar and player bar stay cached. Discrete changes settle on
+        // the next frame; rapid drag-resize bursts coalesce onto one trailing pass.
+        if list_body_width.is_none() {
+            self.resize_settle = None;
+        }
+        match self.resize.observe(list_body_width, Instant::now()) {
+            ResizeFollowUp::None => {}
+            ResizeFollowUp::Immediate => {
+                self.resize_settle = None;
+                cx.defer_in(window, |_, _, cx| cx.notify());
+            }
+            ResizeFollowUp::Debounced => {
+                self.resize_settle = Some(cx.spawn(async move |view, cx| {
+                    cx.background_executor().timer(RESIZE_SETTLE_DELAY).await;
+                    let _ = view.update(cx, |view, cx| {
+                        view.resize_settle = None;
+                        cx.notify();
+                    });
+                }));
+            }
         }
         element
     }
@@ -176,6 +229,82 @@ impl ArtworkTargets {
     }
 }
 
+fn background_in_view(scrolled: f32, extent: f32, has_extent: bool) -> bool {
+    !has_extent || scrolled > -extent
+}
+
+fn shelf_contains_artwork(shelf: &Shelf, url: &str) -> bool {
+    shelf
+        .thumbnail
+        .as_ref()
+        .is_some_and(|thumbnail| thumbnail.url == url)
+        || shelf.items.iter().any(|item| {
+            item.thumbnail() == Some(url)
+                || matches!(
+                    item,
+                    Item::Collection(collection)
+                        if collection
+                            .details
+                            .thumbnail_corner
+                            .as_deref()
+                            .is_some_and(|(corner, _)| corner == url)
+                )
+        })
+}
+
+pub(in crate::app) fn page_contains_artwork(page: &Page, url: &str) -> bool {
+    page.header.as_ref().is_some_and(|header| {
+        header.thumbnail.as_deref() == Some(url)
+            || header.artist_thumbnail.as_deref() == Some(url)
+            || header.owner_thumbnail.as_deref() == Some(url)
+    }) || page
+        .shelves
+        .iter()
+        .any(|shelf| shelf_contains_artwork(shelf, url))
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ArtworkTargetContext {
+    is_wash: bool,
+    showing_player_page: bool,
+    search_route: bool,
+    player_slide: bool,
+    avatar: bool,
+    search: bool,
+    player_bar: bool,
+    page_background: bool,
+    overlay: bool,
+    content_displays: bool,
+}
+
+fn resolve_artwork_targets(ctx: ArtworkTargetContext) -> ArtworkTargets {
+    if ctx.is_wash {
+        let root = ctx.page_background;
+        return ArtworkTargets {
+            root,
+            content: !root && (ctx.showing_player_page || ctx.search_route),
+            header: false,
+            search: false,
+            player_bar: false,
+            player_slide: ctx.player_slide,
+        };
+    }
+    let root = ctx.page_background || ctx.overlay;
+    let chrome_only = if ctx.showing_player_page {
+        !ctx.player_bar && (ctx.avatar || ctx.search) && !ctx.content_displays
+    } else {
+        (ctx.avatar || ctx.search || ctx.player_bar) && !ctx.content_displays
+    };
+    ArtworkTargets {
+        root,
+        content: !root && !chrome_only,
+        header: !root && (ctx.avatar || ctx.search),
+        search: ctx.search,
+        player_bar: !root && ctx.player_bar,
+        player_slide: ctx.player_slide,
+    }
+}
+
 impl Music {
     fn matches_account_avatar(&self, url: &str) -> bool {
         self.account
@@ -184,18 +313,75 @@ impl Music {
             == Some(url)
     }
 
-    fn matches_page_background_artwork(&self, url: &str) -> bool {
+    fn page_displays_artwork(&self, url: &str) -> bool {
+        page_contains_artwork(&self.page, url)
+            || self.suggestions.as_ref().is_some_and(|suggestions| {
+                suggestions
+                    .tracks
+                    .iter()
+                    .any(|row| row.track.thumbnail.as_deref() == Some(url))
+                    || suggestions
+                        .related
+                        .iter()
+                        .any(|shelf| shelf_contains_artwork(shelf, url))
+            })
+    }
+
+    fn matches_page_background_artwork(
+        &self,
+        url: &str,
+        is_wash: bool,
+        window: Option<&Window>,
+    ) -> bool {
         if !self.immersive_header() {
             return false;
         }
+        let scrolled = f32::from(self.detail_list.state.scroll_px_offset_for_scrollbar().y);
+        let viewport = window
+            .map(|window| window.viewport_size())
+            .unwrap_or_else(|| self.detail_list.state.viewport_bounds().size);
+        let viewport_width = f32::from(viewport.width);
+        let viewport_height = f32::from(viewport.height);
         if self.route.is_home() {
-            return self.page.background.as_deref() == Some(url);
+            if is_wash || self.page.background.as_deref() != Some(url) {
+                return false;
+            }
+            return background_in_view(scrolled, viewport_height * 0.49, viewport_height > 0.);
         }
-        self.page
+        let matches_header = self
+            .page
             .header
             .as_ref()
             .and_then(|header| header.thumbnail.as_deref())
-            == Some(url)
+            == Some(url);
+        if !matches_header {
+            return false;
+        }
+        if self.route.is_artist() {
+            if is_wash {
+                return false;
+            }
+            let Some(heading) = self.detail_list.state.bounds_for_item(0) else {
+                return self.detail_list.state.logical_scroll_top().item_ix == 0;
+            };
+            let gap = if viewport_width > 0. && viewport_width < 616. {
+                16.
+            } else {
+                24.
+            };
+            let hero = HEADER_HEIGHT + f32::from(heading.size.height) - gap;
+            return background_in_view(scrolled, hero, hero > 0.);
+        }
+        // The remaining immersive_header() branch is a collection/episode wash,
+        // which draws only the blurred Resolution::Wash texture.
+        if !is_wash {
+            return false;
+        }
+        background_in_view(
+            scrolled,
+            viewport_height * 0.49 + 160.,
+            viewport_height > 0.,
+        )
     }
 
     fn matches_overlay_artwork(&self, url: &str) -> bool {
@@ -216,20 +402,65 @@ impl Music {
         }
     }
 
-    pub(in crate::app) fn artwork_targets(&self, url: &str, cx: &App) -> ArtworkTargets {
+    pub(in crate::app) fn artwork_targets(
+        &self,
+        url: &str,
+        is_wash: bool,
+        window: Option<&Window>,
+        cx: &App,
+    ) -> ArtworkTargets {
+        let showing_player_page = self.player_open
+            && self.library.queue.current().is_some()
+            && self.player_slide.is_none();
+        let search_route = matches!(self.route, Route::Search(_));
+        let player_slide = self.player_slide.is_some();
+        let page_background = self.matches_page_background_artwork(url, is_wash, window);
+        if is_wash {
+            return resolve_artwork_targets(ArtworkTargetContext {
+                is_wash: true,
+                showing_player_page,
+                search_route,
+                player_slide,
+                avatar: false,
+                search: false,
+                player_bar: false,
+                page_background,
+                overlay: false,
+                content_displays: false,
+            });
+        }
         let avatar = self.matches_account_avatar(url);
         let search = self.search.read(cx).displays_thumbnail(url);
-        let root = self.matches_page_background_artwork(url) || self.matches_overlay_artwork(url);
         let player_bar = self.matches_player_bar_artwork(url);
-        let player_slide = self.player_slide.is_some();
-        ArtworkTargets {
-            root,
-            content: !root,
-            header: !root && (avatar || search),
-            search,
-            player_bar: !root && player_bar,
+        let overlay = self.matches_overlay_artwork(url);
+        let root = page_background || overlay;
+        let check_content = !root
+            && if showing_player_page {
+                !player_bar && (avatar || search)
+            } else {
+                avatar || search || player_bar
+            };
+        let content_displays = if check_content {
+            if showing_player_page {
+                self.player_page_displays_artwork(url)
+            } else {
+                self.page_displays_artwork(url)
+            }
+        } else {
+            false
+        };
+        resolve_artwork_targets(ArtworkTargetContext {
+            is_wash: false,
+            showing_player_page,
+            search_route,
             player_slide,
-        }
+            avatar,
+            search,
+            player_bar,
+            page_background,
+            overlay,
+            content_displays,
+        })
     }
 
     pub(in crate::app) fn notify_artwork_targets(
@@ -1264,7 +1495,16 @@ impl Render for PageProgress {
 
 #[cfg(test)]
 mod tests {
-    use super::{ArtworkTargets, Network, cubic_bezier, fullscreen_video_inset, player_bar_height};
+    use super::{
+        ArtworkTargetContext, ArtworkTargets, Network, RESIZE_SETTLE_DELAY, ResizeDebounce,
+        ResizeFollowUp, background_in_view, cubic_bezier, fullscreen_video_inset,
+        page_contains_artwork, player_bar_height, resolve_artwork_targets,
+    };
+    use crate::catalog::{BrowseLink, Collection, Item, Page, Shelf, ShelfThumbnail, Track};
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
 
     #[test]
     fn artwork_targets_merge_accumulates_surface_flags() {
@@ -1292,6 +1532,194 @@ mod tests {
         assert!(targets.header);
         assert!(targets.search);
         assert!(!targets.root);
+    }
+
+    #[test]
+    fn artwork_targets_skip_content_for_chrome_only_hits_and_keep_shared_page_urls() {
+        let base = ArtworkTargetContext {
+            is_wash: false,
+            showing_player_page: false,
+            search_route: false,
+            player_slide: false,
+            avatar: false,
+            search: false,
+            player_bar: false,
+            page_background: false,
+            overlay: false,
+            content_displays: false,
+        };
+
+        // Chrome-only account avatar, search suggestion, or player bar thumbnail.
+        assert_eq!(
+            resolve_artwork_targets(ArtworkTargetContext {
+                avatar: true,
+                ..base
+            }),
+            ArtworkTargets {
+                header: true,
+                ..ArtworkTargets::default()
+            }
+        );
+        assert_eq!(
+            resolve_artwork_targets(ArtworkTargetContext {
+                search: true,
+                ..base
+            }),
+            ArtworkTargets {
+                header: true,
+                search: true,
+                ..ArtworkTargets::default()
+            }
+        );
+        assert_eq!(
+            resolve_artwork_targets(ArtworkTargetContext {
+                player_bar: true,
+                ..base
+            }),
+            ArtworkTargets {
+                player_bar: true,
+                ..ArtworkTargets::default()
+            }
+        );
+
+        // When the playing song's art also appears on the current page, content must update.
+        assert_eq!(
+            resolve_artwork_targets(ArtworkTargetContext {
+                player_bar: true,
+                content_displays: true,
+                ..base
+            }),
+            ArtworkTargets {
+                content: true,
+                player_bar: true,
+                ..ArtworkTargets::default()
+            }
+        );
+
+        // When the player page is open, player bar art always updates content too.
+        assert_eq!(
+            resolve_artwork_targets(ArtworkTargetContext {
+                showing_player_page: true,
+                player_bar: true,
+                ..base
+            }),
+            ArtworkTargets {
+                content: true,
+                player_bar: true,
+                ..ArtworkTargets::default()
+            }
+        );
+
+        // A scrolled-past collection wash redraws nothing; a visible wash redraws root.
+        assert_eq!(
+            resolve_artwork_targets(ArtworkTargetContext {
+                is_wash: true,
+                page_background: false,
+                ..base
+            }),
+            ArtworkTargets::default()
+        );
+        assert_eq!(
+            resolve_artwork_targets(ArtworkTargetContext {
+                is_wash: true,
+                page_background: true,
+                ..base
+            }),
+            ArtworkTargets {
+                root: true,
+                ..ArtworkTargets::default()
+            }
+        );
+        // Featured search cards draw washes inside content even without a page background wash.
+        assert_eq!(
+            resolve_artwork_targets(ArtworkTargetContext {
+                is_wash: true,
+                search_route: true,
+                ..base
+            }),
+            ArtworkTargets {
+                content: true,
+                ..ArtworkTargets::default()
+            }
+        );
+    }
+
+    #[test]
+    fn page_contains_artwork_checks_headers_shelves_and_card_badges() {
+        let track: Track = serde_json::from_value(serde_json::json!({
+            "id": "aaaaaaaaaaa",
+            "title": "Song",
+            "artist": "Artist",
+            "thumbnail": "https://img/track"
+        }))
+        .unwrap();
+        let mut collection: Collection = serde_json::from_value(serde_json::json!({
+            "id": "VLPL1",
+            "title": "Mix",
+            "subtitle": "Playlist",
+            "thumbnail": "https://img/collection"
+        }))
+        .unwrap();
+        collection.details.thumbnail_corner = Some(Arc::new((
+            "https://img/corner".into(),
+            BrowseLink::new("UC1", "Creator"),
+        )));
+        let page = Page {
+            shelves: vec![Shelf {
+                thumbnail: Some(ShelfThumbnail {
+                    url: "https://img/shelf-avatar".into(),
+                    circle: true,
+                }),
+                items: vec![Item::Track(track), Item::Collection(collection)],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(page_contains_artwork(&page, "https://img/track"));
+        assert!(page_contains_artwork(&page, "https://img/collection"));
+        assert!(page_contains_artwork(&page, "https://img/corner"));
+        assert!(page_contains_artwork(&page, "https://img/shelf-avatar"));
+        assert!(!page_contains_artwork(&page, "https://img/other"));
+        assert!(background_in_view(0., 500., true));
+        assert!(!background_in_view(-500., 500., true));
+        assert!(background_in_view(-500., 0., false));
+    }
+
+    #[test]
+    fn resize_debounce_settles_single_changes_immediately_and_coalesces_drag_bursts() {
+        let mut debounce = ResizeDebounce::default();
+        let t0 = Instant::now();
+        assert_eq!(debounce.observe(Some(1000.), t0), ResizeFollowUp::None);
+        assert_eq!(
+            debounce.observe(Some(1000.2), t0 + Duration::from_millis(10)),
+            ResizeFollowUp::None
+        );
+        // First discrete width change settles immediately on the next frame.
+        assert_eq!(
+            debounce.observe(Some(800.), t0 + Duration::from_millis(10)),
+            ResizeFollowUp::Immediate
+        );
+        // Rapid drag-resize pixels within the settle window coalesce onto a trailing timer.
+        assert_eq!(
+            debounce.observe(Some(805.), t0 + Duration::from_millis(26)),
+            ResizeFollowUp::Debounced
+        );
+        assert_eq!(
+            debounce.observe(Some(810.), t0 + Duration::from_millis(42)),
+            ResizeFollowUp::Debounced
+        );
+        // A later discrete change after the settle window settles immediately again.
+        assert_eq!(
+            debounce.observe(
+                Some(1040.),
+                t0 + Duration::from_millis(42) + RESIZE_SETTLE_DELAY
+            ),
+            ResizeFollowUp::Immediate
+        );
+        assert_eq!(
+            debounce.observe(None, t0 + Duration::from_secs(1)),
+            ResizeFollowUp::None
+        );
     }
 
     #[test]

@@ -131,6 +131,8 @@ struct Entry {
     thread: Thread,
     expanded: bool,
     long: bool,
+    /// Widest unwrapped `\n`-separated line at 14px Roboto, cached across resizes.
+    max_line_width: Option<f32>,
     replies_open: bool,
     replies: Vec<usize>,
     depth: usize,
@@ -143,7 +145,7 @@ impl Entry {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row {
     /// The count and sort button scroll away with the comments, as on the web.
     Header,
@@ -151,6 +153,80 @@ enum Row {
     Replies(usize),
     Toggle(usize),
     More,
+}
+
+/// Conservative upper bound (px per char) for printable ASCII at 14px Roboto;
+/// the widest ASCII glyph ('W') is under 14.5px.
+const COMMENT_ASCII_MAX_CHAR_WIDTH: f32 = 16.;
+
+fn diff_rows(
+    old_rows: &[Row],
+    new_rows: &[Row],
+    dirty_row: impl Fn(Row) -> bool,
+) -> Option<(std::ops::Range<usize>, usize)> {
+    let mut prefix = 0;
+    while prefix < old_rows.len()
+        && prefix < new_rows.len()
+        && old_rows[prefix] == new_rows[prefix]
+        && !dirty_row(old_rows[prefix])
+    {
+        prefix += 1;
+    }
+    let mut old_end = old_rows.len();
+    let mut new_end = new_rows.len();
+    while old_end > prefix
+        && new_end > prefix
+        && old_rows[old_end - 1] == new_rows[new_end - 1]
+        && !dirty_row(old_rows[old_end - 1])
+    {
+        old_end -= 1;
+        new_end -= 1;
+    }
+    if prefix == old_end && prefix == new_end {
+        return None;
+    }
+    Some((prefix..old_end, new_end - prefix))
+}
+
+fn prune_focus<V>(focus: &mut HashMap<Control, V>, controls: &[(usize, Control)]) {
+    if focus.is_empty() {
+        return;
+    }
+    let active: HashSet<Control> = controls.iter().map(|&(_, control)| control).collect();
+    focus.retain(|control, _| {
+        matches!(control, Control::Sort | Control::SortOption(_)) || active.contains(control)
+    });
+}
+
+fn comment_is_long_without_shaping(text: &str, available: f32) -> Option<bool> {
+    let mut hard_lines = 1usize;
+    let mut max_line_bytes = 0usize;
+    let mut current_bytes = 0usize;
+    let mut printable_ascii = true;
+    for &byte in text.as_bytes() {
+        if byte == b'\n' {
+            hard_lines += 1;
+            if hard_lines > 4 {
+                return Some(true);
+            }
+            max_line_bytes = max_line_bytes.max(current_bytes);
+            current_bytes = 0;
+        } else {
+            if !(0x20..=0x7e).contains(&byte) {
+                printable_ascii = false;
+            }
+            current_bytes += 1;
+        }
+    }
+    max_line_bytes = max_line_bytes.max(current_bytes);
+    // At most 4 Unicode scalar values can produce at most 4 wrapped lines at any width.
+    if text.chars().take(5).count() <= 4 {
+        return Some(false);
+    }
+    if printable_ascii && max_line_bytes as f32 * COMMENT_ASCII_MAX_CHAR_WIDTH <= available {
+        return Some(false);
+    }
+    None
 }
 
 pub(super) struct State {
@@ -222,9 +298,44 @@ impl State {
     }
 
     fn rebuild(&mut self, reset: bool) {
+        self.rebuild_with(reset, false, |_| false);
+    }
+
+    fn rebuild_controls(&mut self) {
+        self.controls.clear();
+        for (row, item) in self.rows.iter().enumerate() {
+            match *item {
+                Row::Header => {
+                    if !self.sorts.is_empty() {
+                        self.controls.push((row, Control::Sort));
+                    }
+                }
+                Row::Comment(index) => {
+                    let entry = &self.entries[index];
+                    if entry.long {
+                        self.controls.push((row, Control::Read(index)));
+                    }
+                    if !entry.replies_open && entry.has_replies() {
+                        self.controls.push((row, Control::Toggle(index)));
+                    }
+                }
+                Row::More => self.controls.push((row, Control::More)),
+                Row::Replies(parent) => {
+                    if self.entries[parent].thread.replies.is_some() {
+                        self.controls.push((row, Control::Replies(parent)));
+                    }
+                }
+                Row::Toggle(index) => self.controls.push((row, Control::Toggle(index))),
+            }
+        }
+        prune_focus(&mut self.focus, &self.controls);
+    }
+
+    fn rebuild_with(&mut self, reset: bool, header_changed: bool, dirty_row: impl Fn(Row) -> bool) {
         let mut top = self.list.logical_scroll_top();
         let anchor = self.rows.get(top.item_ix).copied();
-        self.rows.clear();
+        let old_rows = std::mem::take(&mut self.rows);
+        self.rows.reserve(old_rows.len());
         self.rows.push(Row::Header);
         let mut pending = self
             .roots
@@ -253,44 +364,41 @@ impl State {
         if self.continuation.is_some() || self.sorting.is_some() {
             self.rows.push(Row::More);
         }
-        self.controls.clear();
-        for (row, item) in self.rows.iter().enumerate() {
-            match *item {
-                Row::Header => {
-                    if !self.sorts.is_empty() {
-                        self.controls.push((row, Control::Sort));
-                    }
-                }
-                Row::Comment(index) => {
-                    if matches!(anchor, Some(Row::Comment(id)) if id == index) {
-                        top.item_ix = row;
-                    }
-                    let entry = &self.entries[index];
-                    if entry.long {
-                        self.controls.push((row, Control::Read(index)));
-                    }
-                    if !entry.replies_open && entry.has_replies() {
-                        self.controls.push((row, Control::Toggle(index)));
-                    }
-                }
-                Row::More => self.controls.push((row, Control::More)),
-                Row::Replies(parent) => {
-                    if self.entries[parent].thread.replies.is_some() {
-                        self.controls.push((row, Control::Replies(parent)));
-                    }
-                }
-                Row::Toggle(index) => self.controls.push((row, Control::Toggle(index))),
+        let mut anchor_found = false;
+        if let Some(Row::Comment(id)) = anchor
+            && let Some(row) = self
+                .rows
+                .iter()
+                .position(|item| matches!(item, Row::Comment(index) if *index == id))
+        {
+            top.item_ix = row;
+            anchor_found = true;
+        }
+        self.rebuild_controls();
+        if reset || self.list.item_count() != old_rows.len() {
+            self.list.reset(self.rows.len());
+            if reset {
+                self.reply_anchor = None;
+            } else {
+                self.list.scroll_to(top);
+            }
+            return;
+        }
+        let mut spliced_header = false;
+        if let Some((old_range, new_count)) = diff_rows(&old_rows, &self.rows, dirty_row) {
+            spliced_header = old_range.start == 0;
+            let old_top = self.list.logical_scroll_top();
+            self.list.splice(old_range.clone(), new_count);
+            if old_range.contains(&old_top.item_ix) && anchor_found {
+                self.list.scroll_to(top);
             }
         }
-        self.focus.retain(|control, _| {
-            matches!(control, Control::Sort | Control::SortOption(_))
-                || self.controls.iter().any(|(_, wanted)| wanted == control)
-        });
-        self.list.reset(self.rows.len());
-        if reset {
-            self.reply_anchor = None;
-        } else {
-            self.list.scroll_to(top);
+        if header_changed && !spliced_header && !self.rows.is_empty() {
+            let old_top = self.list.logical_scroll_top();
+            self.list.splice(0..1, 1);
+            if old_top.item_ix == 0 {
+                self.list.scroll_to(old_top);
+            }
         }
     }
 
@@ -306,7 +414,11 @@ impl State {
             .control_row(toggle)
             .and_then(|row| self.list.bounds_for_item(row));
         self.entries[index].replies_open = open;
-        self.rebuild(false);
+        self.rebuild_with(
+            false,
+            false,
+            |row| matches!(row, Row::Comment(comment) if comment == index),
+        );
         if !open
             && let Some(bounds) = previous
             && let Some(row) = self.control_row(toggle)
@@ -321,6 +433,57 @@ impl State {
 
     /// Recompute only when the panel resizes or a page adds comments.
     fn measure(&mut self, width: Pixels, window: &Window) {
+        self.measure_with(
+            width,
+            |line| {
+                let run = TextRun {
+                    len: line.len(),
+                    font: roboto(),
+                    ..Default::default()
+                };
+                f32::from(
+                    window
+                        .text_system()
+                        .layout_line(line, px(14.), &[run], None)
+                        .width,
+                )
+            },
+            |text, available| {
+                let run = TextRun {
+                    len: text.len(),
+                    font: roboto(),
+                    ..Default::default()
+                };
+                match window.text_system().shape_text(
+                    text.to_owned().into(),
+                    px(14.),
+                    &[run],
+                    Some(available),
+                    None,
+                ) {
+                    Ok(lines) => Some(
+                        lines
+                            .iter()
+                            .map(|line| line.size(px(20.)).height)
+                            .sum::<Pixels>()
+                            > px(80.),
+                    ),
+                    Err(error) => {
+                        eprintln!("Could not measure comment text: {error:#}");
+                        None
+                    }
+                }
+            },
+        );
+    }
+
+    fn measure_with(
+        &mut self,
+        width: Pixels,
+        mut measure_line_width: impl FnMut(&str) -> f32,
+        mut measure_wrapped_long: impl FnMut(&str, Pixels) -> Option<bool>,
+    ) {
+        let width_reset = self.measured_width.is_none();
         let start = if self.measured_width == Some(width) {
             if self.measured_count == self.entries.len() {
                 return;
@@ -330,8 +493,11 @@ impl State {
             self.measured_width = Some(width);
             0
         };
-        let mut changed = false;
-        for entry in &mut self.entries[start..] {
+        let mut changed_entries = HashSet::new();
+        for (offset, entry) in self.entries[start..].iter_mut().enumerate() {
+            if width_reset {
+                entry.max_line_width = None;
+            }
             let text = &entry.thread.comment.text;
             let available = (width
                 - px(comment_indent(entry.depth)
@@ -339,36 +505,45 @@ impl State {
                     + 16.
                     + COMMENT_END))
             .max(px(1.));
-            let run = TextRun {
-                len: text.len(),
-                font: roboto(),
-                ..Default::default()
-            };
-            let long = match window.text_system().shape_text(
-                text.clone().into(),
-                px(14.),
-                &[run],
-                Some(available),
-                None,
-            ) {
-                Ok(lines) => {
-                    lines
-                        .iter()
-                        .map(|line| line.size(px(20.)).height)
-                        .sum::<Pixels>()
-                        > px(80.)
-                }
-                Err(error) => {
-                    eprintln!("Could not measure comment text: {error:#}");
-                    continue;
+            let available_px = f32::from(available);
+            let long = if let Some(quick) = comment_is_long_without_shaping(text, available_px) {
+                quick
+            } else {
+                let max_width = *entry.max_line_width.get_or_insert_with(|| {
+                    text.split('\n')
+                        .map(&mut measure_line_width)
+                        .fold(0_f32, f32::max)
+                });
+                if max_width <= available_px {
+                    false
+                } else {
+                    let Some(long) = measure_wrapped_long(text, available) else {
+                        continue;
+                    };
+                    long
                 }
             };
-            changed |= entry.long != long;
-            entry.long = long;
+            if entry.long != long {
+                entry.long = long;
+                changed_entries.insert(start + offset);
+            }
         }
         self.measured_count = self.entries.len();
-        if changed {
-            self.rebuild(false);
+        if !changed_entries.is_empty() {
+            self.rebuild_controls();
+            let list_count = self.list.item_count();
+            for (row_ix, row) in self.rows.iter().enumerate() {
+                if row_ix < list_count
+                    && let Row::Comment(entry_ix) = *row
+                    && changed_entries.contains(&entry_ix)
+                {
+                    let old_top = self.list.logical_scroll_top();
+                    self.list.splice(row_ix..row_ix + 1, 1);
+                    if old_top.item_ix == row_ix {
+                        self.list.scroll_to(old_top);
+                    }
+                }
+            }
         }
     }
 
@@ -444,6 +619,7 @@ impl State {
         self.entries.push(Entry {
             thread,
             long: false,
+            max_line_width: None,
             expanded: false,
             replies_open: false,
             replies: Vec::new(),
@@ -460,12 +636,13 @@ impl State {
     fn apply(&mut self, page: Page, load: Load) {
         let previous_count = self.entries.len();
         if let Load::Replies(index) = load {
+            let mut existing: HashSet<String> = self.entries[index]
+                .replies
+                .iter()
+                .map(|&reply| self.entries[reply].thread.comment.id.clone())
+                .collect();
             for thread in page.comments {
-                if !self.entries[index]
-                    .replies
-                    .iter()
-                    .any(|reply| self.entries[*reply].thread.comment.id == thread.comment.id)
-                {
+                if existing.insert(thread.comment.id.clone()) {
                     let reply = self.insert(thread, Some(index));
                     self.entries[index].replies.push(reply);
                 }
@@ -475,42 +652,58 @@ impl State {
                 .filter(|_| self.entries.len() > previous_count);
             self.entries[index].thread.more_replies = page.continuation_button;
             self.entries[index].error = page.message;
-        } else {
-            if load == Load::Initial {
-                self.generation = Rc::new(());
-                self.entries.clear();
-                self.measured_count = 0;
-                self.roots.clear();
-            }
-            if let Some(count) = page.count {
-                self.count = count;
-            }
-            if !page.sorts.is_empty() {
-                self.sorts = page.sorts;
-            }
-            if let Load::Sort(selected) = load {
-                self.sorting = None;
-                for (index, sort) in self.sorts.iter_mut().enumerate() {
-                    sort.selected = index == selected;
-                }
-            }
-            for thread in page.comments {
-                if !self
-                    .roots
-                    .iter()
-                    .any(|root| self.entries[*root].thread.comment.id == thread.comment.id)
-                {
-                    let root = self.insert(thread, None);
-                    self.roots.push(root);
-                }
-            }
-            self.continuation = page
-                .continuation
-                .filter(|_| load != Load::More || self.entries.len() > previous_count);
-            self.message = page.message;
-            self.loaded = true;
+            self.rebuild_with(
+                false,
+                false,
+                |row| matches!(row, Row::Replies(parent) if parent == index),
+            );
+            return;
         }
-        self.rebuild(matches!(load, Load::Initial | Load::Sort(_)));
+        let previous_header = (
+            self.count.clone(),
+            self.message.clone(),
+            !self.sorts.is_empty(),
+        );
+        if load == Load::Initial {
+            self.generation = Rc::new(());
+            self.entries.clear();
+            self.measured_count = 0;
+            self.roots.clear();
+        }
+        if let Some(count) = page.count {
+            self.count = count;
+        }
+        if !page.sorts.is_empty() {
+            self.sorts = page.sorts;
+        }
+        if let Load::Sort(selected) = load {
+            self.sorting = None;
+            for (index, sort) in self.sorts.iter_mut().enumerate() {
+                sort.selected = index == selected;
+            }
+        }
+        let mut existing: HashSet<String> = self
+            .roots
+            .iter()
+            .map(|&root| self.entries[root].thread.comment.id.clone())
+            .collect();
+        for thread in page.comments {
+            if existing.insert(thread.comment.id.clone()) {
+                let root = self.insert(thread, None);
+                self.roots.push(root);
+            }
+        }
+        self.continuation = page
+            .continuation
+            .filter(|_| load != Load::More || self.entries.len() > previous_count);
+        self.message = page.message;
+        self.loaded = true;
+        let reset = matches!(load, Load::Initial | Load::Sort(_));
+        let header_changed = !reset
+            && (previous_header.0 != self.count
+                || previous_header.1 != self.message
+                || previous_header.2 != !self.sorts.is_empty());
+        self.rebuild_with(reset, header_changed, |row| matches!(row, Row::More));
     }
 }
 
@@ -585,6 +778,39 @@ impl Music {
             .copied()?;
         state.focus_control(control, window, cx);
         Some(state.handle(control, cx))
+    }
+
+    pub(in crate::app) fn player_page_displays_artwork(&self, url: &str) -> bool {
+        match self.player_page.tab {
+            PlayerTab::UpNext => self
+                .library
+                .queue
+                .tracks
+                .iter()
+                .chain(&self.autoplay_tracks)
+                .any(|track| track.thumbnail.as_deref() == Some(url)),
+            PlayerTab::Lyrics => false,
+            PlayerTab::Comments => self.player_page.comments.entries.iter().any(|entry| {
+                entry.thread.comment.avatar.as_deref() == Some(url)
+                    || entry
+                        .thread
+                        .comment
+                        .image
+                        .as_ref()
+                        .is_some_and(|image| image.url == url)
+            }),
+            PlayerTab::Related => self
+                .player_page
+                .related
+                .as_ref()
+                .and_then(|details| details.result.as_ref()?.as_ref().ok())
+                .is_some_and(|content| {
+                    matches!(
+                        content,
+                        SongText::Related(page) if window::page_contains_artwork(page, url)
+                    )
+                }),
+        }
     }
 
     pub(in crate::app) fn comments_reveal_pending(&self, window: &Window) -> bool {
@@ -1830,6 +2056,223 @@ mod tests {
         assert!(state.continuation.is_none());
     }
 
+    #[test]
+    fn dedup_splice_diff_and_focus_pruning_handle_more_replies_and_toggles() {
+        use super::{Control, Row, diff_rows, prune_focus};
+        use std::collections::HashMap;
+
+        let parse = |fixture: &str| {
+            crate::comments::parse_page(&serde_json::from_str(fixture).unwrap(), None).unwrap()
+        };
+        let initial = parse(include_str!("../../fixtures/comments/initial.json"));
+        let template = initial.comments[0].clone();
+        let make_thread = |id: &str, text: &str| {
+            let mut thread = template.clone();
+            thread.comment.id = id.to_owned();
+            thread.comment.text = text.to_owned();
+            thread.replies = None;
+            thread.children.clear();
+            thread
+        };
+
+        // 1. Deduplication skips duplicates both within one batch and across pages/replies.
+        let mut state = State::new();
+        state.apply(initial, Load::Initial);
+        let original_roots = state.roots.len();
+        let existing_id = state.entries[state.roots[0]].thread.comment.id.clone();
+        state.apply(
+            super::Page {
+                comments: vec![
+                    make_thread(&existing_id, "duplicate root"),
+                    make_thread("fresh-a", "short"),
+                    make_thread("fresh-a", "duplicate within batch"),
+                    make_thread("fresh-b", "also short"),
+                ],
+                ..Default::default()
+            },
+            Load::More,
+        );
+        assert_eq!(state.roots.len(), original_roots + 2);
+        assert_eq!(state.list.item_count(), state.rows.len());
+
+        // Scroll to root 1 before loading replies for root 0; splice shifts anchor cleanly.
+        state.set_replies_open(0, true);
+        let root1_row = state
+            .rows
+            .iter()
+            .position(|row| matches!(row, Row::Comment(1)))
+            .unwrap();
+        state.list.scroll_to(gpui::ListOffset {
+            item_ix: root1_row,
+            offset_in_item: gpui::px(9.),
+        });
+        state.apply(
+            super::Page {
+                comments: vec![
+                    make_thread("reply-a", "first reply"),
+                    make_thread("reply-a", "dup reply in batch"),
+                    make_thread("reply-b", "second reply"),
+                ],
+                ..Default::default()
+            },
+            Load::Replies(0),
+        );
+        assert_eq!(state.entries[0].replies.len(), 2);
+        let top = state.list.logical_scroll_top();
+        assert!(matches!(state.rows[top.item_ix], Row::Comment(1)));
+        assert_eq!(top.offset_in_item, gpui::px(9.));
+        // Repeat the same reply IDs: no duplicates added.
+        state.apply(
+            super::Page {
+                comments: vec![make_thread("reply-a", "dup across pages")],
+                ..Default::default()
+            },
+            Load::Replies(0),
+        );
+        assert_eq!(state.entries[0].replies.len(), 2);
+
+        // 2. diff_rows isolates only the changed middle or tail range.
+        let before = vec![Row::Header, Row::Comment(0), Row::Comment(1), Row::More];
+        let appended = vec![
+            Row::Header,
+            Row::Comment(0),
+            Row::Comment(1),
+            Row::Comment(2),
+            Row::Comment(3),
+            Row::More,
+        ];
+        assert_eq!(
+            diff_rows(&before, &appended, |row| matches!(row, Row::More)),
+            Some((3..4, 3))
+        );
+        let expanded = vec![
+            Row::Header,
+            Row::Comment(0),
+            Row::Comment(2),
+            Row::Toggle(0),
+            Row::Comment(1),
+            Row::More,
+        ];
+        assert_eq!(
+            diff_rows(&before, &expanded, |row| matches!(row, Row::Comment(0))),
+            Some((1..2, 3))
+        );
+        assert_eq!(diff_rows(&before, &before, |_| false), None);
+
+        // 3. HashSet-backed focus pruning keeps Sort/SortOption and active controls only.
+        let mut focus = HashMap::from([
+            (Control::Sort, 1),
+            (Control::SortOption(0), 2),
+            (Control::Read(0), 3),
+            (Control::Read(99), 4),
+            (Control::Toggle(0), 5),
+            (Control::More, 6),
+        ]);
+        prune_focus(
+            &mut focus,
+            &[(1, Control::Read(0)), (2, Control::Toggle(0))],
+        );
+        assert!(focus.contains_key(&Control::Sort));
+        assert!(focus.contains_key(&Control::SortOption(0)));
+        assert!(focus.contains_key(&Control::Read(0)));
+        assert!(focus.contains_key(&Control::Toggle(0)));
+        assert!(!focus.contains_key(&Control::Read(99)));
+        assert!(!focus.contains_key(&Control::More));
+    }
+
+    #[test]
+    fn measure_skips_shaping_short_and_multiline_comments_and_caches_unwrapped_widths() {
+        use super::Control;
+
+        let initial = crate::comments::parse_page(
+            &serde_json::from_str(include_str!("../../fixtures/comments/initial.json")).unwrap(),
+            None,
+        )
+        .unwrap();
+        let template = initial.comments[0].clone();
+        let make = |id: &str, text: &str| {
+            let mut thread = template.clone();
+            thread.comment.id = id.to_owned();
+            thread.comment.text = text.to_owned();
+            thread.replies = None;
+            thread.children.clear();
+            thread
+        };
+        let mut state = State::new();
+        state.apply(
+            super::Page {
+                comments: vec![
+                    make("tiny", "hi!"),
+                    make("short-ascii", "Great track!"),
+                    make("five-lines", "1\n2\n3\n4\n5"),
+                    make("medium-unicode", &"é".repeat(20)),
+                    make("long-wrapping", &"word ".repeat(60)),
+                ],
+                ..Default::default()
+            },
+            Load::Initial,
+        );
+
+        let mut layout_calls = 0usize;
+        let mut shape_calls = 0usize;
+        state.measure_with(
+            gpui::px(500.),
+            |line| {
+                layout_calls += 1;
+                line.chars().count() as f32 * 8.
+            },
+            |text, available| {
+                shape_calls += 1;
+                let lines = text
+                    .split('\n')
+                    .map(|line| {
+                        ((line.chars().count() as f32 * 8.) / f32::from(available))
+                            .ceil()
+                            .max(1.)
+                    })
+                    .sum::<f32>();
+                Some(lines > 4.)
+            },
+        );
+        // tiny, short-ascii, and five-lines decide without layout_line or shape_text.
+        assert!(!state.entries[0].long);
+        assert!(!state.entries[1].long);
+        assert!(state.entries[2].long);
+        assert!(!state.entries[3].long);
+        assert!(state.entries[4].long);
+        assert_eq!(layout_calls, 2);
+        assert_eq!(shape_calls, 1);
+        assert!(state.control_row(Control::Read(2)).is_some());
+        assert!(state.control_row(Control::Read(4)).is_some());
+
+        // Resizing slightly narrower reuses cached max_line_width: 0 layout_line calls,
+        // and only the actually-wrapping comment calls shape_text.
+        layout_calls = 0;
+        shape_calls = 0;
+        state.measure_with(
+            gpui::px(480.),
+            |line| {
+                layout_calls += 1;
+                line.chars().count() as f32 * 8.
+            },
+            |text, available| {
+                shape_calls += 1;
+                let lines = text
+                    .split('\n')
+                    .map(|line| {
+                        ((line.chars().count() as f32 * 8.) / f32::from(available))
+                            .ceil()
+                            .max(1.)
+                    })
+                    .sum::<f32>();
+                Some(lines > 4.)
+            },
+        );
+        assert_eq!(layout_calls, 0);
+        assert_eq!(shape_calls, 1);
+        assert_eq!(state.list.item_count(), state.rows.len());
+    }
+
     #[cfg(unix)]
     fn check_comment_window(
         check: impl AsyncFnOnce(WindowHandle<Music>, &mut AsyncApp) + 'static,
@@ -2248,7 +2691,7 @@ mod tests {
                         state.entries = (0..500).map(|index| {
                             let mut comment = template.clone(); comment.id = format!("virtual-{index}");
 
-                            super::Entry { long: false, thread: crate::comments::Thread { comment, replies_label: String::new(), replies: None, more_replies: None, children: Vec::new() }, expanded: false, replies_open: false, replies: Vec::new(), depth: 0, error: None }
+                            super::Entry { long: false, max_line_width: None, thread: crate::comments::Thread { comment, replies_label: String::new(), replies: None, more_replies: None, children: Vec::new() }, expanded: false, replies_open: false, replies: Vec::new(), depth: 0, error: None }
                         }).collect();
                         state.measured_width = None;
                         state.roots = (0..500).collect();
