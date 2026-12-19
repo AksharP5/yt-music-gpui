@@ -14,7 +14,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     ffi::OsStr,
     fs::{self, OpenOptions},
     io::{Read, Write},
@@ -36,7 +36,7 @@ use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 const MAX_ENTRY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const MAX_FUTURE_SKEW_SECS: u64 = 5 * 60;
@@ -79,6 +79,10 @@ impl CacheScope {
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
+
+    pub(crate) fn is_guest(&self) -> bool {
+        self.0 == "guest"
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +121,29 @@ impl CacheKey {
                 Section::UploadArtists => "library-upload-artists.json",
             },
         }
+    }
+
+    fn from_filename(name: &str) -> Option<Self> {
+        Some(match name {
+            "home.json" => Self::Home,
+            "sidebar.json" => Self::Sidebar,
+            "library-landing.json" => Self::Library(Section::Landing),
+            "library-songs.json" => Self::Library(Section::Songs),
+            "library-albums.json" => Self::Library(Section::Albums),
+            "library-artists.json" => Self::Library(Section::Artists),
+            "library-subscriptions.json" => Self::Library(Section::Subscriptions),
+            "library-profiles.json" => Self::Library(Section::Profiles),
+            "library-playlists.json" => Self::Library(Section::Playlists),
+            "library-liked.json" => Self::Library(Section::Liked),
+            "library-history.json" => Self::Library(Section::History),
+            "library-podcasts.json" => Self::Library(Section::Podcasts),
+            "library-channels.json" => Self::Library(Section::Channels),
+            "library-episodes.json" => Self::Library(Section::Episodes),
+            "library-uploads.json" => Self::Library(Section::Uploads),
+            "library-upload-albums.json" => Self::Library(Section::UploadAlbums),
+            "library-upload-artists.json" => Self::Library(Section::UploadArtists),
+            _ => return None,
+        })
     }
 }
 
@@ -209,6 +236,7 @@ impl CachedPageData {
             about: self.4,
             continuation: None,
             retained_previous_tail: false,
+            custom_reload: false,
             playlist_edits: Default::default(),
             editable: self.5,
             description: self.6,
@@ -310,6 +338,7 @@ impl CachedLibraryFilters {
             chips: self.1,
             reload_chips: Vec::new(),
             sort: Vec::new(),
+            reload: None,
             empty: self.2,
         }
     }
@@ -441,6 +470,9 @@ struct CachedTrack(
     u8,
     Option<BrowseLink>,
     Option<BrowseLink>,
+    Vec<CachedCreditRun>,
+    Option<String>,
+    Vec<CachedCreditRun>,
 );
 
 impl CachedTrack {
@@ -452,6 +484,20 @@ impl CachedTrack {
         let (page_link, show_link) = d.episode.as_ref().map_or((None, None), |ep| {
             (ep.page_link.clone(), ep.show_link.clone())
         });
+        let (credits_before, plain_artist, credits_after) = d.credits.as_ref().map_or_else(
+            || (Vec::new(), None, Vec::new()),
+            |credits| {
+                let (before, _, after) = credits.parts();
+                let plain_artist = (!credits.has_artist_link())
+                    .then(|| credits.artist_text())
+                    .filter(|text| !text.is_empty());
+                (
+                    before.iter().map(CachedCreditRun::from_run).collect(),
+                    plain_artist,
+                    after.iter().map(CachedCreditRun::from_run).collect(),
+                )
+            },
+        );
         Self(
             clean,
             d.plays.clone(),
@@ -468,6 +514,9 @@ impl CachedTrack {
             flags,
             page_link,
             show_link,
+            credits_before,
+            plain_artist,
+            credits_after,
         )
     }
 
@@ -490,6 +539,13 @@ impl CachedTrack {
         if let Some(ep) = &mut track.details.episode {
             ep.page_link = self.9;
             ep.show_link = self.10;
+        }
+        if let Some(credits) = &mut track.details.credits {
+            credits.restore_parts(
+                self.11.into_iter().map(CachedCreditRun::into_run).collect(),
+                self.12,
+                self.13.into_iter().map(CachedCreditRun::into_run).collect(),
+            );
         }
         track
     }
@@ -601,6 +657,10 @@ struct WriterState {
     pending: HashMap<CacheKey, PendingOp>,
     order: VecDeque<CacheKey>,
     in_flight: Option<(CacheKey, PendingOp)>,
+    trash: VecDeque<PathBuf>,
+    index_loaded: bool,
+    index_scope: Option<String>,
+    index_entries: HashSet<CacheKey>,
     busy: bool,
     closed: bool,
 }
@@ -612,6 +672,17 @@ impl WriterState {
                 .as_ref()
                 .and_then(|(active, op)| (*active == key).then_some(op))
         })
+    }
+
+    fn has_non_guest_scope(&self) -> bool {
+        self.index_scope
+            .as_deref()
+            .is_some_and(|existing| existing != CacheScope::guest().as_str())
+            || self
+                .pending
+                .values()
+                .chain(self.in_flight.iter().map(|(_, op)| op))
+                .any(|op| op.scope().is_some_and(|scope| !scope.is_guest()))
     }
 }
 
@@ -653,7 +724,10 @@ impl PageCache {
         };
         let shared = Arc::new(SharedCache {
             directory,
-            state: Mutex::new(WriterState::default()),
+            state: Mutex::new(WriterState {
+                busy: true,
+                ..WriterState::default()
+            }),
             changed: Condvar::new(),
             io_lock: Mutex::new(()),
         });
@@ -674,34 +748,22 @@ impl PageCache {
         self.shared.is_some()
     }
 
-    /// Cheap check used by navigation to decide whether a route can hydrate from disk.
+    /// Cheap in-memory check used by navigation to decide whether a route can hydrate
+    /// from disk without touching the filesystem or blocking on `io_lock`.
     pub(crate) fn has_entry(&self, scope: &CacheScope, key: CacheKey) -> bool {
         let Some(shared) = &self.shared else {
             return false;
         };
-        {
-            let state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(pending) = state.latest_op(key) {
-                return pending.scope() == Some(scope);
-            }
+        let state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(pending) = state.latest_op(key) {
+            return pending.scope() == Some(scope);
         }
-        let _io = shared
-            .io_lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let path = shared.directory.join(key.filename());
-        let Ok(metadata) = fs::symlink_metadata(&path) else {
-            return false;
-        };
-        if !metadata.file_type().is_file() || metadata.len() as usize > MAX_ENTRY_BYTES {
-            return false;
-        }
-        if let Some(marker) = read_scope_marker(&shared.directory)
-            && marker != scope.as_str()
-        {
-            return false;
-        }
-        true
+        state.index_loaded
+            && state
+                .index_scope
+                .as_deref()
+                .is_none_or(|marker| marker == scope.as_str())
+            && state.index_entries.contains(&key)
     }
 
     /// Ensure any existing on-disk entries belong to `scope`; wipe the cache if they do not.
@@ -741,6 +803,11 @@ impl PageCache {
         if let Some(cached) = self.pending_page(shared, scope, key) {
             return cached;
         }
+        let generation = shared
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .generation;
         let outcome = {
             let _io = shared
                 .io_lock
@@ -748,13 +815,10 @@ impl PageCache {
                 .unwrap_or_else(PoisonError::into_inner);
             read_entry::<CachedPageData>(&shared.directory, scope, key)
         };
+        record_read_outcome(shared, generation, scope, key, &outcome);
         match outcome {
             ReadOutcome::Hit(data) => Some(data.into_page()),
-            ReadOutcome::Miss => None,
-            ReadOutcome::ScopeMismatch => {
-                self.wipe();
-                None
-            }
+            ReadOutcome::Miss | ReadOutcome::ScopeMismatch(_) => None,
         }
     }
 
@@ -763,6 +827,11 @@ impl PageCache {
         if let Some(cached) = self.pending_sidebar(shared, scope) {
             return cached;
         }
+        let generation = shared
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .generation;
         let outcome = {
             let _io = shared
                 .io_lock
@@ -770,13 +839,10 @@ impl PageCache {
                 .unwrap_or_else(PoisonError::into_inner);
             read_entry::<CachedSidebarData>(&shared.directory, scope, CacheKey::Sidebar)
         };
+        record_read_outcome(shared, generation, scope, CacheKey::Sidebar, &outcome);
         match outcome {
             ReadOutcome::Hit(data) => Some(data.into_sidebar()),
-            ReadOutcome::Miss => None,
-            ReadOutcome::ScopeMismatch => {
-                self.wipe();
-                None
-            }
+            ReadOutcome::Miss | ReadOutcome::ScopeMismatch(_) => None,
         }
     }
 
@@ -790,6 +856,15 @@ impl PageCache {
         let Some(shared) = &self.shared else {
             return;
         };
+        if scope.is_guest()
+            && shared
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .has_non_guest_scope()
+        {
+            return;
+        }
         let data = CachedPageData::from_page(page, first_page_shelves);
         enqueue(
             shared,
@@ -810,6 +885,15 @@ impl PageCache {
         let Some(shared) = &self.shared else {
             return;
         };
+        if scope.is_guest()
+            && shared
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .has_non_guest_scope()
+        {
+            return;
+        }
         let sidebar = CachedSidebarData::from_sidebar(playlists, has_saved_episodes);
         enqueue(
             shared,
@@ -829,6 +913,7 @@ impl PageCache {
     }
 
     /// Atomically wipe all cached pages and cancel any queued or in-flight writes.
+    /// The directory is renamed away immediately and deleted on the background worker.
     pub(crate) fn wipe(&self) {
         let Some(shared) = &self.shared else {
             return;
@@ -839,13 +924,23 @@ impl PageCache {
             state.pending.clear();
             state.order.clear();
             state.in_flight = None;
+            state.index_loaded = true;
+            state.index_scope = None;
+            state.index_entries.clear();
             shared.changed.notify_all();
         }
-        let _io = shared
-            .io_lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        wipe_directory(&shared.directory);
+        let trash = {
+            let _io = shared
+                .io_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            detach_directory_for_wipe(&shared.directory)
+        };
+        if let Some(trash) = trash {
+            let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.trash.push_back(trash);
+            shared.changed.notify_one();
+        }
     }
 
     fn pending_page(
@@ -854,29 +949,20 @@ impl PageCache {
         scope: &CacheScope,
         key: CacheKey,
     ) -> Option<Option<Page>> {
-        let result = {
-            let state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
-            match state.latest_op(key) {
-                Some(PendingOp::Remove) => Some(Ok(None)),
-                Some(PendingOp::WritePage {
-                    scope: pending_scope,
-                    page,
-                }) => {
-                    if pending_scope == scope {
-                        Some(Ok(Some((**page).clone().into_page())))
-                    } else {
-                        Some(Err(()))
-                    }
+        let state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+        match state.latest_op(key) {
+            Some(PendingOp::Remove) => Some(None),
+            Some(PendingOp::WritePage {
+                scope: pending_scope,
+                page,
+            }) => {
+                if pending_scope == scope {
+                    Some(Some((**page).clone().into_page()))
+                } else {
+                    Some(None)
                 }
-                _ => None,
             }
-        }?;
-        match result {
-            Ok(page) => Some(page),
-            Err(()) => {
-                self.wipe();
-                Some(None)
-            }
+            _ => None,
         }
     }
 
@@ -885,29 +971,20 @@ impl PageCache {
         shared: &SharedCache,
         scope: &CacheScope,
     ) -> Option<Option<CachedSidebar>> {
-        let result = {
-            let state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
-            match state.latest_op(CacheKey::Sidebar) {
-                Some(PendingOp::Remove) => Some(Ok(None)),
-                Some(PendingOp::WriteSidebar {
-                    scope: pending_scope,
-                    sidebar,
-                }) => {
-                    if pending_scope == scope {
-                        Some(Ok(Some((**sidebar).clone().into_sidebar())))
-                    } else {
-                        Some(Err(()))
-                    }
+        let state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+        match state.latest_op(CacheKey::Sidebar) {
+            Some(PendingOp::Remove) => Some(None),
+            Some(PendingOp::WriteSidebar {
+                scope: pending_scope,
+                sidebar,
+            }) => {
+                if pending_scope == scope {
+                    Some(Some((**sidebar).clone().into_sidebar()))
+                } else {
+                    Some(None)
                 }
-                _ => None,
             }
-        }?;
-        match result {
-            Ok(sidebar) => Some(sidebar),
-            Err(()) => {
-                self.wipe();
-                Some(None)
-            }
+            _ => None,
         }
     }
 
@@ -922,7 +999,7 @@ impl PageCache {
             return;
         };
         let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
-        while !state.pending.is_empty() || state.busy {
+        while !state.pending.is_empty() || !state.trash.is_empty() || state.busy {
             state = shared
                 .changed
                 .wait(state)
@@ -947,14 +1024,14 @@ impl Drop for PageCache {
 fn load_startup_page_in(directory: &Path, scope: &CacheScope, key: CacheKey) -> Option<Page> {
     match read_entry::<CachedPageData>(directory, scope, key) {
         ReadOutcome::Hit(data) => Some(data.into_page()),
-        ReadOutcome::Miss | ReadOutcome::ScopeMismatch => None,
+        ReadOutcome::Miss | ReadOutcome::ScopeMismatch(_) => None,
     }
 }
 
 fn load_startup_sidebar_in(directory: &Path, scope: &CacheScope) -> Option<CachedSidebar> {
     match read_entry::<CachedSidebarData>(directory, scope, CacheKey::Sidebar) {
         ReadOutcome::Hit(data) => Some(data.into_sidebar()),
-        ReadOutcome::Miss | ReadOutcome::ScopeMismatch => None,
+        ReadOutcome::Miss | ReadOutcome::ScopeMismatch(_) => None,
     }
 }
 
@@ -989,22 +1066,114 @@ fn enqueue(shared: &SharedCache, key: CacheKey, op: PendingOp) {
     shared.changed.notify_one();
 }
 
+enum WorkerTask {
+    RemoveTrash(PathBuf),
+    Write {
+        generation: u64,
+        key: CacheKey,
+        op: PendingOp,
+    },
+}
+
+fn record_read_outcome<T>(
+    shared: &SharedCache,
+    generation: u64,
+    scope: &CacheScope,
+    key: CacheKey,
+    outcome: &ReadOutcome<T>,
+) {
+    let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+    if state.generation != generation || state.latest_op(key).is_some() {
+        return;
+    }
+    match outcome {
+        ReadOutcome::Hit(_) => {
+            if state.index_scope.as_deref() != Some(scope.as_str()) {
+                state.index_scope = Some(scope.as_str().to_owned());
+                state.index_entries.clear();
+            }
+            state.index_entries.insert(key);
+        }
+        ReadOutcome::Miss => {
+            state.index_entries.remove(&key);
+        }
+        ReadOutcome::ScopeMismatch(actual) => {
+            if let Some(actual) = actual
+                && state.index_scope.as_deref() != Some(actual.as_str())
+            {
+                state.index_scope = Some(actual.clone());
+                state.index_entries.clear();
+            }
+        }
+    }
+}
+
+fn scan_directory(directory: &Path) -> (Option<String>, HashSet<CacheKey>) {
+    if !validate_existing_dir(directory) {
+        return (None, HashSet::new());
+    }
+    let scope = read_scope_marker(directory);
+    let mut entries = HashSet::new();
+    if let Ok(read_dir) = fs::read_dir(directory) {
+        for entry in read_dir.flatten() {
+            let Some(key) = entry.file_name().to_str().and_then(CacheKey::from_filename) else {
+                continue;
+            };
+            if let Ok(meta) = fs::symlink_metadata(entry.path())
+                && meta.file_type().is_file()
+                && meta.len() as usize <= MAX_ENTRY_BYTES
+            {
+                entries.insert(key);
+            }
+        }
+    }
+    (scope, entries)
+}
+
 fn run_writer(shared: &SharedCache) {
+    {
+        let _io = shared
+            .io_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let should_scan = {
+            let state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+            !state.closed && state.generation == 0 && !state.index_loaded
+        };
+        if should_scan {
+            let (scope, entries) = scan_directory(&shared.directory);
+            let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.generation == 0 && !state.index_loaded {
+                state.index_scope = scope;
+                state.index_entries = entries;
+                state.index_loaded = true;
+            }
+        }
+    }
+
     loop {
-        let (generation, key, op) = {
+        let task = {
             let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
             loop {
+                if let Some(trash) = state.trash.pop_front() {
+                    state.busy = true;
+                    break WorkerTask::RemoveTrash(trash);
+                }
                 if let Some(key) = state.order.pop_front()
                     && let Some(op) = state.pending.remove(&key)
                 {
                     state.in_flight = Some((key, op.clone()));
                     state.busy = true;
-                    break (state.generation, key, op);
+                    break WorkerTask::Write {
+                        generation: state.generation,
+                        key,
+                        op,
+                    };
                 }
+                state.in_flight = None;
+                state.busy = false;
+                shared.changed.notify_all();
                 if state.closed {
-                    state.in_flight = None;
-                    state.busy = false;
-                    shared.changed.notify_all();
                     return;
                 }
                 state = shared
@@ -1012,6 +1181,18 @@ fn run_writer(shared: &SharedCache) {
                     .wait(state)
                     .unwrap_or_else(PoisonError::into_inner);
             }
+        };
+
+        let (generation, key, op) = match task {
+            WorkerTask::RemoveTrash(trash) => {
+                let _ = fs::remove_dir_all(&trash);
+                continue;
+            }
+            WorkerTask::Write {
+                generation,
+                key,
+                op,
+            } => (generation, key, op),
         };
 
         // Serialize JSON off the UI thread and outside the IO lock.
@@ -1037,6 +1218,7 @@ fn run_writer(shared: &SharedCache) {
             PendingOp::Remove => PreparedWrite::Remove,
         };
 
+        let mut trash_to_remove = None;
         {
             let _io = shared
                 .io_lock
@@ -1047,37 +1229,93 @@ fn run_writer(shared: &SharedCache) {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .generation;
+            let mut index_update = None;
             if current_generation == generation {
                 match prepared {
                     PreparedWrite::Write { scope, bytes } => {
                         if ensure_cache_dir(&shared.directory).is_ok() {
-                            if let Some(existing) = read_scope_marker(&shared.directory)
-                                && existing != scope.as_str()
-                            {
-                                wipe_directory(&shared.directory);
-                                let _ = ensure_cache_dir(&shared.directory);
+                            let existing = read_scope_marker(&shared.directory);
+                            let scope_conflict = existing
+                                .as_deref()
+                                .is_some_and(|marker| marker != scope.as_str());
+                            if scope_conflict && scope.is_guest() {
+                                // Guest writes must never wipe or overwrite an account cache.
+                                index_update = existing.map(IndexUpdate::KeepScope);
+                            } else {
+                                if scope_conflict {
+                                    trash_to_remove = detach_directory_for_wipe(&shared.directory);
+                                    let _ = ensure_cache_dir(&shared.directory);
+                                }
+                                let wrote_scope = write_private_file(
+                                    &shared.directory,
+                                    SCOPE_MARKER,
+                                    scope.as_str().as_bytes(),
+                                )
+                                .is_ok();
+                                let wrote_entry =
+                                    write_private_file(&shared.directory, key.filename(), &bytes)
+                                        .is_ok();
+                                if wrote_scope && wrote_entry {
+                                    index_update = Some(IndexUpdate::Inserted {
+                                        scope: scope.as_str().to_owned(),
+                                        key,
+                                        reset: scope_conflict,
+                                    });
+                                }
                             }
-                            let _ = write_private_file(
-                                &shared.directory,
-                                SCOPE_MARKER,
-                                scope.as_str().as_bytes(),
-                            );
-                            let _ = write_private_file(&shared.directory, key.filename(), &bytes);
                         }
                     }
                     PreparedWrite::Remove => {
                         remove_regular_file(&shared.directory.join(key.filename()));
+                        index_update = Some(IndexUpdate::Removed(key));
                     }
                 }
             }
             let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.generation == generation
+                && let Some(update) = index_update
+            {
+                match update {
+                    IndexUpdate::KeepScope(existing) => {
+                        if state.index_scope.as_deref() != Some(existing.as_str()) {
+                            state.index_scope = Some(existing);
+                            state.index_entries.clear();
+                        }
+                        state.index_loaded = true;
+                    }
+                    IndexUpdate::Inserted { scope, key, reset } => {
+                        if reset || state.index_scope.as_deref() != Some(scope.as_str()) {
+                            state.index_scope = Some(scope);
+                            state.index_entries.clear();
+                        }
+                        state.index_entries.insert(key);
+                        state.index_loaded = true;
+                    }
+                    IndexUpdate::Removed(key) => {
+                        state.index_entries.remove(&key);
+                    }
+                }
+            }
             state.in_flight = None;
             state.busy = false;
-            if state.pending.is_empty() {
+            if state.pending.is_empty() && state.trash.is_empty() {
                 shared.changed.notify_all();
             }
         }
+        if let Some(trash) = trash_to_remove {
+            let _ = fs::remove_dir_all(&trash);
+        }
     }
+}
+
+enum IndexUpdate {
+    KeepScope(String),
+    Inserted {
+        scope: String,
+        key: CacheKey,
+        reset: bool,
+    },
+    Removed(CacheKey),
 }
 
 enum PreparedWrite {
@@ -1098,7 +1336,7 @@ impl PreparedWrite {
 enum ReadOutcome<T> {
     Hit(T),
     Miss,
-    ScopeMismatch,
+    ScopeMismatch(Option<String>),
 }
 
 fn read_entry<T: for<'de> Deserialize<'de>>(
@@ -1112,7 +1350,7 @@ fn read_entry<T: for<'de> Deserialize<'de>>(
     if let Some(marker) = read_scope_marker(directory)
         && marker != expected_scope.as_str()
     {
-        return ReadOutcome::ScopeMismatch;
+        return ReadOutcome::ScopeMismatch(Some(marker));
     }
     let path = directory.join(key.filename());
     let Some(bytes) = read_private_file(&path, MAX_ENTRY_BYTES) else {
@@ -1127,7 +1365,7 @@ fn read_entry<T: for<'de> Deserialize<'de>>(
         return ReadOutcome::Miss;
     }
     if envelope.scope != expected_scope.as_str() {
-        return ReadOutcome::ScopeMismatch;
+        return ReadOutcome::ScopeMismatch(Some(envelope.scope));
     }
     let now = now_unix_secs();
     if envelope.saved_at_secs > now.saturating_add(MAX_FUTURE_SKEW_SECS)
@@ -1309,24 +1547,23 @@ fn remove_regular_file(path: &Path) {
     }
 }
 
-fn wipe_directory(directory: &Path) {
+fn detach_directory_for_wipe(directory: &Path) -> Option<PathBuf> {
     let Ok(metadata) = fs::symlink_metadata(directory) else {
-        return;
+        return None;
     };
     // Never follow a symlink planted at the cache directory path.
     if !metadata.file_type().is_dir() {
-        return;
+        return None;
     }
     #[cfg(unix)]
     if metadata.uid() != unsafe { libc::geteuid() } {
-        return;
+        return None;
     }
     if let Some(parent) = directory.parent() {
         let seq = WIPE_COUNTER.fetch_add(1, Ordering::Relaxed);
         let trash = parent.join(format!(".pages-wipe-{}-{seq}", std::process::id()));
         if fs::rename(directory, &trash).is_ok() {
-            let _ = fs::remove_dir_all(&trash);
-            return;
+            return Some(trash);
         }
     }
     if let Ok(entries) = fs::read_dir(directory) {
@@ -1341,6 +1578,7 @@ fn wipe_directory(directory: &Path) {
             }
         }
     }
+    None
 }
 
 #[cfg(test)]
@@ -1619,7 +1857,7 @@ mod tests {
     }
 
     #[test]
-    fn scope_isolation_wipes_on_account_mismatch_and_guest_vs_account() {
+    fn passive_mismatched_reads_and_guest_writes_preserve_account_cache() {
         let dir = tempfile::tempdir().unwrap();
         let pages_dir = dir.path().join("pages");
         let guest = CacheScope::guest();
@@ -1640,16 +1878,56 @@ mod tests {
         assert!(pages_dir.join(CacheKey::Home.filename()).is_file());
         assert!(pages_dir.join(CacheKey::Sidebar.filename()).is_file());
 
-        // Reading as Account B must fail and wipe Account A's files completely.
+        // Passive reads under another account or guest scope must miss without wiping.
+        assert!(!cache.has_entry(&account_b, CacheKey::Home));
+        assert!(!cache.has_entry(&guest, CacheKey::Home));
         assert!(cache.load_page(&account_b, CacheKey::Home).is_none());
-        assert!(!pages_dir.exists());
-
-        // Write Account B, then verify Guest read wipes Account B too.
-        cache.save_page(account_b.clone(), CacheKey::Home, &sample_home_page(), None);
-        cache.flush();
-        assert!(cache.load_page(&account_b, CacheKey::Home).is_some());
+        assert!(cache.load_sidebar(&account_b).is_none());
         assert!(cache.load_page(&guest, CacheKey::Home).is_none());
+        assert!(cache.load_sidebar(&guest).is_none());
+        assert!(pages_dir.join(CacheKey::Home.filename()).is_file());
+        assert!(pages_dir.join(CacheKey::Sidebar.filename()).is_file());
+
+        // Guest writes (e.g. offline RestoreFailed or --guest) must not wipe or overwrite
+        // the saved account's cache.
+        let mut guest_home = sample_home_page();
+        guest_home.title = "Guest Home".into();
+        cache.save_page(guest.clone(), CacheKey::Home, &guest_home, None);
+        cache.flush();
+        assert_eq!(
+            cache.load_page(&account_a, CacheKey::Home).unwrap().title,
+            "Home"
+        );
+        assert!(cache.load_sidebar(&account_a).is_some());
+
+        // Even from a fresh PageCache instance before startup scan completes, guest writes
+        // must not overwrite Account A on disk.
+        let fresh = PageCache::open_in(pages_dir.clone());
+        fresh.save_page(guest.clone(), CacheKey::Home, &guest_home, None);
+        fresh.flush();
+        assert_eq!(
+            fresh.load_page(&account_a, CacheKey::Home).unwrap().title,
+            "Home"
+        );
+
+        // Explicit account switch wipes Account A and lets Account B write cleanly.
+        fresh.ensure_scope(&account_b);
+        fresh.flush();
         assert!(!pages_dir.exists());
+        fresh.save_page(account_b.clone(), CacheKey::Home, &sample_home_page(), None);
+        fresh.flush();
+        assert!(fresh.load_page(&account_b, CacheKey::Home).is_some());
+
+        // Explicit sign-out wipe clears Account B and allows guest caching again.
+        fresh.wipe();
+        fresh.flush();
+        assert!(!pages_dir.exists());
+        fresh.save_page(guest.clone(), CacheKey::Home, &guest_home, None);
+        fresh.flush();
+        assert_eq!(
+            fresh.load_page(&guest, CacheKey::Home).unwrap().title,
+            "Guest Home"
+        );
     }
 
     #[test]
@@ -1894,5 +2172,149 @@ mod tests {
         assert!(pages_dir.join(CacheKey::Sidebar.filename()).is_file());
         assert!(load_startup_page_in(&pages_dir, &account_a, CacheKey::Home).is_some());
         assert!(load_startup_sidebar_in(&pages_dir, &account_a).is_some());
+    }
+
+    #[test]
+    fn round_trip_preserves_visible_runs_for_linked_and_unlinked_tracks() {
+        let dir = tempfile::tempdir().unwrap();
+        let pages_dir = dir.path().join("pages");
+        let scope = CacheScope::for_identity("credits-user");
+
+        let linked_item = crate::catalog::parse_item(&json!({
+            "musicResponsiveListItemRenderer": {
+                "playlistItemData": {"videoId": "00000000011"},
+                "flexColumns": [
+                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Harder Better"}]}}},
+                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [
+                        {"text": "Song"},
+                        {"text": " • "},
+                        {"text": "Daft Punk", "navigationEndpoint": {"browseEndpoint": {"browseId": "UCdaftpunk01"}}},
+                        {"text": " • "},
+                        {"text": "Discovery", "navigationEndpoint": {"browseEndpoint": {"browseId": "MPREb_disc"}}},
+                        {"text": " • 120M plays"}
+                    ]}}}
+                ]
+            }
+        }))
+        .unwrap();
+        let unlinked_item = crate::catalog::parse_item(&json!({
+            "musicResponsiveListItemRenderer": {
+                "playlistItemData": {"videoId": "00000000012"},
+                "flexColumns": [
+                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Plain Song"}]}}},
+                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [
+                        {"text": "Video • Indie Artist • 4M views"}
+                    ]}}}
+                ]
+            }
+        }))
+        .unwrap();
+        let plain_artist_only = crate::catalog::parse_item(&json!({
+            "musicResponsiveListItemRenderer": {
+                "playlistItemData": {"videoId": "00000000013"},
+                "flexColumns": [
+                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Minimal Song"}]}}},
+                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Solo Artist"}]}}}
+                ]
+            }
+        }))
+        .unwrap();
+
+        let page = Page {
+            title: "Home".into(),
+            shelves: vec![Shelf {
+                title: "Quick picks".into(),
+                layout: ShelfLayout::Songs,
+                items: vec![linked_item, unlinked_item, plain_artist_only],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let cache = PageCache::open_in(pages_dir.clone());
+        cache.save_page(scope.clone(), CacheKey::Home, &page, None);
+        cache.flush();
+
+        let reloaded = PageCache::open_in(pages_dir);
+        let loaded = reloaded.load_page(&scope, CacheKey::Home).unwrap();
+        let runs_text = |item: &Item| -> String {
+            let Item::Track(track) = item else {
+                panic!("expected track");
+            };
+            let runs = track.visible_runs();
+            assert!(!runs.is_empty(), "subtitle must never be blank");
+            runs.iter().map(CreditRun::label).collect()
+        };
+        assert_eq!(
+            runs_text(&loaded.shelves[0].items[0]),
+            "Song • Daft Punk • Discovery • 120M plays"
+        );
+        let Item::Track(linked) = &loaded.shelves[0].items[0] else {
+            panic!("expected linked track");
+        };
+        assert!(
+            linked
+                .visible_runs()
+                .iter()
+                .any(|run| run.link().is_some_and(|link| link.id == "UCdaftpunk01"))
+        );
+        assert!(
+            linked
+                .visible_runs()
+                .iter()
+                .any(|run| run.link().is_some_and(|link| link.id == "MPREb_disc"))
+        );
+        assert_eq!(
+            runs_text(&loaded.shelves[0].items[1]),
+            "Video • Indie Artist • 4M views"
+        );
+        assert_eq!(runs_text(&loaded.shelves[0].items[2]), "Solo Artist");
+    }
+
+    #[test]
+    fn has_entry_checks_in_memory_index_without_blocking_on_io_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let pages_dir = dir.path().join("pages");
+        let scope = CacheScope::for_identity("index-user");
+        let other = CacheScope::for_identity("other-user");
+
+        let cache = PageCache::open_in(pages_dir.clone());
+        cache.save_page(scope.clone(), CacheKey::Home, &sample_home_page(), None);
+        cache.flush();
+
+        // Reload in a fresh PageCache, wait for startup scan, then hold `io_lock` on this
+        // thread: `has_entry` would deadlock if it tried to acquire `io_lock`.
+        let reloaded = PageCache::open_in(pages_dir);
+        reloaded.flush();
+        let shared = reloaded.shared.as_ref().unwrap();
+        let _hold_io = shared.io_lock.lock().unwrap();
+        assert!(reloaded.has_entry(&scope, CacheKey::Home));
+        assert!(!reloaded.has_entry(&scope, CacheKey::Library(Section::Liked)));
+        assert!(!reloaded.has_entry(&other, CacheKey::Home));
+    }
+
+    #[test]
+    fn wipe_detaches_directory_and_offloads_trash_removal_to_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let pages_dir = dir.path().join("pages");
+        let scope = CacheScope::for_identity("wipe-trash-user");
+
+        let cache = PageCache::open_in(pages_dir.clone());
+        cache.save_page(scope.clone(), CacheKey::Home, &sample_home_page(), None);
+        cache.flush();
+        assert!(cache.has_entry(&scope, CacheKey::Home));
+
+        cache.wipe();
+        // Cache directory is immediately detached and index is cleared.
+        assert!(!pages_dir.exists());
+        assert!(!cache.has_entry(&scope, CacheKey::Home));
+
+        // Background worker removes the detached trash directory.
+        cache.flush();
+        let remaining: Vec<_> = fs::read_dir(dir.path()).unwrap().flatten().collect();
+        assert!(
+            remaining.is_empty(),
+            "expected no leftover wipe trash directories, found {remaining:?}"
+        );
     }
 }

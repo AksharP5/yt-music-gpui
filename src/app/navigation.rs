@@ -70,7 +70,22 @@ impl Route {
         {
             return Query::Reload(reload.clone());
         }
+        if let Some(reload) = page
+            .library
+            .as_ref()
+            .and_then(|library| library.reload.as_ref())
+        {
+            return Query::Reload(reload.clone());
+        }
         if let Some(sort) = page.selected_sort() {
+            return Query::Reload(sort.reload.clone());
+        }
+        if page.podcast.is_none()
+            && let Some(sort) = page
+                .playlist_sort
+                .iter()
+                .find(|choice| choice.selected && choice.label != "Default ordering")
+        {
             return Query::Reload(sort.reload.clone());
         }
         match self {
@@ -649,6 +664,19 @@ impl Music {
             && !self.sync.disk_cache_consumed.contains(&key)
     }
 
+    fn can_persist_guest_cache(&self) -> bool {
+        self.account.is_none()
+            && !matches!(
+                self.account_operation,
+                Some(
+                    AccountOperation::Restoring(_)
+                        | AccountOperation::RestoreFailed
+                        | AccountOperation::Activating { .. }
+                )
+            )
+            && !Session::has_saved_account()
+    }
+
     fn persist_query_page_cache(&mut self, query: &Query) {
         if !self.disk_page_cache.is_enabled() {
             return;
@@ -658,7 +686,12 @@ impl Music {
             other => other,
         };
         let key = match inner {
-            Query::Home if self.route.same_page(&Route::Home) => CacheKey::Home,
+            Query::Home
+                if self.route.same_page(&Route::Home)
+                    && (self.account.is_some() || self.can_persist_guest_cache()) =>
+            {
+                CacheKey::Home
+            }
             Query::Library(section)
                 if self.account.is_some()
                     && self.route.library_section() == Some(*section)
@@ -667,6 +700,12 @@ impl Music {
                         .podcast
                         .as_ref()
                         .and_then(|podcast| podcast.reload.as_ref())
+                        .is_none()
+                    && self
+                        .page
+                        .library
+                        .as_ref()
+                        .and_then(|library| library.reload.as_ref())
                         .is_none() =>
             {
                 CacheKey::Library(*section)
@@ -704,57 +743,21 @@ impl Music {
     }
 
     pub(super) fn take_startup_guest_home(&mut self, wait: bool) -> Option<Page> {
-        let prefetched = match self.startup_cache.take() {
-            Some(StartupPageCache::Guest(receiver)) => {
-                if wait {
-                    receiver.recv().ok().flatten()
-                } else {
-                    receiver.try_recv().ok().flatten()
-                }
-            }
-            other => {
-                self.startup_cache = other;
-                None
-            }
-        };
-        prefetched.or_else(|| {
-            self.disk_page_cache
-                .load_page(&CacheScope::guest(), CacheKey::Home)
-        })
+        match StartupPageCache::take_guest_home(&mut self.startup_cache, wait) {
+            Some(cached) => cached,
+            None => self
+                .disk_page_cache
+                .load_page(&CacheScope::guest(), CacheKey::Home),
+        }
     }
 
     fn take_startup_account_home(&mut self, session: &Arc<Session>) -> Option<Page> {
-        let ready = match self.startup_cache.take() {
-            Some(StartupPageCache::AccountPending(receiver)) => {
-                receiver
-                    .try_recv()
-                    .ok()
-                    .map(|(cached_session, home, sidebar)| {
-                        Box::new(PrefetchedAccountCache {
-                            session: cached_session,
-                            home,
-                            sidebar,
-                        })
-                    })
-            }
-            Some(StartupPageCache::AccountReady(ready)) => Some(ready),
-            other => {
-                self.startup_cache = other;
-                None
-            }
-        };
-        if let Some(mut ready) = ready {
-            let matched = Arc::ptr_eq(&ready.session, session);
-            let home = matched.then(|| ready.home.take()).flatten();
-            if matched && ready.sidebar.is_some() {
-                self.startup_cache = Some(StartupPageCache::AccountReady(ready));
-            }
-            if home.is_some() {
-                return home;
-            }
+        match StartupPageCache::take_account_home(&mut self.startup_cache, session) {
+            Some(cached) => cached,
+            None => self
+                .disk_page_cache
+                .load_page(&CacheScope::for_session(session), CacheKey::Home),
         }
-        self.disk_page_cache
-            .load_page(&CacheScope::for_session(session), CacheKey::Home)
     }
 
     pub(super) fn hydrate_startup_sidebar(&mut self, session: &Arc<Session>) {
@@ -771,26 +774,13 @@ impl Music {
             }
             return;
         }
-        let prefetched = match self.startup_cache.take() {
-            Some(StartupPageCache::AccountPending(receiver)) => receiver
-                .try_recv()
-                .ok()
-                .and_then(|(cached_session, _, sidebar)| {
-                    Arc::ptr_eq(&cached_session, session).then_some(sidebar)
-                })
-                .flatten(),
-            Some(StartupPageCache::AccountReady(mut ready)) => Arc::ptr_eq(&ready.session, session)
-                .then(|| ready.sidebar.take())
-                .flatten(),
-            other => {
-                self.startup_cache = other;
-                None
-            }
+        let cached = match StartupPageCache::take_account_sidebar(&mut self.startup_cache, session)
+        {
+            Some(cached) => cached,
+            None => self
+                .disk_page_cache
+                .load_sidebar(&CacheScope::for_session(session)),
         };
-        let cached = prefetched.or_else(|| {
-            self.disk_page_cache
-                .load_sidebar(&CacheScope::for_session(session))
-        });
         if let Some(cached) = cached {
             self.sidebar_playlists = cached.playlists;
             self.sync.has_saved_episodes = cached.has_saved_episodes;
@@ -1200,6 +1190,7 @@ impl Music {
             });
         let push_back = self.route != *route;
         let snapshot_for_back = push_back && self.can_snapshot_page();
+        self.page.custom_reload = self.sync.page_custom_reload;
         let shared = (cache.is_some() || snapshot_for_back)
             .then(|| Arc::new(std::mem::take(&mut self.page)));
         if let Some((account_generation, history_generation, fetched_at)) = cache
@@ -1326,6 +1317,7 @@ impl Music {
             self.catalog_requests.cancel(CatalogTarget::Page);
             self.page = Arc::unwrap_or_clone(entry.page);
             self.sync.page_fetched_at = Some(entry.fetched_at);
+            self.sync.page_custom_reload = self.page.custom_reload;
             self.sync.page_coverage = entry.coverage;
             self.forward_page = Some(ForwardPage {
                 list_id: self.list_id,
@@ -1378,7 +1370,7 @@ impl Music {
         self.rows.iter_from(&self.page.shelves, start)
     }
 
-    pub(in crate::app) fn rebuild_rows(&mut self) {
+    fn rebuild_row_indices(&mut self) {
         #[cfg(test)]
         {
             self.row_rebuilds += 1;
@@ -1391,6 +1383,10 @@ impl Music {
         {
             *index = self.rows.iter(&self.page.shelves).position(|item| matches!(item, Item::Track(current) if current.id == track.id && current.details.set_video_id == track.details.set_video_id));
         }
+    }
+
+    pub(in crate::app) fn rebuild_rows(&mut self) {
+        self.rebuild_row_indices();
         if self.route.is_home() || matches!(self.route, Route::Explore) {
             self.detail_list.state.remeasure();
         } else if self.grouped_rows() {
@@ -1402,6 +1398,23 @@ impl Music {
             }
             self.detail_list.state.remeasure();
         }
+    }
+
+    fn append_history_rows(&mut self, first_shelf: usize) -> Option<usize> {
+        if self
+            .playlist_find
+            .as_ref()
+            .is_some_and(|find| find.filtering())
+        {
+            return None;
+        }
+        let start = append_history_list_rows(&self.page.shelves, first_shelf, &mut self.list_rows)?;
+        self.shelf_heights.truncate(first_shelf);
+        self.rows.truncate(first_shelf);
+        for shelf in self.page.shelves.iter().skip(first_shelf) {
+            self.rows.push(shelf);
+        }
+        Some(start)
     }
 
     pub(in crate::app) fn append_rows(&mut self, first_shelf: usize) -> usize {
@@ -1467,27 +1480,7 @@ impl Music {
             self.list_rows.push(ListRow::ArtistAbout);
         }
         if self.history_groups() {
-            self.list_rows.clear();
-            let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
-            let mut days = HashMap::new();
-            let mut offset = 0;
-            for (index, shelf) in self.page.shelves.iter().enumerate() {
-                let group = *days.entry(shelf.title.as_str()).or_insert_with(|| {
-                    groups.push((index, Vec::new()));
-                    groups.len() - 1
-                });
-                groups[group].1.extend(offset..offset + shelf.items.len());
-                offset += shelf.items.len();
-            }
-            for (shelf, items) in groups {
-                if items.is_empty() {
-                    continue;
-                }
-                if !self.page.shelves[shelf].title.is_empty() {
-                    self.list_rows.push(ListRow::Heading(shelf));
-                }
-                self.list_rows.extend(items.into_iter().map(ListRow::Item));
-            }
+            build_history_list_rows(&self.page.shelves, &mut self.list_rows);
         }
         if let Some(find) = self.playlist_find.as_ref().filter(|find| find.filtering()) {
             self.list_rows = find.filtered_rows(self.row_items());
@@ -1609,7 +1602,20 @@ impl Music {
                 related.visit = self.list_id;
                 self.suggestions = Some(*related);
             }
-            self.rebuild_rows();
+            self.detail_list = state.detail_list;
+            self.shelf_scroll = state.shelf_scroll;
+            self.rebuild_row_indices();
+            if self.grouped_rows() {
+                let expected = self.list_rows.len() + usize::from(self.detail_list.inline_header);
+                if self.detail_list.state.item_count() != expected {
+                    self.detail_list.reset_rows(self.list_rows.len());
+                }
+            } else if self.flat_list() {
+                let expected = self.rows.len() + usize::from(self.detail_list.inline_header);
+                if self.detail_list.state.item_count() != expected {
+                    self.detail_list.set_rows(self.rows.len());
+                }
+            }
             if self.account.is_some()
                 || (state.fetched_at.is_none() && self.route.first_query(false).is_some())
             {
@@ -1618,11 +1624,19 @@ impl Music {
         } else {
             self.route = state.route.clone();
             self.load_route(state.route, None, cx);
-        }
-        self.detail_list = state.detail_list;
-        self.shelf_scroll = state.shelf_scroll;
-        if self.grouped_rows() {
-            self.detail_list.reset_rows(self.list_rows.len());
+            self.detail_list = state.detail_list;
+            self.shelf_scroll = state.shelf_scroll;
+            if self.grouped_rows() {
+                let expected = self.list_rows.len() + usize::from(self.detail_list.inline_header);
+                if self.detail_list.state.item_count() != expected {
+                    self.detail_list.reset_rows(self.list_rows.len());
+                }
+            } else if self.flat_list() {
+                let expected = self.rows.len() + usize::from(self.detail_list.inline_header);
+                if self.detail_list.state.item_count() != expected {
+                    self.detail_list.set_rows(self.rows.len());
+                }
+            }
         }
         cx.notify();
     }
@@ -1782,7 +1796,11 @@ impl Music {
             }
             self.sync.hide_deleted_playlists(&mut page);
             self.remember_track_ratings(&page);
-            if self.account.is_some() && self.disk_page_cache.is_enabled() {
+            let same_history_generation = result.job.history_generation == self.history_generation;
+            if self.account.is_some()
+                && self.disk_page_cache.is_enabled()
+                && same_history_generation
+            {
                 let key = CacheKey::Library(Section::History);
                 self.disk_page_cache
                     .save_page(self.cache_scope(), key, &page, None);
@@ -1793,42 +1811,44 @@ impl Music {
                 first_page_len: page.shelves.len(),
                 continued: false,
             };
-            if matches!(
-                &self.pending_navigation,
-                Some(PendingNavigation::Opening(route)) if route.is_history()
+            match history_prefetch_action(
+                &self.route,
+                self.pending_navigation.as_ref(),
+                self.page_blank(),
+                self.sync.page_from_disk,
+                same_history_generation,
             ) {
-                let Some(PendingNavigation::Opening(route)) = self.pending_navigation.take() else {
-                    return;
-                };
-                self.catalog_requests.cancel(CatalogTarget::Page);
-                self.finish_navigation(route, cx);
-                self.sync.page_coverage = coverage;
-                self.page = page;
-                self.rebuild_rows();
-                self.sync.page_fetched_at = Some(fetched_at);
-                if let Some(active) = &mut self.forward_page
-                    && active.list_id == self.list_id
-                {
-                    active.account_generation = result.job.account_generation;
-                    active.history_generation = result.job.history_generation;
-                    active.fetched_at = Some(fetched_at);
+                HistoryPrefetchAction::OpenPendingHistory => {
+                    let Some(PendingNavigation::Opening(route)) = self.pending_navigation.take()
+                    else {
+                        return;
+                    };
+                    self.catalog_requests.cancel(CatalogTarget::Page);
+                    self.finish_navigation(route, cx);
+                    self.sync.page_coverage = coverage;
+                    self.page = page;
+                    self.rebuild_rows();
+                    self.sync.page_fetched_at = Some(fetched_at);
+                    if let Some(active) = &mut self.forward_page
+                        && active.list_id == self.list_id
+                    {
+                        active.account_generation = result.job.account_generation;
+                        active.history_generation = result.job.history_generation;
+                        active.fetched_at = Some(fetched_at);
+                    }
+                    if !same_history_generation {
+                        self.request(
+                            Query::Revalidate(Box::new(self.route.page_query(&self.page))),
+                            cx,
+                        );
+                    }
+                    self.overlay_ratings();
+                    cx.notify();
                 }
-                if result.job.history_generation != self.history_generation {
-                    self.request(
-                        Query::Revalidate(Box::new(self.route.page_query(&self.page))),
-                        cx,
-                    );
-                }
-                self.overlay_ratings();
-                cx.notify();
-                return;
-            }
-            if self.route.is_history() {
-                if self.page_blank()
-                    || self.sync.page_from_disk
-                    || result.job.history_generation == self.history_generation
-                {
-                    let was_blank = self.page_blank();
+                HistoryPrefetchAction::ApplyInPlace {
+                    was_blank,
+                    cancel_page_request,
+                } => {
                     let anchor = self.page_anchor();
                     if was_blank {
                         self.sync.page_coverage = coverage;
@@ -1838,7 +1858,10 @@ impl Music {
                     }
                     self.sync.page_from_disk = false;
                     self.sync.page_custom_reload = false;
-                    self.catalog_requests.cancel(CatalogTarget::Page);
+                    self.page.custom_reload = false;
+                    if cancel_page_request {
+                        self.catalog_requests.cancel(CatalogTarget::Page);
+                    }
                     self.rebuild_rows();
                     if !was_blank {
                         self.restore_page_anchor(&anchor);
@@ -1851,7 +1874,7 @@ impl Music {
                         active.history_generation = result.job.history_generation;
                         active.fetched_at = Some(fetched_at);
                     }
-                    if result.job.history_generation != self.history_generation {
+                    if !same_history_generation {
                         self.request(
                             Query::Revalidate(Box::new(self.route.page_query(&self.page))),
                             cx,
@@ -1860,22 +1883,24 @@ impl Music {
                     self.overlay_ratings();
                     cx.notify();
                 }
-                return;
-            }
-            self.page_cache.retain(|entry| {
-                entry.account_revision != self.account_revision || !entry.route.is_history()
-            });
-            self.page_cache.push_back(CachedPage {
-                route: Route::Recent,
-                account_revision: self.account_revision,
-                account_generation: result.job.account_generation,
-                history_generation: result.job.history_generation,
-                page: Arc::new(page),
-                fetched_at,
-                coverage,
-            });
-            if self.page_cache.len() > PAGE_CACHE_LIMIT {
-                self.page_cache.pop_front();
+                HistoryPrefetchAction::Ignore => {}
+                HistoryPrefetchAction::StoreInCache => {
+                    self.page_cache.retain(|entry| {
+                        entry.account_revision != self.account_revision || !entry.route.is_history()
+                    });
+                    self.page_cache.push_back(CachedPage {
+                        route: Route::Recent,
+                        account_revision: self.account_revision,
+                        account_generation: result.job.account_generation,
+                        history_generation: result.job.history_generation,
+                        page: Arc::new(page),
+                        fetched_at,
+                        coverage,
+                    });
+                    if self.page_cache.len() > PAGE_CACHE_LIMIT {
+                        self.page_cache.pop_front();
+                    }
+                }
             }
             return;
         }
@@ -1945,6 +1970,7 @@ impl Music {
                     } else if !inner_reload {
                         self.sync.page_custom_reload = false;
                     }
+                    page.custom_reload = self.sync.page_custom_reload;
                 }
                 // Sorting an artist's Show all table can return the underlying playlist's cover.
                 if matches!(result.job.query, Query::Reload(_)) && self.song_table() {
@@ -2023,11 +2049,15 @@ impl Music {
                     let changed_previous_shelf =
                         repaired_rows && self.page.shelves.len() == first_shelf;
                     // A second titled shelf can turn a plain list into sections.
-                    if changed_previous_shelf
-                        || self.history_groups()
-                        || self.grouped_rows() != was_grouped
-                    {
+                    if changed_previous_shelf || self.grouped_rows() != was_grouped {
                         self.rebuild_rows();
+                    } else if self.history_groups() {
+                        if let Some(start) = self.append_history_rows(first_shelf) {
+                            self.detail_list
+                                .replace_tail(start, self.list_rows.len() - start);
+                        } else {
+                            self.rebuild_rows();
+                        }
                     } else {
                         let start = self.append_rows(first_shelf);
                         if was_grouped {
@@ -2112,16 +2142,226 @@ impl Music {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HistoryPrefetchAction {
+    OpenPendingHistory,
+    ApplyInPlace {
+        was_blank: bool,
+        cancel_page_request: bool,
+    },
+    Ignore,
+    StoreInCache,
+}
+
+fn history_prefetch_action(
+    route: &Route,
+    pending_navigation: Option<&PendingNavigation>,
+    page_blank: bool,
+    page_from_disk: bool,
+    same_history_generation: bool,
+) -> HistoryPrefetchAction {
+    if matches!(
+        pending_navigation,
+        Some(PendingNavigation::Opening(target)) if target.is_history()
+    ) {
+        return HistoryPrefetchAction::OpenPendingHistory;
+    }
+    if route.is_history() {
+        if pending_navigation.is_none() && (page_blank || page_from_disk || same_history_generation)
+        {
+            return HistoryPrefetchAction::ApplyInPlace {
+                was_blank: page_blank,
+                cancel_page_request: page_blank || page_from_disk,
+            };
+        }
+        return HistoryPrefetchAction::Ignore;
+    }
+    HistoryPrefetchAction::StoreInCache
+}
+
+fn build_history_list_rows(shelves: &[Shelf], list_rows: &mut Vec<ListRow>) {
+    list_rows.clear();
+    let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
+    let mut days = HashMap::new();
+    let mut offset = 0;
+    for (index, shelf) in shelves.iter().enumerate() {
+        let group = *days.entry(shelf.title.as_str()).or_insert_with(|| {
+            groups.push((index, Vec::new()));
+            groups.len() - 1
+        });
+        groups[group].1.extend(offset..offset + shelf.items.len());
+        offset += shelf.items.len();
+    }
+    for (shelf, items) in groups {
+        if items.is_empty() {
+            continue;
+        }
+        if !shelves[shelf].title.is_empty() {
+            list_rows.push(ListRow::Heading(shelf));
+        }
+        list_rows.extend(items.into_iter().map(ListRow::Item));
+    }
+}
+
+/// Appends newly arrived History `Query::More` shelves in place when they only
+/// extend the trailing day group or introduce new day groups, returning the
+/// `list_rows` tail start index. Returns `None` if an incoming shelf belongs
+/// to an earlier day group so the caller can fall back to `rebuild_rows()`.
+fn append_history_list_rows(
+    shelves: &[Shelf],
+    first_shelf: usize,
+    list_rows: &mut Vec<ListRow>,
+) -> Option<usize> {
+    let existing = &shelves[..first_shelf];
+    let mut existing_groups: Vec<(&str, bool)> = Vec::new();
+    let mut existing_days: HashMap<&str, usize> = HashMap::new();
+    for shelf in existing {
+        let group = *existing_days
+            .entry(shelf.title.as_str())
+            .or_insert_with(|| {
+                existing_groups.push((shelf.title.as_str(), false));
+                existing_groups.len() - 1
+            });
+        if !shelf.items.is_empty() {
+            existing_groups[group].1 = true;
+        }
+    }
+    let trailing_title = existing_groups
+        .iter()
+        .rev()
+        .find(|(_, non_empty)| *non_empty)
+        .map(|(title, _)| *title);
+    for shelf in &shelves[first_shelf..] {
+        if shelf.items.is_empty() {
+            continue;
+        }
+        let title = shelf.title.as_str();
+        if existing_days.contains_key(title) && trailing_title != Some(title) {
+            return None;
+        }
+    }
+    let start = list_rows.len();
+    let mut offset: usize = existing.iter().map(|shelf| shelf.items.len()).sum();
+    let mut trailing_items = Vec::new();
+    let mut new_groups: Vec<(usize, Vec<usize>)> = Vec::new();
+    let mut new_days: HashMap<&str, usize> = HashMap::new();
+    for (rel, shelf) in shelves[first_shelf..].iter().enumerate() {
+        let index = first_shelf + rel;
+        let len = shelf.items.len();
+        if len > 0 {
+            if trailing_title == Some(shelf.title.as_str()) {
+                trailing_items.extend(offset..offset + len);
+            } else {
+                let group = *new_days.entry(shelf.title.as_str()).or_insert_with(|| {
+                    new_groups.push((index, Vec::new()));
+                    new_groups.len() - 1
+                });
+                new_groups[group].1.extend(offset..offset + len);
+            }
+        }
+        offset += len;
+    }
+    list_rows.extend(trailing_items.into_iter().map(ListRow::Item));
+    for (shelf, items) in new_groups {
+        if !shelves[shelf].title.is_empty() {
+            list_rows.push(ListRow::Heading(shelf));
+        }
+        list_rows.extend(items.into_iter().map(ListRow::Item));
+    }
+    Some(start)
+}
+
 pub(super) struct PrefetchedAccountCache {
     session: Arc<Session>,
-    home: Option<Page>,
-    sidebar: Option<CachedSidebar>,
+    home: Option<Option<Page>>,
+    sidebar: Option<Option<CachedSidebar>>,
 }
 
 pub(super) enum StartupPageCache {
     Guest(mpsc::Receiver<Option<Page>>),
     AccountPending(mpsc::Receiver<(Arc<Session>, Option<Page>, Option<CachedSidebar>)>),
     AccountReady(Box<PrefetchedAccountCache>),
+}
+
+impl StartupPageCache {
+    /// Returns `Some(cached)` when the background guest read has already resolved
+    /// (including a confirmed `Some(None)` miss), or `None` when absent/pending.
+    fn take_guest_home(slot: &mut Option<Self>, wait: bool) -> Option<Option<Page>> {
+        match slot.take() {
+            Some(Self::Guest(receiver)) => {
+                if wait {
+                    receiver.recv().ok()
+                } else {
+                    match receiver.try_recv() {
+                        Ok(cached) => Some(cached),
+                        Err(mpsc::TryRecvError::Empty) => {
+                            *slot = Some(Self::Guest(receiver));
+                            None
+                        }
+                        Err(mpsc::TryRecvError::Disconnected) => None,
+                    }
+                }
+            }
+            other => {
+                *slot = other;
+                None
+            }
+        }
+    }
+
+    fn take_account_ready(slot: &mut Option<Self>) -> Option<Box<PrefetchedAccountCache>> {
+        match slot.take() {
+            Some(Self::AccountPending(receiver)) => match receiver.try_recv() {
+                Ok((session, home, sidebar)) => Some(Box::new(PrefetchedAccountCache {
+                    session,
+                    home: Some(home),
+                    sidebar: Some(sidebar),
+                })),
+                Err(mpsc::TryRecvError::Empty) => {
+                    *slot = Some(Self::AccountPending(receiver));
+                    None
+                }
+                Err(mpsc::TryRecvError::Disconnected) => None,
+            },
+            Some(Self::AccountReady(ready)) => Some(ready),
+            other => {
+                *slot = other;
+                None
+            }
+        }
+    }
+
+    /// Returns `Some(cached)` when the background account Home read has already
+    /// resolved for `session` (including `Some(None)` on a confirmed miss),
+    /// while preserving any unconsumed sidebar result (including a confirmed miss).
+    fn take_account_home(slot: &mut Option<Self>, session: &Arc<Session>) -> Option<Option<Page>> {
+        let mut ready = Self::take_account_ready(slot)?;
+        if !Arc::ptr_eq(&ready.session, session) {
+            return None;
+        }
+        let home = ready.home.take();
+        if ready.sidebar.is_some() {
+            *slot = Some(Self::AccountReady(ready));
+        }
+        home
+    }
+
+    /// Returns `Some(cached)` when the background sidebar read has already
+    /// resolved for `session` (including `Some(None)` on a confirmed miss).
+    fn take_account_sidebar(
+        slot: &mut Option<Self>,
+        session: &Arc<Session>,
+    ) -> Option<Option<CachedSidebar>> {
+        let mut ready = Self::take_account_ready(slot)?;
+        if !Arc::ptr_eq(&ready.session, session) {
+            return None;
+        }
+        let sidebar = ready.sidebar.take();
+        if ready.home.is_some() {
+            *slot = Some(Self::AccountReady(ready));
+        }
+        sidebar
+    }
 }
 
 /// Startup data requested while GPUI opens the window: guest Home, or the saved
@@ -2736,5 +2976,288 @@ mod tests {
         assert!(vlse.same_page(&Route::Library(Section::Episodes)));
         assert!(!Route::Liked.same_page(&vlse));
         assert!(!Route::Liked.same_page(&custom));
+    }
+
+    #[test]
+    fn history_prefetch_guards_pending_navigation_and_pagination_and_stale_generation() {
+        use super::{HistoryPrefetchAction, PendingNavigation, history_prefetch_action};
+
+        let opening_other = PendingNavigation::Opening(Route::Explore);
+        let opening_history = PendingNavigation::Opening(Route::Recent);
+        let pressed_other = PendingNavigation::Pressed {
+            route: Route::Explore,
+            reply: None,
+        };
+        let pressed_history = PendingNavigation::Pressed {
+            route: Route::Recent,
+            reply: None,
+        };
+
+        // On History with Opening(other) or Pressed: must ignore (never cancel Page request
+        // or strand pending_navigation).
+        assert_eq!(
+            history_prefetch_action(&Route::Recent, Some(&opening_other), false, false, true),
+            HistoryPrefetchAction::Ignore
+        );
+        assert_eq!(
+            history_prefetch_action(&Route::Recent, Some(&pressed_other), false, false, true),
+            HistoryPrefetchAction::Ignore
+        );
+        assert_eq!(
+            history_prefetch_action(&Route::Recent, Some(&pressed_history), false, true, true),
+            HistoryPrefetchAction::Ignore
+        );
+
+        // Opening(Recent) from any route opens History immediately.
+        assert_eq!(
+            history_prefetch_action(&Route::Home, Some(&opening_history), false, false, true),
+            HistoryPrefetchAction::OpenPendingHistory
+        );
+
+        // On History with no pending navigation:
+        // - blank or disk-hydrated cancels the redundant initial/revalidation Page read.
+        assert_eq!(
+            history_prefetch_action(&Route::Recent, None, true, false, true),
+            HistoryPrefetchAction::ApplyInPlace {
+                was_blank: true,
+                cancel_page_request: true,
+            }
+        );
+        assert_eq!(
+            history_prefetch_action(&Route::Recent, None, false, true, false),
+            HistoryPrefetchAction::ApplyInPlace {
+                was_blank: false,
+                cancel_page_request: true,
+            }
+        );
+        // - live loaded History (e.g. while Query::More pagination is in flight) merges
+        //   without cancelling CatalogTarget::Page.
+        assert_eq!(
+            history_prefetch_action(&Route::Recent, None, false, false, true),
+            HistoryPrefetchAction::ApplyInPlace {
+                was_blank: false,
+                cancel_page_request: false,
+            }
+        );
+        // - stale history_generation on live History is ignored.
+        assert_eq!(
+            history_prefetch_action(&Route::Recent, None, false, false, false),
+            HistoryPrefetchAction::Ignore
+        );
+
+        // On non-History routes, prefetch stores in page_cache.
+        assert_eq!(
+            history_prefetch_action(&Route::Home, None, false, false, true),
+            HistoryPrefetchAction::StoreInCache
+        );
+    }
+
+    #[test]
+    fn startup_page_cache_distinguishes_confirmed_misses_from_pending_or_absent() {
+        use super::{CachedSidebar, StartupPageCache};
+        use crate::{auth::Session, catalog::Page};
+        use serde_json::json;
+        use std::sync::Arc;
+
+        // Guest: confirmed background miss returns Some(None) (no redundant sync disk read).
+        let (tx, rx) = mpsc::channel();
+        tx.send(None).unwrap();
+        let mut slot = Some(StartupPageCache::Guest(rx));
+        assert!(matches!(
+            StartupPageCache::take_guest_home(&mut slot, true),
+            Some(None)
+        ));
+        assert!(slot.is_none());
+
+        // Guest: non-blocking empty channel stays pending and returns None (allows fallback).
+        let (_tx, rx) = mpsc::channel::<Option<Page>>();
+        let mut slot = Some(StartupPageCache::Guest(rx));
+        assert!(StartupPageCache::take_guest_home(&mut slot, false).is_none());
+        assert!(matches!(slot, Some(StartupPageCache::Guest(_))));
+
+        // Account: confirmed background miss for BOTH home and sidebar preserves the
+        // confirmed sidebar miss after home is consumed, so neither triggers a sync read.
+        let session = Arc::new(
+            serde_json::from_value::<Session>(json!({
+                "cookie": "synthetic",
+                "playback_cookie": "synthetic",
+                "authuser": "0",
+                "data_sync_id": "acct-startup||",
+                "client_version": "v1"
+            }))
+            .unwrap(),
+        );
+        let (tx, rx) = mpsc::channel::<(Arc<Session>, Option<Page>, Option<CachedSidebar>)>();
+        tx.send((session.clone(), None, None)).unwrap();
+        let mut slot = Some(StartupPageCache::AccountPending(rx));
+        assert!(matches!(
+            StartupPageCache::take_account_home(&mut slot, &session),
+            Some(None)
+        ));
+        // AccountReady must still be retained for sidebar even though sidebar resolved to None.
+        assert!(matches!(slot, Some(StartupPageCache::AccountReady(_))));
+        assert!(matches!(
+            StartupPageCache::take_account_sidebar(&mut slot, &session),
+            Some(None)
+        ));
+        assert!(slot.is_none());
+    }
+
+    #[test]
+    fn page_query_replays_selected_playlist_sort_and_library_reload_chips() {
+        use crate::catalog::{Continuation, LibraryFilters, Page, SortChoice};
+        use serde_json::json;
+
+        let choice = |label: &str, selected: bool, token: &str| SortChoice {
+            label: label.into(),
+            selected,
+            reload: Continuation::from_response(token, &json!({}), None).unwrap(),
+        };
+
+        let playlist_route = Route::Browse(BrowseLink::new("VLPL123", "Playlist"));
+        let default_playlist = Page {
+            playlist_sort: vec![
+                choice("Default ordering", true, "default-tok"),
+                choice("Title", false, "title-tok"),
+            ],
+            ..Default::default()
+        };
+        assert!(matches!(
+            playlist_route.page_query(&default_playlist),
+            Query::Browse(_)
+        ));
+
+        let sorted_playlist = Page {
+            playlist_sort: vec![
+                choice("Default ordering", false, "default-tok"),
+                choice("Title", true, "title-tok"),
+            ],
+            ..Default::default()
+        };
+        let Query::Reload(reload) = playlist_route.page_query(&sorted_playlist) else {
+            panic!("expected Query::Reload for non-default playlist_sort");
+        };
+        assert_eq!(reload.token(), "title-tok");
+
+        // Discography reload_chips: Page::with_reload records the applied token even
+        // though the selected chip's own token is onDeselectedCommand.
+        let discog_route = Route::Browse(BrowseLink::new("MPADUCartist", "Albums"));
+        let applied = Continuation::from_response("albums-apply-tok", &json!({}), None).unwrap();
+        let filtered_discog = Page {
+            library: Some(LibraryFilters {
+                reload_chips: vec![
+                    choice("Albums", true, "deselect-all-tok"),
+                    choice("Singles & EPs", false, "singles-apply-tok"),
+                ],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+        .with_reload(&applied);
+        let Query::Reload(reload) = discog_route.page_query(&filtered_discog) else {
+            panic!("expected Query::Reload for reload_chips-filtered page");
+        };
+        assert_eq!(reload.token(), "albums-apply-tok");
+    }
+
+    #[test]
+    fn cached_page_preserves_custom_reload_flag() {
+        use super::CachedPage;
+        use crate::catalog::Page;
+        use std::{sync::Arc, time::Instant};
+
+        let page = Page {
+            title: "Library".into(),
+            custom_reload: true,
+            ..Default::default()
+        };
+        let entry = CachedPage {
+            route: Route::Library(Section::Songs),
+            account_revision: 1,
+            account_generation: 1,
+            history_generation: 0,
+            page: Arc::new(page),
+            fetched_at: Instant::now(),
+            coverage: sync::PageCoverage::default(),
+        };
+        let restored = Arc::unwrap_or_clone(entry.page);
+        assert!(restored.custom_reload);
+    }
+
+    #[test]
+    fn incremental_history_append_matches_full_day_grouping() {
+        use super::{ListRow, append_history_list_rows, build_history_list_rows};
+        use crate::catalog::{Shelf, ShelfLayout};
+
+        let make_shelf = |title: &str, count: usize| Shelf {
+            title: title.into(),
+            layout: ShelfLayout::Songs,
+            items: (0..count)
+                .map(|i| Item::Navigation(BrowseLink::new(format!("FEmusic_{i}"), format!("T{i}"))))
+                .collect(),
+            ..Default::default()
+        };
+        let encode = |rows: &[ListRow]| -> Vec<(&'static str, usize)> {
+            rows.iter()
+                .map(|row| match *row {
+                    ListRow::Heading(i) => ("H", i),
+                    ListRow::Item(i) => ("I", i),
+                    _ => panic!("unexpected History ListRow"),
+                })
+                .collect()
+        };
+
+        // 1. Common case: continues trailing day ("Yesterday") and adds a new day ("Last week")
+        //    plus a duplicate trailing shelf in the same continuation batch.
+        let mut shelves = vec![make_shelf("Today", 2), make_shelf("Yesterday", 2)];
+        let mut incremental = Vec::new();
+        build_history_list_rows(&shelves, &mut incremental);
+        let old_len = incremental.len();
+        let first_shelf = shelves.len();
+        shelves.extend([
+            make_shelf("Yesterday", 1),
+            make_shelf("Last week", 2),
+            make_shelf("Yesterday", 1),
+            make_shelf("Last week", 1),
+        ]);
+        let start = append_history_list_rows(&shelves, first_shelf, &mut incremental)
+            .expect("trailing-day continuation must append incrementally");
+        assert_eq!(start, old_len);
+        let mut full = Vec::new();
+        build_history_list_rows(&shelves, &mut full);
+        assert_eq!(encode(&incremental), encode(&full));
+
+        // 2. Rare case: incoming shelf belongs to an earlier non-trailing day ("Today")
+        //    -> returns None so caller falls back to full rebuild, without mutating list_rows.
+        let mut shelves = vec![make_shelf("Today", 2), make_shelf("Yesterday", 2)];
+        let mut incremental = Vec::new();
+        build_history_list_rows(&shelves, &mut incremental);
+        let snapshot = encode(&incremental);
+        let first_shelf = shelves.len();
+        shelves.push(make_shelf("Today", 1));
+        assert!(append_history_list_rows(&shelves, first_shelf, &mut incremental).is_none());
+        assert_eq!(encode(&incremental), snapshot);
+
+        // 3. Earlier empty shelf with matching title also falls back so Heading index stays exact.
+        let mut shelves = vec![make_shelf("Today", 0), make_shelf("Yesterday", 2)];
+        let mut incremental = Vec::new();
+        build_history_list_rows(&shelves, &mut incremental);
+        let first_shelf = shelves.len();
+        shelves.push(make_shelf("Today", 1));
+        assert!(append_history_list_rows(&shelves, first_shelf, &mut incremental).is_none());
+
+        // 4. Verify ListRow equality matches exact structure on normal append.
+        let mut shelves = vec![make_shelf("Today", 1)];
+        let mut incremental = Vec::new();
+        build_history_list_rows(&shelves, &mut incremental);
+        assert_eq!(encode(&incremental), vec![("H", 0), ("I", 0)]);
+        shelves.push(make_shelf("Today", 1));
+        shelves.push(make_shelf("Yesterday", 1));
+        let start = append_history_list_rows(&shelves, 1, &mut incremental).unwrap();
+        assert_eq!(start, 2);
+        assert_eq!(
+            encode(&incremental),
+            vec![("H", 0), ("I", 0), ("I", 1), ("H", 2), ("I", 2)]
+        );
     }
 }

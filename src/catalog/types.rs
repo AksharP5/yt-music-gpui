@@ -942,6 +942,9 @@ pub struct Page {
     pub continuation: Option<Continuation>,
     /// A revalidation kept a tail from an earlier browse. It may have moved or missing rows.
     pub(crate) retained_previous_tail: bool,
+    /// Loaded from a custom `Query::Reload` (sort or filter chip), so mutations must
+    /// not persist this page over the route's default disk cache entry.
+    pub(crate) custom_reload: bool,
     /// Acknowledged edits that older continuation pages can still omit or undo.
     pub(crate) playlist_edits: PlaylistEdits,
     pub editable: bool,
@@ -979,6 +982,9 @@ pub struct LibraryFilters {
     /// Singles & EPs filters.
     pub reload_chips: Vec<SortChoice>,
     pub sort: Vec<SortChoice>,
+    /// The request that opened a `reload_chips` filter view. A selected chip's
+    /// own token is `onDeselectedCommand` and would clear that filter.
+    pub(crate) reload: Option<Continuation>,
     /// The service's title and explanation for an empty page.
     pub empty: Option<(String, String)>,
 }
@@ -1005,6 +1011,11 @@ impl Page {
         if let Some(podcast) = &mut self.podcast {
             podcast.reload = Some(token.clone());
         }
+        if let Some(library) = &mut self.library
+            && !library.reload_chips.is_empty()
+        {
+            library.reload = Some(token.clone());
+        }
         self
     }
 
@@ -1027,6 +1038,7 @@ impl Page {
             Continuation::renew_optional(&mut header.related_playlists, expected, next);
         }
         if let Some(library) = &mut self.library {
+            Continuation::renew_optional(&mut library.reload, expected, next);
             library
                 .reload_chips
                 .retain_mut(|choice| choice.reload.renew_session(expected, next).is_ok());
@@ -1107,14 +1119,34 @@ mod tests {
                 ..Default::default()
             }),
             ..Default::default()
-        };
+        }
+        .with_reload(
+            &Continuation::from_response("applied-chip", &json!({}), Some(expected.clone()))
+                .unwrap(),
+        );
+
+        assert_eq!(
+            page.library
+                .as_ref()
+                .unwrap()
+                .reload
+                .as_ref()
+                .unwrap()
+                .token(),
+            "applied-chip"
+        );
 
         page.renew_read_continuations(&expected, &next);
 
-        let chips = &page.library.as_ref().unwrap().reload_chips;
+        let library = page.library.as_ref().unwrap();
+        let chips = &library.reload_chips;
         assert_eq!(chips.len(), 1);
         assert_eq!(chips[0].label, "Albums");
         assert!(chips[0].reload.require_session(Some(&next)).is_ok());
         assert!(chips[0].reload.require_session(Some(&expected)).is_err());
+        let reload = library.reload.as_ref().unwrap();
+        assert_eq!(reload.token(), "applied-chip");
+        assert!(reload.require_session(Some(&next)).is_ok());
+        assert!(reload.require_session(Some(&expected)).is_err());
     }
 }
