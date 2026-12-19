@@ -1048,7 +1048,6 @@ fn history_prefetch_warms_all_history_routes_and_short_circuits_open() -> Result
         // 2. If History is opened while a prefetch is already in flight, the prefetch fulfills it
         //    and cancels the duplicate foreground read.
         view.page_cache.clear();
-        view.disk_page_cache.wipe();
         view.prefetch_history(cx);
         let prefetch = view
             .catalog_requests

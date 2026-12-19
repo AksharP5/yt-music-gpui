@@ -12,7 +12,7 @@ pub(in crate::app) struct SyncState {
     pub sidebar_loaded: bool,
     pub page_from_disk: bool,
     pub disk_cache_session_generation: u64,
-    pub disk_cache_key_generations: HashMap<crate::page_cache::CacheKey, u64>,
+    pub disk_cache_consumed: HashSet<crate::page_cache::CacheKey>,
     pub rating_edits: HashMap<String, RatingEdit>,
     pub page_changes: Vec<PageChange>,
     pub page_coverage: PageCoverage,
@@ -1377,12 +1377,10 @@ impl Music {
                     .then_some(this.sync.page_coverage.first_page_len);
                 this.disk_page_cache
                     .save_page(this.cache_scope(), key, &this.page, first_page);
-                this.sync
-                    .disk_cache_key_generations
-                    .insert(key, this.account_generation);
+                this.sync.disk_cache_consumed.insert(key);
             } else {
                 this.disk_page_cache.invalidate(key);
-                this.sync.disk_cache_key_generations.remove(&key);
+                this.sync.disk_cache_consumed.insert(key);
             }
         };
         match mutation {

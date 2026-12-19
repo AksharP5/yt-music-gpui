@@ -610,7 +610,7 @@ impl Music {
 
     fn disk_cache_usable(&self, key: CacheKey) -> bool {
         self.account_generation == self.sync.disk_cache_session_generation
-            || self.sync.disk_cache_key_generations.get(&key) == Some(&self.account_generation)
+            && !self.sync.disk_cache_consumed.contains(&key)
     }
 
     fn persist_query_page_cache(&mut self, query: &Query) {
@@ -645,12 +645,13 @@ impl Music {
             .then_some(self.sync.page_coverage.first_page_len);
         self.disk_page_cache
             .save_page(self.cache_scope(), key, &self.page, first_page);
-        self.sync
-            .disk_cache_key_generations
-            .insert(key, self.account_generation);
+        self.sync.disk_cache_consumed.insert(key);
     }
 
     pub(super) fn hydrate_disk_page(&mut self, page: Page) {
+        if let Some(key) = self.route_cache_key(&self.route) {
+            self.sync.disk_cache_consumed.insert(key);
+        }
         self.page = page;
         self.sync.page_from_disk = true;
         self.sync.page_fetched_at = None;
@@ -1732,9 +1733,7 @@ impl Music {
                 let key = CacheKey::Library(Section::History);
                 self.disk_page_cache
                     .save_page(self.cache_scope(), key, &page, None);
-                self.sync
-                    .disk_cache_key_generations
-                    .insert(key, self.account_generation);
+                self.sync.disk_cache_consumed.insert(key);
             }
             let fetched_at = Instant::now();
             let coverage = sync::PageCoverage {
