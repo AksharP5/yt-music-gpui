@@ -87,6 +87,7 @@ impl Music {
         self.finish_listening(false);
         self.next_session_refresh = None;
         self.sync = sync::SyncState::default();
+        self.sync.disk_cache_session_generation = self.account_generation;
         self.clear_suggestions();
         self.page_cache.clear();
         self.forward.clear();

@@ -11,6 +11,8 @@ pub(in crate::app) struct SyncState {
     pub has_saved_episodes: bool,
     pub sidebar_loaded: bool,
     pub page_from_disk: bool,
+    pub disk_cache_session_generation: u64,
+    pub disk_cache_key_generations: HashMap<crate::page_cache::CacheKey, u64>,
     pub rating_edits: HashMap<String, RatingEdit>,
     pub page_changes: Vec<PageChange>,
     pub page_coverage: PageCoverage,
@@ -1357,7 +1359,7 @@ impl Music {
         if self.account.is_none() || !self.disk_page_cache.is_enabled() {
             return;
         }
-        let update_or_invalidate = |this: &Self, section: Section| {
+        let update_or_invalidate = |this: &mut Self, section: Section| {
             let key = CacheKey::Library(section);
             if this.route.library_section() == Some(section)
                 && this.page.selected_sort().is_none()
@@ -1375,8 +1377,12 @@ impl Music {
                     .then_some(this.sync.page_coverage.first_page_len);
                 this.disk_page_cache
                     .save_page(this.cache_scope(), key, &this.page, first_page);
+                this.sync
+                    .disk_cache_key_generations
+                    .insert(key, this.account_generation);
             } else {
                 this.disk_page_cache.invalidate(key);
+                this.sync.disk_cache_key_generations.remove(&key);
             }
         };
         match mutation {

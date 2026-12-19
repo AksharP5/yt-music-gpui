@@ -608,7 +608,12 @@ impl Music {
         );
     }
 
-    fn persist_query_page_cache(&self, query: &Query) {
+    fn disk_cache_usable(&self, key: CacheKey) -> bool {
+        self.account_generation == self.sync.disk_cache_session_generation
+            || self.sync.disk_cache_key_generations.get(&key) == Some(&self.account_generation)
+    }
+
+    fn persist_query_page_cache(&mut self, query: &Query) {
         if !self.disk_page_cache.is_enabled() {
             return;
         }
@@ -640,6 +645,9 @@ impl Music {
             .then_some(self.sync.page_coverage.first_page_len);
         self.disk_page_cache
             .save_page(self.cache_scope(), key, &self.page, first_page);
+        self.sync
+            .disk_cache_key_generations
+            .insert(key, self.account_generation);
     }
 
     pub(super) fn hydrate_disk_page(&mut self, page: Page) {
@@ -1012,6 +1020,7 @@ impl Music {
         if cached.is_none()
             && !reopening
             && let Some(key) = self.route_cache_key(&route)
+            && self.disk_cache_usable(key)
             && let Some(query) = route.first_query(self.account.is_some())
             && let Some(disk_page) = self.disk_page_cache.load_page(&self.cache_scope(), key)
         {
@@ -1054,9 +1063,10 @@ impl Music {
                     )
             });
         let disk_cached = !self.route.same_page(route)
-            && self
-                .route_cache_key(route)
-                .is_some_and(|key| self.disk_page_cache.has_entry(&self.cache_scope(), key));
+            && self.route_cache_key(route).is_some_and(|key| {
+                self.disk_cache_usable(key)
+                    && self.disk_page_cache.has_entry(&self.cache_scope(), key)
+            });
         if cached || disk_cached || self.page_blank() || self.catalog_requests.restoring.is_some() {
             return None;
         }
@@ -1719,12 +1729,12 @@ impl Music {
             self.sync.hide_deleted_playlists(&mut page);
             self.remember_track_ratings(&page);
             if self.account.is_some() && self.disk_page_cache.is_enabled() {
-                self.disk_page_cache.save_page(
-                    self.cache_scope(),
-                    CacheKey::Library(Section::History),
-                    &page,
-                    None,
-                );
+                let key = CacheKey::Library(Section::History);
+                self.disk_page_cache
+                    .save_page(self.cache_scope(), key, &page, None);
+                self.sync
+                    .disk_cache_key_generations
+                    .insert(key, self.account_generation);
             }
             let fetched_at = Instant::now();
             let coverage = sync::PageCoverage {
@@ -1762,7 +1772,10 @@ impl Music {
                 return;
             }
             if self.route.is_history() {
-                if self.page_blank() || result.job.history_generation == self.history_generation {
+                if self.page_blank()
+                    || self.sync.page_from_disk
+                    || result.job.history_generation == self.history_generation
+                {
                     let was_blank = self.page_blank();
                     let anchor = self.page_anchor();
                     if was_blank {
@@ -1771,6 +1784,7 @@ impl Music {
                     } else {
                         sync::merge_page(&mut self.page, page, &mut self.sync.page_coverage);
                     }
+                    self.sync.page_from_disk = false;
                     self.catalog_requests.cancel(CatalogTarget::Page);
                     self.rebuild_rows();
                     if !was_blank {
@@ -1988,7 +2002,13 @@ impl Music {
                     active.history_generation = result.job.history_generation;
                     active.fetched_at = self.sync.page_fetched_at;
                 }
-                if !append {
+                if !append
+                    && self.page_is_current(
+                        result.job.account_generation,
+                        result.job.history_generation,
+                        &self.route,
+                    )
+                {
                     self.persist_query_page_cache(&result.job.query);
                 }
                 if self.sync.page_reload.is_some() {
