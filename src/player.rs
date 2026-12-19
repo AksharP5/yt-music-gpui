@@ -11,7 +11,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     thread,
@@ -317,6 +317,7 @@ enum PlayerCommand {
     },
     Pause(bool),
     Captions(bool),
+    SetHighResPosition(bool),
     Seek(SeekRequest),
     Json(Value),
     Credentials {
@@ -358,6 +359,7 @@ pub struct Player {
     commands: CommandSender,
     events: async_channel::Receiver<PlayerEvent>,
     next_id: AtomicU64,
+    high_res_position: AtomicBool,
     next: Mutex<Option<PreparedTarget>>,
     lookup: Option<native::Lookup>,
     worker: Option<thread::JoinHandle<()>>,
@@ -407,6 +409,7 @@ impl Player {
             commands,
             events: event_receiver,
             next_id: AtomicU64::new(1),
+            high_res_position: AtomicBool::new(false),
             next: Mutex::new(None),
             lookup: warm_up,
             worker: Some(worker),
@@ -581,6 +584,19 @@ impl Player {
     }
     pub fn set_captions(&self, enabled: bool) -> Result<()> {
         self.send(PlayerCommand::Captions(enabled))
+    }
+    pub fn set_high_res_position(&self, enabled: bool) -> Result<()> {
+        if self.high_res_position.load(Ordering::Relaxed) == enabled {
+            return Ok(());
+        }
+        if self.high_res_position.swap(enabled, Ordering::Relaxed) == enabled {
+            return Ok(());
+        }
+        if let Err(error) = self.send(PlayerCommand::SetHighResPosition(enabled)) {
+            self.high_res_position.store(!enabled, Ordering::Relaxed);
+            return Err(error);
+        }
+        Ok(())
     }
     pub fn set_speed(&self, speed: PlaybackSpeed) -> Result<()> {
         self.command(json!(["set_property", "speed", f64::from(speed)]))
@@ -910,6 +926,7 @@ pub(crate) mod tests {
             commands,
             events,
             next_id: AtomicU64::new(first_id),
+            high_res_position: AtomicBool::new(false),
             next: Mutex::new(None),
             lookup: None,
             worker: None,
@@ -1147,6 +1164,29 @@ pub(crate) mod tests {
                 break;
             }
         }
+    }
+
+    #[test]
+    fn high_res_position_only_sends_when_mode_changes() {
+        let (player, received) = player_command_queue(1);
+        player.set_high_res_position(false).unwrap();
+        assert!(received.try_recv().is_err());
+
+        player.set_high_res_position(true).unwrap();
+        assert!(matches!(
+            received.try_recv(),
+            Ok(PlayerCommand::SetHighResPosition(true))
+        ));
+        player.set_high_res_position(true).unwrap();
+        assert!(received.try_recv().is_err());
+
+        player.set_high_res_position(false).unwrap();
+        assert!(matches!(
+            received.try_recv(),
+            Ok(PlayerCommand::SetHighResPosition(false))
+        ));
+        player.set_high_res_position(false).unwrap();
+        assert!(received.try_recv().is_err());
     }
 
     #[test]
@@ -1555,6 +1595,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
         wait_for(&|event| matches!(event, PlayerEvent::Speed(_)));
         #[cfg(target_os = "linux")]
         let measure = {
+            let events = player.events();
             let status = fs::read_dir("/proc/self/task")
                 .unwrap()
                 .map(|entry| entry.unwrap().path())
@@ -1577,12 +1618,19 @@ os.kill(os.getpid(), signal.SIGSTOP)
             move |mode: &str| {
                 thread::sleep(Duration::from_secs(2));
                 for sample in 1..=3 {
+                    while events.try_recv().is_ok() {}
                     let before = switches();
                     let start = Instant::now();
                     thread::sleep(Duration::from_secs(5));
+                    let elapsed = start.elapsed().as_secs_f64();
+                    let mut emitted = 0u64;
+                    while events.try_recv().is_ok() {
+                        emitted += 1;
+                    }
                     println!(
-                        "mode={mode} sample={sample} wakeups_per_s={:.2}",
-                        (switches() - before) as f64 / start.elapsed().as_secs_f64()
+                        "mode={mode} sample={sample} wakeups_per_s={:.2} events_per_s={:.2}",
+                        (switches() - before) as f64 / elapsed,
+                        emitted as f64 / elapsed
                     );
                 }
             }

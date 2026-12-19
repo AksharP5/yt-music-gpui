@@ -738,9 +738,21 @@ impl Music {
             self.drop_overlay(cx);
         }
         self.prepare_upcoming();
+        self.sync_high_res_position();
         self.publish_desktop();
         self.update_background_lifetime(cx);
         cx.notify();
+    }
+
+    fn sync_high_res_position(&mut self) {
+        let high_res =
+            self.player_open && self.active_id.is_some() && self.playback != Playback::Stopped && {
+                let watch = self.current_watch();
+                self.player_page
+                    .lyrics_line_changed(watch, f64::NEG_INFINITY)
+                    || self.player_page.lyrics_line_changed(watch, f64::INFINITY)
+            };
+        self.player_command(|player| player.set_high_res_position(high_res));
     }
 
     fn prepare_upcoming(&mut self) {
@@ -1234,6 +1246,7 @@ impl Music {
                 {
                     self.content_view.update(cx, |_, cx| cx.notify());
                 }
+                self.sync_high_res_position();
                 return;
             }
             PlayerEvent::SeekFinished {

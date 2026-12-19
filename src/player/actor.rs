@@ -299,6 +299,9 @@ pub(super) fn run(
                     actor.state.captions_enabled = enabled;
                     actor.state.apply_captions(&mut actor.connection)?;
                 }
+                Ok(PlayerCommand::SetHighResPosition(enabled)) => {
+                    actor.state.high_res_position = enabled;
+                }
                 Ok(PlayerCommand::Seek(request)) => actor.state.queue_seek(request, events),
                 Ok(PlayerCommand::Json(command)) => actor.connection.command(command, None)?,
                 Ok(PlayerCommand::Credentials { next, reply }) => {
