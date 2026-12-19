@@ -137,6 +137,10 @@ pub enum Mutation {
         track: Track,
         save: bool,
     },
+    EpisodeForLater {
+        track: Track,
+        save: bool,
+    },
     CollectionLibrary {
         collection: Collection,
         save: bool,
@@ -182,7 +186,9 @@ pub enum Mutation {
 impl Mutation {
     pub fn key(&self) -> String {
         match self {
-            Self::RateSong { track, .. } | Self::SongLibrary { track, .. } => track.id.clone(),
+            Self::RateSong { track, .. }
+            | Self::SongLibrary { track, .. }
+            | Self::EpisodeForLater { track, .. } => track.id.clone(),
             Self::CollectionLibrary { collection, .. } => playlist_id(&collection.id).to_owned(),
             Self::CreatePlaylist { .. } => "create-playlist".into(),
             Self::EditPlaylist { id, .. }
@@ -204,6 +210,9 @@ pub enum Effect {
     PlaylistAdded {
         additions: Vec<Track>,
         /// The confirmation YouTube Music shows for this save, such as "Saved to Road trip".
+        toast: Option<String>,
+    },
+    EpisodeForLater {
         toast: Option<String>,
     },
     AlreadyAdded,
@@ -1168,6 +1177,28 @@ impl Catalog {
                     .context("Refresh this song before changing its library status")?;
                 ("feedback", json!({"feedbackTokens":[token]}))
             }
+            Mutation::EpisodeForLater { track, save } => {
+                ensure!(
+                    valid_video_id(&track.id),
+                    "This episode has an invalid YouTube ID. Refresh and try again."
+                );
+                let body = if *save {
+                    json!({
+                        "playlistId": "SE",
+                        "actions": [{"action": "ACTION_ADD_VIDEO", "addedVideoId": track.id}],
+                    })
+                } else {
+                    json!({
+                        "playlistId": "SE",
+                        "actions": [
+                            {"action": "ACTION_REMOVE_VIDEO_BY_VIDEO_ID", "removedVideoId": track.id},
+                            {"action": "ACTION_REMOVE_WATCHED_VIDEOS", "suppressSuccessToast": true},
+                        ],
+                        "params": "cGQ%3D",
+                    })
+                };
+                ("browse/edit_playlist", body)
+            }
             Mutation::CollectionLibrary { collection, save } => {
                 if collection.id.starts_with("UC") {
                     // An artist browse ID can differ from its subscribable channel.
@@ -1405,22 +1436,30 @@ fn mutation_effect(mutation: &Mutation, response: &Value) -> Result<Effect> {
             !confirmed.is_empty() && confirmed.iter().all(|(_, _, track)| track.is_some()),
             "YouTube returned unexpected playlist additions. Refresh the playlist."
         );
-        let toast = find(response, "notificationActionRenderer")
-            .map(|renderer| crate::catalog::text(&renderer["responseText"]))
-            .or_else(|| {
-                find(response, "notificationTextRenderer")
-                    .map(|renderer| crate::catalog::text(&renderer["successResponseText"]))
-            })
-            .filter(|text| !text.is_empty());
         return Ok(Effect::PlaylistAdded {
             additions: confirmed
                 .into_iter()
                 .filter_map(|(_, _, track)| track)
                 .collect(),
-            toast,
+            toast: response_toast(response),
+        });
+    }
+    if let Mutation::EpisodeForLater { .. } = mutation {
+        return Ok(Effect::EpisodeForLater {
+            toast: response_toast(response),
         });
     }
     Ok(Effect::Changed)
+}
+
+fn response_toast(response: &Value) -> Option<String> {
+    find(response, "notificationActionRenderer")
+        .map(|renderer| crate::catalog::text(&renderer["responseText"]))
+        .or_else(|| {
+            find(response, "notificationTextRenderer")
+                .map(|renderer| crate::catalog::text(&renderer["successResponseText"]))
+        })
+        .filter(|text| !text.is_empty())
 }
 
 fn duplicate_response(response: &Value) -> bool {
@@ -1718,6 +1757,100 @@ mod tests {
         assert_eq!(
             body,
             json!({"playlistId":"PLedited","actions":[{"action":"ACTION_ADD_VIDEO","addedVideoId":"abcdefghijk","dedupeOption":"DEDUPE_OPTION_SKIP"}]})
+        );
+    }
+
+    #[test]
+    fn episode_for_later_sends_se_edit_payloads_and_parses_toasts() {
+        let shared = auth::shared(Some(synthetic_session()));
+        let expected = shared.read().unwrap().clone().unwrap();
+        let catalog = Catalog::new().unwrap().for_session(Some(expected.clone()));
+        let track = playlist_page(&["ep-1"]).tracks().remove(0);
+
+        let save = Mutation::EpisodeForLater {
+            track: track.clone(),
+            save: true,
+        };
+        assert_eq!(save.key(), track.id);
+        let save_response = send_current_mutation(
+            &shared,
+            &expected,
+            || catalog.mutation_request(&save),
+            |endpoint, body| {
+                assert_eq!(endpoint, "browse/edit_playlist");
+                assert_eq!(
+                    body,
+                    json!({
+                        "playlistId": "SE",
+                        "actions": [{"action": "ACTION_ADD_VIDEO", "addedVideoId": "abcdefghijk"}]
+                    })
+                );
+                Ok(json!({
+                    "status": "STATUS_SUCCEEDED",
+                    "actions": [{"addToToastAction": {"item": {"notificationActionRenderer": {
+                        "responseText": {"runs": [{"text": "Saved to Episodes for Later"}]}
+                    }}}}]
+                }))
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            mutation_effect(&save, &save_response).unwrap(),
+            Effect::EpisodeForLater { toast: Some(toast) } if toast == "Saved to Episodes for Later"
+        ));
+
+        let remove = Mutation::EpisodeForLater {
+            track: track.clone(),
+            save: false,
+        };
+        assert_eq!(remove.key(), track.id);
+        let remove_response = send_current_mutation(
+            &shared,
+            &expected,
+            || catalog.mutation_request(&remove),
+            |endpoint, body| {
+                assert_eq!(endpoint, "browse/edit_playlist");
+                assert_eq!(
+                    body,
+                    json!({
+                        "playlistId": "SE",
+                        "actions": [
+                            {"action": "ACTION_REMOVE_VIDEO_BY_VIDEO_ID", "removedVideoId": "abcdefghijk"},
+                            {"action": "ACTION_REMOVE_WATCHED_VIDEOS", "suppressSuccessToast": true}
+                        ],
+                        "params": "cGQ%3D"
+                    })
+                );
+                Ok(json!({"status": "STATUS_SUCCEEDED"}))
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            mutation_effect(&remove, &remove_response).unwrap(),
+            Effect::EpisodeForLater { toast: None }
+        ));
+
+        for mutation in [&save, &remove] {
+            assert!(
+                send_current_mutation(
+                    &shared,
+                    &expected,
+                    || catalog.mutation_request(mutation),
+                    |_, _| Ok(json!({"status": "STATUS_FAILED"})),
+                )
+                .is_err()
+            );
+        }
+
+        let mut invalid = track;
+        invalid.id = "bad id".into();
+        assert!(
+            catalog
+                .mutation_request(&Mutation::EpisodeForLater {
+                    track: invalid,
+                    save: true,
+                })
+                .is_err()
         );
     }
 

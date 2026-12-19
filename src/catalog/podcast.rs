@@ -82,6 +82,32 @@ pub(crate) fn episode_context(
     })))
 }
 
+fn episode_saved_for_later(header: &Value) -> Option<bool> {
+    entries(&header["buttons"])
+        .filter_map(|button| button.get("toggleButtonRenderer"))
+        .find(|toggle| {
+            matches!(
+                toggle
+                    .pointer("/defaultIcon/iconType")
+                    .and_then(Value::as_str),
+                Some("ADD_CIRCLE" | "PLAYLIST_ADD_CHECK")
+            ) || matches!(
+                toggle
+                    .pointer("/toggledIcon/iconType")
+                    .and_then(Value::as_str),
+                Some("ADD_CIRCLE" | "PLAYLIST_ADD_CHECK")
+            ) || toggle
+                .pointer("/defaultServiceEndpoint/playlistEditEndpoint/playlistId")
+                .and_then(Value::as_str)
+                == Some("SE")
+                || toggle
+                    .pointer("/toggledServiceEndpoint/playlistEditEndpoint/playlistId")
+                    .and_then(Value::as_str)
+                    == Some("SE")
+        })
+        .map(|toggle| toggle["isToggled"].as_bool().unwrap_or(false))
+}
+
 pub(crate) fn episode_header(data: &Value, video_id: &str) -> Result<Track> {
     ensure!(
         valid_video_id(video_id),
@@ -92,6 +118,7 @@ pub(crate) fn episode_header(data: &Value, video_id: &str) -> Result<Track> {
     let runs: Vec<_> = entries(&header["straplineTextOne"]["runs"]).collect();
     let mut episode = episode_context(header, video_id, &runs)?
         .context("YouTube Music returned no podcast episode playback details")?;
+    episode.saved_for_later = episode_saved_for_later(header);
     let description = data
         .pointer("/contents/twoColumnBrowseResultsRenderer/secondaryContents/sectionListRenderer/contents")
         .and_then(Value::as_array)

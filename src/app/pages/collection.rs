@@ -869,39 +869,76 @@ impl Music {
                     );
             }
         }
-        if episode.is_some() && self.account.is_none() {
-            // The web's "Queue to Episodes for Later" asks a guest to sign in, from under the button.
-            let bounds = Rc::new(Cell::new(Bounds::default()));
-            let measured = bounds.clone();
+        if let Some(track) = episode.as_ref() {
+            let signed_in = self.account.is_some();
+            let saved = signed_in
+                && track
+                    .details
+                    .episode
+                    .as_ref()
+                    .and_then(|episode| episode.saved_for_later)
+                    .unwrap_or(false);
+            let pending = signed_in && self.pending_mutations.contains_key(&track.id);
+            let glyph = if saved {
+                "playlist-add-check"
+            } else {
+                "add-circle"
+            };
+            let label = if saved {
+                "Remove from Episodes for Later"
+            } else {
+                "Queue to Episodes for Later"
+            };
             // Unlike the menu beside it, the web's button doesn't lighten on hover.
             let fill = self.theme.panel;
-            actions = actions.child(
-                tinted_button_with_hover(
-                    "episode-save",
-                    "add-circle",
-                    "",
-                    self.theme.text,
-                    fill,
-                    self.theme,
-                )
-                .size(px(36.))
-                .bg(fill)
-                .child(
-                    canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
-                        .absolute()
-                        .inset_0(),
-                )
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    let button = bounds.get();
-                    view.open_sign_in_prompt(SignInPrompt::SaveToLibrary, window, cx);
-                    if let Some(overlay) = &mut view.overlay {
-                        overlay.placement = Some(OverlayPlacement::Pointer(point(
-                            button.left(),
-                            button.bottom(),
-                        )));
-                    }
-                })),
-            );
+            let button = tinted_button_with_hover(
+                "episode-save",
+                glyph,
+                label,
+                self.theme.text,
+                fill,
+                self.theme,
+            )
+            .aria_label(label)
+            .size(px(36.))
+            .bg(fill);
+            let button = if signed_in {
+                let track = track.clone();
+                button
+                    .when(pending, |button| button.opacity(0.6).cursor_default())
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if !view.pending_mutations.contains_key(&track.id) {
+                            view.mutate(
+                                Mutation::EpisodeForLater {
+                                    track: track.clone(),
+                                    save: !saved,
+                                },
+                                cx,
+                            );
+                        }
+                    }))
+            } else {
+                // The web's "Queue to Episodes for Later" asks a guest to sign in, from under the button.
+                let bounds = Rc::new(Cell::new(Bounds::default()));
+                let measured = bounds.clone();
+                button
+                    .child(
+                        canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
+                            .absolute()
+                            .inset_0(),
+                    )
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        let button = bounds.get();
+                        view.open_sign_in_prompt(SignInPrompt::SaveToLibrary, window, cx);
+                        if let Some(overlay) = &mut view.overlay {
+                            overlay.placement = Some(OverlayPlacement::Pointer(point(
+                                button.left(),
+                                button.bottom(),
+                            )));
+                        }
+                    }))
+            };
+            actions = actions.child(button);
         }
         if has_tracks && !podcast && playlist_shuffle.is_none() {
             actions = actions.child(self.play_all_button(false, cx));
