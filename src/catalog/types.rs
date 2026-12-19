@@ -294,6 +294,8 @@ pub struct EpisodeContext {
     pub subtitle: String,
     pub duration_text: String,
     pub chapters: Vec<Chapter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_for_later: Option<bool>,
     #[serde(skip)]
     pub(crate) description_timestamps: Vec<(std::ops::Range<usize>, u32)>,
     #[serde(skip)]
@@ -315,6 +317,7 @@ impl fmt::Debug for EpisodeContext {
             .field("subtitle", &self.subtitle)
             .field("duration_text", &self.duration_text)
             .field("chapters", &self.chapters)
+            .field("saved_for_later", &self.saved_for_later)
             .finish_non_exhaustive()
     }
 }
@@ -414,6 +417,7 @@ impl TrackDetails {
         self.set_video_id = None;
         if let Some(episode) = &mut self.episode {
             episode.watch_params = None;
+            episode.saved_for_later = None;
         }
     }
 }

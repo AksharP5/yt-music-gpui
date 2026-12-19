@@ -356,3 +356,92 @@ fn podcast_reload_keeps_sort_and_can_clear_an_empty_filter() {
     assert!(podcast.chips[0].selected);
     assert_eq!(podcast.chips[0].reload.token(), "clear-filter");
 }
+
+#[test]
+fn episode_header_parses_saved_for_later_toggle_and_clears_on_account_reset() -> Result<()> {
+    let mut response: Value =
+        serde_json::from_str(include_str!("../../fixtures/podcasts/timestamp-notes.json"))?;
+    let mut track = episode_header(&response, "9c1NuAj_vxg")?;
+    assert_eq!(
+        track
+            .details
+            .episode
+            .as_ref()
+            .context("missing episode")?
+            .saved_for_later,
+        Some(false)
+    );
+
+    *response
+        .pointer_mut("/contents/twoColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents/0/musicResponsiveHeaderRenderer/buttons/0/toggleButtonRenderer/isToggled")
+        .context("missing toggleButtonRenderer")? = json!(true);
+    let toggled = episode_header(&response, "9c1NuAj_vxg")?;
+    assert_eq!(
+        toggled
+            .details
+            .episode
+            .as_ref()
+            .context("missing episode")?
+            .saved_for_later,
+        Some(true)
+    );
+
+    // Signed-in defaultServiceEndpoint targeting playlistId "SE" is recognized even without icons.
+    let mut endpoint_only = episode_response();
+    endpoint_only
+        .pointer_mut("/contents/twoColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents/0/musicResponsiveHeaderRenderer/buttons")
+        .and_then(Value::as_array_mut)
+        .context("missing buttons")?
+        .insert(
+            0,
+            json!({
+                "toggleButtonRenderer": {
+                    "isToggled": true,
+                    "defaultServiceEndpoint": {
+                        "playlistEditEndpoint": {
+                            "playlistId": "SE",
+                            "actions": [{"action": "ACTION_ADD_VIDEO", "addedVideoId": "abcdefghijk"}]
+                        }
+                    }
+                }
+            }),
+        );
+    let parsed_endpoint_only = episode_header(&endpoint_only, "abcdefghijk")?;
+    assert_eq!(
+        parsed_endpoint_only
+            .details
+            .episode
+            .as_ref()
+            .context("missing episode")?
+            .saved_for_later,
+        Some(true)
+    );
+
+    // Without a toggle button, saved_for_later stays None.
+    assert_eq!(
+        episode_header(&episode_response(), "abcdefghijk")?
+            .details
+            .episode
+            .context("missing episode")?
+            .saved_for_later,
+        None
+    );
+
+    // Account reset clears saved_for_later and omits it from serialized Track JSON.
+    track.details.clear_account_state();
+    assert_eq!(
+        track
+            .details
+            .episode
+            .as_ref()
+            .context("missing episode")?
+            .saved_for_later,
+        None
+    );
+    assert!(
+        !serde_json::to_value(&track)?
+            .to_string()
+            .contains("saved_for_later")
+    );
+    Ok(())
+}

@@ -1234,6 +1234,21 @@ impl Music {
                                     );
                                 }
                             }
+                            Effect::EpisodeForLater { toast } => {
+                                if let Mutation::EpisodeForLater { save, .. } = &mutation {
+                                    self.show_toast(
+                                        toast.unwrap_or_else(|| {
+                                            if *save {
+                                                "Saved to Episodes for Later"
+                                            } else {
+                                                "Removed from Episodes for Later"
+                                            }
+                                            .into()
+                                        }),
+                                        cx,
+                                    );
+                                }
+                            }
                             Effect::Changed => {
                                 match &mutation {
                                     Mutation::RemoveFromPlaylist {
@@ -1400,6 +1415,9 @@ pub(in crate::app) fn apply_track_details(
             details.rating = track.details.rating;
             details.set_library_from(&track.details, track.details.in_library);
             details.remove_history = track.details.remove_history.clone();
+            if let (Some(dest), Some(src)) = (&mut details.episode, &track.details.episode) {
+                dest.saved_for_later = src.saved_for_later;
+            }
         }
         details.watch = track.details.watch.clone().or(details.watch);
         details.video |= track.details.video;
@@ -1448,12 +1466,40 @@ pub(in crate::app) fn acknowledge_song_change(
                     current.id == track.id
                         && (current.details.in_library != Some(*save)
                             || current.details.add_library != track.details.add_library
-                            || current.details.remove_library != track.details.remove_library)
+                            || current.details.remove_library != track.details.remove_library
+                            || (track.details.episode.is_some()
+                                && current
+                                    .details
+                                    .episode
+                                    .as_ref()
+                                    .is_some_and(|ep| ep.saved_for_later != Some(*save))))
                 },
                 |current| {
                     current
                         .details
-                        .set_library_from(&track.details, Some(*save))
+                        .set_library_from(&track.details, Some(*save));
+                    if track.details.episode.is_some()
+                        && let Some(ep) = &mut current.details.episode
+                    {
+                        ep.saved_for_later = Some(*save);
+                    }
+                },
+            );
+        }
+        Mutation::EpisodeForLater { track, save } => {
+            queue.update_tracks(
+                |current| {
+                    current.id == track.id
+                        && current
+                            .details
+                            .episode
+                            .as_ref()
+                            .is_some_and(|ep| ep.saved_for_later != Some(*save))
+                },
+                |current| {
+                    if let Some(ep) = &mut current.details.episode {
+                        ep.saved_for_later = Some(*save);
+                    }
                 },
             );
         }

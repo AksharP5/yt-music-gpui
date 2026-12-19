@@ -506,6 +506,9 @@ pub(super) fn patch_page(page: &mut Page, route: &Route, mutation: &Mutation) ->
                 };
                 !(matches_view && current.id == track.id && !save)
             }
+            (Item::Track(current), Mutation::EpisodeForLater { track, save: false }) => {
+                !(episodes && current.id == track.id)
+            }
             (Item::Track(current), Mutation::RemoveHistory { token }) => {
                 current.details.remove_history.as_ref() != Some(token)
             }
@@ -543,6 +546,23 @@ pub(super) fn patch_page(page: &mut Page, route: &Route, mutation: &Mutation) ->
                         current
                             .details
                             .set_library_from(&track.details, Some(*save));
+                        if track.details.episode.is_some()
+                            && let Some(episode) = &mut current.details.episode
+                        {
+                            episode.saved_for_later = Some(*save);
+                        }
+                    }
+                    Mutation::EpisodeForLater { track, save } if current.id == track.id => {
+                        if let Some(episode) = &mut current.details.episode {
+                            episode.saved_for_later = Some(*save);
+                        }
+                    }
+                    Mutation::RemoveFromPlaylist { id, video_id, .. }
+                        if id.trim_start_matches("VL") == "SE" && current.id == *video_id =>
+                    {
+                        if let Some(episode) = &mut current.details.episode {
+                            episode.saved_for_later = Some(false);
+                        }
                     }
                     _ => {}
                 },
@@ -574,6 +594,7 @@ pub(super) fn patch_page(page: &mut Page, route: &Route, mutation: &Mutation) ->
         {
             Some(track)
         }
+        Mutation::EpisodeForLater { track, save: true } if episodes => Some(track),
         _ => None,
     };
     if let Some(track) = added_song
@@ -597,7 +618,17 @@ pub(super) fn patch_page(page: &mut Page, route: &Route, mutation: &Mutation) ->
         let mut track = track.clone();
         match mutation {
             Mutation::RateSong { rating, .. } => track.details.rating = Some(*rating),
-            Mutation::SongLibrary { save, .. } => track.details.in_library = Some(*save),
+            Mutation::SongLibrary { save, .. } => {
+                track.details.in_library = Some(*save);
+                if let Some(episode) = &mut track.details.episode {
+                    episode.saved_for_later = Some(*save);
+                }
+            }
+            Mutation::EpisodeForLater { save, .. } => {
+                if let Some(episode) = &mut track.details.episode {
+                    episode.saved_for_later = Some(*save);
+                }
+            }
             _ => {}
         }
         page.shelves[0].items.insert(0, Item::Track(track));
@@ -1361,6 +1392,14 @@ impl Music {
                 patch_page(&mut Arc::make_mut(order).page, &route, mutation);
             }
         }
+        if matches!(mutation, Mutation::EpisodeForLater { save: true, .. })
+            || matches!(
+                mutation,
+                Mutation::SongLibrary { track, save: true } if track.details.episode.is_some()
+            )
+        {
+            self.sync.has_saved_episodes = true;
+        }
         if let Mutation::DeletePlaylist { id } = mutation {
             let id = id.trim_start_matches("VL");
             self.sync.deleted_playlists.insert(id.to_owned());
@@ -1530,6 +1569,11 @@ fn mutation_cache_targets(mutation: &Mutation) -> MutationCacheTargets {
                 sections.push(Section::Songs);
             }
             sections.push(Section::Landing);
+        }
+        Mutation::EpisodeForLater { .. } => {
+            sections.push(Section::Episodes);
+            sections.push(Section::Landing);
+            sidebar = SidebarCacheAction::Invalidate;
         }
         Mutation::CollectionLibrary { collection, .. } => {
             sections.push(Section::Landing);
@@ -2457,5 +2501,129 @@ pub(super) mod tests {
             },
         );
         assert!(ep_page.tracks().is_empty());
+    }
+
+    #[test]
+    fn episode_for_later_patches_episode_and_vlse_pages_and_cache_targets() {
+        use super::{SidebarCacheAction, mutation_cache_targets};
+        use crate::{account::Section, catalog::EpisodeContext};
+
+        let mut episode = page(1, false).tracks().remove(0);
+        episode.details.episode = Some(Box::new(EpisodeContext {
+            saved_for_later: Some(false),
+            ..Default::default()
+        }));
+
+        let save = Mutation::EpisodeForLater {
+            track: episode.clone(),
+            save: true,
+        };
+        let remove = Mutation::EpisodeForLater {
+            track: episode.clone(),
+            save: false,
+        };
+
+        for mutation in [&save, &remove] {
+            let targets = mutation_cache_targets(mutation);
+            assert_eq!(targets.sections, [Section::Episodes, Section::Landing]);
+            assert_eq!(targets.sidebar, SidebarCacheAction::Invalidate);
+        }
+
+        // MPED detail page updates saved_for_later in place.
+        let mped_route = Route::Browse(BrowseLink::new(format!("MPED{}", episode.id), "Episode"));
+        let mut mped_page = Page {
+            shelves: vec![Shelf {
+                layout: ShelfLayout::Songs,
+                items: vec![Item::Track(episode.clone())],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        patch_page(&mut mped_page, &mped_route, &save);
+        assert_eq!(
+            mped_page.tracks()[0]
+                .details
+                .episode
+                .as_ref()
+                .unwrap()
+                .saved_for_later,
+            Some(true)
+        );
+        patch_page(&mut mped_page, &mped_route, &remove);
+        assert_eq!(
+            mped_page.tracks()[0]
+                .details
+                .episode
+                .as_ref()
+                .unwrap()
+                .saved_for_later,
+            Some(false)
+        );
+
+        // SongLibrary (episode) and RemoveFromPlaylist on SE/VLSE also keep MPED pages in sync.
+        patch_page(
+            &mut mped_page,
+            &mped_route,
+            &Mutation::SongLibrary {
+                track: episode.clone(),
+                save: true,
+            },
+        );
+        assert_eq!(
+            mped_page.tracks()[0]
+                .details
+                .episode
+                .as_ref()
+                .unwrap()
+                .saved_for_later,
+            Some(true)
+        );
+        for se_id in ["SE", "VLSE"] {
+            patch_page(
+                &mut mped_page,
+                &mped_route,
+                &Mutation::RemoveFromPlaylist {
+                    id: se_id.into(),
+                    video_id: episode.id.clone(),
+                    set_video_id: "occ-1".into(),
+                },
+            );
+            assert_eq!(
+                mped_page.tracks()[0]
+                    .details
+                    .episode
+                    .as_ref()
+                    .unwrap()
+                    .saved_for_later,
+                Some(false)
+            );
+            patch_page(&mut mped_page, &mped_route, &save);
+        }
+
+        // Both VLSE browse route and Library(Section::Episodes) prepend on save and remove on unsave.
+        for route in [
+            Route::Library(Section::Episodes),
+            Route::Browse(BrowseLink::new("VLSE", "Episodes for Later")),
+        ] {
+            let mut vlse_page = page(0, false);
+            patch_page(&mut vlse_page, &route, &save);
+            assert_eq!(vlse_page.tracks().len(), 1);
+            assert_eq!(vlse_page.tracks()[0].id, episode.id);
+            assert_eq!(
+                vlse_page.tracks()[0]
+                    .details
+                    .episode
+                    .as_ref()
+                    .unwrap()
+                    .saved_for_later,
+                Some(true)
+            );
+            // Saving again does not duplicate the episode.
+            patch_page(&mut vlse_page, &route, &save);
+            assert_eq!(vlse_page.tracks().len(), 1);
+
+            patch_page(&mut vlse_page, &route, &remove);
+            assert!(vlse_page.tracks().is_empty());
+        }
     }
 }
