@@ -26,6 +26,18 @@ unsafe extern "C" {
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
     fn video_create(app_view: *mut c_void) -> *mut c_void;
+    fn video_set_source_size(video: *mut c_void, width: i32, height: i32);
+    #[cfg(test)]
+    fn video_backing_size(
+        pixel_w: i32,
+        pixel_h: i32,
+        logical_w: i32,
+        logical_h: i32,
+        source_w: i32,
+        source_h: i32,
+        out_w: *mut i32,
+        out_h: *mut i32,
+    );
 }
 
 unsafe extern "C" {
@@ -281,6 +293,14 @@ impl NativeVideo {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn set_source_size(&self, width: i32, height: i32) {
+        if let Some(handle) = *self.handle.lock().unwrap_or_else(PoisonError::into_inner) {
+            // SAFETY: the handle remains live under the lock and the renderer serializes size updates.
+            unsafe { video_set_source_size(handle.as_ptr(), width, height) };
+        }
+    }
+
     pub(crate) fn uses_cutouts(&self) -> bool {
         #[cfg(target_os = "linux")]
         {
@@ -398,5 +418,31 @@ mod tests {
         assert_eq!((geometry.width, geometry.height), (402, 202));
         assert_eq!((geometry.pixel_width, geometry.pixel_height), (402, 202));
         assert!(Geometry::new(bounds, f32::NAN, Placement::AppKit).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn backing_size_caps_oversized_retina_surfaces_without_downscaling_video() {
+        let size = |pw, ph, lw, lh, sw, sh| {
+            let (mut w, mut h) = (0, 0);
+            unsafe { video_backing_size(pw, ph, lw, lh, sw, sh, &mut w, &mut h) };
+            (w, h)
+        };
+        // 720p in 2x Retina fullscreen (2880x1656, logical 1440x828) stays at 1x logical.
+        assert_eq!(size(2880, 1656, 1440, 828, 1280, 720), (1440, 828));
+        // 1080p in 2x Retina fullscreen keeps all 1080p pixels at the view's aspect ratio.
+        assert_eq!(size(2880, 1656, 1440, 828, 1920, 1080), (1920, 1104));
+        // 4K in 2x Retina fullscreen uses the full panel backing resolution.
+        assert_eq!(size(2880, 1656, 1440, 828, 3840, 2160), (2880, 1656));
+        // 720p in a small windowed viewport (973x548) keeps full Retina resolution.
+        assert_eq!(size(973, 548, 487, 274, 1280, 720), (973, 548));
+        // 360p in fullscreen never shrinks below 1x logical so captions stay sharp.
+        assert_eq!(size(2880, 1656, 1440, 828, 640, 360), (1440, 828));
+        // Portrait 720x1280 in fullscreen preserves all 1280 vertical pixels.
+        assert_eq!(size(2880, 1656, 1440, 828, 720, 1280), (2226, 1280));
+        // Unknown source size starts at 1x logical until video-params arrives.
+        assert_eq!(size(2880, 1656, 1440, 828, 0, 0), (1440, 828));
+        // 1x non-Retina displays always match physical pixels.
+        assert_eq!(size(1920, 1080, 1920, 1080, 1280, 720), (1920, 1080));
     }
 }
