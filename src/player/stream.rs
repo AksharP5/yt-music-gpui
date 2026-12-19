@@ -78,6 +78,7 @@ pub(super) struct PreparedTarget {
     pub(super) lane: ResolverLane,
     pub(super) key: StreamKey,
     pub(super) track_id: u64,
+    pub(super) start: f64,
     pub(super) preparing: bool,
 }
 
@@ -259,7 +260,8 @@ struct NativeWorker {
 pub(super) struct NativeResolver {
     pub(super) lookup: native::Lookup,
     wake: Arc<Waker>,
-    worker: Option<NativeWorker>,
+    play_worker: Option<NativeWorker>,
+    prepare_worker: Option<NativeWorker>,
     sender: Sender<(u64, Result<ResolvedStream>)>,
     receiver: Receiver<(u64, Result<ResolvedStream>)>,
     target: Option<PreparedTarget>,
@@ -273,7 +275,8 @@ impl NativeResolver {
         Self {
             lookup,
             wake,
-            worker: None,
+            play_worker: None,
+            prepare_worker: None,
             sender,
             receiver,
             target: None,
@@ -288,35 +291,43 @@ impl NativeResolver {
         }
     }
 
-    fn spawn_worker(&mut self) -> Result<&NativeWorker> {
+    fn spawn_worker(&mut self, preparing: bool) -> Result<&NativeWorker> {
         let (requests, jobs) = mpsc::channel::<(u64, StreamKey)>();
         let lookup = self.lookup.clone();
         let sender = self.sender.clone();
         let wake = self.wake.clone();
         let latest = self.generation.clone();
-        let thread = thread::Builder::new()
-            .name("stream-lookup".into())
-            .spawn(move || {
-                while let Ok(mut job) = jobs.recv() {
-                    // Drain superseded requests queued while the previous lookup ran.
-                    while let Ok(newer) = jobs.try_recv() {
-                        job = newer;
-                    }
-                    let (generation, key) = job;
-                    if generation != latest.load(Ordering::Acquire) {
-                        continue;
-                    }
-                    let result = resolve_native_stream(&lookup, key);
-                    if generation == latest.load(Ordering::Acquire)
-                        && sender.send((generation, result)).is_ok()
-                    {
-                        wake.wake();
-                    }
+        let name = if preparing {
+            "stream-prepare"
+        } else {
+            "stream-lookup"
+        };
+        let thread = thread::Builder::new().name(name.into()).spawn(move || {
+            while let Ok(mut job) = jobs.recv() {
+                // Drain superseded requests queued while the previous lookup ran.
+                while let Ok(newer) = jobs.try_recv() {
+                    job = newer;
                 }
-            })?;
+                let (generation, key) = job;
+                if generation != latest.load(Ordering::Acquire) {
+                    continue;
+                }
+                let result = resolve_native_stream(&lookup, key);
+                if generation == latest.load(Ordering::Acquire)
+                    && sender.send((generation, result)).is_ok()
+                {
+                    wake.wake();
+                }
+            }
+        })?;
         #[cfg(not(test))]
         drop(thread);
-        Ok(self.worker.insert(NativeWorker {
+        let slot = if preparing {
+            &mut self.prepare_worker
+        } else {
+            &mut self.play_worker
+        };
+        Ok(slot.insert(NativeWorker {
             requests,
             #[cfg(test)]
             thread,
@@ -335,13 +346,18 @@ impl NativeResolver {
         self.target = None;
         let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         let key = target.key.clone();
-        let sent = self
-            .worker
+        let preparing = target.preparing;
+        let worker = if preparing {
+            &mut self.prepare_worker
+        } else {
+            &mut self.play_worker
+        };
+        let sent = worker
             .as_ref()
             .is_some_and(|worker| worker.requests.send((generation, key.clone())).is_ok());
         if !sent {
-            self.worker = None;
-            self.spawn_worker()?
+            *worker = None;
+            self.spawn_worker(preparing)?
                 .requests
                 .send((generation, key))
                 .map_err(|_| anyhow::anyhow!("Native lookup worker stopped"))?;
@@ -378,7 +394,8 @@ impl NativeResolver {
 impl Drop for NativeResolver {
     fn drop(&mut self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
-        self.worker.take();
+        self.play_worker.take();
+        self.prepare_worker.take();
     }
 }
 
@@ -587,6 +604,7 @@ impl StreamResolver {
                 .find(|target| target.key == current.key)
             {
                 current.track_id = target.track_id;
+                current.start = target.start;
                 current.preparing &= target.preparing;
             } else {
                 self.one_shot.take();
@@ -605,6 +623,8 @@ impl StreamResolver {
                 .find(|target| target.lane == ResolverLane::Fast && target.key == current.key)
             {
                 current.track_id = target.track_id;
+                current.start = target.start;
+                current.preparing &= target.preparing;
             } else {
                 native.cancel();
             }
@@ -762,6 +782,7 @@ pub(super) mod tests {
                 video: None,
             },
             track_id,
+            start: 0.,
             preparing: false,
         }
     }
@@ -1840,7 +1861,11 @@ YtMusicAccountIE._real_extract = extract
         let (target, stream) = wait_result(&mut native);
         assert_eq!(target.track_id, 1);
         assert!(stream.url.contains("itag=251"));
-        let worker_id = native.worker.as_ref().unwrap().thread.thread().id();
+        assert!(
+            native.prepare_worker.is_none(),
+            "prepare worker must stay lazy when only interactive lookups run"
+        );
+        let worker_id = native.play_worker.as_ref().unwrap().thread.thread().id();
 
         // Cancel an in-flight lookup, queue a superseded one, then submit the final target.
         native.start(resolver_target("track222222", 2)).unwrap();
@@ -1854,7 +1879,7 @@ YtMusicAccountIE._real_extract = extract
         assert_eq!(target.track_id, 4);
         assert!(stream.url.contains("itag=251"));
         assert_eq!(
-            native.worker.as_ref().unwrap().thread.thread().id(),
+            native.play_worker.as_ref().unwrap().thread.thread().id(),
             worker_id,
             "sequential and cancelled lookups must reuse the same worker thread"
         );
@@ -1866,7 +1891,7 @@ YtMusicAccountIE._real_extract = extract
 
         // Dropping the request sender shuts the persistent worker thread down cleanly.
         native.cancel();
-        let worker = native.worker.take().unwrap();
+        let worker = native.play_worker.take().unwrap();
         drop(worker.requests);
         worker.thread.join().unwrap();
     }
@@ -1924,5 +1949,130 @@ YtMusicAccountIE._real_extract = extract
         assert!(active.finish(None, None).is_none());
         assert!(active.warm.is_some());
         assert!(alive(active_pid));
+    }
+
+    #[test]
+    fn stalled_native_preparation_does_not_block_interactive_play() {
+        use std::{
+            io::{BufRead, BufReader, Read, Write},
+            net::TcpListener,
+            sync::Mutex,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let lookup =
+            native::tests::lookup_at(&format!("http://{}", listener.local_addr().unwrap()));
+        // Pre-seed visitor_data so both workers hit the player endpoint directly.
+        let (stalled_tx, stalled_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let server = thread::spawn(move || {
+            let mut handlers = Vec::new();
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let stalled_tx = stalled_tx.clone();
+                let release_rx = release_rx.clone();
+                handlers.push(thread::spawn(move || {
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .unwrap();
+                    let mut input = BufReader::new(&stream);
+                    let mut line = String::new();
+                    input.read_line(&mut line).unwrap();
+                    let mut content_length = 0usize;
+                    loop {
+                        let mut header = String::new();
+                        input.read_line(&mut header).unwrap();
+                        if header == "\r\n" {
+                            break;
+                        }
+                        if let Some((name, value)) = header.trim().split_once(':')
+                            && name.eq_ignore_ascii_case("content-length")
+                        {
+                            content_length = value.trim().parse().unwrap();
+                        }
+                    }
+                    let mut body = vec![0; content_length];
+                    input.read_exact(&mut body).unwrap();
+                    let response = if line.starts_with("GET / ") {
+                        native::tests::homepage()
+                    } else {
+                        let video_id = serde_json::from_slice::<Value>(&body).unwrap()["videoId"]
+                            .as_str()
+                            .unwrap()
+                            .to_owned();
+                        if video_id == "stalled0001" {
+                            let _ = stalled_tx.send(());
+                            let _ = release_rx
+                                .lock()
+                                .unwrap()
+                                .recv_timeout(Duration::from_secs(5));
+                        }
+                        let mut player = native::tests::fixture();
+                        player["videoDetails"]["videoId"] = json!(video_id);
+                        player.to_string()
+                    };
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+                        response.len()
+                    );
+                }));
+            }
+            for handler in handlers {
+                handler.join().unwrap();
+            }
+        });
+
+        let (commands, _received) = command_channel().unwrap();
+        let mut native = NativeResolver::new(lookup, commands.wake);
+        assert!(native.play_worker.is_none() && native.prepare_worker.is_none());
+
+        // Start a background preparation that stalls on the server.
+        let mut prep = resolver_target("stalled0001", 1);
+        prep.lane = ResolverLane::Fast;
+        prep.preparing = true;
+        native.start(prep).unwrap();
+        assert!(native.prepare_worker.is_some() && native.play_worker.is_none());
+        stalled_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        // Interactive click arrives while preparation is blocked.
+        let mut click = resolver_target("interactive", 2);
+        click.lane = ResolverLane::Fast;
+        click.preparing = false;
+        let started = Instant::now();
+        native.start(click).unwrap();
+        assert!(native.play_worker.is_some());
+        assert_ne!(
+            native.play_worker.as_ref().unwrap().thread.thread().id(),
+            native.prepare_worker.as_ref().unwrap().thread.thread().id()
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let (target, stream) = loop {
+            if let Some((target, result, _)) = native.finish() {
+                break (target, result.unwrap());
+            }
+            assert!(
+                Instant::now() < deadline,
+                "interactive play was blocked by stalled preparation"
+            );
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(target.track_id, 2);
+        assert!(stream.url.contains("itag=251"));
+        assert!(started.elapsed() < Duration::from_secs(2));
+
+        // Unblock the stalled preparation and shut both workers down cleanly.
+        let _ = release_tx.send(());
+        native.cancel();
+        for worker in [native.play_worker.take(), native.prepare_worker.take()]
+            .into_iter()
+            .flatten()
+        {
+            drop(worker.requests);
+            worker.thread.join().unwrap();
+        }
+        server.join().unwrap();
     }
 }

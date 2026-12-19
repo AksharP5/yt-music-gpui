@@ -264,7 +264,10 @@ impl NativeVideo {
         let handle = match self.handle.try_lock() {
             Ok(handle) => handle,
             Err(TryLockError::WouldBlock) => return Ok(false),
-            Err(TryLockError::Poisoned(_)) => anyhow::bail!("The video renderer stopped"),
+            Err(TryLockError::Poisoned(_)) => {
+                self.status.store(-2, Ordering::Release);
+                anyhow::bail!("The video renderer stopped");
+            }
         };
         let Some(handle) = *handle else {
             return Ok(false);
@@ -340,8 +343,13 @@ impl NativeVideo {
             rects[offset + 3] = cutout.height;
             count += 1;
         }
-        let Ok(handle) = self.handle.try_lock() else {
-            return false;
+        let handle = match self.handle.try_lock() {
+            Ok(handle) => handle,
+            Err(TryLockError::WouldBlock) => return false,
+            Err(TryLockError::Poisoned(_)) => {
+                self.status.store(-2, Ordering::Release);
+                return false;
+            }
         };
         if let Some(handle) = *handle {
             unsafe {
@@ -444,5 +452,24 @@ mod tests {
         assert_eq!(size(2880, 1656, 1440, 828, 0, 0), (1440, 828));
         // 1x non-Retina displays always match physical pixels.
         assert_eq!(size(1920, 1080, 1920, 1080, 1280, 720), (1920, 1080));
+    }
+
+    #[test]
+    fn busy_handle_defers_bounds_and_cutouts_without_failing_status() {
+        #[cfg(target_os = "linux")]
+        let placement = Placement::X11;
+        #[cfg(target_os = "macos")]
+        let placement = Placement::AppKit;
+        let video = NativeVideo {
+            handle: Mutex::new(None),
+            status: AtomicI32::new(2),
+            placement,
+        };
+        let bounds = Bounds::new(point(px(10.), px(20.)), size(px(320.), px(180.)));
+        let _guard = video.handle.lock().unwrap();
+        assert!(!video.set_bounds(bounds, 1.).unwrap());
+        #[cfg(target_os = "linux")]
+        assert!(!video.set_cutouts(&[bounds], true, 1.));
+        assert!(video.ready().unwrap());
     }
 }

@@ -496,6 +496,12 @@ impl MpvConnection {
         let Ok(position) = self.request(json!(["get_property", "time-pos"]), &mut on_event) else {
             return Ok(());
         };
+        let Some(position) = position
+            .as_f64()
+            .filter(|position| position.is_finite() && *position >= 0.)
+        else {
+            return Ok(());
+        };
         self.command(json!(["seek", position, "absolute+exact"]), None)
     }
 
@@ -624,6 +630,8 @@ pub(super) struct PlaybackState {
     pub(super) entries: HashMap<u64, u64>,
     pub(super) loaded: bool,
     pub(super) metadata_requested: bool,
+    pub(super) start: f64,
+    pub(super) upcoming_start: f64,
     pub(super) position: Option<f64>,
     pub(super) duration: Option<f64>,
     pub(super) seekable: bool,
@@ -644,6 +652,9 @@ pub(super) struct PlaybackState {
     pub(super) captions_added: bool,
     /// Set when video detaches; the next file load returns its freed memory.
     pub(super) release_memory_on_load: bool,
+    /// Set when `desired` ends with `StreamInterrupted` or `Error` so the actor
+    /// synchronously clears the playlist and stops mpv before an appended track starts.
+    pub(super) stop_on_failure: bool,
     /// Native display size (`dw`, `dh`) of the active video stream on macOS.
     #[cfg(target_os = "macos")]
     pub(super) video_source_size: Option<(i32, i32)>,
@@ -677,8 +688,13 @@ impl PlaybackState {
             .filter(|id| self.loaded && Some(*id) == self.desired)
     }
 
+    pub(super) fn should_resync_opening_seek(&self) -> bool {
+        self.seek.is_none() && !self.restarted
+    }
+
     pub(super) fn set_desired(&mut self, desired: Option<u64>) {
         self.desired = desired;
+        self.stop_on_failure = false;
         if self.current != desired {
             self.loaded = false;
             self.metadata_requested = false;
@@ -743,21 +759,33 @@ impl PlaybackState {
         Ok(())
     }
 
+    pub(super) fn stop_after_failure(&mut self, connection: &mut MpvConnection) -> Result<bool> {
+        if !std::mem::take(&mut self.stop_on_failure) {
+            return Ok(false);
+        }
+        self.discard_upcoming();
+        connection.command(json!(["playlist-clear"]), None)?;
+        connection.command(json!(["stop"]), None)?;
+        Ok(true)
+    }
+
     pub(super) fn read_messages(
         &mut self,
         connection: &mut MpvConnection,
         events: &async_channel::Sender<PlayerEvent>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         // A synchronous request can leave complete events after its reply.
         if !connection.has_message()
             && !connection.read_chunk("mpv closed its connection. Restart the app to reconnect.")?
         {
-            return Ok(());
+            return Ok(false);
         }
+        let mut stopped_on_failure = false;
         // Asynchronous events have no caller awaiting a specific response.
         while let Some(message) = connection.take_message() {
             let Ok(message) = message else { continue };
             self.message(message, events);
+            stopped_on_failure |= self.stop_after_failure(connection)?;
             self.sync_loaded_file(connection)?;
             self.write_seek(connection)?;
         }
@@ -765,7 +793,7 @@ impl PlaybackState {
             connection.pending.len() <= MAX_RESPONSE_BYTES,
             "mpv returned an oversized response."
         );
-        Ok(())
+        Ok(stopped_on_failure)
     }
 
     /// Remember the captions of a stream mpv is about to load as `track_id`.
@@ -797,6 +825,7 @@ impl PlaybackState {
 
     pub(super) fn discard_upcoming(&mut self) {
         self.upcoming = None;
+        self.upcoming_start = 0.;
         // Next can adopt an entry before mpv delivers start-file. Preparing the
         // following song must preserve that entry's event identity as well.
         self.entries
@@ -814,6 +843,7 @@ impl PlaybackState {
         self.loaded = false;
         self.metadata_requested = false;
         self.captions_added = false;
+        self.stop_on_failure = false;
         self.reset_telemetry();
     }
 
@@ -991,6 +1021,7 @@ impl PlaybackState {
                 if self.current.is_some() && self.current == self.upcoming {
                     self.desired = self.current;
                     self.upcoming = None;
+                    self.start = std::mem::take(&mut self.upcoming_start);
                     self.paused = false;
                     self.pause_sync = PauseSync::AfterLoad { target: false };
                     self.invalidate_seeks();
@@ -1043,6 +1074,8 @@ impl PlaybackState {
                     self.fail_seeks(events);
                     match reason {
                         _ if let Some(seconds) = interrupted => {
+                            self.discard_upcoming();
+                            self.stop_on_failure = true;
                             let _ = events.send_blocking(PlayerEvent::StreamInterrupted {
                                 track_id,
                                 seconds,
@@ -1057,6 +1090,8 @@ impl PlaybackState {
                             let _ = events.send_blocking(PlayerEvent::Stopped { track_id });
                         }
                         Some("error") => {
+                            self.discard_upcoming();
+                            self.stop_on_failure = true;
                             let message = if no_audio_output {
                                 super::NO_AUDIO_OUTPUT
                             } else {
@@ -1092,7 +1127,9 @@ impl PlaybackState {
         if !self.loaded {
             return None;
         }
-        let position = self.position?;
+        let position = self
+            .position
+            .unwrap_or_else(|| super::normalize_start(self.start));
         // EOF can arrive before the latest seek's reply. Once mpv rejects it,
         // that request is gone and can no longer make an early EOF look normal.
         let seek_target = self
@@ -1236,6 +1273,8 @@ impl PlaybackState {
         {
             self.entries.insert(entry, id);
         } else if value["error"].as_str() != Some("success") && self.desired == Some(id) {
+            self.discard_upcoming();
+            self.stop_on_failure = true;
             let _ = events.send_blocking(PlayerEvent::Error {
                 track_id: Some(id),
                 message: "mpv could not load this track. Try another track or update yt-dlp."
@@ -3001,5 +3040,187 @@ pub(super) mod tests {
 
         playback.message(json!({ "event": "end-file", "reason": "stop" }));
         assert_eq!(playback.state.video_source_size, None);
+    }
+
+    #[test]
+    fn desired_error_or_interruption_clears_upcoming_and_stops_mpv_synchronously() {
+        for (reason, loaded) in [("error", false), ("error", true), ("eof", true)] {
+            let (socket, mut mpv) = IpcStream::pair().unwrap();
+            let mut connection = MpvConnection::new(socket);
+            mpv.set_read_timeout(Some(Duration::from_millis(100)))
+                .unwrap();
+            let mut playback = Playback::new(PlaybackState {
+                desired: Some(1),
+                current: Some(1),
+                upcoming: Some(2),
+                upcoming_start: 15.,
+                loaded,
+                duration: loaded.then_some(240.),
+                position: loaded.then_some(30.),
+                entries: HashMap::from([(10, 1), (11, 2)]),
+                ..Default::default()
+            });
+
+            // Simulate mpv delivering Track 1's failure immediately followed by
+            // Track 2's queued start-file + file-loaded in the same socket read.
+            connection.pending = format!(
+                "{}\n{}\n{}\n",
+                json!({"event": "end-file", "playlist_entry_id": 10, "reason": reason}),
+                json!({"event": "start-file", "playlist_entry_id": 11}),
+                json!({"event": "file-loaded"}),
+            )
+            .into_bytes();
+
+            assert!(
+                playback
+                    .state
+                    .read_messages(&mut connection, &playback.events)
+                    .unwrap()
+            );
+            assert!(playback.state.upcoming.is_none());
+            assert!(!playback.state.entries.contains_key(&11));
+            assert_eq!(playback.state.desired, Some(1));
+            assert_eq!(playback.state.current, None);
+
+            let mut commands = Vec::new();
+            let (mut bytes, mut chunk) = (Vec::new(), [0; 4096]);
+            while let Ok(count @ 1..) = mpv.read(&mut chunk) {
+                bytes.extend_from_slice(&chunk[..count]);
+            }
+            for line in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+                commands.push(serde_json::from_slice::<Value>(line).unwrap()["command"].clone());
+            }
+            assert_eq!(
+                commands,
+                vec![json!(["playlist-clear"]), json!(["stop"])],
+                "reason={reason}, loaded={loaded}"
+            );
+
+            let events: Vec<_> = std::iter::from_fn(|| playback.received.try_recv().ok()).collect();
+            assert_eq!(
+                events.len(),
+                1,
+                "Track 2 must never emit Started: {events:?}"
+            );
+            if loaded {
+                assert!(matches!(
+                    events[0],
+                    PlayerEvent::StreamInterrupted {
+                        track_id: 1,
+                        seconds,
+                        ..
+                    } if seconds == 30.
+                ));
+            } else {
+                assert!(matches!(
+                    events[0],
+                    PlayerEvent::Error {
+                        track_id: Some(1),
+                        ..
+                    }
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn interrupted_at_falls_back_to_initial_start_before_first_time_pos() {
+        for (start, reason, expected) in [
+            (42.5, "error", Some(42.5)),
+            (42.5, "eof", Some(42.5)),
+            (0., "eof", Some(0.)),
+            (238., "eof", None),
+        ] {
+            let mut playback = Playback::new(PlaybackState {
+                desired: Some(1),
+                start,
+                entries: HashMap::from([(10, 1)]),
+                ..Default::default()
+            });
+            playback.start_file(10);
+            playback.message(json!({"event": "file-loaded"}));
+            playback.message(
+                json!({"request_id": "loaded-duration:1", "error": "success", "data": 240.}),
+            );
+            assert!(playback.state.position.is_none());
+            while playback.received.try_recv().is_ok() {}
+
+            playback.end_file(10, reason);
+            match (expected, playback.received.try_recv().unwrap()) {
+                (
+                    Some(expected_seconds),
+                    PlayerEvent::StreamInterrupted {
+                        track_id: 1,
+                        seconds,
+                        no_audio_output: false,
+                    },
+                ) => assert_eq!(seconds, expected_seconds),
+                (None, PlayerEvent::Ended { track_id: 1 }) => {}
+                (exp, event) => panic!("start={start} reason={reason} expected={exp:?}: {event:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn resync_opening_seek_guards_active_seek_restarted_and_null_time_pos() {
+        // 1. should_resync_opening_seek is true only before playback-restart and with no active seek.
+        let mut playback = Playback::with_loaded_track(false);
+        assert!(playback.state.should_resync_opening_seek());
+        playback.message(json!({"event": "playback-restart"}));
+        assert!(!playback.state.should_resync_opening_seek());
+
+        // Active user seek resets restarted=false on the "seek" event, but must still suppress resync.
+        playback.state.seek = Some(ActiveSeek {
+            request: seek_request(2, 50.),
+            phase: SeekPhase::Start,
+        });
+        playback.message(json!({"event": "seek"}));
+        assert!(!playback.state.restarted);
+        assert!(!playback.state.should_resync_opening_seek());
+
+        // 2. resync_opening_seek ignores null / non-finite / negative time-pos and seeks on valid f64.
+        for (time_pos, should_seek) in [
+            (Value::Null, false),
+            (json!("unavailable"), false),
+            (json!(-1.), false),
+            (json!(12.5), true),
+        ] {
+            let (client, mut mpv) = IpcStream::pair().unwrap();
+            let mut connection = MpvConnection::new(client);
+            mpv.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+            let worker = thread::spawn(move || {
+                let seeking = socket_message(&mut mpv);
+                assert_eq!(seeking["command"], json!(["get_property", "seeking"]));
+                writeln!(
+                    mpv,
+                    "{}",
+                    json!({"request_id": seeking["request_id"], "error": "success", "data": true})
+                )
+                .unwrap();
+                let pos = socket_message(&mut mpv);
+                assert_eq!(pos["command"], json!(["get_property", "time-pos"]));
+                writeln!(
+                    mpv,
+                    "{}",
+                    json!({"request_id": pos["request_id"], "error": "success", "data": time_pos})
+                )
+                .unwrap();
+                mpv.set_read_timeout(Some(Duration::from_millis(50)))
+                    .unwrap();
+                let mut sent = Vec::new();
+                let (mut bytes, mut chunk) = (Vec::new(), [0; 1024]);
+                while let Ok(count @ 1..) = mpv.read(&mut chunk) {
+                    bytes.extend_from_slice(&chunk[..count]);
+                }
+                for line in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+                    sent.push(serde_json::from_slice::<Value>(line).unwrap()["command"].clone());
+                }
+                (sent, mpv)
+            });
+            connection.resync_opening_seek(|_| {}).unwrap();
+            let (sent, _mpv) = worker.join().unwrap();
+            let expected = should_seek.then(|| json!(["seek", 12.5, "absolute+exact"]));
+            assert_eq!(sent, expected.as_slice());
+        }
     }
 }

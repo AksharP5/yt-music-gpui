@@ -193,6 +193,14 @@ impl VideoQuality {
     }
 }
 
+fn normalize_start(start: f64) -> f64 {
+    if start.is_finite() && start > 0. {
+        start
+    } else {
+        0.
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PlayOptions {
     pub quality: AudioQuality,
@@ -451,6 +459,11 @@ impl Player {
                 "Invalid next YouTube video ID"
             );
         }
+        ensure!(
+            options.start.is_finite() && options.start >= 0.,
+            "Invalid next playback start position."
+        );
+        let start = normalize_start(options.start);
         let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
         let unchanged = match (next.as_ref(), video_id) {
             (None, None) => true,
@@ -461,6 +474,7 @@ impl Player {
                     == Some(id)
                     && next.key.quality == options.quality
                     && next.key.video == options.video
+                    && (next.start - start).abs() < 0.01
             }
             _ => false,
         };
@@ -476,6 +490,7 @@ impl Player {
             lane: ResolverLane::Fast,
             key,
             track_id: self.next_id.fetch_add(1, Ordering::Relaxed),
+            start,
             preparing: true,
         });
         self.send(PlayerCommand::Prepare(next.clone()))
@@ -496,6 +511,10 @@ impl Player {
             options.start.is_finite() && options.start >= 0.,
             "Invalid playback start position."
         );
+        let options = PlayOptions {
+            start: normalize_start(options.start),
+            ..options
+        };
         let next = self
             .next
             .lock()
@@ -506,7 +525,7 @@ impl Player {
         let track_id = next
             .filter(|next| {
                 !options.full_lookup
-                    && options.start == 0.
+                    && (options.start - next.start).abs() < 0.01
                     && next.key
                         == StreamKey {
                             url: url.clone(),
@@ -625,6 +644,7 @@ impl Player {
             cleanup,
             executor: cx.background_executor().clone(),
             closing: std::cell::Cell::new(false),
+            deferred_update: std::cell::Cell::new(false),
             _quit: quit,
         }
     }
@@ -669,6 +689,7 @@ pub struct VideoAttachment {
     cleanup: Rc<RefCell<Vec<async_channel::Receiver<()>>>>,
     executor: BackgroundExecutor,
     closing: std::cell::Cell<bool>,
+    deferred_update: std::cell::Cell<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -732,6 +753,8 @@ impl VideoAttachment {
                 }
                 if binding.video.set_bounds(bounds, key.1)? {
                     binding.last_bounds = Some(key);
+                } else if binding.video.ready().is_ok() {
+                    self.deferred_update.set(true);
                 }
                 Ok(())
             });
@@ -787,8 +810,16 @@ impl VideoAttachment {
             }
             if binding.video.set_cutouts(cutouts, dimmed, scale) {
                 binding.last_cutouts = Some((cutouts.to_vec(), dimmed, scale));
+            } else if binding.video.ready().is_ok() {
+                self.deferred_update.set(true);
             }
         }
+    }
+
+    /// Returns whether a recent `attach` or `set_cutouts` call skipped updating
+    /// the native surface because its handle lock was busy, clearing the flag.
+    pub fn take_deferred_update(&self) -> bool {
+        self.deferred_update.replace(false)
     }
 
     /// Detach before the window goes, since the renderer borrows its surface. Returns
@@ -816,6 +847,7 @@ impl VideoAttachment {
     /// Retire the renderer off the UI thread. Window close and app quit drain cleanup.
     /// Also clears a previous failure to allow an explicit user retry.
     pub fn detach(&self) {
+        self.deferred_update.set(false);
         *self.binding.borrow_mut() = VideoState::Detached;
     }
 }
@@ -1030,6 +1062,84 @@ pub(crate) mod tests {
             )
             .unwrap();
         assert_ne!(reload, target.track_id);
+    }
+
+    #[test]
+    fn prepare_next_and_play_honor_resume_start_position() {
+        let (player, received) = player_command_queue(1);
+        for invalid in [f64::NAN, f64::INFINITY, -1.] {
+            assert!(
+                player
+                    .prepare_next(
+                        Some("abcdefghijk"),
+                        PlayOptions {
+                            start: invalid,
+                            ..Default::default()
+                        }
+                    )
+                    .is_err()
+            );
+        }
+        player
+            .prepare_next(
+                Some("abcdefghijk"),
+                PlayOptions {
+                    start: 42.5,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let PlayerCommand::Prepare(Some(target)) = received.try_recv().unwrap() else {
+            panic!("missing preparation")
+        };
+        assert_eq!(target.start, 42.5);
+        // Same start is deduplicated; a different start updates the preparation.
+        player
+            .prepare_next(
+                Some("abcdefghijk"),
+                PlayOptions {
+                    start: 42.5,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(received.try_recv().is_err());
+
+        // Matching start reuses the prepared track_id.
+        assert_eq!(
+            player
+                .play(
+                    "abcdefghijk",
+                    "Resumed",
+                    PlayOptions {
+                        start: 42.5,
+                        ..Default::default()
+                    }
+                )
+                .unwrap(),
+            target.track_id
+        );
+        received.try_recv().unwrap();
+
+        // Mismatched start allocates a fresh track_id instead of adopting the prepared entry.
+        player
+            .prepare_next(
+                Some("abcdefghijk"),
+                PlayOptions {
+                    start: 42.5,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let PlayerCommand::Prepare(Some(target)) = received.try_recv().unwrap() else {
+            panic!("missing preparation")
+        };
+        assert_ne!(
+            player
+                .play("abcdefghijk", "From start", PlayOptions::default())
+                .unwrap(),
+            target.track_id
+        );
     }
 
     #[test]

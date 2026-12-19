@@ -57,6 +57,7 @@ impl Music {
                 .as_ref()
                 .is_some_and(|video| video.status() == VideoStatus::Ready);
         let view = cx.entity().downgrade();
+        let paint_view = view.clone();
         let hole = self.player_page.video_bounds.clone();
         let mut viewport = div()
             .id("video-viewport")
@@ -83,31 +84,48 @@ impl Music {
                         .into_iter()
                         .filter(|part| part.size.height > px(0.))
                         .collect();
-                        view.update(cx, |view, cx| {
-                            *view.player_page.video_clip.borrow_mut() = clip;
-                            if !native {
-                                return false;
-                            }
-                            let Some(video) = &view.video else {
-                                return false;
-                            };
-                            if let Err(error) = video.attach(bounds, window) {
-                                view.video_error = Some(error.to_string());
-                                cx.notify();
-                                return false;
-                            }
-                            if view.overlay.is_none() {
-                                video.set_cutouts(
-                                    &view.player_page.video_clip.borrow(),
-                                    false,
-                                    window,
-                                );
-                            }
-                            video.status() == VideoStatus::Ready
-                        })
-                        .unwrap_or(false)
+                        let (ready, deferred) = view
+                            .update(cx, |view, cx| {
+                                *view.player_page.video_clip.borrow_mut() = clip;
+                                if !native {
+                                    return (false, false);
+                                }
+                                let Some(video) = &view.video else {
+                                    return (false, false);
+                                };
+                                if let Err(error) = video.attach(bounds, window) {
+                                    view.video_error = Some(error.to_string());
+                                    cx.notify();
+                                    return (false, false);
+                                }
+                                if view.overlay.is_none() {
+                                    video.set_cutouts(
+                                        &view.player_page.video_clip.borrow(),
+                                        false,
+                                        window,
+                                    );
+                                }
+                                (
+                                    video.status() == VideoStatus::Ready,
+                                    video.take_deferred_update(),
+                                )
+                            })
+                            .unwrap_or((false, false));
+                        if deferred {
+                            window.request_animation_frame();
+                        }
+                        ready
                     },
-                    |bounds, ready, window, _| {
+                    move |bounds, ready, window, cx| {
+                        if let Some(view) = paint_view.upgrade()
+                            && view
+                                .read(cx)
+                                .video
+                                .as_ref()
+                                .is_some_and(VideoAttachment::take_deferred_update)
+                        {
+                            window.request_animation_frame();
+                        }
                         if !ready {
                             window.paint_quad(fill(bounds, gpui::black()));
                         }
