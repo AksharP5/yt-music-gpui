@@ -1505,16 +1505,14 @@ fn validate_existing_dir(directory: &Path) -> bool {
     let Ok(metadata) = fs::symlink_metadata(directory) else {
         return false;
     };
-    if !metadata.file_type().is_dir() {
-        return false;
-    }
     #[cfg(unix)]
     {
-        if metadata.uid() != unsafe { libc::geteuid() } {
-            return false;
-        }
+        metadata.file_type().is_dir() && metadata.uid() == unsafe { libc::geteuid() }
     }
-    true
+    #[cfg(not(unix))]
+    {
+        metadata.file_type().is_dir()
+    }
 }
 
 fn ensure_cache_dir(directory: &Path) -> std::io::Result<()> {
