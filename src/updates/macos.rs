@@ -6,8 +6,8 @@
 //! quits, so the running copy never runs on the new release's files.
 
 use super::release::{
-    self, GH_REQUIRED, HOMEBREW_PREFIXES, ReleaseSource, SUBPROCESS_TIMEOUT, find_safe_gh,
-    path_to_cstr, run_command_with_timeout, verify_provenance_with_gh,
+    self, ReleaseSource, SUBPROCESS_TIMEOUT, path_to_cstr, run_command_with_timeout,
+    verify_provenance_native,
 };
 use super::{InstallFailure, Version};
 use anyhow::{Context, Result, anyhow, bail};
@@ -39,16 +39,14 @@ struct StagedUpdate {
 static STAGED: Mutex<Option<StagedUpdate>> = Mutex::new(None);
 
 pub fn install_release(version: Version) -> std::result::Result<(), InstallFailure> {
-    let (bundle, gh_path) = check_can_install()?;
+    let bundle = check_can_install()?;
     let client = release::download_client().map_err(release::install_failure)?;
-    let verify_provenance =
-        |target: &release::ProvenanceTarget<'_>| verify_provenance_with_gh(&gh_path, target);
     let source = ReleaseSource {
         client,
         api_base: release::GITHUB_API_BASE,
         download_base: release::GITHUB_RELEASE_DOWNLOAD_BASE,
         enforce_allowlist: true,
-        verify_provenance: &verify_provenance,
+        verify_provenance: &verify_provenance_native,
     };
     let staged = install_bundle(&bundle, version, &source).map_err(release::install_failure)?;
     let earlier = STAGED
@@ -66,7 +64,7 @@ pub fn install_blocker() -> Option<String> {
     check_can_install().err().map(|failure| failure.to_string())
 }
 
-fn check_can_install() -> std::result::Result<(PathBuf, PathBuf), InstallFailure> {
+fn check_can_install() -> std::result::Result<PathBuf, InstallFailure> {
     let bundle = running_bundle().map_err(release::install_failure)?;
     let folder = bundle
         .parent()
@@ -80,8 +78,7 @@ fn check_can_install() -> std::result::Result<(PathBuf, PathBuf), InstallFailure
             folder.display()
         )));
     }
-    let gh_path = find_gh().ok_or_else(|| InstallFailure::Other(GH_REQUIRED.into()))?;
-    Ok((bundle, gh_path))
+    Ok(bundle)
 }
 
 /// Swaps a staged update into place. Runs as the app quits or restarts.
@@ -203,16 +200,6 @@ fn can_swap_in(folder: &Path) -> bool {
             .tempdir_in(folder)
     };
     matches!((probe(), probe()), (Ok(a), Ok(b)) if swap(a.path(), b.path()).is_ok())
-}
-
-/// Apps opened from Finder get only the system `PATH`, so Homebrew's folders are searched too.
-/// A direct `gh` anywhere wins over a `mise` shim, which is resolved, never run.
-fn find_gh() -> Option<PathBuf> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let homebrew = HOMEBREW_PREFIXES.map(|prefix| Path::new(prefix).join("bin"));
-    let dirs = std::env::split_paths(&path).chain(homebrew);
-    let search = std::env::join_paths(dirs).ok()?;
-    find_safe_gh(Some(&search))
 }
 
 fn update_prefix(bundle: &Path) -> Result<OsString> {
@@ -682,19 +669,16 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "downloads the v0.2.55 disk image from GitHub and needs gh"]
+    #[ignore = "downloads the v0.2.55 disk image from GitHub and verifies Sigstore provenance natively"]
     fn live_v0_2_55_verified_install_into_a_temporary_bundle() {
         let dir = tempfile::tempdir().unwrap();
         let bundle = bundle_in(dir.path(), "0.2.54");
-        let gh_path = find_gh().expect("gh on PATH or in Homebrew");
-        let verify =
-            |target: &release::ProvenanceTarget<'_>| verify_provenance_with_gh(&gh_path, target);
         let source = ReleaseSource {
             client: release::download_client().unwrap(),
             api_base: release::GITHUB_API_BASE,
             download_base: release::GITHUB_RELEASE_DOWNLOAD_BASE,
             enforce_allowlist: true,
-            verify_provenance: &verify,
+            verify_provenance: &verify_provenance_native,
         };
         let version = Version::parse_semver("0.2.55").unwrap();
         let staged = install_bundle(&bundle, version, &source).unwrap();

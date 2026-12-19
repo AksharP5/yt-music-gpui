@@ -2,18 +2,17 @@
 //!
 //! Downloads the official release archive directly in Rust, resolves the release
 //! tag to its commit (peeling annotated tags), verifies both the published
-//! SHA-256 digest and a signed GitHub build provenance attestation via an
-//! isolated unauthenticated `gh attestation verify` run, validates runtime pins
-//! and system libraries before touching installed files, preserves user-modified
-//! files, and updates the manifest and targets atomically with rollback support.
-//! Never downloads or executes `install.sh`, and never falls back to
-//! checksum-only installation.
+//! SHA-256 digest and a signed Sigstore SLSA v1 build provenance attestation
+//! natively in Rust, validates runtime pins and system libraries before
+//! touching installed files, preserves user-modified files, and updates the
+//! manifest and targets atomically with rollback support. Never downloads or
+//! executes `install.sh`, and never falls back to checksum-only installation.
 
 use super::release::{
-    BINARY_CHECK_TIMEOUT, GH_REQUIRED, GITHUB_API_BASE, GITHUB_RELEASE_DOWNLOAD_BASE,
-    ProvenanceTarget, ReleaseSource, VerifyProvenanceFn, download_client, find_safe_gh,
-    find_safe_tool_on_path, install_failure, is_sha256_hex, open_safe_dir, path_to_cstr,
-    run_command_with_timeout, sha256_hex, stat_fd, verify_provenance_with_gh,
+    BINARY_CHECK_TIMEOUT, GITHUB_API_BASE, GITHUB_RELEASE_DOWNLOAD_BASE, ReleaseSource,
+    VerifyProvenanceFn, download_client, find_safe_tool_on_path, install_failure, is_sha256_hex,
+    open_safe_dir, path_to_cstr, run_command_with_timeout, sha256_hex, stat_fd,
+    verify_provenance_native,
 };
 use super::{InstallFailure, Version};
 use anyhow::{Context, Result, anyhow, bail};
@@ -863,12 +862,8 @@ fn install_release_with(
 pub fn install_release(version: Version) -> std::result::Result<(), InstallFailure> {
     let paths = InstallPaths::from_env().map_err(install_failure)?;
     let path_env = std::env::var_os("PATH");
-    let Some(gh_path) = find_safe_gh(path_env.as_deref()) else {
-        return Err(InstallFailure::Other(GH_REQUIRED.into()));
-    };
     let client = download_client().map_err(install_failure)?;
 
-    let verify_prov = |target: &ProvenanceTarget<'_>| verify_provenance_with_gh(&gh_path, target);
     let mut write_file = atomic_write_safe;
     let mut hooks = InstallHooks {
         client,
@@ -876,7 +871,7 @@ pub fn install_release(version: Version) -> std::result::Result<(), InstallFailu
         release_download_base: GITHUB_RELEASE_DOWNLOAD_BASE,
         enforce_allowlist: true,
         path_env,
-        verify_provenance: &verify_prov,
+        verify_provenance: &verify_provenance_native,
         verify_libraries: &check_required_shared_libraries,
         verify_binary: &verify_staged_binary,
         write_file: &mut write_file,
@@ -1139,7 +1134,7 @@ mod tests {
         let client = test_client();
         let seen_commit = Arc::new(Mutex::new(String::new()));
         let seen_commit_clone = Arc::clone(&seen_commit);
-        let verify_prov = move |target: &ProvenanceTarget<'_>| {
+        let verify_prov = move |target: &super::super::release::ProvenanceTarget<'_>| {
             *seen_commit_clone.lock().unwrap() = target.commit_sha.to_owned();
             Ok(())
         };
@@ -1221,7 +1216,7 @@ mod tests {
             release_download_base: &format!("{good_base}/dl"),
             enforce_allowlist: false,
             path_env: std::env::var_os("PATH"),
-            verify_provenance: &|_| bail!("gh attestation verify failed"),
+            verify_provenance: &|_| bail!("sigstore provenance verification failed"),
             verify_libraries: &|| Ok(()),
             verify_binary: &verify_staged_binary,
             write_file: &mut write_file,
@@ -1389,7 +1384,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "downloads live v0.2.53 from GitHub and runs unauthenticated gh attestation verify"]
+    #[ignore = "downloads live v0.2.53 from GitHub and verifies Sigstore provenance natively"]
     fn live_v0_2_53_verified_install_into_fake_home() {
         let real_ytdlp = PathBuf::from(std::env::var_os("HOME").unwrap())
             .join(".local/share/yt-music-gpui/yt-dlp");
@@ -1397,11 +1392,7 @@ mod tests {
             .expect("seed fake home with installed yt-dlp matching v0.2.53 pin");
         let (_root, paths, bin) = setup_fake_home(&ytdlp_bytes, "2.9.8");
         let path_env = std::env::var_os("PATH");
-        let gh_path = find_safe_gh(path_env.as_deref())
-            .expect("gh CLI must be installed for live attestation test");
         let client = download_client().unwrap();
-        let verify_prov =
-            |target: &ProvenanceTarget<'_>| verify_provenance_with_gh(&gh_path, target);
         let mut write_file = atomic_write_safe;
         let mut hooks = InstallHooks {
             client,
@@ -1409,7 +1400,7 @@ mod tests {
             release_download_base: GITHUB_RELEASE_DOWNLOAD_BASE,
             enforce_allowlist: true,
             path_env,
-            verify_provenance: &verify_prov,
+            verify_provenance: &verify_provenance_native,
             verify_libraries: &check_required_shared_libraries,
             verify_binary: &verify_staged_binary,
             write_file: &mut write_file,
