@@ -1,13 +1,14 @@
 //! Desktop media controls: the app publishes now-playing state and receives
 //! commands from media keys and the desktop. Each platform serves them its own
-//! way: Linux uses MPRIS over D-Bus, and macOS uses Now Playing, which serves
-//! the transport and seeking but not volume, rate, repeat or shuffle. Linux also
-//! shows a tray icon for a windowless player. Windows has no backend yet.
+//! way: Linux uses MPRIS over D-Bus, macOS uses Now Playing, and Windows uses
+//! System Media Transport Controls (SMTC). macOS and Windows serve transport
+//! controls and seeking, but not volume, repeat or shuffle. Linux also shows a
+//! tray icon for a windowless player.
 #![cfg_attr(
     not(target_os = "linux"),
     allow(
         dead_code,
-        reason = "macOS publishes only part of this state and Windows has no backend"
+        reason = "macOS and Windows publish only part of this state"
     )
 )]
 
@@ -33,7 +34,12 @@ mod now_playing;
 #[cfg(target_os = "macos")]
 use now_playing::serve;
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(any(windows, test))]
+mod smtc;
+#[cfg(windows)]
+use smtc::serve;
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn serve(
     _: Arc<Mutex<Published>>,
     _: async_channel::Sender<Event>,
@@ -215,22 +221,76 @@ impl Published {
     }
 }
 
+struct Wake {
+    tx: Option<mpsc::SyncSender<()>>,
+    #[cfg(windows)]
+    event: Option<Arc<crate::os::Waker>>,
+}
+
+impl Wake {
+    fn new(tx: mpsc::SyncSender<()>) -> Self {
+        Self {
+            tx: Some(tx),
+            #[cfg(windows)]
+            event: None,
+        }
+    }
+
+    fn notify(&self) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.try_send(());
+        }
+        #[cfg(windows)]
+        if let Some(event) = &self.event {
+            event.wake();
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Wake {
+    fn drop(&mut self) {
+        // Disconnect the channel before signalling the Win32 event so the SMTC
+        // loop always observes TryRecvError::Disconnected on its next wakeup.
+        self.tx.take();
+        if let Some(event) = &self.event {
+            event.wake();
+        }
+    }
+}
+
 /// Owns the desktop service, not playback. Keep it on the app and consume events
 /// on the app thread. Dropping it closes the service without blocking the UI.
 pub struct MediaControls {
     published: Arc<Mutex<Published>>,
-    wake: mpsc::SyncSender<()>,
+    wake: Wake,
     events: async_channel::Receiver<Event>,
 }
 
 impl MediaControls {
     pub fn new() -> Result<Self> {
+        #[cfg(windows)]
+        let (mut controls, events, updates) = Self::unserved();
+        #[cfg(not(windows))]
         let (controls, events, updates) = Self::unserved();
         let published = controls.published.clone();
+        #[cfg(windows)]
+        let waker = {
+            let waker = Arc::new(
+                crate::os::Waker::new()
+                    .context("Could not create the desktop media controls waker")?,
+            );
+            controls.wake.event = Some(waker.clone());
+            waker
+        };
         thread::Builder::new()
             .name("music-media".into())
             .spawn(move || {
-                if let Err(error) = serve(published, events.clone(), updates) {
+                #[cfg(windows)]
+                let result = serve(published, events.clone(), updates, waker);
+                #[cfg(not(windows))]
+                let result = serve(published, events.clone(), updates);
+                if let Err(error) = result {
                     let _ = events.send_blocking(Event::Error(format!(
                         "Desktop media controls unavailable: {error:#}"
                     )));
@@ -252,10 +312,15 @@ impl MediaControls {
                 seeked: None,
                 in_tray: false,
             })),
-            wake,
+            wake: Wake::new(wake),
             events: receiver,
         };
         (controls, events, updates)
+    }
+
+    #[cfg(all(windows, test))]
+    fn set_waker(&mut self, waker: Arc<crate::os::Waker>) {
+        self.wake.event = Some(waker);
     }
 
     pub fn events(&self) -> async_channel::Receiver<Event> {
@@ -300,7 +365,7 @@ impl MediaControls {
         published.state.volume = volume;
         drop(published);
         #[cfg(target_os = "linux")]
-        let _ = self.wake.try_send(());
+        self.wake.notify();
     }
 
     pub fn publish(&self, mut state: State) {
@@ -320,9 +385,10 @@ impl MediaControls {
             .unwrap_or_else(PoisonError::into_inner);
         let old = &published.state;
         let properties_changed = !old.same_properties(&state);
-        // macOS extrapolates the position itself, so it must hear when the clock
-        // stops or starts.
-        let clock_changed = cfg!(target_os = "macos") && old.advancing != state.advancing;
+        // macOS and Windows extrapolate the position from the last published
+        // state, so they must hear when the clock stops or starts.
+        let clock_changed =
+            cfg!(any(target_os = "macos", windows)) && old.advancing != state.advancing;
         if old.position != state.position
             || old.advancing != state.advancing
             || old.playback != state.playback
@@ -335,7 +401,7 @@ impl MediaControls {
         published.state = state;
         drop(published);
         if properties_changed || clock_changed {
-            let _ = self.wake.try_send(());
+            self.wake.notify();
         }
     }
 
@@ -350,7 +416,7 @@ impl MediaControls {
         }
         published.in_tray = show;
         drop(published);
-        let _ = self.wake.try_send(());
+        self.wake.notify();
     }
 
     /// Call after a confirmed seek, after publishing its resulting state.
@@ -367,7 +433,7 @@ impl MediaControls {
         }
         published.seeked = Some((track_id, microseconds(seconds)));
         drop(published);
-        let _ = self.wake.try_send(());
+        self.wake.notify();
     }
 }
 
@@ -490,7 +556,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     fn now_playing_hears_when_the_clock_stops_and_starts() {
         let (controls, _, updates) = MediaControls::unserved();
         let mut state = playing();
