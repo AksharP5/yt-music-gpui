@@ -197,12 +197,10 @@ impl Music {
     }
 
     pub(in crate::app) fn page_collection(&self) -> Option<Collection> {
-        let Route::Browse(link) = &self.route else {
-            return None;
-        };
+        let id = self.route.collection_browse_id(self.account.is_some())?;
         if !["MPRE", "VL", "MPSP"]
             .iter()
-            .any(|prefix| link.id.starts_with(prefix))
+            .any(|prefix| id.starts_with(prefix))
         {
             return None;
         }
@@ -210,7 +208,7 @@ impl Music {
         let mut details = header.collection.clone();
         details.editable |= self.page.editable;
         Some(Collection {
-            id: link.id.clone(),
+            id: id.to_owned(),
             title: self.page.title.clone(),
             subtitle: header.subtitle.clone(),
             thumbnail: header.thumbnail.clone(),
@@ -225,7 +223,8 @@ impl Music {
         if collection.details.editable || matches!(collection.id.as_str(), "VLLM" | "VLSE") {
             return true;
         }
-        let on_page = matches!(&self.route, Route::Browse(link) if link.id == collection.id);
+        let on_page =
+            self.route.collection_browse_id(self.account.is_some()) == Some(collection.id.as_str());
         if !on_page {
             return false;
         }
@@ -1096,18 +1095,18 @@ impl Music {
 
     /// Whether the queue was started from this album or playlist page, in either order.
     fn queue_from_page(&self) -> bool {
-        let Route::Browse(link) = &self.route else {
+        let Some(id) = self.route.collection_browse_id(self.account.is_some()) else {
             return false;
         };
         self.collection_playback()
-            .is_some_and(|playing| playing.id() == link.id)
+            .is_some_and(|playing| playing.id() == id)
             || self
                 .library
                 .queue
                 .source
                 .as_ref()
                 .and_then(|source| source.browse_id())
-                == Some(link.id.as_str())
+                == Some(id)
     }
 
     fn play_all_button(&self, compact: bool, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1138,11 +1137,16 @@ impl Music {
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
             .aria_label(label)
-            .when(!matches!(self.route, Route::Browse(_)), |button| {
-                button
-                    .hover(|style| style.bg(rgb(0xe0e0e0)))
-                    .hint(label, self.theme)
-            })
+            .when(
+                self.route
+                    .collection_browse_id(self.account.is_some())
+                    .is_none(),
+                |button| {
+                    button
+                        .hover(|style| style.bg(rgb(0xe0e0e0)))
+                        .hint(label, self.theme)
+                },
+            )
             .child(icon(glyph_name, glyph, foreground))
             .on_click(cx.listener(|view, _, _, cx| view.play_page(cx)))
     }

@@ -1028,6 +1028,9 @@ impl Page {
         }
         if let Some(library) = &mut self.library {
             library
+                .reload_chips
+                .retain_mut(|choice| choice.reload.renew_session(expected, next).is_ok());
+            library
                 .sort
                 .retain_mut(|choice| choice.reload.renew_session(expected, next).is_ok());
         }
@@ -1060,5 +1063,58 @@ impl Page {
             .filter_map(Item::playable_track)
             .cloned()
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Continuation, LibraryFilters, Page, SortChoice};
+    use crate::auth::Session;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn test_session(identity: &str, client_version: &str) -> Arc<Session> {
+        Arc::new(
+            serde_json::from_value(json!({
+                "cookie": "synthetic",
+                "playback_cookie": "synthetic",
+                "authuser": "0",
+                "data_sync_id": identity,
+                "client_version": client_version
+            }))
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn renew_read_continuations_renews_and_prunes_library_reload_chips() {
+        let expected = test_session("acct-a||", "v1");
+        let next = test_session("acct-a||", "v2");
+        let stale = test_session("acct-b||", "v1");
+
+        let chip = |label: &str, token: &str, session: Option<Arc<Session>>| SortChoice {
+            label: label.into(),
+            selected: false,
+            reload: Continuation::from_response(token, &json!({}), session).unwrap(),
+        };
+
+        let mut page = Page {
+            library: Some(LibraryFilters {
+                reload_chips: vec![
+                    chip("Albums", "albums-reload", Some(expected.clone())),
+                    chip("Singles", "singles-stale", Some(stale)),
+                ],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        page.renew_read_continuations(&expected, &next);
+
+        let chips = &page.library.as_ref().unwrap().reload_chips;
+        assert_eq!(chips.len(), 1);
+        assert_eq!(chips[0].label, "Albums");
+        assert!(chips[0].reload.require_session(Some(&next)).is_ok());
+        assert!(chips[0].reload.require_session(Some(&expected)).is_err());
     }
 }

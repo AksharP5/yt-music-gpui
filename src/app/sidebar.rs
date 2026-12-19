@@ -12,9 +12,14 @@ impl Music {
         compact: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let active = self.route == route
+        let active = self.route.same_page(&route)
             || (route == Route::Home && self.route.is_home())
-            || (route == Route::Saved && matches!(self.route, Route::Library(_)));
+            || (route == Route::Saved
+                && matches!(
+                    self.route,
+                    Route::Library(section)
+                        if !matches!(section, Section::Liked | Section::Episodes)
+                ));
         div()
             .id(id)
             .guide_keyboard_control(self.theme)
@@ -320,6 +325,7 @@ impl Music {
         .into_iter()
         .filter(|(id, _, _, _)| self.account.is_none() || *id != "recent-nav")
         {
+            let active = self.route.same_page(&route);
             sidebar = sidebar.child(
                 div()
                     .id(id)
@@ -331,8 +337,8 @@ impl Music {
                     .flex_col()
                     .justify_center()
                     .cursor_pointer()
-                    .when(self.route == route, |d| d.bg(self.theme.selection))
-                    .when(self.route != route, |d| {
+                    .when(active, |d| d.bg(self.theme.selection))
+                    .when(!active, |d| {
                         d.hover(|d| d.bg(gpui::white().opacity(0.2)))
                             .active(|d| d.bg(gpui::white().opacity(0.1)))
                     })
@@ -346,7 +352,7 @@ impl Music {
         }
         if self.account.is_some() && self.sync.has_saved_episodes {
             let episodes_route = Route::Library(Section::Episodes);
-            let active = self.route == episodes_route;
+            let active = self.route.same_page(&episodes_route);
             sidebar = sidebar.child(
                 div()
                     .id("saved-episodes-nav")
@@ -403,10 +409,8 @@ impl Music {
                         })
                         .map(|(index, playlist)| {
                             let link = BrowseLink::new(playlist.id.clone(), playlist.title.clone());
-                            let active = matches!(
-                                &view.route,
-                                Route::Browse(current) if current.id == playlist.id
-                            );
+                            let active = view.route.collection_browse_id(view.account.is_some())
+                                == Some(playlist.id.as_str());
                             div()
                                 .id(("sidebar-playlist", index))
                                 .guide_keyboard_control(view.theme)

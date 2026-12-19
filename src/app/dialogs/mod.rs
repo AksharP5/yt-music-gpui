@@ -1562,7 +1562,8 @@ impl Music {
         collection: &Collection,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
-        let on_page = matches!(&self.route, Route::Browse(link) if link.id == collection.id);
+        let on_page =
+            self.route.collection_browse_id(self.account.is_some()) == Some(collection.id.as_str());
         let artist_header = on_page && collection.id.starts_with("UC");
         let album = collection.id.starts_with("MPRE");
         let playlist = collection.id.starts_with("VL");
