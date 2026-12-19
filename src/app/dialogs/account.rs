@@ -82,9 +82,10 @@ impl Music {
                                         .text_color(rgb(0x3ea6ff))
                                         .cursor_pointer()
                                         .child("Manage your Google Account")
-                                        .on_click(|_, _, cx| {
-                                            cx.open_url("https://myaccount.google.com")
-                                        }),
+                                        .on_click(cx.listener(|view, _, window, cx| {
+                                            view.close_overlay(window, cx);
+                                            cx.open_url("https://myaccount.google.com");
+                                        })),
                                 ),
                         ),
                 )

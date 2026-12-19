@@ -322,6 +322,17 @@ impl Music {
             && key != "escape"
             && !self.focus_left_prompt(window, cx)
         {
+            if matches!(overlay, Overlay::Help)
+                && !modifiers.control
+                && !modifiers.alt
+                && !modifiers.platform
+                && !modifiers.function
+                && matches!((key, modifiers.shift), ("?", _) | ("/", true))
+            {
+                self.close_overlay(window, cx);
+                cx.stop_propagation();
+                return;
+            }
             if tab && overlay.is_more_menu() {
                 // The web closes a More menu on Tab or Shift+Tab, back on its button, or on
                 // its song row's Like when the menu was opened with a key.
@@ -500,6 +511,14 @@ impl Music {
                 }
                 if self.player_open && self.library.video && window.is_fullscreen() {
                     self.toggle_video_fullscreen(window, cx);
+                    return;
+                }
+                if self.player_open && self.mobile_layout && self.player_page.sheet_open {
+                    self.set_sheet(false, cx);
+                    return;
+                }
+                if self.playlist_find.is_some() {
+                    self.close_playlist_find(window, cx);
                     return;
                 }
                 if self.player_open {

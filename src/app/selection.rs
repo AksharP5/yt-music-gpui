@@ -74,9 +74,19 @@ impl Music {
         }
     }
 
-    fn save_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_selection(
+        &mut self,
+        anchor: Option<Bounds<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.account.is_none() {
             self.open_sign_in_prompt(SignInPrompt::SaveToPlaylist, window, cx);
+            if let Some(bounds) = anchor
+                && let Some(overlay) = &mut self.overlay
+            {
+                overlay.placement = Some(OverlayPlacement::Button(bounds));
+            }
             return;
         }
         let tracks = self.take_selection();
@@ -105,7 +115,7 @@ impl Music {
                 "menu-playlist",
                 "Save to playlist",
                 cx,
-                |view, window, cx| view.save_selection(window, cx),
+                |view, window, cx| view.save_selection(None, window, cx),
             ),
             self.menu_action("menu-next", "Play next", cx, |view, _, cx| {
                 view.play_selection_next(cx)
@@ -136,6 +146,8 @@ impl Music {
         let padding = if compact { 12. } else { 20. };
         let next_gap = if compact { 4. } else { 8. };
         let more_gap = if compact { 8. } else { 28. };
+        let save_bounds = HintAnchor::default();
+        let measured = save_bounds.clone();
         let action = |id: &'static str, glyph: &'static str, label: &'static str| {
             tinted_button(id, glyph, label, theme.text, theme)
                 .size(px(40.))
@@ -188,9 +200,20 @@ impl Music {
                                 .child(format!("{} selected", self.selected_songs.len())),
                         )
                         .child(
-                            action("selection-save", "playlist-add", "Save to playlist").on_click(
-                                cx.listener(|view, _, window, cx| view.save_selection(window, cx)),
-                            ),
+                            action("selection-save", "playlist-add", "Save to playlist")
+                                .when(self.account.is_none(), |button| {
+                                    button.relative().child(
+                                        canvas(
+                                            move |bounds, _, _| measured.set(bounds),
+                                            |_, _, _, _| {},
+                                        )
+                                        .absolute()
+                                        .inset_0(),
+                                    )
+                                })
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    view.save_selection(Some(save_bounds.get()), window, cx)
+                                })),
                         )
                         .child(
                             action("selection-next", "menu-play-next", "Play next")
