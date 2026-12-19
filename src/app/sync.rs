@@ -9,6 +9,8 @@ pub(in crate::app) struct SyncState {
     pub sidebar_continuation: Option<Continuation>,
     pub sidebar_coverage: PageCoverage,
     pub has_saved_episodes: bool,
+    pub sidebar_loaded: bool,
+    pub page_from_disk: bool,
     pub rating_edits: HashMap<String, RatingEdit>,
     pub page_changes: Vec<PageChange>,
     pub page_coverage: PageCoverage,
@@ -360,6 +362,7 @@ impl SyncState {
         self.playlist_refreshes.clear();
         self.playlist_metadata_error = None;
         self.sidebar_changes.clear();
+        self.sidebar_loaded = true;
     }
 
     fn next_playlist_read(&self) -> Option<usize> {
@@ -436,6 +439,7 @@ impl SyncState {
             }
         }
         self.sidebar_changes.clear();
+        self.sidebar_loaded = true;
     }
 }
 
@@ -1189,6 +1193,9 @@ impl Music {
             pending.title = change.title.or(pending.title.take());
             pending.metadata = change.metadata.or(pending.metadata.take());
         }
+        if self.account.is_some() && self.sync.sidebar_loaded {
+            self.persist_sidebar_cache();
+        }
     }
 
     pub(super) fn playlist_reloaded(
@@ -1342,7 +1349,82 @@ impl Music {
         }
         self.rebuild_rows();
         self.restore_page_anchor(&anchor);
+        self.sync_disk_cache_after_mutation(mutation);
         cx.notify();
+    }
+
+    pub(super) fn sync_disk_cache_after_mutation(&mut self, mutation: &Mutation) {
+        if self.account.is_none() || !self.disk_page_cache.is_enabled() {
+            return;
+        }
+        let update_or_invalidate = |this: &Self, section: Section| {
+            let key = CacheKey::Library(section);
+            if this.route.library_section() == Some(section)
+                && this.page.selected_sort().is_none()
+                && this
+                    .page
+                    .podcast
+                    .as_ref()
+                    .and_then(|podcast| podcast.reload.as_ref())
+                    .is_none()
+            {
+                let first_page = this
+                    .sync
+                    .page_coverage
+                    .continued
+                    .then_some(this.sync.page_coverage.first_page_len);
+                this.disk_page_cache
+                    .save_page(this.cache_scope(), key, &this.page, first_page);
+            } else {
+                this.disk_page_cache.invalidate(key);
+            }
+        };
+        match mutation {
+            Mutation::RateSong { .. } => {
+                update_or_invalidate(self, Section::Liked);
+            }
+            Mutation::SongLibrary { .. } => {
+                update_or_invalidate(self, Section::Songs);
+                update_or_invalidate(self, Section::Landing);
+            }
+            Mutation::CollectionLibrary { collection, .. } => {
+                update_or_invalidate(self, Section::Landing);
+                if collection.id.starts_with("MPRE") {
+                    update_or_invalidate(self, Section::Albums);
+                } else if collection.id.starts_with("UC") {
+                    update_or_invalidate(self, Section::Artists);
+                    update_or_invalidate(self, Section::Subscriptions);
+                } else if collection.id.starts_with("MPSP") {
+                    update_or_invalidate(self, Section::Podcasts);
+                } else {
+                    update_or_invalidate(self, Section::Playlists);
+                    self.disk_page_cache.invalidate(CacheKey::Sidebar);
+                }
+            }
+            Mutation::DeletePlaylist { .. } => {
+                update_or_invalidate(self, Section::Landing);
+                update_or_invalidate(self, Section::Playlists);
+                if self.sync.sidebar_loaded {
+                    self.persist_sidebar_cache();
+                } else {
+                    self.disk_page_cache.invalidate(CacheKey::Sidebar);
+                }
+            }
+            Mutation::EditPlaylist { .. } => {
+                update_or_invalidate(self, Section::Landing);
+                update_or_invalidate(self, Section::Playlists);
+            }
+            Mutation::RemoveFromPlaylist { .. } | Mutation::MoveInPlaylist { .. } => {
+                update_or_invalidate(self, Section::Landing);
+                update_or_invalidate(self, Section::Playlists);
+            }
+            Mutation::RemoveHistory { .. } => {
+                update_or_invalidate(self, Section::History);
+            }
+            Mutation::CreatePlaylist { .. }
+            | Mutation::AddToPlaylist { .. }
+            | Mutation::RemoveSearchHistory { .. } => {}
+        }
     }
 }
 

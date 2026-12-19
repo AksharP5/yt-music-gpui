@@ -20,6 +20,7 @@ mod media_controls;
 mod notification_area;
 #[cfg_attr(windows, path = "os_windows.rs")]
 mod os;
+mod page_cache;
 #[cfg(ytm_perf)]
 mod perf;
 mod player;

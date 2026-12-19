@@ -377,6 +377,32 @@ impl CatalogRequests {
         }
     }
 
+    fn has_restored_result(
+        &self,
+        query: &Query,
+        session: Option<&Arc<Session>>,
+        account_revision: u64,
+    ) -> bool {
+        if !matches!(query, Query::Home | Query::SidebarPlaylists) {
+            return false;
+        }
+        let Some(restoring) = self.restoring.as_ref() else {
+            return false;
+        };
+        if restoring.account_revision != account_revision
+            || !session.is_some_and(|session| Arc::ptr_eq(session, &restoring.session))
+        {
+            return false;
+        }
+        let target = query.target();
+        restoring.requests[target as usize]
+            .as_ref()
+            .is_some_and(|request| {
+                request.result.is_some()
+                    && request.id == self.generations[target as usize].load(Ordering::Relaxed)
+            })
+    }
+
     fn take_restored(
         &mut self,
         query: &Query,
@@ -553,6 +579,190 @@ pub(in crate::app) struct NavigationState {
 }
 
 impl Music {
+    pub(super) fn cache_scope(&self) -> CacheScope {
+        self.account
+            .as_ref()
+            .map_or_else(CacheScope::guest, |account| {
+                CacheScope::for_session(&account.session)
+            })
+    }
+
+    fn route_cache_key(&self, route: &Route) -> Option<CacheKey> {
+        if route.same_page(&Route::Home) {
+            return Some(CacheKey::Home);
+        }
+        self.account
+            .is_some()
+            .then(|| route.library_section().map(CacheKey::Library))
+            .flatten()
+    }
+
+    pub(super) fn persist_sidebar_cache(&self) {
+        if self.account.is_none() || !self.disk_page_cache.is_enabled() {
+            return;
+        }
+        self.disk_page_cache.save_sidebar(
+            self.cache_scope(),
+            &self.sidebar_playlists,
+            self.sync.has_saved_episodes,
+        );
+    }
+
+    fn persist_query_page_cache(&self, query: &Query) {
+        if !self.disk_page_cache.is_enabled() {
+            return;
+        }
+        let inner = match query {
+            Query::Revalidate(inner) => inner.as_ref(),
+            other => other,
+        };
+        let key = match inner {
+            Query::Home if self.route.same_page(&Route::Home) => CacheKey::Home,
+            Query::Library(section)
+                if self.account.is_some()
+                    && self.route.library_section() == Some(*section)
+                    && self.page.selected_sort().is_none()
+                    && self
+                        .page
+                        .podcast
+                        .as_ref()
+                        .and_then(|podcast| podcast.reload.as_ref())
+                        .is_none() =>
+            {
+                CacheKey::Library(*section)
+            }
+            _ => return,
+        };
+        let first_page = self
+            .sync
+            .page_coverage
+            .continued
+            .then_some(self.sync.page_coverage.first_page_len);
+        self.disk_page_cache
+            .save_page(self.cache_scope(), key, &self.page, first_page);
+    }
+
+    pub(super) fn hydrate_disk_page(&mut self, page: Page) {
+        self.page = page;
+        self.sync.page_from_disk = true;
+        self.sync.page_fetched_at = None;
+        self.sync.page_coverage = sync::PageCoverage {
+            first_page_len: self.page.shelves.len(),
+            continued: false,
+        };
+        self.forward_page = Some(ForwardPage::new(
+            self.list_id,
+            self.account_generation,
+            self.history_generation,
+        ));
+        self.rebuild_rows();
+        self.overlay_ratings();
+    }
+
+    pub(super) fn take_startup_guest_home(&mut self, wait: bool) -> Option<Page> {
+        let prefetched = match self.startup_cache.take() {
+            Some(StartupPageCache::Guest(receiver)) => {
+                if wait {
+                    receiver.recv().ok().flatten()
+                } else {
+                    receiver.try_recv().ok().flatten()
+                }
+            }
+            other => {
+                self.startup_cache = other;
+                None
+            }
+        };
+        prefetched.or_else(|| {
+            self.disk_page_cache
+                .load_page(&CacheScope::guest(), CacheKey::Home)
+        })
+    }
+
+    fn take_startup_account_home(&mut self, session: &Arc<Session>) -> Option<Page> {
+        let ready = match self.startup_cache.take() {
+            Some(StartupPageCache::AccountPending(receiver)) => {
+                receiver
+                    .try_recv()
+                    .ok()
+                    .map(|(cached_session, home, sidebar)| {
+                        Box::new(PrefetchedAccountCache {
+                            session: cached_session,
+                            home,
+                            sidebar,
+                        })
+                    })
+            }
+            Some(StartupPageCache::AccountReady(ready)) => Some(ready),
+            other => {
+                self.startup_cache = other;
+                None
+            }
+        };
+        if let Some(mut ready) = ready {
+            let matched = Arc::ptr_eq(&ready.session, session);
+            let home = matched.then(|| ready.home.take()).flatten();
+            if matched && ready.sidebar.is_some() {
+                self.startup_cache = Some(StartupPageCache::AccountReady(ready));
+            }
+            if home.is_some() {
+                return home;
+            }
+        }
+        self.disk_page_cache
+            .load_page(&CacheScope::for_session(session), CacheKey::Home)
+    }
+
+    pub(super) fn hydrate_startup_sidebar(&mut self, session: &Arc<Session>) {
+        if self.catalog_requests.has_restored_result(
+            &Query::SidebarPlaylists,
+            Some(session),
+            self.account_revision,
+        ) {
+            if matches!(
+                self.startup_cache,
+                Some(StartupPageCache::AccountPending(_) | StartupPageCache::AccountReady(_))
+            ) {
+                self.startup_cache = None;
+            }
+            return;
+        }
+        let prefetched = match self.startup_cache.take() {
+            Some(StartupPageCache::AccountPending(receiver)) => receiver
+                .try_recv()
+                .ok()
+                .and_then(|(cached_session, _, sidebar)| {
+                    Arc::ptr_eq(&cached_session, session).then_some(sidebar)
+                })
+                .flatten(),
+            Some(StartupPageCache::AccountReady(mut ready)) => Arc::ptr_eq(&ready.session, session)
+                .then(|| ready.sidebar.take())
+                .flatten(),
+            other => {
+                self.startup_cache = other;
+                None
+            }
+        };
+        let cached = prefetched.or_else(|| {
+            self.disk_page_cache
+                .load_sidebar(&CacheScope::for_session(session))
+        });
+        if let Some(cached) = cached {
+            self.sidebar_playlists = cached.playlists;
+            self.sync.has_saved_episodes = cached.has_saved_episodes;
+            self.sync.sidebar_loaded = true;
+        }
+    }
+
+    pub(super) fn open_startup_guest_home(&mut self, cx: &mut Context<Self>) {
+        if let Some(cached) = self.take_startup_guest_home(true) {
+            self.hydrate_disk_page(cached);
+            self.request(Query::Revalidate(Box::new(Query::Home)), cx);
+        } else {
+            self.request(Query::Home, cx);
+        }
+    }
+
     pub(super) fn page_is_current(
         &self,
         account_generation: u64,
@@ -693,6 +903,29 @@ impl Music {
         self.pending_navigation = None;
         self.leave_page(&Route::Home);
         self.back.clear();
+        let session = self
+            .account
+            .as_ref()
+            .map(|connection| connection.session.clone());
+        let cached = if let Some(session) = &session {
+            (!self.catalog_requests.has_restored_result(
+                &Query::Home,
+                Some(session),
+                self.account_revision,
+            ))
+            .then(|| self.take_startup_account_home(session))
+            .flatten()
+        } else {
+            self.disk_page_cache
+                .load_page(&CacheScope::guest(), CacheKey::Home)
+        };
+        if let Some(cached) = cached {
+            self.show_route(Route::Home, cx);
+            self.hydrate_disk_page(cached);
+            self.request(Query::Home, cx);
+            cx.notify();
+            return;
+        }
         self.load_route(Route::Home, None, cx);
     }
 
@@ -776,6 +1009,19 @@ impl Music {
         if self.page_cache.len() > PAGE_CACHE_LIMIT {
             self.page_cache.pop_front();
         }
+        if cached.is_none()
+            && !reopening
+            && let Some(key) = self.route_cache_key(&route)
+            && let Some(query) = route.first_query(self.account.is_some())
+            && let Some(disk_page) = self.disk_page_cache.load_page(&self.cache_scope(), key)
+        {
+            self.show_route(route, cx);
+            self.catalog_requests.cancel(CatalogTarget::Page);
+            self.hydrate_disk_page(disk_page);
+            self.request(Query::Revalidate(Box::new(query)), cx);
+            cx.notify();
+            return;
+        }
         self.load_route(route, cached, cx);
     }
 
@@ -807,7 +1053,11 @@ impl Music {
                         route,
                     )
             });
-        if cached || self.page_blank() || self.catalog_requests.restoring.is_some() {
+        let disk_cached = !self.route.same_page(route)
+            && self
+                .route_cache_key(route)
+                .is_some_and(|key| self.disk_page_cache.has_entry(&self.cache_scope(), key));
+        if cached || disk_cached || self.page_blank() || self.catalog_requests.restoring.is_some() {
             return None;
         }
         route.first_query(self.account.is_some())
@@ -981,6 +1231,7 @@ impl Music {
         self.detail_list = DetailList::new();
         self.shelf_scroll.clear();
         self.sync.page_fetched_at = None;
+        self.sync.page_from_disk = false;
         self.sync.page_reload = None;
         self.sync.page_coverage = sync::PageCoverage::default();
         self.sync.page_error = None;
@@ -1285,6 +1536,7 @@ impl Music {
                 .update(cx, |input, cx| input.set_query(query, cx));
             self.page = Arc::unwrap_or_clone(page);
             self.sync.page_fetched_at = state.fetched_at;
+            self.sync.page_from_disk = false;
             self.sync.page_coverage = state.coverage;
             self.sync.page_error = state.page_error;
             self.error = self.sync.page_error.clone();
@@ -1294,7 +1546,9 @@ impl Music {
                 self.suggestions = Some(*related);
             }
             self.rebuild_rows();
-            if self.account.is_some() {
+            if self.account.is_some()
+                || (state.fetched_at.is_none() && self.route.first_query(false).is_some())
+            {
                 self.revalidate_page(cx);
             }
         } else {
@@ -1464,6 +1718,14 @@ impl Music {
             }
             self.sync.hide_deleted_playlists(&mut page);
             self.remember_track_ratings(&page);
+            if self.account.is_some() && self.disk_page_cache.is_enabled() {
+                self.disk_page_cache.save_page(
+                    self.cache_scope(),
+                    CacheKey::Library(Section::History),
+                    &page,
+                    None,
+                );
+            }
             let fetched_at = Instant::now();
             let coverage = sync::PageCoverage {
                 first_page_len: page.shelves.len(),
@@ -1558,13 +1820,20 @@ impl Music {
             self.sync.hide_deleted_playlists(page);
         }
         let append = matches!(result.job.query, Query::More { .. } | Query::SidebarMore(_));
-        let revalidate = matches!(result.job.query, Query::Revalidate(_));
+        let explicit_revalidate = matches!(result.job.query, Query::Revalidate(_));
         if target == CatalogTarget::Sidebar {
             match result.result {
                 Ok(page) => {
-                    self.sync
-                        .update_sidebar(&mut self.sidebar_playlists, page, append, revalidate);
+                    self.sync.update_sidebar(
+                        &mut self.sidebar_playlists,
+                        page,
+                        append,
+                        explicit_revalidate,
+                    );
                     self.sidebar_error = None;
+                    if self.account.is_some() && !append {
+                        self.persist_sidebar_cache();
+                    }
                 }
                 Err(error) => {
                     self.sync.sidebar_changes.clear();
@@ -1578,7 +1847,7 @@ impl Music {
         // A pressed link's reply waits above for the click, so it never gets here.
         if target == CatalogTarget::Page
             && !append
-            && !revalidate
+            && !explicit_revalidate
             && let Some(PendingNavigation::Opening(route)) = self.pending_navigation.take()
         {
             self.finish_navigation(route, cx);
@@ -1597,6 +1866,10 @@ impl Music {
         }
         match result.result {
             Ok(mut page) => {
+                let revalidate = explicit_revalidate || (!append && self.sync.page_from_disk);
+                if !append {
+                    self.sync.page_from_disk = false;
+                }
                 // Sorting an artist's Show all table can return the underlying playlist's cover.
                 if matches!(result.job.query, Query::Reload(_)) && self.song_table() {
                     page.header = None;
@@ -1706,11 +1979,17 @@ impl Music {
                 if let Some(active) = &mut self.forward_page
                     && active.list_id == self.list_id
                     && !append
-                    && (!revalidate || self.sync.page_reload.is_some() || self.route.is_history())
+                    && (!revalidate
+                        || active.fetched_at.is_none()
+                        || self.sync.page_reload.is_some()
+                        || self.route.is_history())
                 {
                     active.account_generation = result.job.account_generation;
                     active.history_generation = result.job.history_generation;
                     active.fetched_at = self.sync.page_fetched_at;
+                }
+                if !append {
+                    self.persist_query_page_cache(&result.job.query);
                 }
                 if self.sync.page_reload.is_some() {
                     self.rebuild_rows();
@@ -1751,14 +2030,30 @@ impl Music {
     }
 }
 
+pub(super) struct PrefetchedAccountCache {
+    session: Arc<Session>,
+    home: Option<Page>,
+    sidebar: Option<CachedSidebar>,
+}
+
+pub(super) enum StartupPageCache {
+    Guest(mpsc::Receiver<Option<Page>>),
+    AccountPending(mpsc::Receiver<(Arc<Session>, Option<Page>, Option<CachedSidebar>)>),
+    AccountReady(Box<PrefetchedAccountCache>),
+}
+
 /// Startup data requested while GPUI opens the window: guest Home, or the saved
 /// account's keyring session and initial Home/sidebar reads.
 pub enum HomePrefetch {
-    Guest(mpsc::Receiver<anyhow::Result<Page>>),
+    Guest {
+        home: mpsc::Receiver<anyhow::Result<Page>>,
+        cached: mpsc::Receiver<Option<Page>>,
+    },
     Account {
         session: account::SessionPrefetch,
         home: mpsc::Receiver<(Arc<Session>, anyhow::Result<Page>)>,
         sidebar: mpsc::Receiver<(Arc<Session>, anyhow::Result<Page>)>,
+        cached: mpsc::Receiver<(Arc<Session>, Option<Page>, Option<CachedSidebar>)>,
     },
 }
 
@@ -1788,6 +2083,7 @@ impl HomePrefetch {
             let (session_tx, session_rx) = mpsc::channel();
             let (home_tx, home_rx) = mpsc::channel();
             let (sidebar_tx, sidebar_rx) = mpsc::channel();
+            let (cached_tx, cached_rx) = mpsc::channel();
             thread::Builder::new()
                 .name("session-prefetch".into())
                 .spawn(move || {
@@ -1814,6 +2110,12 @@ impl HomePrefetch {
                             let _ = home_tx.send((home_session, result));
                         });
                     if !load_op.is_cancelled() {
+                        let scope = CacheScope::for_session(&session);
+                        let cached_home = page_cache::load_startup_page(&scope, CacheKey::Home);
+                        let cached_sidebar = page_cache::load_startup_sidebar(&scope);
+                        let _ = cached_tx.send((session.clone(), cached_home, cached_sidebar));
+                    }
+                    if !load_op.is_cancelled() {
                         let result = Catalog::new().and_then(|catalog| {
                             catalog
                                 .for_session(Some(session.clone()))
@@ -1827,31 +2129,52 @@ impl HomePrefetch {
                 session: account::SessionPrefetch::new(operation, session_rx),
                 home: home_rx,
                 sidebar: sidebar_rx,
+                cached: cached_rx,
             });
         }
         let (sender, receiver) = mpsc::channel();
+        let (cached_tx, cached_rx) = mpsc::channel();
         thread::Builder::new()
             .name("home-prefetch".into())
             .spawn(move || {
+                let _ = cached_tx.send(page_cache::load_startup_page(
+                    &CacheScope::guest(),
+                    CacheKey::Home,
+                ));
                 let _ = sender.send(Catalog::new().and_then(|catalog| catalog.home()));
             })
             .ok()?;
-        Some(Self::Guest(receiver))
+        Some(Self::Guest {
+            home: receiver,
+            cached: cached_rx,
+        })
     }
 
-    pub(super) fn split(self) -> (Option<account::SessionPrefetch>, CatalogPrefetch) {
+    pub(super) fn split(
+        self,
+    ) -> (
+        Option<account::SessionPrefetch>,
+        CatalogPrefetch,
+        StartupPageCache,
+    ) {
         match self {
-            Self::Guest(home) => (None, CatalogPrefetch::Guest(home)),
+            Self::Guest { home, cached } => (
+                None,
+                CatalogPrefetch::Guest(home),
+                StartupPageCache::Guest(cached),
+            ),
             Self::Account {
                 session,
                 home,
                 sidebar,
+                cached,
             } => (
                 Some(session),
                 CatalogPrefetch::Account {
                     home: Some(home),
                     sidebar: Some(sidebar),
                 },
+                StartupPageCache::AccountPending(cached),
             ),
         }
     }
