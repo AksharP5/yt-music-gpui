@@ -348,11 +348,30 @@ impl DetailList {
         }
     }
 
+    /// Drops off-screen row handles while GPUI's measured item bounds from the previous frame are
+    /// still intact, before `RowEstimate::apply` unmeasures items.
+    fn prune_handles(&mut self, window: &Window, cx: &App) {
+        let count = self.state.item_count();
+        let focused = self.focused_item(window, cx).filter(|&item| item < count);
+        let attached = self.attached_focus;
+        let state = &self.state;
+        let viewport = state.viewport_bounds();
+        self.handles.retain(|&index, _| {
+            Some(index) == attached
+                || Some(index) == focused
+                || (index < count
+                    && state
+                        .bounds_for_item(index)
+                        .is_some_and(|bounds| bounds.intersects(&viewport)))
+        });
+    }
+
     /// Attaches at most one focus handle to GPUI's `ListState` — for the item currently
     /// holding focus — so GPUI keeps rendering it after it scrolls out of view, while
     /// leaving all other items unfocusable so `List::layout_items` stays O(1) when focus
-    /// is outside the list.
-    fn sync_focus(&mut self, window: &Window, cx: &App) {
+    /// is outside the list. Runs after `RowEstimate::apply` because `splice_focusable`
+    /// unmeasures the updated item.
+    fn sync_attached_focus(&mut self, window: &Window, cx: &App) {
         let count = self.state.item_count();
         let focused = self.focused_item(window, cx).filter(|&item| item < count);
         if self.attached_focus != focused {
@@ -368,16 +387,6 @@ impl DetailList {
                 self.attached_focus = Some(new);
             }
         }
-        let attached = self.attached_focus;
-        let state = &self.state;
-        let viewport = state.viewport_bounds();
-        self.handles.retain(|&index, _| {
-            Some(index) == attached
-                || (index < count
-                    && state
-                        .bounds_for_item(index)
-                        .is_some_and(|bounds| bounds.intersects(&viewport)))
-        });
     }
 
     /// Focuses the item itself rather than a control in it, so the next Tab reaches its
@@ -942,10 +951,11 @@ impl Music {
         render: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) -> AnyElement + 'static,
     ) -> List {
         self.capture_grid_viewport();
-        self.detail_list.sync_focus(window, cx);
+        self.detail_list.prune_handles(window, cx);
         self.detail_list
             .estimate
             .apply(&self.detail_list.state, window);
+        self.detail_list.sync_attached_focus(window, cx);
         self.scroll_areas.page = Some(Scroller::List(self.detail_list.state.clone()));
         list(
             self.detail_list.state.clone(),
