@@ -269,7 +269,13 @@ impl Music {
                 Some(AccountOperation::Restoring(_) | AccountOperation::Activating { .. })
             )
         {
-            if let Some(cached) = self.take_startup_guest_home(false) {
+            let cached = (!matches!(
+                self.account_operation,
+                Some(AccountOperation::RestoreFailed)
+            ))
+            .then(|| self.take_startup_guest_home(false))
+            .flatten();
+            if let Some(cached) = cached {
                 self.hydrate_disk_page(cached);
                 self.request(Query::Revalidate(Box::new(Query::Home)), cx);
             } else {
@@ -1208,13 +1214,10 @@ impl Music {
                             }
                             Effect::PlaylistAdded { additions, toast } => {
                                 if let Mutation::AddToPlaylist { id, .. } = &mutation {
-                                    self.disk_page_cache
-                                        .invalidate(CacheKey::Library(Section::Landing));
-                                    self.disk_page_cache
-                                        .invalidate(CacheKey::Library(Section::Playlists));
                                     self.record_recent_playlist(id);
                                     self.acknowledge_suggestions(id, &additions, cx);
                                     self.patch_added(id, additions, cx);
+                                    self.sync_disk_cache_after_mutation(&mutation);
                                     // YouTube's own confirmation, else the web's wording for it.
                                     let toast = toast.or_else(|| {
                                         self.sidebar_playlists
@@ -1252,6 +1255,14 @@ impl Music {
                                             Vec::new(),
                                             None,
                                             Some(set_video_id),
+                                            cx,
+                                        );
+                                    }
+                                    Mutation::CollectionLibrary { collection, .. }
+                                        if sync::is_playlist_collection_id(&collection.id) =>
+                                    {
+                                        self.request(
+                                            Query::Revalidate(Box::new(Query::SidebarPlaylists)),
                                             cx,
                                         );
                                     }

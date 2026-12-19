@@ -160,6 +160,26 @@ impl Credits {
         self.before.iter().chain(&self.artist).chain(&self.after)
     }
 
+    pub(crate) fn parts(&self) -> (&[CreditRun], &[CreditRun], &[CreditRun]) {
+        (&self.before, &self.artist, &self.after)
+    }
+
+    pub(crate) fn restore_parts(
+        &mut self,
+        before: Vec<CreditRun>,
+        plain_artist: Option<String>,
+        after: Vec<CreditRun>,
+    ) {
+        self.before = before;
+        if self.artist.is_empty()
+            && let Some(text) = plain_artist
+            && !text.is_empty()
+        {
+            self.artist = vec![CreditRun::Plain(text)];
+        }
+        self.after = after;
+    }
+
     pub fn has_artist_link(&self) -> bool {
         self.artist.iter().any(|r| r.link().is_some())
     }
@@ -307,8 +327,48 @@ impl Track {
 
     pub(crate) fn visible_runs(&self) -> Vec<CreditRun> {
         match &self.details.credits {
-            Some(c) if self.details.byline.is_some() => c.visible().cloned().collect(),
+            Some(c) if self.details.byline.is_some() => {
+                let runs: Vec<_> = c.visible().cloned().collect();
+                if !runs.is_empty() {
+                    return runs;
+                }
+                self.artist_runs()
+            }
             _ => self.artist_runs(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CreditRun, Credits, Track};
+    use serde_json::json;
+
+    #[test]
+    fn visible_runs_falls_back_to_artist_runs_when_deserialized_credits_are_empty() {
+        let mut track: Track = serde_json::from_value(json!({
+            "id": "abcdefghijk",
+            "title": "Song",
+            "artist": "Unlinked Artist",
+            "details": {
+                "credits": []
+            }
+        }))
+        .unwrap();
+        track.details.byline = Some("Song • Unlinked Artist • 1M plays".into());
+        assert_eq!(
+            track.visible_runs(),
+            vec![CreditRun::Plain("Unlinked Artist".into())]
+        );
+
+        let mut credits = Credits::default();
+        credits.restore_parts(
+            vec![CreditRun::Plain("Song • ".into())],
+            Some("Unlinked Artist".into()),
+            vec![CreditRun::Plain(" • 1M plays".into())],
+        );
+        track.details.credits = Some(credits);
+        let text: String = track.visible_runs().iter().map(CreditRun::label).collect();
+        assert_eq!(text, "Song • Unlinked Artist • 1M plays");
     }
 }

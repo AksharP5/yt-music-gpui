@@ -294,13 +294,30 @@ fn merge_first_page<T>(
     preserve_tail
 }
 
-fn podcast_view(page: &Page) -> Option<(Option<&str>, HashSet<&str>)> {
-    let podcast = page.podcast.as_ref()?;
-    let sort = page
-        .playlist_sort
+fn selected_playlist_sort(page: &Page) -> Option<&str> {
+    page.playlist_sort
         .iter()
         .find(|choice| choice.selected)
-        .map(|choice| choice.label.as_str());
+        .map(|choice| choice.label.as_str())
+}
+
+fn selected_reload_chips(page: &Page) -> HashSet<&str> {
+    page.library
+        .as_ref()
+        .map(|library| {
+            library
+                .reload_chips
+                .iter()
+                .filter(|chip| chip.selected)
+                .map(|chip| chip.label.as_str())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn podcast_view(page: &Page) -> Option<(Option<&str>, HashSet<&str>)> {
+    let podcast = page.podcast.as_ref()?;
+    let sort = selected_playlist_sort(page);
     let filters = podcast
         .chips
         .iter()
@@ -314,6 +331,8 @@ pub(super) fn keep_partial_view(loaded: &mut Page, fresh: &mut Page) -> bool {
     let same_partial_view = fresh.continuation.is_some()
         && loaded.selected_sort().map(|sort| &sort.label)
             == fresh.selected_sort().map(|sort| &sort.label)
+        && selected_playlist_sort(loaded) == selected_playlist_sort(fresh)
+        && selected_reload_chips(loaded) == selected_reload_chips(fresh)
         && podcast_view(loaded) == podcast_view(fresh);
     let mut retained = std::mem::take(&mut loaded.playlist_edits);
     if !same_partial_view {
@@ -460,6 +479,7 @@ fn matches_playlist(route: &Route, id: &str) -> bool {
 // A repaired removal is evidence that a playlist response is stale.
 pub(super) fn patch_page(page: &mut Page, route: &Route, mutation: &Mutation) -> bool {
     let liked = route.collection_browse_id(true) == Some("VLLM");
+    let episodes = route.collection_browse_id(true) == Some("VLSE");
     let songs = matches!(route, Route::Library(Section::Songs));
     match mutation {
         Mutation::RemoveFromPlaylist {
@@ -479,7 +499,12 @@ pub(super) fn patch_page(page: &mut Page, route: &Route, mutation: &Mutation) ->
                 !(liked && current.id == track.id && *rating != Rating::Like)
             }
             (Item::Track(current), Mutation::SongLibrary { track, save }) => {
-                !(songs && current.id == track.id && !save)
+                let matches_view = if track.details.episode.is_some() {
+                    episodes
+                } else {
+                    songs
+                };
+                !(matches_view && current.id == track.id && !save)
             }
             (Item::Track(current), Mutation::RemoveHistory { token }) => {
                 current.details.remove_history.as_ref() != Some(token)
@@ -543,7 +568,12 @@ pub(super) fn patch_page(page: &mut Page, route: &Route, mutation: &Mutation) ->
             track,
             rating: Rating::Like,
         } if liked => Some(track),
-        Mutation::SongLibrary { track, save: true } if songs => Some(track),
+        Mutation::SongLibrary { track, save: true }
+            if (songs && track.details.episode.is_none())
+                || (episodes && track.details.episode.is_some()) =>
+        {
+            Some(track)
+        }
         _ => None,
     };
     if let Some(track) = added_song
@@ -1335,17 +1365,23 @@ impl Music {
             let id = id.trim_start_matches("VL");
             self.sync.deleted_playlists.insert(id.to_owned());
             self.cancel_playlist_refresh(id, cx);
-            let mut index = 0;
-            let first_page_len = &mut self.sync.sidebar_coverage.first_page_len;
-            let boundary = *first_page_len;
-            self.sidebar_playlists.retain(|collection| {
-                let keep = collection.id.trim_start_matches("VL") != id;
-                if !keep && index < boundary {
-                    *first_page_len -= 1;
-                }
-                index += 1;
-                keep
-            });
+            remove_sidebar_playlist_entry(
+                &mut self.sidebar_playlists,
+                &mut self.sync.sidebar_coverage.first_page_len,
+                id,
+            );
+        }
+        if let Mutation::CollectionLibrary {
+            collection,
+            save: false,
+        } = mutation
+            && is_playlist_collection_id(&collection.id)
+        {
+            remove_sidebar_playlist_entry(
+                &mut self.sidebar_playlists,
+                &mut self.sync.sidebar_coverage.first_page_len,
+                &collection.id,
+            );
         }
         if let Mutation::EditPlaylist { id, title, .. } = mutation {
             self.patch_sidebar(
@@ -1380,6 +1416,12 @@ impl Music {
                     .as_ref()
                     .and_then(|podcast| podcast.reload.as_ref())
                     .is_none()
+                && this
+                    .page
+                    .library
+                    .as_ref()
+                    .and_then(|library| library.reload.as_ref())
+                    .is_none()
             {
                 let first_page = this
                     .sync
@@ -1394,53 +1436,122 @@ impl Music {
                 this.sync.disk_cache_consumed.insert(key);
             }
         };
-        match mutation {
-            Mutation::RateSong { .. } => {
-                update_or_invalidate(self, Section::Liked);
+        let targets = mutation_cache_targets(mutation);
+        for section in targets.sections {
+            update_or_invalidate(self, section);
+        }
+        match targets.sidebar {
+            SidebarCacheAction::Keep => {}
+            SidebarCacheAction::Invalidate => {
+                self.disk_page_cache.invalidate(CacheKey::Sidebar);
             }
-            Mutation::SongLibrary { .. } => {
-                update_or_invalidate(self, Section::Songs);
-                update_or_invalidate(self, Section::Landing);
-            }
-            Mutation::CollectionLibrary { collection, .. } => {
-                update_or_invalidate(self, Section::Landing);
-                if collection.id.starts_with("MPRE") {
-                    update_or_invalidate(self, Section::Albums);
-                } else if collection.id.starts_with("UC") {
-                    update_or_invalidate(self, Section::Artists);
-                    update_or_invalidate(self, Section::Subscriptions);
-                } else if collection.id.starts_with("MPSP") {
-                    update_or_invalidate(self, Section::Podcasts);
-                } else {
-                    update_or_invalidate(self, Section::Playlists);
-                    self.disk_page_cache.invalidate(CacheKey::Sidebar);
-                }
-            }
-            Mutation::DeletePlaylist { .. } => {
-                update_or_invalidate(self, Section::Landing);
-                update_or_invalidate(self, Section::Playlists);
+            SidebarCacheAction::PersistOrInvalidate => {
                 if self.sync.sidebar_loaded {
                     self.persist_sidebar_cache();
                 } else {
                     self.disk_page_cache.invalidate(CacheKey::Sidebar);
                 }
             }
-            Mutation::EditPlaylist { .. } => {
-                update_or_invalidate(self, Section::Landing);
-                update_or_invalidate(self, Section::Playlists);
-            }
-            Mutation::RemoveFromPlaylist { .. } | Mutation::MoveInPlaylist { .. } => {
-                update_or_invalidate(self, Section::Landing);
-                update_or_invalidate(self, Section::Playlists);
-            }
-            Mutation::RemoveHistory { .. } => {
-                update_or_invalidate(self, Section::History);
-            }
-            Mutation::CreatePlaylist { .. }
-            | Mutation::AddToPlaylist { .. }
-            | Mutation::RemoveSearchHistory { .. } => {}
         }
     }
+}
+
+pub(super) fn is_playlist_collection_id(id: &str) -> bool {
+    !id.starts_with("MPRE") && !id.starts_with("UC") && !id.starts_with("MPSP")
+}
+
+fn remove_sidebar_playlist_entry(
+    playlists: &mut Vec<Collection>,
+    first_page_len: &mut usize,
+    id: &str,
+) {
+    let id = id.trim_start_matches("VL");
+    let mut index = 0;
+    let boundary = *first_page_len;
+    playlists.retain(|collection| {
+        let keep = collection.id.trim_start_matches("VL") != id;
+        if !keep && index < boundary {
+            *first_page_len = first_page_len.saturating_sub(1);
+        }
+        index += 1;
+        keep
+    });
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SidebarCacheAction {
+    Keep,
+    Invalidate,
+    PersistOrInvalidate,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct MutationCacheTargets {
+    sections: Vec<Section>,
+    sidebar: SidebarCacheAction,
+}
+
+fn mutation_cache_targets(mutation: &Mutation) -> MutationCacheTargets {
+    let mut sections = Vec::new();
+    let mut sidebar = SidebarCacheAction::Keep;
+    match mutation {
+        Mutation::RateSong { .. } => {
+            sections.push(Section::Liked);
+        }
+        Mutation::SongLibrary { track, .. } => {
+            if track.details.episode.is_some() {
+                sections.push(Section::Episodes);
+                sidebar = SidebarCacheAction::Invalidate;
+            } else {
+                sections.push(Section::Songs);
+            }
+            sections.push(Section::Landing);
+        }
+        Mutation::CollectionLibrary { collection, .. } => {
+            sections.push(Section::Landing);
+            if collection.id.starts_with("MPRE") {
+                sections.push(Section::Albums);
+            } else if collection.id.starts_with("UC") {
+                sections.push(Section::Artists);
+                sections.push(Section::Subscriptions);
+            } else if collection.id.starts_with("MPSP") {
+                sections.push(Section::Podcasts);
+            } else {
+                sections.push(Section::Playlists);
+                sidebar = SidebarCacheAction::Invalidate;
+            }
+        }
+        Mutation::DeletePlaylist { .. } => {
+            sections.push(Section::Landing);
+            sections.push(Section::Playlists);
+            sidebar = SidebarCacheAction::PersistOrInvalidate;
+        }
+        Mutation::EditPlaylist { .. } => {
+            sections.push(Section::Landing);
+            sections.push(Section::Playlists);
+        }
+        Mutation::RemoveFromPlaylist { id, .. }
+        | Mutation::MoveInPlaylist { id, .. }
+        | Mutation::AddToPlaylist { id, .. } => {
+            sections.push(Section::Landing);
+            sections.push(Section::Playlists);
+            match id.trim_start_matches("VL") {
+                "SE" => {
+                    sections.push(Section::Episodes);
+                    sidebar = SidebarCacheAction::Invalidate;
+                }
+                "LM" => {
+                    sections.push(Section::Liked);
+                }
+                _ => {}
+            }
+        }
+        Mutation::RemoveHistory { .. } => {
+            sections.push(Section::History);
+        }
+        Mutation::CreatePlaylist { .. } | Mutation::RemoveSearchHistory { .. } => {}
+    }
+    MutationCacheTargets { sections, sidebar }
 }
 
 #[cfg(test)]
@@ -2094,5 +2205,233 @@ pub(super) mod tests {
             assert_eq!(liked_page.tracks().len(), 1);
             assert_eq!(liked_page.tracks()[0].id, sample.id);
         }
+    }
+
+    #[test]
+    fn playlist_sort_and_reload_chips_keep_only_matching_partial_views() {
+        use crate::catalog::{Continuation, LibraryFilters, SortChoice};
+
+        let sort_choice = |label: &str, selected: bool, token: &str| SortChoice {
+            label: label.into(),
+            selected,
+            reload: Continuation::from_response(token, &json!({}), None).unwrap(),
+        };
+
+        // Sorted playlist keeps its pagination tail only when the fresh page has the
+        // same selected `playlist_sort` label.
+        let mut sorted_loaded = response(&[("Songs", vec![0, 1])], Some("sorted-next"), true);
+        sorted_loaded.playlist_sort = vec![
+            sort_choice("Default ordering", false, "default-tok"),
+            sort_choice("Title", true, "title-tok"),
+        ];
+        sorted_loaded
+            .shelves
+            .extend(response(&[("Songs", vec![2, 3])], Some("sorted-tail"), true).shelves);
+        sorted_loaded.continuation = response(&[], Some("sorted-tail"), true).continuation;
+        let mut coverage = PageCoverage {
+            first_page_len: 1,
+            continued: true,
+        };
+
+        let mut matching_fresh = response(&[("Songs", vec![10, 11])], Some("fresh-next"), true);
+        matching_fresh.playlist_sort = vec![
+            sort_choice("Default ordering", false, "default-tok"),
+            sort_choice("Title", true, "title-tok"),
+        ];
+        let mut matched = sorted_loaded.clone();
+        let mut matched_cov = coverage;
+        merge_page(&mut matched, matching_fresh, &mut matched_cov);
+        assert_eq!(ids(&matched), [10, 11, 2, 3].map(|id| format!("{id:011}")));
+        assert_eq!(
+            matched.continuation.as_ref().unwrap().token(),
+            "sorted-tail"
+        );
+        assert!(matched_cov.continued);
+
+        let mut mismatched_fresh = response(&[("Songs", vec![20, 21])], Some("default-next"), true);
+        mismatched_fresh.playlist_sort = vec![
+            sort_choice("Default ordering", true, "default-tok"),
+            sort_choice("Title", false, "title-tok"),
+        ];
+        merge_page(&mut sorted_loaded, mismatched_fresh, &mut coverage);
+        assert_eq!(ids(&sorted_loaded), [20, 21].map(|id| format!("{id:011}")));
+        assert_eq!(
+            sorted_loaded.continuation.as_ref().unwrap().token(),
+            "default-next"
+        );
+        assert!(!coverage.continued);
+
+        // Reload-chip filtered pages (e.g. discography Albums vs Singles) keep tails
+        // only when the selected `reload_chips` labels match.
+        let mut chip_loaded = response(&[("Albums", vec![0])], Some("albums-next"), false);
+        chip_loaded.library = Some(LibraryFilters {
+            reload_chips: vec![
+                sort_choice("Albums", true, "all-tok"),
+                sort_choice("Singles & EPs", false, "singles-tok"),
+            ],
+            ..Default::default()
+        });
+        chip_loaded
+            .shelves
+            .extend(response(&[("Albums", vec![1])], Some("albums-tail"), false).shelves);
+        chip_loaded.continuation = response(&[], Some("albums-tail"), false).continuation;
+        let mut chip_cov = PageCoverage {
+            first_page_len: 1,
+            continued: true,
+        };
+
+        let mut same_chip_fresh = response(&[("Albums", vec![5])], Some("fresh-albums"), false);
+        same_chip_fresh.library = Some(LibraryFilters {
+            reload_chips: vec![
+                sort_choice("Albums", true, "all-tok"),
+                sort_choice("Singles & EPs", false, "singles-tok"),
+            ],
+            ..Default::default()
+        });
+        let mut kept = chip_loaded.clone();
+        let mut kept_cov = chip_cov;
+        merge_page(&mut kept, same_chip_fresh, &mut kept_cov);
+        assert_eq!(ids(&kept), [5, 1].map(|id| format!("{id:011}")));
+        assert_eq!(kept.continuation.as_ref().unwrap().token(), "albums-tail");
+
+        let mut unfiltered_fresh = response(&[("All", vec![9])], Some("all-next"), false);
+        unfiltered_fresh.library = Some(LibraryFilters {
+            reload_chips: vec![
+                sort_choice("Albums", false, "albums-tok"),
+                sort_choice("Singles & EPs", false, "singles-tok"),
+            ],
+            ..Default::default()
+        });
+        merge_page(&mut chip_loaded, unfiltered_fresh, &mut chip_cov);
+        assert_eq!(ids(&chip_loaded), [9].map(|id| format!("{id:011}")));
+        assert_eq!(
+            chip_loaded.continuation.as_ref().unwrap().token(),
+            "all-next"
+        );
+        assert!(!chip_cov.continued);
+    }
+
+    #[test]
+    fn mutation_cache_targets_cover_episodes_liked_and_saved_playlists() {
+        use super::{SidebarCacheAction, mutation_cache_targets, remove_sidebar_playlist_entry};
+        use crate::{account::Section, catalog::EpisodeContext};
+
+        let song = page(1, false).tracks().remove(0);
+        let mut episode = song.clone();
+        episode.details.episode = Some(Box::new(EpisodeContext::default()));
+
+        let song_targets = mutation_cache_targets(&Mutation::SongLibrary {
+            track: song.clone(),
+            save: true,
+        });
+        assert_eq!(song_targets.sections, [Section::Songs, Section::Landing]);
+        assert_eq!(song_targets.sidebar, SidebarCacheAction::Keep);
+
+        let ep_targets = mutation_cache_targets(&Mutation::SongLibrary {
+            track: episode.clone(),
+            save: true,
+        });
+        assert_eq!(ep_targets.sections, [Section::Episodes, Section::Landing]);
+        assert_eq!(ep_targets.sidebar, SidebarCacheAction::Invalidate);
+
+        for id in ["SE", "VLSE"] {
+            for mutation in [
+                Mutation::RemoveFromPlaylist {
+                    id: id.into(),
+                    video_id: song.id.clone(),
+                    set_video_id: "occ-1".into(),
+                },
+                Mutation::MoveInPlaylist {
+                    id: id.into(),
+                    set_video_id: "occ-1".into(),
+                    before: None,
+                },
+                Mutation::AddToPlaylist {
+                    id: id.into(),
+                    tracks: vec![episode.clone()],
+                    duplicates: false,
+                },
+            ] {
+                let targets = mutation_cache_targets(&mutation);
+                assert_eq!(
+                    targets.sections,
+                    [Section::Landing, Section::Playlists, Section::Episodes]
+                );
+                assert_eq!(targets.sidebar, SidebarCacheAction::Invalidate);
+            }
+        }
+
+        for id in ["LM", "VLLM"] {
+            for mutation in [
+                Mutation::RemoveFromPlaylist {
+                    id: id.into(),
+                    video_id: song.id.clone(),
+                    set_video_id: "occ-1".into(),
+                },
+                Mutation::MoveInPlaylist {
+                    id: id.into(),
+                    set_video_id: "occ-1".into(),
+                    before: None,
+                },
+                Mutation::AddToPlaylist {
+                    id: id.into(),
+                    tracks: vec![song.clone()],
+                    duplicates: false,
+                },
+            ] {
+                let targets = mutation_cache_targets(&mutation);
+                assert_eq!(
+                    targets.sections,
+                    [Section::Landing, Section::Playlists, Section::Liked]
+                );
+                assert_eq!(targets.sidebar, SidebarCacheAction::Keep);
+            }
+        }
+
+        // Unsaving a saved playlist immediately drops it from sidebar_playlists and adjusts
+        // first_page_len so stale entries cannot be written back to sidebar.json.
+        let mut playlists = vec![
+            Collection {
+                id: "VLPLsaved".into(),
+                title: "Saved".into(),
+                subtitle: String::new(),
+                thumbnail: None,
+                details: Default::default(),
+            },
+            Collection {
+                id: "VLPLkeep".into(),
+                title: "Keep".into(),
+                subtitle: String::new(),
+                thumbnail: None,
+                details: Default::default(),
+            },
+        ];
+        let mut first_page_len = 2;
+        remove_sidebar_playlist_entry(&mut playlists, &mut first_page_len, "VLPLsaved");
+        assert_eq!(playlists.len(), 1);
+        assert_eq!(playlists[0].id, "VLPLkeep");
+        assert_eq!(first_page_len, 1);
+
+        // SongLibrary for an episode patches Section::Episodes in place.
+        let mut ep_page = page(0, false);
+        let ep_route = Route::Library(Section::Episodes);
+        patch_page(
+            &mut ep_page,
+            &ep_route,
+            &Mutation::SongLibrary {
+                track: episode.clone(),
+                save: true,
+            },
+        );
+        assert_eq!(ep_page.tracks().len(), 1);
+        patch_page(
+            &mut ep_page,
+            &ep_route,
+            &Mutation::SongLibrary {
+                track: episode,
+                save: false,
+            },
+        );
+        assert!(ep_page.tracks().is_empty());
     }
 }
