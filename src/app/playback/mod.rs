@@ -756,31 +756,32 @@ impl Music {
     }
 
     fn prepare_upcoming(&mut self) {
-        let queue = &self.library.queue;
-        let skip = |track: &Track| is_disliked(&self.ratings, track);
-        let next = if self.active_id.is_some() && self.playback != Playback::Stopped {
-            queue.index.and_then(
-                |_| match queue.next_index(self.library.repeat, true, skip) {
-                    Some(index) => queue.tracks.get(index),
-                    None => self
-                        .library
-                        .music_autoplay()
-                        .then(|| self.autoplay_tracks.iter().find(|track| !skip(track)))
-                        .flatten(),
-                },
-            )
+        if self.player.is_none() {
+            return;
+        }
+        let scope = self.listening_scope();
+        let state = if self.active_id.is_some() && self.playback != Playback::Stopped {
+            PreparationState::Playing
         } else if self.playback == Playback::Stopped && self.startup_settled {
-            // Play starts the current song, such as the one restored at launch.
-            queue.current()
+            PreparationState::StoppedReady
         } else {
-            None
+            PreparationState::Idle
         };
+        let prepared = upcoming_preparation(
+            &self.library,
+            state,
+            &self.autoplay_tracks,
+            &self.ratings,
+            &self.listening,
+            &scope,
+        );
         if let Some(player) = &self.player
             && let Err(error) = player.prepare_next(
-                next.map(|track| track.id.as_str()),
+                prepared.map(|(track, _)| track.id.as_str()),
                 PlayOptions {
                     quality: self.library.quality,
                     video: self.library.video.then_some(self.library.video_quality),
+                    start: prepared.map_or(0., |(_, start)| start),
                     ..Default::default()
                 },
             )
@@ -825,6 +826,32 @@ impl Music {
         self.apply_video_mode(enabled, false, cx);
     }
 
+    fn switch_current_media_alternative(&mut self, enabled: bool) -> Option<f64> {
+        let position = self.playback_position();
+        let position = switch_media_alternative(
+            &mut self.library.queue,
+            self.media_pair.as_deref(),
+            enabled,
+            position,
+        )?;
+        self.reset_radio();
+        self.now_playing = None;
+        Some(position)
+    }
+
+    /// Swap the current track to its Song/Video counterpart before `play_current_resuming`
+    /// starts playback and fetches Watch details once.
+    pub(super) fn swap_current_media_for_replace(&mut self) {
+        if self.library.video && !crate::video::SUPPORTED {
+            self.error = Some("Video on this system is coming soon.".into());
+            return;
+        }
+        self.video_error = None;
+        if let Some(position) = self.switch_current_media_alternative(self.library.video) {
+            self.sync_stopped_position(position);
+        }
+    }
+
     fn apply_video_mode(&mut self, enabled: bool, open_player: bool, cx: &mut Context<Self>) {
         if enabled && !crate::video::SUPPORTED {
             self.error = Some("Video on this system is coming soon.".into());
@@ -836,7 +863,6 @@ impl Music {
         }
         self.video_error = None;
         let changed = self.library.video != enabled;
-        let position = self.playback_position();
         let paused = self.playback.is_paused();
         self.library.video = enabled;
         let pending = self
@@ -858,29 +884,11 @@ impl Music {
             self.notify_playback(cx);
             return;
         }
-        let alternative = self
-            .media_pair
-            .as_ref()
-            .and_then(|pair| {
-                let current = self.library.queue.current()?;
-                pair.target(&current.id, enabled)
-                    .filter(|target| target.id != current.id)
-            })
-            .cloned();
-        if let Some(track) = alternative
-            && let Some(current) = self
-                .library
-                .queue
-                .index
-                .and_then(|index| self.library.queue.tracks_mut().get_mut(index))
-        {
-            let position = clamped_switch_position(position, track.duration);
-            *current = track;
-            self.reset_radio();
-            self.now_playing = None;
+        if let Some(position) = self.switch_current_media_alternative(enabled) {
             if self.active_id.is_some() || pending_track {
                 self.play_current_at(Some(position), paused, WatchMode::Details, cx);
             } else {
+                self.sync_stopped_position(position);
                 self.load_current_details(cx);
             }
         } else if changed {
@@ -1091,25 +1099,20 @@ impl Music {
     }
 
     fn playback_failed(&mut self, message: Option<String>) {
+        self.finish_listening(false);
         // mpv may already have started the appended entry.
         self.stop_stream();
         self.error = message;
         self.pending_advance = None;
         self.playback = Playback::Stopped;
         // Play and the seek bar pick up where the stream stopped, as after a restart.
-        self.listening.restored = self
-            .library
-            .queue
-            .current()
-            .filter(|_| self.position > 0.)
-            .map(|track| {
-                let duration = transport::track_duration(track, self.measured_duration.as_ref());
-                LastPosition {
-                    track_id: track.id.clone(),
-                    seconds: self.position,
-                    duration: (duration > 0.).then_some(duration),
-                }
-            });
+        self.listening.restored = self.library.queue.current().and_then(|track| {
+            listening::ListeningState::last_position_for(
+                track,
+                self.position,
+                self.measured_duration.as_ref(),
+            )
+        });
     }
 
     pub(in crate::app) fn player_event(&mut self, event: PlayerEvent, cx: &mut Context<Self>) {
@@ -1418,6 +1421,77 @@ impl Music {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreparationState {
+    Playing,
+    StoppedReady,
+    Idle,
+}
+
+fn upcoming_preparation<'a>(
+    library: &'a Library,
+    state: PreparationState,
+    autoplay_tracks: &'a VecDeque<Track>,
+    ratings: &HashMap<String, Rating>,
+    listening: &listening::ListeningState,
+    scope: &str,
+) -> Option<(&'a Track, f64)> {
+    let queue = &library.queue;
+    let skip = |track: &Track| is_disliked(ratings, track);
+    match state {
+        PreparationState::Playing => {
+            let next =
+                queue
+                    .index
+                    .and_then(|_| match queue.next_index(library.repeat, true, skip) {
+                        Some(index) => queue.tracks.get(index),
+                        None => library
+                            .music_autoplay()
+                            .then(|| autoplay_tracks.iter().find(|track| !skip(track)))
+                            .flatten(),
+                    })?;
+            // A natural replay of the current track completes it first, resetting its resume point.
+            let replaying_current = queue.current().is_some_and(|current| current.id == next.id);
+            let start = if replaying_current {
+                0.
+            } else {
+                library.positions.get(scope, next)
+            };
+            Some((next, start))
+        }
+        PreparationState::StoppedReady => {
+            // Play starts the current song, such as the one restored at launch.
+            let current = queue.current()?;
+            let start = listening
+                .restored_position(Some(current))
+                .unwrap_or_else(|| library.positions.get(scope, current));
+            Some((current, start))
+        }
+        PreparationState::Idle => None,
+    }
+}
+
+fn switch_media_alternative(
+    queue: &mut Queue,
+    media_pair: Option<&crate::watch::MediaPair>,
+    enabled: bool,
+    position: f64,
+) -> Option<f64> {
+    let alternative = media_pair
+        .and_then(|pair| {
+            let current = queue.current()?;
+            pair.target(&current.id, enabled)
+                .filter(|target| target.id != current.id)
+        })
+        .cloned()?;
+    let clamped = clamped_switch_position(position, alternative.duration);
+    let current = queue
+        .index
+        .and_then(|index| queue.tracks_mut().get_mut(index))?;
+    *current = alternative;
+    Some(clamped)
+}
+
 /// Keep a carried-over Song/Video position inside the target's length so switching from a
 /// longer music video to a shorter song does not immediately hit EOF and skip ahead.
 fn clamped_switch_position(position: f64, duration: Option<u64>) -> f64 {
@@ -1430,8 +1504,166 @@ fn clamped_switch_position(position: f64, duration: Option<u64>) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{FullscreenSync, VideoFullscreen, clamped_switch_position};
-    use std::time::{Duration, Instant};
+    use super::{
+        FullscreenSync, PreparationState, VideoFullscreen, clamped_switch_position,
+        listening::ListeningState, switch_media_alternative, upcoming_preparation,
+    };
+    use crate::{
+        catalog::{EpisodeContext, Rating, Track},
+        library::{LastPosition, Library, Repeat},
+        watch::MediaPair,
+    };
+    use std::{
+        collections::{HashMap, VecDeque},
+        time::{Duration, Instant},
+    };
+
+    fn track(id: &str, duration: Option<u64>, episode: bool) -> Track {
+        let mut track = Track {
+            id: id.into(),
+            title: id.into(),
+            artist: "Artist".into(),
+            album: None,
+            duration,
+            thumbnail: None,
+            details: Default::default(),
+        };
+        if episode {
+            track.details.episode = Some(Box::new(EpisodeContext::default()));
+        }
+        track
+    }
+
+    #[test]
+    fn prepare_upcoming_resolves_restored_and_saved_resume_positions() {
+        let song = track("song0000001", Some(200), false);
+        let episode = track("episode0001", Some(1800), true);
+        let autoplay = track("autoplay001", Some(1800), true);
+        let mut library = Library::default();
+        library.positions.set("guest", &episode, 420., 1800., false);
+        library
+            .positions
+            .set("guest", &autoplay, 150., 1800., false);
+        let ratings: HashMap<String, Rating> = HashMap::new();
+        let autoplay_tracks = VecDeque::from([autoplay.clone()]);
+
+        // Stopped before startup settles prepares nothing.
+        library
+            .queue
+            .replace(vec![song.clone(), episode.clone()], 0);
+        let mut listening = ListeningState::default();
+        listening.restored = Some(LastPosition {
+            track_id: song.id.clone(),
+            seconds: 75.,
+            duration: Some(200.),
+        });
+        assert!(
+            upcoming_preparation(
+                &library,
+                PreparationState::Idle,
+                &autoplay_tracks,
+                &ratings,
+                &listening,
+                "guest",
+            )
+            .is_none()
+        );
+
+        // Stopped at a restored song prepares the current song at its restored position.
+        let prepared = upcoming_preparation(
+            &library,
+            PreparationState::StoppedReady,
+            &autoplay_tracks,
+            &ratings,
+            &listening,
+            "guest",
+        )
+        .unwrap();
+        assert_eq!(prepared.0.id, song.id);
+        assert_eq!(prepared.1, 75.);
+
+        // Stopped on an episode with a stale restored ID falls back to saved resume positions.
+        library.queue.select(1);
+        let prepared = upcoming_preparation(
+            &library,
+            PreparationState::StoppedReady,
+            &autoplay_tracks,
+            &ratings,
+            &listening,
+            "guest",
+        )
+        .unwrap();
+        assert_eq!(prepared.0.id, episode.id);
+        assert_eq!(prepared.1, 420.);
+
+        // Playing song 0 prepares the upcoming episode with its saved resume position.
+        library.queue.select(0);
+        listening.restored = None;
+        let prepared = upcoming_preparation(
+            &library,
+            PreparationState::Playing,
+            &autoplay_tracks,
+            &ratings,
+            &listening,
+            "guest",
+        )
+        .unwrap();
+        assert_eq!(prepared.0.id, episode.id);
+        assert_eq!(prepared.1, 420.);
+
+        // Repeat One replays the current episode from 0 because natural end completes it first.
+        library.queue.select(1);
+        library.repeat = Repeat::One;
+        let prepared = upcoming_preparation(
+            &library,
+            PreparationState::Playing,
+            &autoplay_tracks,
+            &ratings,
+            &listening,
+            "guest",
+        )
+        .unwrap();
+        assert_eq!(prepared.0.id, episode.id);
+        assert_eq!(prepared.1, 0.);
+
+        // Playing the last song with Autoplay prepares the next recommendation's saved position.
+        library.repeat = Repeat::Off;
+        library.autoplay = true;
+        library.queue.replace(vec![song.clone()], 0);
+        let prepared = upcoming_preparation(
+            &library,
+            PreparationState::Playing,
+            &autoplay_tracks,
+            &ratings,
+            &listening,
+            "guest",
+        )
+        .unwrap();
+        assert_eq!(prepared.0.id, autoplay.id);
+        assert_eq!(prepared.1, 150.);
+    }
+
+    #[test]
+    fn switching_media_alternative_replaces_current_and_clamps_position() {
+        let song = track("song0000001", Some(180), false);
+        let video = track("video000001", Some(240), false);
+        let pair = MediaPair {
+            song: song.clone(),
+            video: video.clone(),
+        };
+        let mut library = Library::default();
+        library.queue.replace(vec![video], 0);
+        assert_eq!(
+            switch_media_alternative(&mut library.queue, Some(&pair), false, 210.),
+            Some(179.)
+        );
+        assert_eq!(library.queue.current(), Some(&song));
+        // Already in Song mode returns None without changing the queue.
+        assert_eq!(
+            switch_media_alternative(&mut library.queue, Some(&pair), false, 90.),
+            None
+        );
+    }
 
     #[test]
     fn switching_to_a_shorter_media_clamps_the_carried_position() {

@@ -436,22 +436,27 @@ impl Music {
                             });
                         self.now_playing = Some(watch);
                         let player_open = self.player_open;
-                        if let Some(intent) = advance {
-                            self.advance_queue(intent, cx);
-                        } else if update == QueueUpdate::Replace {
-                            let paused = self.playback.is_paused();
-                            if switch_mode {
+                        match post_watch_action(update, advance, switch_mode) {
+                            PostWatchAction::Advance(intent) => {
+                                self.advance_queue(intent, cx);
+                            }
+                            PostWatchAction::ReplaceAndPlay { swap_media } => {
+                                let paused = self.playback.is_paused();
+                                if swap_media {
+                                    self.swap_current_media_for_replace();
+                                }
+                                self.play_current_resuming(paused, WatchMode::Details, cx);
+                            }
+                            PostWatchAction::SwitchMedia => {
                                 self.set_video_mode(self.library.video, cx);
                             }
-                            self.play_current_resuming(paused, WatchMode::Details, cx);
-                        } else if switch_mode {
-                            self.set_video_mode(self.library.video, cx);
-                        } else {
-                            self.extend_autoplay(cx);
-                            self.resume_autoplay(cx);
-                            if replaced {
-                                self.prefetch_queue(cx);
-                                self.save();
+                            PostWatchAction::Idle => {
+                                self.extend_autoplay(cx);
+                                self.resume_autoplay(cx);
+                                if replaced {
+                                    self.prefetch_queue(cx);
+                                    self.save();
+                                }
                             }
                         }
                         self.player_open = player_open;
@@ -755,6 +760,16 @@ impl Music {
                 return;
             }
             Err(error) => {
+                if chip_error_needs_session_refresh(same_account, &error) {
+                    self.refresh_session(false, cx);
+                    if matches!(
+                        self.account_operation,
+                        Some(AccountOperation::Refreshing { .. })
+                    ) {
+                        self.notify_playback(cx);
+                        return;
+                    }
+                }
                 self.error = Some(format!("Could not load this mix: {error:#}"));
                 self.resume_autoplay(cx);
                 self.notify_playback(cx);
@@ -776,15 +791,17 @@ impl Music {
                 self.queue_changed(cx);
             }
             ChipSection::Autoplay => {
-                self.autoplay_tracks.clear();
-                append_recommendations(
+                if apply_autoplay_chip(
                     &self.library.queue,
                     &mut self.autoplay_tracks,
-                    upcoming.iter().cloned(),
-                );
-                self.radio = watch.continuation.clone();
-                for (position, chip) in self.autoplay_chips.iter_mut().enumerate() {
-                    chip.selected = position == index;
+                    &mut self.autoplay_chips,
+                    &mut self.radio,
+                    upcoming,
+                    watch.continuation.clone(),
+                    index,
+                ) && self.pending_advance.is_none()
+                {
+                    self.extend_autoplay(cx);
                 }
                 self.resume_autoplay(cx);
                 self.notify_playback(cx);
@@ -1582,11 +1599,70 @@ impl PlaybackChannels {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum PostWatchAction {
+    Advance(QueueAdvance),
+    ReplaceAndPlay { swap_media: bool },
+    SwitchMedia,
+    Idle,
+}
+
+fn post_watch_action(
+    update: QueueUpdate,
+    advance: Option<QueueAdvance>,
+    switch_mode: bool,
+) -> PostWatchAction {
+    if let Some(intent) = advance {
+        PostWatchAction::Advance(intent)
+    } else if update == QueueUpdate::Replace {
+        PostWatchAction::ReplaceAndPlay {
+            swap_media: switch_mode,
+        }
+    } else if switch_mode {
+        PostWatchAction::SwitchMedia
+    } else {
+        PostWatchAction::Idle
+    }
+}
+
+fn chip_error_needs_session_refresh(same_account: bool, error: &anyhow::Error) -> bool {
+    same_account && auth::session_was_rejected(error)
+}
+
+fn apply_autoplay_chip(
+    queue: &Queue,
+    autoplay_tracks: &mut VecDeque<Track>,
+    autoplay_chips: &mut [crate::watch::QueueChip],
+    radio: &mut Option<WatchContinuation>,
+    upcoming: &[Track],
+    continuation: Option<WatchContinuation>,
+    index: usize,
+) -> bool {
+    autoplay_tracks.clear();
+    append_recommendations(queue, autoplay_tracks, upcoming.iter().cloned());
+    *radio = continuation;
+    for (position, chip) in autoplay_chips.iter_mut().enumerate() {
+        chip.selected = position == index;
+    }
+    autoplay_tracks.is_empty() && radio.is_some()
+}
+
 #[cfg(test)]
 mod playback_workers {
-    use super::{PlaybackJob, PlaybackJobs, PlaybackQuery, PlaybackResult, QueueUpdate};
-    use crate::{catalog::PlaylistTarget, queue_source::tests::watch, watch::WatchMode};
+    use super::{
+        Playback, PlaybackJob, PlaybackJobs, PlaybackQuery, PlaybackResult, PostWatchAction,
+        QueueAdvance, QueueUpdate, apply_autoplay_chip, chip_error_needs_session_refresh,
+        post_watch_action,
+    };
+    use crate::{
+        auth,
+        catalog::{PlaylistTarget, Track, WatchTarget},
+        library::Queue,
+        queue_source::tests::watch,
+        watch::{MediaPair, QueueChip, WatchMode},
+    };
     use std::{
+        collections::VecDeque,
         sync::{
             Arc,
             atomic::{AtomicU64, Ordering},
@@ -1594,6 +1670,134 @@ mod playback_workers {
         },
         time::{Duration, Instant},
     };
+
+    #[test]
+    fn replace_in_video_mode_swaps_media_and_issues_only_one_details_request() {
+        let song = watch(&["song0000001"], None, None).current.unwrap();
+        let video = watch(&["video000001"], None, None).current.unwrap();
+        let pair = MediaPair {
+            song: song.clone(),
+            video: video.clone(),
+        };
+        let mut queue = Queue::default();
+        queue.replace(vec![song.clone()], 0);
+
+        let action = post_watch_action(QueueUpdate::Replace, None, true);
+        assert!(matches!(
+            action,
+            PostWatchAction::ReplaceAndPlay { swap_media: true }
+        ));
+        // Preserve/Adopt still delegates to SwitchMedia; pending advance still takes precedence.
+        assert!(matches!(
+            post_watch_action(QueueUpdate::Preserve, None, true),
+            PostWatchAction::SwitchMedia
+        ));
+        assert!(matches!(
+            post_watch_action(
+                QueueUpdate::Replace,
+                Some(QueueAdvance {
+                    natural: false,
+                    playback: Playback::Stopped,
+                }),
+                true,
+            ),
+            PostWatchAction::Advance(_)
+        ));
+
+        // Swapping directly before play_current_resuming issues one WatchMode::Details job.
+        let mut details_requests = Vec::new();
+        if let PostWatchAction::ReplaceAndPlay { swap_media } = action {
+            if swap_media {
+                let swapped =
+                    super::super::switch_media_alternative(&mut queue, Some(&pair), true, 0.);
+                assert_eq!(swapped, Some(0.));
+            }
+            details_requests.push((queue.current().unwrap().id.clone(), WatchMode::Details));
+        }
+        assert_eq!(details_requests, [(video.id, WatchMode::Details)]);
+    }
+
+    #[test]
+    fn queue_chip_error_refreshes_session_only_when_rejected_for_same_account() {
+        let rejected = anyhow::Error::new(auth::RejectedSession).context("loading mix chip");
+        assert!(chip_error_needs_session_refresh(true, &rejected));
+        assert!(!chip_error_needs_session_refresh(false, &rejected));
+        assert!(!chip_error_needs_session_refresh(
+            true,
+            &anyhow::anyhow!("network timeout")
+        ));
+    }
+
+    #[test]
+    fn autoplay_chip_extends_only_when_all_tracks_are_filtered_and_continuation_exists() {
+        let track = |id: &str| Track {
+            id: id.into(),
+            title: id.into(),
+            artist: "Artist".into(),
+            album: None,
+            duration: None,
+            thumbnail: None,
+            details: Default::default(),
+        };
+        let chip = |label: &str, selected: bool| QueueChip {
+            label: label.into(),
+            target: WatchTarget::try_from(serde_json::json!({
+                "playlistId": "RDATpYabcdefghijk"
+            }))
+            .unwrap(),
+            selected,
+        };
+        let continuation = watch(&["aaaaaaaaaaa"], Some("next-page"), None).continuation;
+        let mut queue = Queue::default();
+        queue.replace(vec![track("aaaaaaaaaaa"), track("bbbbbbbbbbb")], 0);
+        let mut autoplay_tracks = VecDeque::from([track("stale000001")]);
+        let mut chips = vec![chip("All", true), chip("Discover", false)];
+        let mut radio = None;
+
+        // Every returned track is already in the queue while a continuation exists -> extend.
+        assert!(apply_autoplay_chip(
+            &queue,
+            &mut autoplay_tracks,
+            &mut chips,
+            &mut radio,
+            &[track("aaaaaaaaaaa"), track("bbbbbbbbbbb")],
+            continuation.clone(),
+            1,
+        ));
+        assert!(autoplay_tracks.is_empty());
+        assert!(radio.is_some());
+        assert!(!chips[0].selected && chips[1].selected);
+
+        // Without a continuation, do not extend even when filtered empty.
+        assert!(!apply_autoplay_chip(
+            &queue,
+            &mut autoplay_tracks,
+            &mut chips,
+            &mut radio,
+            &[track("aaaaaaaaaaa")],
+            None,
+            1,
+        ));
+
+        // When a fresh track survives filtering, populate autoplay_tracks without extending.
+        assert!(!apply_autoplay_chip(
+            &queue,
+            &mut autoplay_tracks,
+            &mut chips,
+            &mut radio,
+            &[track("aaaaaaaaaaa"), track("fresh000001")],
+            continuation,
+            0,
+        ));
+        assert_eq!(
+            autoplay_tracks
+                .iter()
+                .map(|t| t.id.as_str())
+                .collect::<Vec<_>>(),
+            ["fresh000001"]
+        );
+        assert!(chips[0].selected && !chips[1].selected);
+    }
 
     #[test]
     fn playlist_start_finishes_while_song_details_are_blocked() {

@@ -222,6 +222,8 @@ impl CollectionPlayback {
 pub(crate) struct SavedSource {
     target: SavedTarget,
     loaded: Arc<Vec<String>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    shuffled: bool,
 }
 
 impl SavedSource {
@@ -231,6 +233,13 @@ impl SavedSource {
             SavedTarget::Browse(id) => Some(id),
             SavedTarget::Watch(_) => None,
         }
+    }
+
+    /// Generated mixes and server-shuffled playlists can return a different order
+    /// when reacquired after a restart, so they deduplicate instead of checking a
+    /// strict prefix.
+    fn is_unordered(&self) -> bool {
+        self.shuffled || self.target.is_generated() || self.target.is_shuffled_watch()
     }
 }
 
@@ -243,6 +252,18 @@ enum SavedTarget {
 impl SavedTarget {
     fn is_generated(&self) -> bool {
         matches!(self, Self::Watch(target) if target.is_generated())
+    }
+
+    fn is_shuffled_watch(&self) -> bool {
+        matches!(
+            self,
+            Self::Watch(target)
+                if target
+                    .body()
+                    .get("params")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(is_shuffle_params)
+        )
     }
 
     fn load(&self, catalog: &Catalog) -> Result<QueuePage> {
@@ -265,6 +286,18 @@ impl SavedTarget {
             }
         }
     }
+}
+
+fn is_shuffle_params(params: &str) -> bool {
+    let trimmed = params
+        .strip_suffix("%3D")
+        .or_else(|| params.strip_suffix("%3d"))
+        .or_else(|| params.strip_suffix('='))
+        .unwrap_or(params);
+    matches!(
+        trimmed,
+        "wAEB8gECKAE" | "wAEB8gECGAE" | "8gECKAE" | "8gECGAE"
+    )
 }
 
 #[derive(Clone)]
@@ -388,7 +421,7 @@ impl Request {
     ) -> Result<QueuePage> {
         let page = fetch(&self.continuation)?;
         match &self.continuation {
-            SourceContinuation::Restore(saved) if !saved.target.is_generated() => {
+            SourceContinuation::Restore(saved) if !saved.is_unordered() => {
                 resume_prefix(saved, page, &mut self.prefix_tokens, fetch)
             }
             _ => Ok(page),
@@ -526,6 +559,7 @@ impl Worker {
             queue.source = Some(SavedSource {
                 target: SavedTarget::Browse(id.clone()),
                 loaded: Arc::new(queue.tracks.iter().map(|track| track.id.clone()).collect()),
+                shuffled: false,
             });
         }
         self.set_source(
@@ -547,9 +581,19 @@ impl Worker {
         watch: &Watch,
         session: Option<Arc<Session>>,
     ) {
+        let shuffled = watch.shuffle.as_ref().map_or_else(
+            || {
+                queue
+                    .collection
+                    .as_ref()
+                    .is_some_and(|collection| collection.order == PlaybackOrder::Shuffled)
+            },
+            |shuffle| shuffle.shuffled,
+        );
         queue.source = watch.source_target.clone().map(|target| SavedSource {
             target: SavedTarget::Watch(target),
             loaded: Arc::new(watch.queue.iter().map(|track| track.id.clone()).collect()),
+            shuffled,
         });
         self.set_source(
             queue,
@@ -677,12 +721,9 @@ impl Worker {
                 false,
             ));
         }
-        let generated = queue
-            .source
-            .as_ref()
-            .is_some_and(|saved| saved.target.is_generated());
+        let unordered = queue.source.as_ref().is_some_and(SavedSource::is_unordered);
         if let Some(saved) = &mut queue.source {
-            if generated {
+            if unordered {
                 let mut seen: HashSet<_> = saved
                     .loaded
                     .iter()
@@ -710,7 +751,7 @@ impl Worker {
                 queue.source_id = None;
             }
         }
-        if queue.shuffled && queue.incomplete && !generated {
+        if queue.shuffled && queue.incomplete && !unordered {
             self.load(session, false)?;
         }
         Ok(true)
@@ -2176,6 +2217,7 @@ pub(crate) mod tests {
             let saved = SavedSource {
                 target: SavedTarget::Browse("VLPLsynthetic".into()),
                 loaded: Arc::new(vec!["a".into(), "a".into(), "b".into()]),
+                shuffled: false,
             };
             let mut queue = Queue::default();
             queue.replace(vec![track("a"), track("manual"), track("b")], 2);
@@ -2391,6 +2433,135 @@ pub(crate) mod tests {
                 queue.tracks.len(),
                 queue.current().unwrap().title
             );
+        }
+    }
+
+    #[test]
+    fn restarted_server_shuffled_playlist_deduplicates_instead_of_requiring_prefix() {
+        let collection_shuffle = CollectionPlayback {
+            id: "VLPLshuffled".into(),
+            order: PlaybackOrder::Shuffled,
+            artist_action: None,
+            actions: None,
+        };
+        for (endpoint, collection, strip_shuffled_flag) in [
+            (
+                json!({"playlistId": "PLshuffled", "params": "wAEB8gECKAE%3D"}),
+                None,
+                true,
+            ),
+            (
+                json!({"playlistId": "OLAK5uy_shuffled", "params": "wAEB8gECGAE%3D"}),
+                None,
+                true,
+            ),
+            (
+                json!({"playlistId": "PLshuffled", "params": "custom-shuffle%3D"}),
+                Some(collection_shuffle),
+                false,
+            ),
+        ] {
+            let target = WatchTarget::try_from(endpoint).unwrap();
+            assert!(target.restorable());
+            assert!(!target.is_generated());
+            let mut initial = watch(
+                &["track000001", "removed0001", "track000002"],
+                Some("old-token"),
+                None,
+            );
+            initial.source_target = Some(target);
+            let mut queue = Queue::default();
+            queue.replace(initial.queue.clone(), 0);
+            queue.collection = collection;
+            let (mut worker, _) = Worker::spawn(|_| panic!());
+            worker.attach_watch(&mut queue, &initial, None);
+            queue.remove(1);
+            queue.tracks_mut().insert(1, track("manual00001"));
+            let before = queue.tracks.clone();
+
+            let mut saved = serde_json::to_value(&queue).unwrap();
+            if strip_shuffled_flag {
+                saved["source"].as_object_mut().unwrap().remove("shuffled");
+            }
+            drop(worker);
+
+            let mut queue: Queue = serde_json::from_value(saved).unwrap();
+            let (mut worker, events) = Worker::spawn(|request| {
+                request.read(|next| match next {
+                    SourceContinuation::Restore(_) => Ok(watch_page(
+                        &[
+                            "track000002",
+                            "removed0001",
+                            "manual00001",
+                            "fresh000001",
+                            "fresh000001",
+                        ],
+                        Some("fresh-page-2"),
+                        None,
+                    )),
+                    SourceContinuation::Watch(continuation)
+                        if continuation.token() == "fresh-page-2" =>
+                    {
+                        Ok(watch_page(
+                            &["track000001", "fresh000001", "fresh000002"],
+                            None,
+                            None,
+                        ))
+                    }
+                    _ => panic!("unexpected continuation"),
+                })
+            });
+            worker.restore(&mut queue, None);
+            worker.load(None, false).unwrap();
+            assert!(worker.deliver(&events, &mut queue, None).unwrap());
+            assert!(queue.incomplete);
+            worker.load(None, false).unwrap();
+            assert!(worker.deliver(&events, &mut queue, None).unwrap());
+            assert!(!queue.incomplete);
+            assert_eq!(&queue.tracks[..before.len()], before.as_slice());
+            assert_eq!(&ids(&queue)[before.len()..], ["fresh000001", "fresh000002"]);
+        }
+    }
+
+    #[test]
+    fn restarted_unshuffled_watch_playlist_still_rejects_prefix_mismatch() {
+        for endpoint in [
+            json!({"playlistId": "PLdeterministic"}),
+            json!({"playlistId": "OLAK5uy_album", "params": "wAEB"}),
+            json!({"playlistId": "PLdeterministic", "params": "wAEB8gECGAI%3D"}),
+        ] {
+            let target = WatchTarget::try_from(endpoint).unwrap();
+            assert!(target.restorable());
+            assert!(!target.is_generated());
+            let mut initial = watch(&["track000001", "track000002"], Some("old-token"), None);
+            initial.source_target = Some(target);
+            let mut queue = Queue::default();
+            queue.replace(initial.queue.clone(), 1);
+            let (mut worker, _) = Worker::spawn(|_| panic!());
+            worker.attach_watch(&mut queue, &initial, None);
+            let saved = serde_json::to_string(&queue).unwrap();
+            drop(worker);
+
+            let mut queue: Queue = serde_json::from_str(&saved).unwrap();
+            let (mut worker, events) = Worker::spawn(|request| {
+                request.read(|next| match next {
+                    SourceContinuation::Restore(_) => Ok(watch_page(
+                        &["track000002", "track000001", "track000003"],
+                        None,
+                        None,
+                    )),
+                    _ => panic!("prefix mismatch must fail on the first page"),
+                })
+            });
+            worker.restore(&mut queue, None);
+            worker.load(None, false).unwrap();
+            let error = worker.deliver(&events, &mut queue, None).unwrap_err();
+            assert!(
+                error.contains("changed since it was saved"),
+                "unexpected error: {error}"
+            );
+            assert_eq!(ids(&queue), ["track000001", "track000002"]);
+            assert!(queue.incomplete);
         }
     }
 }
