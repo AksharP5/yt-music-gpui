@@ -7,9 +7,9 @@ use crate::{
     account::Section,
     auth::Session,
     catalog::{
-        BrowseChoice, BrowseLink, CardAction, CardControls, ChartMovement, ChartRank, Collection,
-        CollectionDetails, CreditRun, DescriptionSection, HeaderArtist, Item, LibraryFilters, Page,
-        PageHeader, Shelf, ShelfLayout, ShelfMore, ShelfThumbnail, Track, WatchTarget,
+        BrowseChoice, BrowseLink, CardControls, ChartRank, Collection, CollectionDetails,
+        CreditRun, DescriptionSection, HeaderArtist, Item, LibraryFilters, Page, PageHeader,
+        Rating, Shelf, ShelfLayout, ShelfMore, ShelfThumbnail, Track, WatchTarget,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -135,60 +135,46 @@ struct CacheEnvelope<T> {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct CachedSidebarData {
-    playlists: Vec<CachedCollection>,
-    has_saved_episodes: bool,
-}
+struct CachedSidebarData(Vec<CachedCollection>, bool);
 
 impl CachedSidebarData {
     fn from_sidebar(playlists: &[Collection], has_saved_episodes: bool) -> Self {
-        Self {
-            playlists: playlists
+        Self(
+            playlists
                 .iter()
                 .map(CachedCollection::from_collection)
                 .collect(),
             has_saved_episodes,
-        }
+        )
     }
 
     fn into_sidebar(self) -> CachedSidebar {
         CachedSidebar {
             playlists: self
-                .playlists
+                .0
                 .into_iter()
                 .map(CachedCollection::into_collection)
                 .collect(),
-            has_saved_episodes: self.has_saved_episodes,
+            has_saved_episodes: self.1,
         }
     }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct CachedPageData {
-    title: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    header: Option<CachedPageHeader>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    background: Option<String>,
-    #[serde(default)]
-    shelves: Vec<CachedShelf>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    about: Option<CachedDescriptionSection>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    editable: bool,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    description: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    privacy: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    chips: Vec<CachedBrowseChoice>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    countries: Vec<CachedBrowseChoice>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    country_divider: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    library: Option<CachedLibraryFilters>,
-}
+struct CachedPageData(
+    String,
+    Option<CachedPageHeader>,
+    Option<String>,
+    Vec<CachedShelf>,
+    Option<DescriptionSection>,
+    bool,
+    String,
+    Option<String>,
+    Vec<BrowseChoice>,
+    Vec<BrowseChoice>,
+    Option<usize>,
+    Option<CachedLibraryFilters>,
+);
 
 impl CachedPageData {
     fn from_page(page: &Page, first_page_shelves: Option<usize>) -> Self {
@@ -196,68 +182,44 @@ impl CachedPageData {
             Some(limit) => &page.shelves[..limit.min(page.shelves.len())],
             None => &page.shelves,
         };
-        Self {
-            title: page.title.clone(),
-            header: page.header.as_ref().map(CachedPageHeader::from_header),
-            background: page.background.clone(),
-            shelves: shelves.iter().map(CachedShelf::from_shelf).collect(),
-            about: page
-                .about
-                .as_ref()
-                .map(CachedDescriptionSection::from_section),
-            editable: page.editable,
-            description: page.description.clone(),
-            privacy: page.privacy.clone(),
-            chips: page
-                .chips
-                .iter()
-                .map(CachedBrowseChoice::from_choice)
-                .collect(),
-            countries: page
-                .countries
-                .iter()
-                .map(CachedBrowseChoice::from_choice)
-                .collect(),
-            country_divider: page.country_divider,
-            library: page
-                .library
+        Self(
+            page.title.clone(),
+            page.header.as_ref().map(CachedPageHeader::from_header),
+            page.background.clone(),
+            shelves.iter().map(CachedShelf::from_shelf).collect(),
+            page.about.clone(),
+            page.editable,
+            page.description.clone(),
+            page.privacy.clone(),
+            page.chips.clone(),
+            page.countries.clone(),
+            page.country_divider,
+            page.library
                 .as_ref()
                 .map(CachedLibraryFilters::from_filters),
-        }
+        )
     }
 
     fn into_page(self) -> Page {
         Page {
-            title: self.title,
-            header: self.header.map(CachedPageHeader::into_header),
-            background: self.background,
-            shelves: self
-                .shelves
-                .into_iter()
-                .map(CachedShelf::into_shelf)
-                .collect(),
-            about: self.about.map(CachedDescriptionSection::into_section),
+            title: self.0,
+            header: self.1.map(CachedPageHeader::into_header),
+            background: self.2,
+            shelves: self.3.into_iter().map(CachedShelf::into_shelf).collect(),
+            about: self.4,
             continuation: None,
             retained_previous_tail: false,
             playlist_edits: Default::default(),
-            editable: self.editable,
-            description: self.description,
-            privacy: self.privacy,
-            chips: self
-                .chips
-                .into_iter()
-                .map(CachedBrowseChoice::into_choice)
-                .collect(),
-            countries: self
-                .countries
-                .into_iter()
-                .map(CachedBrowseChoice::into_choice)
-                .collect(),
-            country_divider: self.country_divider,
+            editable: self.5,
+            description: self.6,
+            privacy: self.7,
+            chips: self.8,
+            countries: self.9,
+            country_divider: self.10,
             search_filters: Vec::new(),
             correction: None,
             search_empty: None,
-            library: self.library.map(CachedLibraryFilters::into_filters),
+            library: self.11.map(CachedLibraryFilters::into_filters),
             playlist_sort: Vec::new(),
             podcast: None,
         }
@@ -265,286 +227,127 @@ impl CachedPageData {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct CachedPageHeader {
-    collection: CachedCollectionDetails,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    thumbnail: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    wide_thumbnail: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    profile: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    artist: Option<CachedHeaderArtist>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    artist_thumbnail: Option<String>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    owner: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    owner_thumbnail: Option<String>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    subtitle: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    stats: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    subscribed: Option<bool>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    subscription_label: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    subscriber_count: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    about_views: String,
-}
+struct CachedPageHeader(
+    CachedCollectionDetails,
+    Option<String>,
+    u8,
+    Option<HeaderArtist>,
+    Option<String>,
+    String,
+    Option<String>,
+    String,
+    String,
+    Option<bool>,
+    String,
+    String,
+    String,
+);
 
 impl CachedPageHeader {
     fn from_header(header: &PageHeader) -> Self {
-        Self {
-            collection: CachedCollectionDetails::from_details(&header.collection),
-            thumbnail: header.thumbnail.clone(),
-            wide_thumbnail: header.wide_thumbnail,
-            profile: header.profile,
-            artist: header.artist.as_ref().map(CachedHeaderArtist::from_artist),
-            artist_thumbnail: header.artist_thumbnail.clone(),
-            owner: header.owner.clone(),
-            owner_thumbnail: header.owner_thumbnail.clone(),
-            subtitle: header.subtitle.clone(),
-            stats: header.stats.clone(),
-            subscribed: header.subscribed,
-            subscription_label: header.subscription_label.clone(),
-            subscriber_count: header.subscriber_count.clone(),
-            about_views: header.about_views.clone(),
-        }
+        let flags = u8::from(header.wide_thumbnail) | (u8::from(header.profile) << 1);
+        Self(
+            CachedCollectionDetails::from_details(&header.collection),
+            header.thumbnail.clone(),
+            flags,
+            header.artist.clone(),
+            header.artist_thumbnail.clone(),
+            header.owner.clone(),
+            header.owner_thumbnail.clone(),
+            header.subtitle.clone(),
+            header.stats.clone(),
+            header.subscribed,
+            header.subscription_label.clone(),
+            header.subscriber_count.clone(),
+            header.about_views.clone(),
+        )
     }
 
     fn into_header(self) -> PageHeader {
         PageHeader {
-            collection: self.collection.into_details(),
-            thumbnail: self.thumbnail,
-            wide_thumbnail: self.wide_thumbnail,
-            profile: self.profile,
-            artist: self.artist.map(CachedHeaderArtist::into_artist),
-            artist_thumbnail: self.artist_thumbnail,
-            owner: self.owner,
-            owner_thumbnail: self.owner_thumbnail,
-            subtitle: self.subtitle,
-            stats: self.stats,
+            collection: self.0.into_details(),
+            thumbnail: self.1,
+            wide_thumbnail: (self.2 & 1) != 0,
+            profile: (self.2 & 2) != 0,
+            artist: self.3,
+            artist_thumbnail: self.4,
+            owner: self.5,
+            owner_thumbnail: self.6,
+            subtitle: self.7,
+            stats: self.8,
             shuffle: None,
             mix: None,
             suggestions: None,
             related_playlists: None,
-            subscribed: self.subscribed,
-            subscription_label: self.subscription_label,
-            subscriber_count: self.subscriber_count,
-            about_views: self.about_views,
+            subscribed: self.9,
+            subscription_label: self.10,
+            subscriber_count: self.11,
+            about_views: self.12,
             description_links: Vec::new(),
         }
     }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-enum CachedHeaderArtist {
-    Link(BrowseLink),
-    Text(String),
-}
-
-impl CachedHeaderArtist {
-    fn from_artist(artist: &HeaderArtist) -> Self {
-        match artist {
-            HeaderArtist::Link(link) => Self::Link(link.clone()),
-            HeaderArtist::Text(text) => Self::Text(text.clone()),
-        }
-    }
-
-    fn into_artist(self) -> HeaderArtist {
-        match self {
-            Self::Link(link) => HeaderArtist::Link(link),
-            Self::Text(text) => HeaderArtist::Text(text),
-        }
-    }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct CachedDescriptionSection {
-    title: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    subheader: Option<String>,
-    description: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    footer: Option<String>,
-}
-
-impl CachedDescriptionSection {
-    fn from_section(section: &DescriptionSection) -> Self {
-        Self {
-            title: section.title.clone(),
-            subheader: section.subheader.clone(),
-            description: section.description.clone(),
-            footer: section.footer.clone(),
-        }
-    }
-
-    fn into_section(self) -> DescriptionSection {
-        DescriptionSection {
-            title: self.title,
-            subheader: self.subheader,
-            description: self.description,
-            footer: self.footer,
-        }
-    }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct CachedLibraryFilters {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    clear: Option<BrowseLink>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    chips: Vec<CachedBrowseChoice>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    empty: Option<(String, String)>,
-}
+struct CachedLibraryFilters(
+    Option<BrowseLink>,
+    Vec<BrowseChoice>,
+    Option<(String, String)>,
+);
 
 impl CachedLibraryFilters {
     fn from_filters(filters: &LibraryFilters) -> Self {
-        Self {
-            clear: filters.clear.clone(),
-            chips: filters
-                .chips
-                .iter()
-                .map(CachedBrowseChoice::from_choice)
-                .collect(),
-            empty: filters.empty.clone(),
-        }
+        Self(
+            filters.clear.clone(),
+            filters.chips.clone(),
+            filters.empty.clone(),
+        )
     }
 
     fn into_filters(self) -> LibraryFilters {
         LibraryFilters {
-            clear: self.clear,
-            chips: self
-                .chips
-                .into_iter()
-                .map(CachedBrowseChoice::into_choice)
-                .collect(),
+            clear: self.0,
+            chips: self.1,
             reload_chips: Vec::new(),
             sort: Vec::new(),
-            empty: self.empty,
+            empty: self.2,
         }
     }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct CachedBrowseChoice {
-    label: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    selected: bool,
-    target: BrowseLink,
-}
-
-impl CachedBrowseChoice {
-    fn from_choice(choice: &BrowseChoice) -> Self {
-        Self {
-            label: choice.label.clone(),
-            selected: choice.selected,
-            target: choice.target.clone(),
-        }
-    }
-
-    fn into_choice(self) -> BrowseChoice {
-        BrowseChoice {
-            label: self.label,
-            selected: self.selected,
-            target: self.target,
-        }
-    }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct CachedShelf {
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    strapline: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    title: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    thumbnail: Option<CachedShelfThumbnail>,
-    #[serde(default)]
-    items: Vec<CachedItem>,
-    layout: CachedShelfLayout,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    rows_per_column: Option<NonZeroUsize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    more: Option<CachedShelfMore>,
-}
+struct CachedShelf(
+    String,
+    String,
+    Option<ShelfThumbnail>,
+    Vec<CachedItem>,
+    ShelfLayout,
+    Option<usize>,
+    Option<CachedShelfMore>,
+);
 
 impl CachedShelf {
     fn from_shelf(shelf: &Shelf) -> Self {
-        Self {
-            strapline: shelf.strapline.clone(),
-            title: shelf.title.clone(),
-            thumbnail: shelf.thumbnail.as_ref().map(|thumb| CachedShelfThumbnail {
-                url: thumb.url.clone(),
-                circle: thumb.circle,
-            }),
-            items: shelf.items.iter().map(CachedItem::from_item).collect(),
-            layout: CachedShelfLayout::from_layout(shelf.layout),
-            rows_per_column: shelf.rows_per_column,
-            more: shelf.more.as_ref().map(CachedShelfMore::from_more),
-        }
+        Self(
+            shelf.strapline.clone(),
+            shelf.title.clone(),
+            shelf.thumbnail.clone(),
+            shelf.items.iter().map(CachedItem::from_item).collect(),
+            shelf.layout,
+            shelf.rows_per_column.map(NonZeroUsize::get),
+            shelf.more.as_ref().map(CachedShelfMore::from_more),
+        )
     }
 
     fn into_shelf(self) -> Shelf {
         Shelf {
-            strapline: self.strapline,
-            title: self.title,
-            thumbnail: self.thumbnail.map(|thumb| ShelfThumbnail {
-                url: thumb.url,
-                circle: thumb.circle,
-            }),
-            items: self.items.into_iter().map(CachedItem::into_item).collect(),
-            layout: self.layout.into_layout(),
-            rows_per_column: self.rows_per_column,
-            more: self.more.map(CachedShelfMore::into_more),
-        }
-    }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct CachedShelfThumbnail {
-    url: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    circle: bool,
-}
-
-#[derive(Clone, Copy, Serialize, Deserialize)]
-enum CachedShelfLayout {
-    Cards,
-    SmallCards,
-    Videos,
-    Songs,
-    Featured,
-    Episodes,
-    Grid,
-}
-
-impl CachedShelfLayout {
-    fn from_layout(layout: ShelfLayout) -> Self {
-        match layout {
-            ShelfLayout::Cards => Self::Cards,
-            ShelfLayout::SmallCards => Self::SmallCards,
-            ShelfLayout::Videos => Self::Videos,
-            ShelfLayout::Songs => Self::Songs,
-            ShelfLayout::Featured => Self::Featured,
-            ShelfLayout::Episodes => Self::Episodes,
-            ShelfLayout::Grid => Self::Grid,
-        }
-    }
-
-    fn into_layout(self) -> ShelfLayout {
-        match self {
-            Self::Cards => ShelfLayout::Cards,
-            Self::SmallCards => ShelfLayout::SmallCards,
-            Self::Videos => ShelfLayout::Videos,
-            Self::Songs => ShelfLayout::Songs,
-            Self::Featured => ShelfLayout::Featured,
-            Self::Episodes => ShelfLayout::Episodes,
-            Self::Grid => ShelfLayout::Grid,
+            strapline: self.0,
+            title: self.1,
+            thumbnail: self.2,
+            items: self.3.into_iter().map(CachedItem::into_item).collect(),
+            layout: self.4,
+            rows_per_column: self.5.and_then(NonZeroUsize::new),
+            more: self.6.map(CachedShelfMore::into_more),
         }
     }
 }
@@ -552,24 +355,21 @@ impl CachedShelfLayout {
 #[derive(Clone, Serialize, Deserialize)]
 enum CachedShelfMore {
     Browse(BrowseLink),
-    Play { title: String, watch: WatchTarget },
+    Play(String, WatchTarget),
 }
 
 impl CachedShelfMore {
     fn from_more(more: &ShelfMore) -> Self {
         match more {
             ShelfMore::Browse(link) => Self::Browse(link.clone()),
-            ShelfMore::Play { title, watch } => Self::Play {
-                title: title.clone(),
-                watch: WatchTarget::clone(watch),
-            },
+            ShelfMore::Play { title, watch } => Self::Play(title.clone(), (**watch).clone()),
         }
     }
 
     fn into_more(self) -> ShelfMore {
         match self {
             Self::Browse(link) => ShelfMore::Browse(link),
-            Self::Play { title, watch } => ShelfMore::Play {
+            Self::Play(title, watch) => ShelfMore::Play {
                 title,
                 watch: Arc::new(watch),
             },
@@ -605,289 +405,6 @@ impl CachedItem {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct CachedTrack {
-    track: Track,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    plays: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    watch: Option<WatchTarget>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    rating: Option<crate::catalog::Rating>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    in_library: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    year: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    byline: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    byline_columns: Option<Vec<Vec<CachedCreditRun>>>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    wide_thumbnail: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    rank: Option<CachedChartRank>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    unavailable: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    episode_page_link: Option<BrowseLink>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    episode_show_link: Option<BrowseLink>,
-}
-
-impl CachedTrack {
-    fn from_track(track: &Track) -> Self {
-        let mut sanitized = track.clone();
-        // Keep only public display metadata; drop account-bound tokens and runtime handles.
-        sanitized.details.clear_account_state();
-        Self {
-            plays: track.details.plays.clone(),
-            watch: track.details.watch.as_deref().cloned(),
-            rating: track.details.rating,
-            in_library: track.details.in_library,
-            year: track.details.year.clone(),
-            byline: track.details.byline.clone(),
-            byline_columns: track.details.byline_columns.as_ref().map(|columns| {
-                columns
-                    .iter()
-                    .map(|column| column.iter().map(CachedCreditRun::from_run).collect())
-                    .collect()
-            }),
-            wide_thumbnail: track.details.wide_thumbnail,
-            rank: track.details.rank.as_ref().map(CachedChartRank::from_rank),
-            unavailable: track.details.unavailable,
-            episode_page_link: track
-                .details
-                .episode
-                .as_ref()
-                .and_then(|episode| episode.page_link.clone()),
-            episode_show_link: track
-                .details
-                .episode
-                .as_ref()
-                .and_then(|episode| episode.show_link.clone()),
-            track: sanitized,
-        }
-    }
-
-    fn into_track(self) -> Track {
-        let mut track = self.track;
-        track.details.plays = self.plays;
-        track.details.watch = self.watch.map(Arc::new);
-        track.details.rating = self.rating;
-        track.details.in_library = self.in_library;
-        track.details.year = self.year;
-        track.details.byline = self.byline;
-        track.details.byline_columns = self.byline_columns.map(|columns| {
-            columns
-                .into_iter()
-                .map(|column| column.into_iter().map(CachedCreditRun::into_run).collect())
-                .collect::<Vec<_>>()
-                .into_boxed_slice()
-        });
-        track.details.wide_thumbnail = self.wide_thumbnail;
-        track.details.rank = self.rank.map(CachedChartRank::into_rank);
-        track.details.unavailable = self.unavailable;
-        if let Some(episode) = &mut track.details.episode {
-            episode.page_link = self.episode_page_link;
-            episode.show_link = self.episode_show_link;
-        }
-        track
-    }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct CachedCollection {
-    id: String,
-    title: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    subtitle: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    thumbnail: Option<String>,
-    #[serde(default)]
-    details: CachedCollectionDetails,
-}
-
-impl CachedCollection {
-    fn from_collection(collection: &Collection) -> Self {
-        Self {
-            id: collection.id.clone(),
-            title: collection.title.clone(),
-            subtitle: collection.subtitle.clone(),
-            thumbnail: collection.thumbnail.clone(),
-            details: CachedCollectionDetails::from_details(&collection.details),
-        }
-    }
-
-    fn into_collection(self) -> Collection {
-        Collection {
-            id: self.id,
-            title: self.title,
-            subtitle: self.subtitle,
-            thumbnail: self.thumbnail,
-            details: self.details.into_details(),
-        }
-    }
-}
-
-#[derive(Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-struct CachedCollectionDetails {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    playlist_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    saved: Option<bool>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    editable: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    explicit: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pinned: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    new_release: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    thumbnail_corner: Option<(String, BrowseLink)>,
-    #[serde(skip_serializing_if = "CachedCardControls::is_default")]
-    card: CachedCardControls,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    rank: Option<CachedChartRank>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    subtitle_runs: Vec<CachedCreditRun>,
-}
-
-impl CachedCollectionDetails {
-    fn from_details(details: &CollectionDetails) -> Self {
-        Self {
-            playlist_id: details.playlist_id.clone(),
-            saved: details.saved,
-            editable: details.editable,
-            explicit: details.explicit,
-            pinned: details.pinned,
-            new_release: details.new_release,
-            thumbnail_corner: details.thumbnail_corner.as_deref().cloned(),
-            card: CachedCardControls::from_controls(&details.card),
-            rank: details.rank.as_ref().map(CachedChartRank::from_rank),
-            subtitle_runs: details
-                .subtitle_runs
-                .iter()
-                .map(CachedCreditRun::from_run)
-                .collect(),
-        }
-    }
-
-    fn into_details(self) -> CollectionDetails {
-        CollectionDetails {
-            play: None,
-            shuffle: None,
-            playlist_shuffle: None,
-            mix: None,
-            playlist_id: self.playlist_id,
-            saved: self.saved,
-            editable: self.editable,
-            explicit: self.explicit,
-            pinned: self.pinned,
-            new_release: self.new_release,
-            thumbnail_corner: self.thumbnail_corner.map(Arc::new),
-            card: self.card.into_controls(),
-            rank: self.rank.map(CachedChartRank::into_rank),
-            subtitle_runs: self
-                .subtitle_runs
-                .into_iter()
-                .map(CachedCreditRun::into_run)
-                .collect(),
-        }
-    }
-}
-
-#[derive(Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-struct CachedCardControls {
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    actions: Vec<CachedCardAction>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    chevron: bool,
-}
-
-impl CachedCardControls {
-    fn is_default(&self) -> bool {
-        self.actions.is_empty() && !self.chevron
-    }
-
-    fn from_controls(controls: &CardControls) -> Self {
-        Self {
-            actions: controls
-                .actions
-                .iter()
-                .map(|action| match action {
-                    CardAction::Play => CachedCardAction::Play,
-                    CardAction::Shuffle => CachedCardAction::Shuffle,
-                    CardAction::Mix => CachedCardAction::Mix,
-                })
-                .collect(),
-            chevron: controls.chevron,
-        }
-    }
-
-    fn into_controls(self) -> CardControls {
-        CardControls {
-            actions: self
-                .actions
-                .into_iter()
-                .map(|action| match action {
-                    CachedCardAction::Play => CardAction::Play,
-                    CachedCardAction::Shuffle => CardAction::Shuffle,
-                    CachedCardAction::Mix => CardAction::Mix,
-                })
-                .collect(),
-            chevron: self.chevron,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Serialize, Deserialize)]
-enum CachedCardAction {
-    Play,
-    Shuffle,
-    Mix,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct CachedChartRank {
-    position: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    movement: Option<CachedChartMovement>,
-}
-
-impl CachedChartRank {
-    fn from_rank(rank: &ChartRank) -> Self {
-        Self {
-            position: rank.position.clone(),
-            movement: rank.movement.map(|movement| match movement {
-                ChartMovement::Up => CachedChartMovement::Up,
-                ChartMovement::Down => CachedChartMovement::Down,
-                ChartMovement::Same => CachedChartMovement::Same,
-            }),
-        }
-    }
-
-    fn into_rank(self) -> ChartRank {
-        ChartRank {
-            position: self.position,
-            movement: self.movement.map(|movement| match movement {
-                CachedChartMovement::Up => ChartMovement::Up,
-                CachedChartMovement::Down => ChartMovement::Down,
-                CachedChartMovement::Same => ChartMovement::Same,
-            }),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Serialize, Deserialize)]
-enum CachedChartMovement {
-    Up,
-    Down,
-    Same,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
 enum CachedCreditRun {
     Plain(String),
     Link(BrowseLink),
@@ -905,6 +422,153 @@ impl CachedCreditRun {
         match self {
             Self::Plain(text) => CreditRun::Plain(text),
             Self::Link(link) => CreditRun::Link(link),
+        }
+    }
+}
+
+/// Reuses `Track`'s existing serde impl (which already skips all mutation tokens,
+/// watch targets, and session fields) and stores only the extra public display fields.
+#[derive(Clone, Serialize, Deserialize)]
+struct CachedTrack(
+    Track,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<Vec<Vec<CachedCreditRun>>>,
+    Option<ChartRank>,
+    Option<Rating>,
+    Option<bool>,
+    u8,
+    Option<BrowseLink>,
+    Option<BrowseLink>,
+);
+
+impl CachedTrack {
+    fn from_track(track: &Track) -> Self {
+        let mut clean = track.clone();
+        clean.details.clear_account_state();
+        let d = &track.details;
+        let flags = u8::from(d.wide_thumbnail) | (u8::from(d.unavailable) << 1);
+        let (page_link, show_link) = d.episode.as_ref().map_or((None, None), |ep| {
+            (ep.page_link.clone(), ep.show_link.clone())
+        });
+        Self(
+            clean,
+            d.plays.clone(),
+            d.year.clone(),
+            d.byline.clone(),
+            d.byline_columns.as_ref().map(|cols| {
+                cols.iter()
+                    .map(|col| col.iter().map(CachedCreditRun::from_run).collect())
+                    .collect()
+            }),
+            d.rank.clone(),
+            d.rating,
+            d.in_library,
+            flags,
+            page_link,
+            show_link,
+        )
+    }
+
+    fn into_track(self) -> Track {
+        let mut track = self.0;
+        track.details.plays = self.1;
+        track.details.year = self.2;
+        track.details.byline = self.3;
+        track.details.byline_columns = self.4.map(|cols| {
+            cols.into_iter()
+                .map(|col| col.into_iter().map(CachedCreditRun::into_run).collect())
+                .collect::<Vec<_>>()
+                .into_boxed_slice()
+        });
+        track.details.rank = self.5;
+        track.details.rating = self.6;
+        track.details.in_library = self.7;
+        track.details.wide_thumbnail = (self.8 & 1) != 0;
+        track.details.unavailable = (self.8 & 2) != 0;
+        if let Some(ep) = &mut track.details.episode {
+            ep.page_link = self.9;
+            ep.show_link = self.10;
+        }
+        track
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct CachedCollectionDetails(
+    CollectionDetails,
+    u8,
+    Option<(String, BrowseLink)>,
+    CardControls,
+    Option<ChartRank>,
+    Vec<CachedCreditRun>,
+);
+
+impl CachedCollectionDetails {
+    fn from_details(d: &CollectionDetails) -> Self {
+        let flags = u8::from(d.editable)
+            | (u8::from(d.explicit) << 1)
+            | (u8::from(d.pinned) << 2)
+            | (u8::from(d.new_release) << 3);
+        Self(
+            CollectionDetails {
+                playlist_id: d.playlist_id.clone(),
+                saved: d.saved,
+                ..Default::default()
+            },
+            flags,
+            d.thumbnail_corner.as_ref().map(|c| (**c).clone()),
+            d.card.clone(),
+            d.rank.clone(),
+            d.subtitle_runs
+                .iter()
+                .map(CachedCreditRun::from_run)
+                .collect(),
+        )
+    }
+
+    fn into_details(self) -> CollectionDetails {
+        let mut details = self.0;
+        details.editable = (self.1 & 1) != 0;
+        details.explicit = (self.1 & 2) != 0;
+        details.pinned = (self.1 & 4) != 0;
+        details.new_release = (self.1 & 8) != 0;
+        details.thumbnail_corner = self.2.map(Arc::new);
+        details.card = self.3;
+        details.rank = self.4;
+        details.subtitle_runs = self.5.into_iter().map(CachedCreditRun::into_run).collect();
+        details
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct CachedCollection(
+    String,
+    String,
+    String,
+    Option<String>,
+    CachedCollectionDetails,
+);
+
+impl CachedCollection {
+    fn from_collection(c: &Collection) -> Self {
+        Self(
+            c.id.clone(),
+            c.title.clone(),
+            c.subtitle.clone(),
+            c.thumbnail.clone(),
+            CachedCollectionDetails::from_details(&c.details),
+        )
+    }
+
+    fn into_collection(self) -> Collection {
+        Collection {
+            id: self.0,
+            title: self.1,
+            subtitle: self.2,
+            thumbnail: self.3,
+            details: self.4.into_details(),
         }
     }
 }

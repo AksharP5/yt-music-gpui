@@ -450,7 +450,7 @@ pub struct CollectionDetails {
 }
 
 /// The buttons on a top search result, which vary by kind on the web.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardControls {
     /// The service's buttons in order; the first is filled.
     pub actions: Vec<CardAction>,
@@ -459,7 +459,7 @@ pub struct CardControls {
     pub chevron: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CardAction {
     Play,
     Shuffle,
@@ -467,13 +467,13 @@ pub enum CardAction {
 }
 
 /// A chart row's position and how it moved since the previous chart.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChartRank {
     pub position: String,
     pub movement: Option<ChartMovement>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChartMovement {
     Up,
     Down,
@@ -626,7 +626,7 @@ impl BrowseLink {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BrowseChoice {
     pub label: String,
     pub selected: bool,
@@ -696,7 +696,7 @@ impl Item {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShelfThumbnail {
     pub url: String,
     pub circle: bool,
@@ -736,7 +736,7 @@ impl ShelfMore {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ShelfLayout {
     #[default]
     Cards,
@@ -752,7 +752,7 @@ pub enum ShelfLayout {
     Grid,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum HeaderArtist {
     Link(BrowseLink),
     Text(String),
@@ -923,7 +923,7 @@ pub(crate) struct PlaylistSuggestions {
     pub auto_reload_when_empty: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DescriptionSection {
     pub title: String,
     pub subheader: Option<String>,
