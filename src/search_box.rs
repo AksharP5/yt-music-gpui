@@ -179,6 +179,15 @@ impl SearchBox {
                 || (self.session.is_none() && self.typed.trim().is_empty()))
     }
 
+    /// Whether an open suggestions dropdown currently lists an item with `url`.
+    pub(crate) fn displays_thumbnail(&self, url: &str) -> bool {
+        self.open
+            && self.suggestions.iter().any(|suggestion| match suggestion {
+                Suggestion::Item(item) => item.thumbnail() == Some(url),
+                Suggestion::Query { .. } => false,
+            })
+    }
+
     /// Whether the field or its clear button has focus.
     pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
         self.focus_handle(cx).is_focused(window) || self.clear_focus.is_focused(window)
