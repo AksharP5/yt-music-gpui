@@ -18,7 +18,7 @@ pub(in crate::app) enum Route {
     Library(Section),
 }
 impl Route {
-    fn same_page(&self, other: &Self) -> bool {
+    pub(in crate::app) fn same_page(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Home, Self::Browse(link)) | (Self::Browse(link), Self::Home) => {
                 link.id == "FEmusic_home" && link.params.is_none() && link.chart_country.is_none()
@@ -29,12 +29,25 @@ impl Route {
                     && link.chart_country.is_none()
             }
             (left, right) if left.is_history() && right.is_history() => true,
+            (left, right) if left.is_liked() && right.is_liked() => true,
+            (left, right) if left.is_saved_episodes() && right.is_saved_episodes() => true,
             (Self::Browse(left), Self::Browse(right)) => {
                 left.id == right.id
                     && left.params == right.params
                     && left.chart_country == right.chart_country
             }
             _ => self == other,
+        }
+    }
+
+    /// The browse ID of a collection page, including signed-in auto playlists
+    /// (`Liked Music` / `VLLM` and `Episodes for Later` / `VLSE`).
+    pub(in crate::app) fn collection_browse_id(&self, signed_in: bool) -> Option<&str> {
+        match self {
+            Self::Browse(link) => Some(&link.id),
+            Self::Liked | Self::Library(Section::Liked) if signed_in => Some(LIKED_MUSIC_ID),
+            Self::Library(Section::Episodes) if signed_in => Some(SAVED_EPISODES_ID),
+            _ => None,
         }
     }
 
@@ -98,6 +111,28 @@ impl Route {
                 self,
                 Self::Browse(link)
                     if Section::from_browse_id(&link.id) == Some(Section::History)
+                        && link.params.is_none()
+                        && link.chart_country.is_none()
+            )
+    }
+
+    pub(in crate::app) fn is_liked(&self) -> bool {
+        matches!(self, Self::Liked | Self::Library(Section::Liked))
+            || matches!(
+                self,
+                Self::Browse(link)
+                    if link.id == LIKED_MUSIC_ID
+                        && link.params.is_none()
+                        && link.chart_country.is_none()
+            )
+    }
+
+    pub(in crate::app) fn is_saved_episodes(&self) -> bool {
+        matches!(self, Self::Library(Section::Episodes))
+            || matches!(
+                self,
+                Self::Browse(link)
+                    if link.id == SAVED_EPISODES_ID
                         && link.params.is_none()
                         && link.chart_country.is_none()
             )
@@ -573,6 +608,7 @@ pub(in crate::app) struct NavigationState {
     pub(in crate::app) fetched_at: Option<Instant>,
     pub(in crate::app) coverage: sync::PageCoverage,
     pub(in crate::app) page_error: Option<String>,
+    page_custom_reload: bool,
     pub(in crate::app) detail_list: DetailList,
     pub(in crate::app) shelf_scroll: HashMap<usize, ScrollHandle>,
     related: Option<Box<suggestions::Suggestions>>,
@@ -626,7 +662,6 @@ impl Music {
             Query::Library(section)
                 if self.account.is_some()
                     && self.route.library_section() == Some(*section)
-                    && self.page.selected_sort().is_none()
                     && self
                         .page
                         .podcast
@@ -1040,11 +1075,26 @@ impl Music {
         self.row_item(index).and_then(Route::of_item)
     }
 
-    /// Where a link to `route` goes. A guest's Liked Music is the local list of liked songs.
+    /// Where a link to `route` goes. Liked Music and signed-in Episodes for Later
+    /// normalize to their canonical library routes so sidebar and Library links share
+    /// state, active highlight, and cache.
     fn destination(&self, route: Route) -> Route {
         match route {
-            Route::Browse(link) if self.account.is_none() && link.id == LIKED_MUSIC_ID => {
+            Route::Browse(link)
+                if link.id == LIKED_MUSIC_ID
+                    && link.params.is_none()
+                    && link.chart_country.is_none() =>
+            {
                 Route::Liked
+            }
+            Route::Library(Section::Liked) => Route::Liked,
+            Route::Browse(link)
+                if self.account.is_some()
+                    && link.id == SAVED_EPISODES_ID
+                    && link.params.is_none()
+                    && link.chart_country.is_none() =>
+            {
+                Route::Library(Section::Episodes)
             }
             route => route,
         }
@@ -1225,6 +1275,7 @@ impl Music {
             fetched_at: self.sync.page_fetched_at,
             coverage: self.sync.page_coverage,
             page_error: self.sync.page_error.take(),
+            page_custom_reload: self.sync.page_custom_reload,
             related,
             shelf_scroll: std::mem::take(&mut self.shelf_scroll),
             detail_list: std::mem::replace(&mut self.detail_list, DetailList::new()),
@@ -1243,6 +1294,7 @@ impl Music {
         self.shelf_scroll.clear();
         self.sync.page_fetched_at = None;
         self.sync.page_from_disk = false;
+        self.sync.page_custom_reload = false;
         self.sync.page_reload = None;
         self.sync.page_coverage = sync::PageCoverage::default();
         self.sync.page_error = None;
@@ -1548,6 +1600,7 @@ impl Music {
             self.page = Arc::unwrap_or_clone(page);
             self.sync.page_fetched_at = state.fetched_at;
             self.sync.page_from_disk = false;
+            self.sync.page_custom_reload = state.page_custom_reload;
             self.sync.page_coverage = state.coverage;
             self.sync.page_error = state.page_error;
             self.error = self.sync.page_error.clone();
@@ -1784,6 +1837,7 @@ impl Music {
                         sync::merge_page(&mut self.page, page, &mut self.sync.page_coverage);
                     }
                     self.sync.page_from_disk = false;
+                    self.sync.page_custom_reload = false;
                     self.catalog_requests.cancel(CatalogTarget::Page);
                     self.rebuild_rows();
                     if !was_blank {
@@ -1882,6 +1936,15 @@ impl Music {
                 let revalidate = explicit_revalidate || (!append && self.sync.page_from_disk);
                 if !append {
                     self.sync.page_from_disk = false;
+                    let inner_reload = matches!(
+                        &result.job.query,
+                        Query::Revalidate(inner) if matches!(inner.as_ref(), Query::Reload(_))
+                    );
+                    if matches!(result.job.query, Query::Reload(_)) {
+                        self.sync.page_custom_reload = true;
+                    } else if !inner_reload {
+                        self.sync.page_custom_reload = false;
+                    }
                 }
                 // Sorting an artist's Show all table can return the underlying playlist's cover.
                 if matches!(result.job.query, Query::Reload(_)) && self.song_table() {
@@ -2442,6 +2505,7 @@ fn local_section(id: &str) -> Section {
 }
 
 pub(super) const LIKED_MUSIC_ID: &str = "VLLM";
+const SAVED_EPISODES_ID: &str = "VLSE";
 
 pub(super) fn guest_collections(saved: &[Collection]) -> impl Iterator<Item = &Collection> {
     saved
@@ -2624,5 +2688,53 @@ mod tests {
             ..album
         };
         assert!(!Arc::ptr_eq(&first, &seed(&mut requests, other)));
+    }
+
+    #[test]
+    fn auto_playlist_routes_share_collection_browse_id_and_same_page() {
+        let vllm = Route::Browse(BrowseLink::new("VLLM", "Liked Music"));
+        let vlse = Route::Browse(BrowseLink::new("VLSE", "Episodes for Later"));
+        let custom = Route::Browse(BrowseLink::new("VLPL123", "My Playlist"));
+
+        // Signed-in auto-playlist routes resolve to their canonical browse IDs.
+        assert_eq!(Route::Liked.collection_browse_id(true), Some("VLLM"));
+        assert_eq!(
+            Route::Library(Section::Liked).collection_browse_id(true),
+            Some("VLLM")
+        );
+        assert_eq!(
+            Route::Library(Section::Episodes).collection_browse_id(true),
+            Some("VLSE")
+        );
+        assert_eq!(vllm.collection_browse_id(true), Some("VLLM"));
+        assert_eq!(vlse.collection_browse_id(true), Some("VLSE"));
+        assert_eq!(custom.collection_browse_id(true), Some("VLPL123"));
+        assert_eq!(Route::Home.collection_browse_id(true), None);
+        assert_eq!(
+            Route::Library(Section::Playlists).collection_browse_id(true),
+            None
+        );
+
+        // Guests keep local Liked Music / Library routes distinct from server collections.
+        assert_eq!(Route::Liked.collection_browse_id(false), None);
+        assert_eq!(
+            Route::Library(Section::Liked).collection_browse_id(false),
+            None
+        );
+        assert_eq!(
+            Route::Library(Section::Episodes).collection_browse_id(false),
+            None
+        );
+        assert_eq!(custom.collection_browse_id(false), Some("VLPL123"));
+
+        // same_page unifies Liked Music variants and Episodes for Later variants.
+        assert!(Route::Liked.same_page(&vllm));
+        assert!(vllm.same_page(&Route::Liked));
+        assert!(Route::Liked.same_page(&Route::Library(Section::Liked)));
+        assert!(vllm.same_page(&Route::Library(Section::Liked)));
+        assert!(Route::Library(Section::Episodes).same_page(&vlse));
+        assert!(vlse.same_page(&Route::Library(Section::Episodes)));
+        assert!(!Route::Liked.same_page(&vlse));
+        assert!(!Route::Liked.same_page(&custom));
     }
 }

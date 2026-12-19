@@ -224,9 +224,9 @@ impl Music {
         }
     }
 
-    pub(in crate::app) fn resume_autoplay(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::app) fn resume_autoplay(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(PendingAdvance::Autoplay(intent)) = self.pending_advance else {
-            return;
+            return false;
         };
         let autoplay = self.library.music_autoplay();
         if self.library.queue.advance_with_autoplay(
@@ -238,7 +238,7 @@ impl Music {
         ) {
             self.pending_advance = None;
             self.follow_queue_selection(intent.playback, cx);
-            return;
+            return true;
         }
         // A page of only disliked recommendations moves on to the next page.
         if self.radio_request.is_none() && self.watch_pending.is_none() && self.radio.is_some() {
@@ -250,6 +250,7 @@ impl Music {
             self.pending_advance = None;
             self.playback = Playback::Stopped;
         }
+        false
     }
 
     pub(in crate::app) fn playback_result(
@@ -543,9 +544,13 @@ impl Music {
         self.pending_advance = None;
         self.reset_radio();
         self.now_playing = None;
-        let request = match &self.route {
-            Route::Search(search) => PageRequest::Search(search.clone()),
-            Route::Browse(link) => PageRequest::for_page(&link.id),
+        let browse_id = self
+            .route
+            .collection_browse_id(self.account.is_some())
+            .map(str::to_owned);
+        let request = match (&self.route, browse_id.as_deref()) {
+            (Route::Search(search), _) => PageRequest::Search(search.clone()),
+            (_, Some(id)) => PageRequest::for_page(id),
             _ => PageRequest::Browse,
         };
         let session = self.account.as_ref().map(|account| account.session.clone());
@@ -558,10 +563,10 @@ impl Music {
         );
         self.open_player_on_queue = false;
         self.player_open = self.library.queue.current().is_some();
-        if let Route::Browse(link) = &self.route {
+        if let Some(id) = browse_id.as_deref() {
             self.library.queue.collection = self.page.header.as_ref().and_then(|header| {
                 queue_source::CollectionPlayback::new(
-                    &link.id,
+                    id,
                     &header.collection,
                     PlaybackOrder::Original,
                 )
@@ -939,7 +944,11 @@ impl Music {
         self.advance_queue(QueueAdvance { natural, playback }, cx);
     }
 
-    pub(in crate::app) fn advance_queue(&mut self, intent: QueueAdvance, cx: &mut Context<Self>) {
+    pub(in crate::app) fn advance_queue(
+        &mut self,
+        intent: QueueAdvance,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let autoplay = self.library.music_autoplay();
         let pending = self.watch_pending.as_ref().map(|pending| &pending.request);
         let wait_for_queue = pending.is_some_and(PlaybackQuery::replaces_queue)
@@ -966,56 +975,61 @@ impl Music {
             )
         {
             self.follow_queue_selection(intent.playback, cx);
+            return true;
+        }
+        self.stop_stream();
+        self.playback = Playback::Stopped;
+        self.position = if intent.natural {
+            self.transport().duration
         } else {
-            self.stop_stream();
-            self.playback = Playback::Stopped;
-            self.position = self.transport().duration;
-            self.notice = None;
-            if wait_for_queue {
-                self.pending_advance = Some(PendingAdvance::Queue {
-                    intent,
-                    failed: false,
-                });
-                self.playback = intent.waiting_playback();
-                self.notice = Some("Loading more queued songs".into());
-                self.notify_playback(cx);
-                return;
-            }
-            if self.library.queue.incomplete {
-                self.take_autoplay_advance();
-                let session = self.account.as_ref().map(|account| &account.session);
-                self.queue_source.restore(&mut self.library.queue, session);
-                let error = self.queue_source.error().map(str::to_owned);
-                let retry = !intent.natural || self.queue_source.retryable_failure();
-                match self.queue_source.load(session, retry) {
-                    Ok(true) => {
-                        if self.error == error {
-                            self.error = None;
-                        }
-                        self.pending_advance = Some(PendingAdvance::Queue {
-                            intent,
-                            failed: false,
-                        });
-                        self.playback = intent.waiting_playback();
-                        self.notice = Some("Loading more queued songs".into());
+            0.
+        };
+        self.notice = None;
+        if wait_for_queue {
+            self.pending_advance = Some(PendingAdvance::Queue {
+                intent,
+                failed: false,
+            });
+            self.playback = intent.waiting_playback();
+            self.notice = Some("Loading more queued songs".into());
+            self.notify_playback(cx);
+            return false;
+        }
+        if self.library.queue.incomplete {
+            self.take_autoplay_advance();
+            let session = self.account.as_ref().map(|account| &account.session);
+            self.queue_source.restore(&mut self.library.queue, session);
+            let error = self.queue_source.error().map(str::to_owned);
+            let retry = !intent.natural || self.queue_source.retryable_failure();
+            match self.queue_source.load(session, retry) {
+                Ok(true) => {
+                    if self.error == error {
+                        self.error = None;
                     }
-                    Ok(false) => {
-                        self.error = Some(
-                            "Open the page this queue came from to load the rest of it.".into(),
-                        )
-                    }
-                    Err(error) => self.error = Some(error),
+                    self.pending_advance = Some(PendingAdvance::Queue {
+                        intent,
+                        failed: false,
+                    });
+                    self.playback = intent.waiting_playback();
+                    self.notice = Some("Loading more queued songs".into());
                 }
-                self.notify_playback(cx);
-                return;
-            }
-            if autoplay {
-                self.pending_advance = Some(PendingAdvance::Autoplay(intent));
-                self.extend_autoplay(cx);
-                self.resume_autoplay(cx);
+                Ok(false) => {
+                    self.error =
+                        Some("Open the page this queue came from to load the rest of it.".into())
+                }
+                Err(error) => self.error = Some(error),
             }
             self.notify_playback(cx);
+            return false;
         }
+        let mut advanced = false;
+        if autoplay {
+            self.pending_advance = Some(PendingAdvance::Autoplay(intent));
+            self.extend_autoplay(cx);
+            advanced = self.resume_autoplay(cx);
+        }
+        self.notify_playback(cx);
+        advanced
     }
 
     pub(in crate::app) fn previous(&mut self, cx: &mut Context<Self>) {
@@ -1118,7 +1132,7 @@ impl Music {
             && self.sync.page_fetched_at.is_some()
             && self.sync.page_error.is_none()
             && !self.catalog_requests.is_loading(CatalogTarget::Page))
-        .then_some((&self.route, &self.page));
+        .then_some((&self.route, &self.page, self.account.is_some()));
         let load = collection_track_task(displayed, &link, || {
             let session = self.account.as_ref().map(|account| account.session.clone());
             let shared = self.session.clone();
@@ -1184,6 +1198,7 @@ impl Music {
             return;
         }
         self.cancel_queue_drag();
+        let previous_id = self.library.queue.current().map(|track| track.id.clone());
         let removed_current = self.library.queue.remove(index);
         // The visible rows still belong to the old queue. Only Next should
         // advance past the first song of the pending replacement.
@@ -1196,6 +1211,7 @@ impl Music {
             self.clear_queue(cx);
             return;
         }
+        let mut stopped_without_advance = false;
         if removed_current {
             // Continue from the row before it, as Next would, so the last row
             // reaches Autoplay or Repeat All instead of replaying the one above.
@@ -1216,7 +1232,7 @@ impl Music {
                 .pending_advance
                 .take()
                 .map_or(self.playback, |pending| pending.intent().playback);
-            self.advance_queue(
+            stopped_without_advance = !self.advance_queue(
                 QueueAdvance {
                     natural: false,
                     playback,
@@ -1225,6 +1241,15 @@ impl Music {
             );
         }
         self.queue_changed(cx);
+        if stopped_without_advance
+            && self.playback == Playback::Stopped
+            && self.pending_advance.is_none()
+            && let Some(current) = self.library.queue.current()
+            && Some(current.id.as_str()) != previous_id.as_deref()
+        {
+            self.load_current_details(cx);
+            self.refresh_current_account(cx);
+        }
     }
 }
 
@@ -1235,14 +1260,18 @@ pub(in crate::app) enum CollectionTrackSource {
 }
 
 fn collection_track_task(
-    displayed: Option<(&Route, &Page)>,
+    displayed: Option<(&Route, &Page, bool)>,
     target: &BrowseLink,
     fetch: impl FnOnce() -> Task<anyhow::Result<Vec<Track>>>,
 ) -> Task<anyhow::Result<Vec<Track>>> {
-    if let Some((Route::Browse(link), page)) = displayed
-        && link.id == target.id
-        && link.params == target.params
-        && link.chart_country == target.chart_country
+    if let Some((route, page, signed_in)) = displayed
+        && route.collection_browse_id(signed_in) == Some(target.id.as_str())
+        && match route {
+            Route::Browse(link) => {
+                link.params == target.params && link.chart_country == target.chart_country
+            }
+            _ => target.params.is_none() && target.chart_country.is_none(),
+        }
         && page.header.is_some()
         && page.continuation.is_none()
         && !page.retained_previous_tail
@@ -1296,13 +1325,16 @@ mod collection_track_requests {
         let mut merged = complete.clone();
         merged.retained_previous_tail = true;
         let mut requests = 0;
+        let liked = BrowseLink::new("VLLM", "Liked Music");
         for (shown, target, expected_requests) in [
-            (Some((&route, &complete)), &playlist, 0),
-            (Some((&album_route, &album_page)), &album, 0),
-            (Some((&route, &partial)), &playlist, 1),
-            (Some((&route, &sorted)), &playlist, 1),
-            (Some((&route, &merged)), &playlist, 1),
-            (Some((&route, &complete)), &album, 1),
+            (Some((&route, &complete, false)), &playlist, 0),
+            (Some((&album_route, &album_page, false)), &album, 0),
+            (Some((&Route::Liked, &complete, true)), &liked, 0),
+            (Some((&Route::Liked, &complete, false)), &liked, 1),
+            (Some((&route, &partial, false)), &playlist, 1),
+            (Some((&route, &sorted, false)), &playlist, 1),
+            (Some((&route, &merged, false)), &playlist, 1),
+            (Some((&route, &complete, false)), &album, 1),
             (None, &playlist, 1),
         ] {
             let before = requests;

@@ -288,6 +288,20 @@ impl SongMenu {
     }
 }
 
+fn merge_current_track_account_state(track: &mut Track, current: &Track) {
+    if current.details.rating.is_some() {
+        track.details.rating = current.details.rating;
+    }
+    if current.details.in_library.is_some()
+        || current.details.add_library.is_some()
+        || current.details.remove_library.is_some()
+    {
+        track.details.in_library = current.details.in_library;
+        track.details.add_library = current.details.add_library.clone();
+        track.details.remove_library = current.details.remove_library.clone();
+    }
+}
+
 impl Music {
     pub(super) fn song_menu_actions(
         &self,
@@ -305,17 +319,15 @@ impl Music {
                 .current()
                 .filter(|current| current.id == track.id)
         {
-            track.details.rating = current.details.rating;
-            track.details.in_library = current.details.in_library;
-            track.details.add_library = current.details.add_library.clone();
-            track.details.remove_library = current.details.remove_library.clone();
+            merge_current_track_account_state(&mut track, current);
         }
         let queued = queue_entry
             .filter(|entry| entry.belongs_to(&self.library.queue.tracks))
             .cloned();
-        let playlist = match (&self.route, index) {
-            (Route::Browse(link), Some(index)) if self.page.editable => Some(PlaylistMenuRow {
-                id: link.id.clone(),
+        let current_page = self.route.collection_browse_id(signed_in);
+        let playlist = match (current_page, index) {
+            (Some(id), Some(index)) if self.page.editable => Some(PlaylistMenuRow {
+                id: id.to_owned(),
                 moves: playlist_move_targets(
                     &self.row_items().collect::<Vec<_>>(),
                     index,
@@ -323,10 +335,6 @@ impl Music {
                 )
                 .map(|target| target.map(|before| before.map(str::to_owned))),
             }),
-            _ => None,
-        };
-        let current_page = match &self.route {
-            Route::Browse(link) => Some(link.id.as_str()),
             _ => None,
         };
         let card = index.is_some_and(|mut remaining| {
@@ -375,8 +383,8 @@ impl Music {
 
 #[cfg(test)]
 mod tests {
-    use super::{MenuPlace, SongAction::*, song_actions};
-    use crate::catalog::Track;
+    use super::{MenuPlace, SongAction::*, merge_current_track_account_state, song_actions};
+    use crate::catalog::{Rating, Track};
 
     fn song(id: &str) -> Track {
         Track {
@@ -614,5 +622,43 @@ mod tests {
                 Share
             ]
         );
+    }
+
+    #[test]
+    fn unloaded_current_track_does_not_wipe_row_library_tokens_or_rating() {
+        let mut row = song("TUVcZfQe-Kw");
+        row.details.rating = Some(Rating::Like);
+        row.details.in_library = Some(false);
+        row.details.add_library = Some("add-token".into());
+
+        // Current queue track before watch details arrive has no rating or library tokens.
+        let unloaded_current = song("TUVcZfQe-Kw");
+        merge_current_track_account_state(&mut row, &unloaded_current);
+        assert_eq!(row.details.rating, Some(Rating::Like));
+        assert_eq!(row.details.in_library, Some(false));
+        assert_eq!(row.details.add_library.as_deref(), Some("add-token"));
+        assert!(
+            song_actions(
+                &row,
+                MenuPlace {
+                    signed_in: true,
+                    page_row: true,
+                    current_page: Some("VLLM"),
+                    ..Default::default()
+                }
+            )
+            .contains(&Library)
+        );
+
+        // Once watch details load on the current track, fresher state overwrites the row.
+        let mut loaded_current = song("TUVcZfQe-Kw");
+        loaded_current.details.rating = Some(Rating::Dislike);
+        loaded_current.details.in_library = Some(true);
+        loaded_current.details.remove_library = Some("remove-token".into());
+        merge_current_track_account_state(&mut row, &loaded_current);
+        assert_eq!(row.details.rating, Some(Rating::Dislike));
+        assert_eq!(row.details.in_library, Some(true));
+        assert_eq!(row.details.add_library, None);
+        assert_eq!(row.details.remove_library.as_deref(), Some("remove-token"));
     }
 }

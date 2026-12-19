@@ -944,20 +944,27 @@ impl Drop for PageCache {
     }
 }
 
+fn load_startup_page_in(directory: &Path, scope: &CacheScope, key: CacheKey) -> Option<Page> {
+    match read_entry::<CachedPageData>(directory, scope, key) {
+        ReadOutcome::Hit(data) => Some(data.into_page()),
+        ReadOutcome::Miss | ReadOutcome::ScopeMismatch => None,
+    }
+}
+
+fn load_startup_sidebar_in(directory: &Path, scope: &CacheScope) -> Option<CachedSidebar> {
+    match read_entry::<CachedSidebarData>(directory, scope, CacheKey::Sidebar) {
+        ReadOutcome::Hit(data) => Some(data.into_sidebar()),
+        ReadOutcome::Miss | ReadOutcome::ScopeMismatch => None,
+    }
+}
+
 /// Pre-window startup read for a cached page; bypasses disk when `YTM_PERF_HOME` is set.
 pub(crate) fn load_startup_page(scope: &CacheScope, key: CacheKey) -> Option<Page> {
     if std::env::var_os("YTM_PERF_HOME").is_some() {
         return None;
     }
     let directory = default_directory()?;
-    match read_entry::<CachedPageData>(&directory, scope, key) {
-        ReadOutcome::Hit(data) => Some(data.into_page()),
-        ReadOutcome::Miss => None,
-        ReadOutcome::ScopeMismatch => {
-            wipe_directory(&directory);
-            None
-        }
-    }
+    load_startup_page_in(&directory, scope, key)
 }
 
 /// Pre-window startup read for cached sidebar playlists; bypasses disk when `YTM_PERF_HOME` is set.
@@ -966,14 +973,7 @@ pub(crate) fn load_startup_sidebar(scope: &CacheScope) -> Option<CachedSidebar> 
         return None;
     }
     let directory = default_directory()?;
-    match read_entry::<CachedSidebarData>(&directory, scope, CacheKey::Sidebar) {
-        ReadOutcome::Hit(data) => Some(data.into_sidebar()),
-        ReadOutcome::Miss => None,
-        ReadOutcome::ScopeMismatch => {
-            wipe_directory(&directory);
-            None
-        }
-    }
+    load_startup_sidebar_in(&directory, scope)
 }
 
 fn default_directory() -> Option<PathBuf> {
@@ -1868,5 +1868,31 @@ mod tests {
         cache.ensure_scope(&account_b);
         assert!(!pages_dir.exists());
         assert!(!cache.has_entry(&account_a, CacheKey::Home));
+    }
+
+    #[test]
+    fn startup_reads_return_none_without_wiping_on_scope_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let pages_dir = dir.path().join("pages");
+        let account_a = CacheScope::for_identity("startup-a");
+        let account_b = CacheScope::for_identity("startup-b");
+        let cache = PageCache::open_in(pages_dir.clone());
+
+        cache.save_page(account_a.clone(), CacheKey::Home, &sample_home_page(), None);
+        cache.save_sidebar(
+            account_a.clone(),
+            &[sample_collection("VL1", "Keep me")],
+            true,
+        );
+        cache.flush();
+
+        // Speculative startup reads for another scope must return None without wiping
+        // the directory outside PageCache::io_lock.
+        assert!(load_startup_page_in(&pages_dir, &account_b, CacheKey::Home).is_none());
+        assert!(load_startup_sidebar_in(&pages_dir, &account_b).is_none());
+        assert!(pages_dir.join(CacheKey::Home.filename()).is_file());
+        assert!(pages_dir.join(CacheKey::Sidebar.filename()).is_file());
+        assert!(load_startup_page_in(&pages_dir, &account_a, CacheKey::Home).is_some());
+        assert!(load_startup_sidebar_in(&pages_dir, &account_a).is_some());
     }
 }

@@ -11,6 +11,7 @@ pub(in crate::app) struct SyncState {
     pub has_saved_episodes: bool,
     pub sidebar_loaded: bool,
     pub page_from_disk: bool,
+    pub page_custom_reload: bool,
     pub disk_cache_session_generation: u64,
     pub disk_cache_consumed: HashSet<crate::page_cache::CacheKey>,
     pub rating_edits: HashMap<String, RatingEdit>,
@@ -92,7 +93,9 @@ impl PlaylistRefresh {
     }
 
     fn matches(&self, route: &Route) -> bool {
-        matches!(route, Route::Browse(link) if link.id.trim_start_matches("VL") == self.id)
+        route
+            .collection_browse_id(true)
+            .is_some_and(|id| id.trim_start_matches("VL") == self.id)
     }
 
     fn merge(
@@ -187,7 +190,10 @@ impl PlaylistMetadata {
     }
 
     fn apply(&self, page: &mut Page, route: &Route) -> bool {
-        if matches!(route, Route::Browse(link) if link.id.trim_start_matches("VL") == self.id) {
+        if route
+            .collection_browse_id(true)
+            .is_some_and(|id| id.trim_start_matches("VL") == self.id)
+        {
             if let Some(header) = &mut page.header {
                 header.stats = self.stats.clone();
                 header.thumbnail = self.thumbnail.clone();
@@ -446,12 +452,14 @@ impl SyncState {
 }
 
 fn matches_playlist(route: &Route, id: &str) -> bool {
-    matches!(route, Route::Browse(link) if link.id.trim_start_matches("VL") == id.trim_start_matches("VL"))
+    route
+        .collection_browse_id(true)
+        .is_some_and(|browse_id| browse_id.trim_start_matches("VL") == id.trim_start_matches("VL"))
 }
 
 // A repaired removal is evidence that a playlist response is stale.
 pub(super) fn patch_page(page: &mut Page, route: &Route, mutation: &Mutation) -> bool {
-    let liked = matches!(route, Route::Liked | Route::Library(Section::Liked));
+    let liked = route.collection_browse_id(true) == Some("VLLM");
     let songs = matches!(route, Route::Library(Section::Songs));
     match mutation {
         Mutation::RemoveFromPlaylist {
@@ -565,7 +573,7 @@ pub(super) fn patch_page(page: &mut Page, route: &Route, mutation: &Mutation) ->
         page.shelves[0].items.insert(0, Item::Track(track));
     }
     if let Mutation::CollectionLibrary { collection, save } = mutation
-        && matches!(route, Route::Browse(link) if link.id == collection.id)
+        && route.collection_browse_id(true) == Some(collection.id.as_str())
         && let Some(header) = &mut page.header
     {
         header.collection.saved = Some(*save);
@@ -690,8 +698,7 @@ fn remove_playlist_rows(shelves: &mut [Shelf], removed: impl Fn(&str) -> bool) -
 }
 
 fn append_added(page: &mut Page, route: &Route, id: &str, sources: &[Arc<Track>]) -> bool {
-    if !matches!(route, Route::Browse(link) if link.id.strip_prefix("VL").unwrap_or(&link.id) == id.strip_prefix("VL").unwrap_or(id))
-    {
+    if !matches_playlist(route, id) {
         return false;
     }
     page.playlist_edits.add(sources.iter().cloned());
@@ -786,9 +793,7 @@ impl Music {
                     }),
             )
             .filter_map(move |(page, route, coverage)| {
-                (page.header.is_some()
-                    && matches!(route, Route::Browse(link) if link.id.trim_start_matches("VL") == id))
-                    .then_some((page, coverage))
+                (page.header.is_some() && matches_playlist(route, id)).then_some((page, coverage))
             })
     }
 
@@ -816,12 +821,13 @@ impl Music {
     }
 
     pub(super) fn update_playlist_rows_snapshot(&mut self) {
-        let Route::Browse(link) = &self.route else {
+        let Some(browse_id) = self.route.collection_browse_id(self.account.is_some()) else {
             return;
         };
+        let id = browse_id.trim_start_matches("VL");
         let coverage = self.sync.page_coverage;
         for refresh in &mut self.sync.playlist_refreshes {
-            if refresh.id == link.id.trim_start_matches("VL")
+            if refresh.id == id
                 && let Some(order) = &mut refresh.rows
                 && crate::catalog::playlist_order_visible(&self.page, &order.page) == Some(true)
             {
@@ -1168,8 +1174,9 @@ impl Music {
         for (page, route) in self.visited_pages_mut() {
             metadata.apply(page, route);
         }
-        self.page_cache.retain(|entry| !matches!(&entry.route, Route::Browse(link) if link.id.trim_start_matches("VL") == metadata.id));
-        if matches!(&self.route, Route::Browse(link) if link.id.trim_start_matches("VL") == metadata.id)
+        self.page_cache
+            .retain(|entry| !matches_playlist(&entry.route, &metadata.id));
+        if matches_playlist(&self.route, &metadata.id)
             && let Some(active) = &mut self.forward_page
         {
             active.fetched_at = None;
@@ -1206,10 +1213,10 @@ impl Music {
         account_generation: u64,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Route::Browse(link) = &self.route else {
+        let Some(browse_id) = self.route.collection_browse_id(self.account.is_some()) else {
             return true;
         };
-        let id = link.id.trim_start_matches("VL");
+        let id = browse_id.trim_start_matches("VL");
         let Some(refresh) =
             self.sync.playlist_refreshes.iter().find(|refresh| {
                 refresh.id == id && refresh.readback != PlaylistReadback::AwaitingPage
@@ -1362,7 +1369,11 @@ impl Music {
         let update_or_invalidate = |this: &mut Self, section: Section| {
             let key = CacheKey::Library(section);
             if this.route.library_section() == Some(section)
-                && this.page.selected_sort().is_none()
+                && !this.sync.page_custom_reload
+                && !this.page_blank()
+                && this.sync.page_error.is_none()
+                && !this.sync.page_from_disk
+                && !this.catalog_requests.is_loading(CatalogTarget::Page)
                 && this
                     .page
                     .podcast
@@ -2048,6 +2059,40 @@ pub(super) mod tests {
                 expected,
                 "sidebar_subtitle({raw:?})"
             );
+        }
+    }
+
+    #[test]
+    fn rate_song_patches_all_liked_music_route_variants() {
+        use crate::{account::Section, catalog::Rating};
+
+        let sample = page(1, false).tracks().remove(0);
+        for route in [
+            Route::Liked,
+            Route::Library(Section::Liked),
+            Route::Browse(BrowseLink::new("VLLM", "Liked Music")),
+        ] {
+            let mut liked_page = page(1, false);
+            patch_page(
+                &mut liked_page,
+                &route,
+                &Mutation::RateSong {
+                    track: sample.clone(),
+                    rating: Rating::Indifferent,
+                },
+            );
+            assert!(liked_page.tracks().is_empty());
+
+            patch_page(
+                &mut liked_page,
+                &route,
+                &Mutation::RateSong {
+                    track: sample.clone(),
+                    rating: Rating::Like,
+                },
+            );
+            assert_eq!(liked_page.tracks().len(), 1);
+            assert_eq!(liked_page.tracks()[0].id, sample.id);
         }
     }
 }
