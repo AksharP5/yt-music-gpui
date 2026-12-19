@@ -1371,17 +1371,22 @@ impl Music {
                 id,
             );
         }
-        if let Mutation::CollectionLibrary {
-            collection,
-            save: false,
-        } = mutation
+        if let Mutation::CollectionLibrary { collection, save } = mutation
             && is_playlist_collection_id(&collection.id)
         {
-            remove_sidebar_playlist_entry(
-                &mut self.sidebar_playlists,
-                &mut self.sync.sidebar_coverage.first_page_len,
-                &collection.id,
-            );
+            if *save {
+                insert_sidebar_playlist_entry(
+                    &mut self.sidebar_playlists,
+                    &mut self.sync.sidebar_coverage.first_page_len,
+                    collection,
+                );
+            } else {
+                remove_sidebar_playlist_entry(
+                    &mut self.sidebar_playlists,
+                    &mut self.sync.sidebar_coverage.first_page_len,
+                    &collection.id,
+                );
+            }
         }
         if let Mutation::EditPlaylist { id, title, .. } = mutation {
             self.patch_sidebar(
@@ -1458,6 +1463,25 @@ impl Music {
 
 pub(super) fn is_playlist_collection_id(id: &str) -> bool {
     !id.starts_with("MPRE") && !id.starts_with("UC") && !id.starts_with("MPSP")
+}
+
+fn insert_sidebar_playlist_entry(
+    playlists: &mut Vec<Collection>,
+    first_page_len: &mut usize,
+    collection: &Collection,
+) {
+    let id = collection.id.trim_start_matches("VL");
+    if id.is_empty()
+        || playlists
+            .iter()
+            .any(|entry| entry.id.trim_start_matches("VL") == id)
+    {
+        return;
+    }
+    let mut entry = collection.clone();
+    entry.details.saved = Some(true);
+    playlists.insert(0, entry);
+    *first_page_len += 1;
 }
 
 fn remove_sidebar_playlist_entry(

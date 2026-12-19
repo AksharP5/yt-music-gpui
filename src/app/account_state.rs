@@ -1258,14 +1258,6 @@ impl Music {
                                             cx,
                                         );
                                     }
-                                    Mutation::CollectionLibrary { collection, .. }
-                                        if sync::is_playlist_collection_id(&collection.id) =>
-                                    {
-                                        self.request(
-                                            Query::Revalidate(Box::new(Query::SidebarPlaylists)),
-                                            cx,
-                                        );
-                                    }
                                     _ => {}
                                 }
                                 if deleting {
