@@ -319,6 +319,8 @@ impl Music {
 
     fn up_next_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
+        let save_bounds = HintAnchor::default();
+        let measured = save_bounds.clone();
         div()
             .relative()
             .flex()
@@ -371,11 +373,29 @@ impl Music {
                             .text_size(px(14.))
                             .font_weight(FontWeight::MEDIUM)
                             .cursor_pointer()
+                            .when(self.account.is_none(), |button| {
+                                button.relative().child(
+                                    canvas(
+                                        move |bounds, _, _| measured.set(bounds),
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                )
+                            })
                             .child(icon("menu-save-playlist", 24., rgb(0x030303).into()))
                             .child("Save")
-                            .on_click(cx.listener(|view, _, window, cx| {
+                            .on_click(cx.listener(move |view, _, window, cx| {
                                 if view.account.is_none() {
-                                    view.connect_account(window, cx);
+                                    view.open_sign_in_prompt(
+                                        SignInPrompt::SaveToPlaylist,
+                                        window,
+                                        cx,
+                                    );
+                                    if let Some(overlay) = &mut view.overlay {
+                                        overlay.placement =
+                                            Some(OverlayPlacement::Button(save_bounds.get()));
+                                    }
                                     return;
                                 }
                                 let tracks = view.library.queue.tracks.to_vec();

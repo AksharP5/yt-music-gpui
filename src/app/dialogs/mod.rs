@@ -757,6 +757,13 @@ impl Music {
             self.menu_scroll.scroll_to_item(next + preamble);
             cx.notify();
         }
+        if matches!(self.overlay_kind(), Some(Overlay::Chapters(_))) {
+            // Child 0 holds the header and close button; child 1 is the episode title;
+            // chapter rows start at child 2.
+            let item = if next == 0 { 0 } else { next + 1 };
+            self.overlay_scroll.scroll_to_item(item);
+            cx.notify();
+        }
         if picker && self.picker_focus.focused(window).is_some() {
             let index = if backward {
                 self.playlist_picker_choices().len().saturating_sub(1)

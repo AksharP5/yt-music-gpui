@@ -150,7 +150,7 @@ grep -qx '#define HAVE_GPL 0' "$work/mpv/build/config.h"
 # libmpv must load nothing but system libraries and frameworks. Swift's link
 # step leaves an unused rpath into Xcode.
 library="$prefix/lib/libmpv.2.dylib"
-otool -l "$library" | awk '/cmd LC_RPATH/ { getline; getline; print $2 }' | grep -v '^/usr/lib/' |
+otool -l "$library" | awk '/cmd LC_RPATH/ { getline; getline; if ($2 !~ /^\/usr\/lib\//) print $2 }' |
     while read -r rpath; do install_name_tool -delete_rpath "$rpath" "$library"; done
 if otool -L "$library" | tail -n +3 | grep -v -e '^[[:space:]]*/usr/lib/' -e '^[[:space:]]*/System/Library/'; then
     echo "libmpv loads a library from outside macOS" >&2

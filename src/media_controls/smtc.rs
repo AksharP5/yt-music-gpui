@@ -84,6 +84,14 @@ fn display_info(state: &State) -> Option<DisplayInfo> {
     })
 }
 
+fn effective_rate(state: &State) -> f64 {
+    if state.advancing && state.playback == PlaybackStatus::Playing {
+        f64::from(state.rate)
+    } else {
+        0.0
+    }
+}
+
 fn timeline(state: &State, position_us: i64) -> Option<Timeline> {
     let length_us = state.metadata.as_ref()?.length.filter(|&len| len > 0)?;
     let end_ticks = microseconds_to_ticks(length_us);
@@ -129,12 +137,11 @@ fn position_change_event(state: &State, requested_ticks: i64) -> Option<Event> {
 mod platform {
     use super::{
         Capabilities, DisplayInfo, SmtcButton, button_event, capabilities, display_info,
-        position_change_event, timeline,
+        effective_rate, position_change_event, timeline,
     };
     use crate::{
         media_controls::{Event, PlaybackStatus, Published},
         os::{AsWaitable, Waker},
-        player::PlaybackSpeed,
     };
     use anyhow::{Context, Result};
     use std::{
@@ -264,7 +271,7 @@ mod platform {
         last_capabilities: Option<Capabilities>,
         last_status: Option<PlaybackStatus>,
         last_display: Option<Option<DisplayInfo>>,
-        last_rate: Option<PlaybackSpeed>,
+        last_rate: Option<f64>,
     }
 
     impl SmtcSession {
@@ -383,9 +390,10 @@ mod platform {
                 self.last_status = Some(state.playback);
             }
 
-            if self.last_rate != Some(state.rate) {
-                let _ = self.controls.SetPlaybackRate(f64::from(state.rate));
-                self.last_rate = Some(state.rate);
+            let rate = effective_rate(&state);
+            if self.last_rate != Some(rate) {
+                let _ = self.controls.SetPlaybackRate(rate);
+                self.last_rate = Some(rate);
             }
 
             let display = display_info(&state);
@@ -631,6 +639,30 @@ mod tests {
             SmtcButton::Previous,
         ] {
             assert_eq!(button_event(&idle, button), None);
+        }
+    }
+
+    #[test]
+    fn effective_rate_halts_timeline_extrapolation_when_not_advancing_or_not_playing() {
+        use crate::player::PlaybackSpeed;
+
+        let mut state = playing();
+        assert_eq!(effective_rate(&state), 1.0);
+
+        state.rate = PlaybackSpeed::try_from(1.5).unwrap();
+        assert_eq!(effective_rate(&state), 1.5);
+
+        // Buffering or loading while status is Playing must publish 0.0 so Windows
+        // does not extrapolate the media timeline forward.
+        state.advancing = false;
+        assert_eq!(effective_rate(&state), 0.0);
+
+        for status in [PlaybackStatus::Paused, PlaybackStatus::Stopped] {
+            state.playback = status;
+            state.advancing = false;
+            assert_eq!(effective_rate(&state), 0.0);
+            state.advancing = true;
+            assert_eq!(effective_rate(&state), 0.0);
         }
     }
 

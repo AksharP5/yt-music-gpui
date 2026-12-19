@@ -693,7 +693,6 @@ impl Music {
             .child(label)
             .child(PressFeedback::Shape)
             .on_click(cx.listener(move |view, _, window, cx| {
-                window.focus(&view.focus, cx);
                 if view.account.is_none() {
                     view.open_sign_in_prompt(SignInPrompt::Subscribe, window, cx);
                     if let Some(overlay) = &mut view.overlay {
@@ -702,6 +701,7 @@ impl Music {
                     }
                     return;
                 }
+                window.focus(&view.focus, cx);
                 let Route::Browse(link) = &view.route else {
                     return;
                 };

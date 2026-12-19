@@ -10,8 +10,75 @@ use crate::{
 /// Find in playlist: the bar above a playlist's songs and its text.
 pub(in crate::app) struct PlaylistFind {
     input: Entity<SearchInput>,
-    query: String,
+    filter: PlaylistFindFilter,
     _subscription: Subscription,
+}
+
+#[derive(Default)]
+struct PlaylistFindFilter {
+    query: String,
+    source_len: Option<usize>,
+}
+
+impl PlaylistFindFilter {
+    fn filtered_rows<'a>(&self, items: impl Iterator<Item = &'a Item>) -> Vec<ListRow> {
+        let mut rows: Vec<_> = items
+            .enumerate()
+            .filter(|(_, item)| find_matches(&self.query, item))
+            .map(|(index, _)| ListRow::Item(index))
+            .collect();
+        if rows.is_empty() {
+            rows.push(ListRow::EmptyPlaylist);
+        }
+        rows
+    }
+
+    fn filtering(&self) -> bool {
+        !self.query.is_empty()
+    }
+
+    /// Updates the query and returns the filtered rows when active, or `None` when
+    /// cleared. When the new query extends the previous one over the same track count,
+    /// narrows only the previously matched indices instead of scanning every row.
+    fn update<'a, I>(
+        &mut self,
+        query: String,
+        current_rows: &[ListRow],
+        total_items: usize,
+        item_at: impl Fn(usize) -> Option<&'a Item>,
+        all_items: impl FnOnce() -> I,
+    ) -> Option<Vec<ListRow>>
+    where
+        I: Iterator<Item = &'a Item>,
+    {
+        let narrow = !self.query.is_empty()
+            && self.source_len == Some(total_items)
+            && query.contains(self.query.as_str());
+        self.query = query;
+        if self.query.is_empty() {
+            self.source_len = None;
+            return None;
+        }
+        self.source_len = Some(total_items);
+        if narrow {
+            let mut rows: Vec<_> = current_rows
+                .iter()
+                .filter_map(|row| match *row {
+                    ListRow::Item(index)
+                        if item_at(index).is_some_and(|item| find_matches(&self.query, item)) =>
+                    {
+                        Some(ListRow::Item(index))
+                    }
+                    _ => None,
+                })
+                .collect();
+            if rows.is_empty() {
+                rows.push(ListRow::EmptyPlaylist);
+            }
+            return Some(rows);
+        }
+        Some(self.filtered_rows(all_items()))
+    }
 }
 
 #[derive(Clone)]
@@ -31,15 +98,7 @@ impl PlaylistFind {
         &self,
         items: impl Iterator<Item = &'a Item>,
     ) -> Vec<ListRow> {
-        let mut rows: Vec<_> = items
-            .enumerate()
-            .filter(|(_, item)| find_matches(&self.query, item))
-            .map(|(index, _)| ListRow::Item(index))
-            .collect();
-        if rows.is_empty() {
-            rows.push(ListRow::EmptyPlaylist);
-        }
-        rows
+        self.filter.filtered_rows(items)
     }
 
     pub(in crate::app) fn text(&self, cx: &App) -> String {
@@ -47,8 +106,27 @@ impl PlaylistFind {
     }
 
     pub(in crate::app) fn filtering(&self) -> bool {
-        !self.query.is_empty()
+        self.filter.filtering()
     }
+}
+
+/// Zero-allocation ASCII-fast-path case-insensitive substring match for a lowercased
+/// query, falling back to Unicode `.to_lowercase()` when either side is non-ASCII.
+fn contains_ignore_case(haystack: &str, query_lower: &str) -> bool {
+    if query_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && query_lower.is_ascii() {
+        let needle = query_lower.as_bytes();
+        if needle.len() > haystack.len() {
+            return false;
+        }
+        return haystack
+            .as_bytes()
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle));
+    }
+    haystack.to_lowercase().contains(query_lower)
 }
 
 /// Like the web, a song matches when its title, artists or album contain
@@ -64,7 +142,39 @@ fn find_matches(query: &str, item: &Item) -> bool {
     ]
     .into_iter()
     .flatten()
-    .any(|text| text.to_lowercase().contains(query))
+    .any(|text| contains_ignore_case(text, query))
+}
+
+/// Normalizes ASCII whitespace to single spaces over a bounded prefix sufficient for
+/// the episode row's two-line clamp, avoiding full-description work on every frame.
+fn episode_description_preview(description: &str) -> String {
+    const MAX_CHARS: usize = 512;
+    const MAX_SCAN_CHARS: usize = 2048;
+    let mut out = String::with_capacity(description.len().min(MAX_CHARS));
+    let mut count = 0usize;
+    let mut pending_space = false;
+    for ch in description.chars().take(MAX_SCAN_CHARS) {
+        if ch.is_ascii_whitespace() {
+            if count > 0 {
+                pending_space = true;
+            }
+            continue;
+        }
+        if pending_space {
+            if count + 1 >= MAX_CHARS {
+                break;
+            }
+            out.push(' ');
+            count += 1;
+            pending_space = false;
+        }
+        if count >= MAX_CHARS {
+            break;
+        }
+        out.push(ch);
+        count += 1;
+    }
+    out
 }
 
 impl Music {
@@ -94,14 +204,23 @@ impl Music {
                 |view, input, event, window, cx| match event {
                     InputEvent::Changed => {
                         let query = input.read(cx).value().trim().to_lowercase();
-                        if let Some(find) = &mut view.playlist_find
-                            && find.query != query
-                        {
-                            find.query = query;
-                            if let Some(find) =
-                                view.playlist_find.as_ref().filter(|find| find.filtering())
-                            {
-                                view.list_rows = find.filtered_rows(view.row_items());
+                        let changed = view
+                            .playlist_find
+                            .as_ref()
+                            .is_some_and(|find| find.filter.query != query);
+                        if changed {
+                            let total = view.rows.len();
+                            let next_rows = view.playlist_find.as_mut().and_then(|find| {
+                                find.filter.update(
+                                    query,
+                                    &view.list_rows,
+                                    total,
+                                    |index| view.rows.get(&view.page.shelves, index),
+                                    || view.rows.iter(&view.page.shelves),
+                                )
+                            });
+                            if let Some(rows) = next_rows {
+                                view.list_rows = rows;
                                 view.detail_list.reset_rows(view.list_rows.len());
                             } else {
                                 view.rebuild_rows();
@@ -116,14 +235,18 @@ impl Music {
         window.focus(&input.focus_handle(cx), cx);
         self.playlist_find = Some(PlaylistFind {
             input,
-            query: String::new(),
+            filter: PlaylistFindFilter::default(),
             _subscription: subscription,
         });
         self.rebuild_rows();
         cx.notify();
     }
 
-    fn close_playlist_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::app) fn close_playlist_find(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.playlist_find.take().is_some() {
             self.rebuild_rows();
             window.focus(&self.focus, cx);
@@ -1009,12 +1132,7 @@ impl Music {
                         // Like the web's `white-space: normal`, line breaks run on
                         // as spaces so the two lines fill instead of ending at the
                         // first paragraph.
-                        let description = episode
-                            .description
-                            .split(|c: char| c.is_ascii_whitespace())
-                            .filter(|word| !word.is_empty())
-                            .collect::<Vec<_>>()
-                            .join(" ");
+                        let description = episode_description_preview(&episode.description);
                         row.child(
                             div()
                                 .mb(px(16.))
@@ -1341,23 +1459,204 @@ fn roboto_share(title: &str, size: f32, window: &Window) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::find_matches;
-    use crate::catalog::{Item, Track};
+    use super::{PlaylistFindFilter, episode_description_preview, find_matches};
+    use crate::{
+        app::ListRow,
+        catalog::{Item, Track},
+    };
+    use std::cell::Cell;
 
-    #[test]
-    fn find_in_playlist_matches_title_artist_or_album_ignoring_case() {
-        let song = Item::Track(Track {
-            id: "abcdefghijk".into(),
-            title: "Old Time Rock & Roll".into(),
-            artist: "Bob Seger & The Silver Bullet Band".into(),
-            album: Some("Stranger In Town".into()),
+    fn track(id: &str, title: &str, artist: &str, album: Option<&str>) -> Item {
+        Item::Track(Track {
+            id: id.into(),
+            title: title.into(),
+            artist: artist.into(),
+            album: album.map(Into::into),
             duration: None,
             thumbnail: None,
             details: Default::default(),
-        });
-        for query in ["rock", "seger", "stranger in"] {
+        })
+    }
+
+    #[test]
+    fn find_in_playlist_matches_title_artist_or_album_ignoring_case() {
+        let song = track(
+            "abcdefghijk",
+            "Old Time Rock & Roll",
+            "Bob Seger & The Silver Bullet Band",
+            Some("Stranger In Town"),
+        );
+        for query in ["rock", "seger", "stranger in", "old time", ""] {
             assert!(find_matches(query, &song), "{query}");
         }
         assert!(!find_matches("hurricane", &song));
+        assert!(!find_matches(
+            "old time rock & roll and then some more text",
+            &song
+        ));
+    }
+
+    #[test]
+    fn find_in_playlist_matches_unicode_case_insensitively() {
+        let song = track("unicode1", "CAFÉ DEL MAR", "Björk", Some("ÜBER"));
+        assert!(find_matches("café", &song));
+        assert!(find_matches("björk", &song));
+        assert!(find_matches("über", &song));
+        assert!(find_matches("mar", &song));
+        assert!(!find_matches("cafe", &song));
+    }
+
+    #[test]
+    fn playlist_find_narrows_existing_matches_when_query_extends_over_same_count() {
+        let items = vec![
+            track("1", "Starlight", "Muse", Some("Black Holes")),
+            track("2", "Starboy", "The Weeknd", Some("Starboy")),
+            track("3", "Dreams", "Fleetwood Mac", Some("Rumours")),
+            track("4", "Stairway to Heaven", "Led Zeppelin", None),
+        ];
+        let mut filter = PlaylistFindFilter::default();
+
+        let indices = |rows: &[ListRow]| -> Vec<usize> {
+            rows.iter()
+                .filter_map(|row| match *row {
+                    ListRow::Item(index) => Some(index),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let full_scans = Cell::new(0usize);
+        let indexed_checks = Cell::new(0usize);
+        let mut rows = filter
+            .update(
+                "sta".into(),
+                &[],
+                items.len(),
+                |i| {
+                    indexed_checks.set(indexed_checks.get() + 1);
+                    items.get(i)
+                },
+                || {
+                    full_scans.set(full_scans.get() + 1);
+                    items.iter()
+                },
+            )
+            .unwrap();
+        assert_eq!(full_scans.get(), 1);
+        assert_eq!(indexed_checks.get(), 0);
+        assert_eq!(indices(&rows), vec![0, 1, 3]);
+
+        // Extending the query ("sta" -> "star") narrows only the 3 previous matches.
+        rows = filter
+            .update(
+                "star".into(),
+                &rows,
+                items.len(),
+                |i| {
+                    indexed_checks.set(indexed_checks.get() + 1);
+                    items.get(i)
+                },
+                || {
+                    full_scans.set(full_scans.get() + 1);
+                    items.iter()
+                },
+            )
+            .unwrap();
+        assert_eq!(full_scans.get(), 1, "must not rescan the full playlist");
+        assert_eq!(
+            indexed_checks.get(),
+            3,
+            "must inspect only previous matches"
+        );
+        assert_eq!(indices(&rows), vec![0, 1]);
+
+        // Extending to a non-matching query returns EmptyPlaylist without rescanning.
+        rows = filter
+            .update(
+                "starz".into(),
+                &rows,
+                items.len(),
+                |i| {
+                    indexed_checks.set(indexed_checks.get() + 1);
+                    items.get(i)
+                },
+                || {
+                    full_scans.set(full_scans.get() + 1);
+                    items.iter()
+                },
+            )
+            .unwrap();
+        assert_eq!(full_scans.get(), 1);
+        assert!(matches!(rows.as_slice(), [ListRow::EmptyPlaylist]));
+
+        // Backspacing ("starz" -> "star") falls back to a full scan.
+        rows = filter
+            .update(
+                "star".into(),
+                &rows,
+                items.len(),
+                |i| items.get(i),
+                || {
+                    full_scans.set(full_scans.get() + 1);
+                    items.iter()
+                },
+            )
+            .unwrap();
+        assert_eq!(full_scans.get(), 2);
+        assert_eq!(indices(&rows), vec![0, 1]);
+
+        // A changed track count also falls back to a full scan even if query extends.
+        let mut expanded = items;
+        expanded.push(track("5", "Starships", "Nicki Minaj", None));
+        rows = filter
+            .update(
+                "stars".into(),
+                &rows,
+                expanded.len(),
+                |i| expanded.get(i),
+                || {
+                    full_scans.set(full_scans.get() + 1);
+                    expanded.iter()
+                },
+            )
+            .unwrap();
+        assert_eq!(full_scans.get(), 3);
+        assert_eq!(indices(&rows), vec![4]);
+
+        // Clearing returns None so the caller restores the full playlist rows.
+        assert!(
+            filter
+                .update(
+                    String::new(),
+                    &rows,
+                    expanded.len(),
+                    |i| expanded.get(i),
+                    || expanded.iter(),
+                )
+                .is_none()
+        );
+        assert!(!filter.filtering());
+    }
+
+    #[test]
+    fn episode_description_preview_normalizes_whitespace_and_bounds_length() {
+        assert_eq!(episode_description_preview(""), "");
+        assert_eq!(episode_description_preview("   \n\t\r  "), "");
+        assert_eq!(
+            episode_description_preview("  First   paragraph.\n\nSecond\tline.  "),
+            "First paragraph. Second line."
+        );
+
+        let long_ascii = "word ".repeat(500);
+        let preview = episode_description_preview(&long_ascii);
+        assert!(preview.chars().count() <= 512);
+        assert!(!preview.ends_with(' '));
+        assert!(preview.starts_with("word word word"));
+
+        let long_unicode = "日本語テスト\n".repeat(200);
+        let unicode_preview = episode_description_preview(&long_unicode);
+        assert!(unicode_preview.chars().count() <= 512);
+        assert!(!unicode_preview.ends_with(' '));
+        assert!(unicode_preview.starts_with("日本語テスト 日本語テスト"));
     }
 }

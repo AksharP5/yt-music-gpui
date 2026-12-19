@@ -941,11 +941,11 @@ impl Music {
         cx: &mut Context<Self>,
         render: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) -> AnyElement + 'static,
     ) -> List {
+        self.capture_grid_viewport();
+        self.detail_list.sync_focus(window, cx);
         self.detail_list
             .estimate
             .apply(&self.detail_list.state, window);
-        self.capture_grid_viewport();
-        self.detail_list.sync_focus(window, cx);
         self.scroll_areas.page = Some(Scroller::List(self.detail_list.state.clone()));
         list(
             self.detail_list.state.clone(),
@@ -1589,11 +1589,16 @@ impl Music {
                     .flex_1()
                     .child(stacked_row(
                         div()
-                            .px(px(24.))
-                            .pt(px(STACKED_TOP + 32.))
-                            .pb(px(32.))
-                            .text_color(self.theme.muted)
-                            .child("No songs here yet.")
+                            .pt(px(STACKED_TOP))
+                            .children(self.playlist_find_bar(cx))
+                            .child(
+                                div()
+                                    .px(px(24.))
+                                    .pt(px(32.))
+                                    .pb(px(32.))
+                                    .text_color(self.theme.muted)
+                                    .child("No songs here yet."),
+                            )
                             .into_any_element(),
                     ))
                     .into_any_element()
