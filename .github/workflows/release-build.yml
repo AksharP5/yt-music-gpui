@@ -190,8 +190,8 @@ jobs:
       - name: Check the app finds its own helpers with Homebrew unreadable
         run: |
           mount=$(mktemp -d)
-          hdiutil attach -nobrowse -readonly -mountpoint "$mount" dist/*.dmg
-          trap 'hdiutil detach "$mount"' EXIT
+          hdiutil attach -nobrowse -noautoopen -readonly -mountpoint "$mount" dist/*.dmg
+          trap 'hdiutil detach "$mount" || hdiutil detach -force "$mount"' EXIT
           app="$mount/YouTube Music.app"
           deny='(version 1)(allow default)(deny file-read* (subpath "/opt/homebrew") (subpath "/usr/local"))'
           version=$(env -i HOME="$RUNNER_TEMP" PATH=/usr/bin:/bin sandbox-exec -p "$deny" "$app/Contents/MacOS/yt-music-gpui" --version)

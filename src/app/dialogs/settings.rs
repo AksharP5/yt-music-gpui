@@ -151,7 +151,10 @@ impl Music {
             return;
         }
         if let Some(mode) = &mut self.update_check_in_flight {
-            if manual && *mode != crate::app::UpdateCheckMode::Manual {
+            if manual
+                && *mode != crate::app::UpdateCheckMode::Manual
+                && !matches!(self.update_status, UpdateStatus::ReadyToRestart(_))
+            {
                 *mode = crate::app::UpdateCheckMode::Manual;
                 self.update_status = UpdateStatus::Checking;
                 self.update_dismissed = None;
@@ -164,7 +167,7 @@ impl Music {
         } else {
             crate::app::UpdateCheckMode::Automatic
         });
-        if manual {
+        if manual && !matches!(self.update_status, UpdateStatus::ReadyToRestart(_)) {
             self.update_status = UpdateStatus::Checking;
             self.update_dismissed = None;
             cx.notify();
@@ -185,70 +188,29 @@ impl Music {
             let _ = view.update(cx, |view, cx| {
                 let manual =
                     view.update_check_in_flight.take() == Some(crate::app::UpdateCheckMode::Manual);
-                let mut auto_install = None;
-                let retry_after = match outcome {
-                    updates::CheckOutcome::UpToDate => {
-                        view.update_failures = 0;
-                        if !matches!(
-                            view.update_status,
-                            UpdateStatus::Installing(_) | UpdateStatus::ReadyToRestart(_)
-                        ) {
-                            view.update_status = UpdateStatus::UpToDate {
-                                checked: updates::Version::current(),
-                            };
-                        }
-                        None
-                    }
-                    updates::CheckOutcome::Available(release) => {
-                        view.update_failures = 0;
-                        let already_staged = matches!(
-                            &view.update_status,
-                            UpdateStatus::ReadyToRestart(installed) if release.version <= installed.version
-                        ) || matches!(
-                            &view.update_status,
-                            UpdateStatus::Installing(installing) if release.version <= installing.version
-                        );
-                        let installer_required = view.update_install_kind.supports_self_update()
-                            && view.library.installer_required_update == Some(release.version);
-                        if !already_staged && installer_required {
-                            let reason = match &view.update_status {
-                                UpdateStatus::ManualRequired { release: failed, reason }
-                                    if failed.version == release.version =>
-                                {
-                                    reason.clone()
-                                }
-                                _ => INSTALLER_REQUIRED_REASON.into(),
-                            };
-                            view.update_status = UpdateStatus::ManualRequired { release, reason };
-                        } else if !already_staged && let Some(reason) = blocker {
-                            view.update_status = UpdateStatus::ManualRequired { release, reason };
-                        } else if !already_staged {
-                            if view.library.auto_install_updates
-                                && view.update_install_kind.supports_self_update()
-                                && updates::auto_checks_enabled()
-                            {
-                                auto_install = Some(release.clone());
-                            }
-                            view.update_status = UpdateStatus::Available(release);
-                        }
-                        None
-                    }
-                    updates::CheckOutcome::Failed(error) => {
-                        view.update_failures = view.update_failures.saturating_add(1);
-                        if manual {
-                            view.update_status = UpdateStatus::Failed(error.message);
-                        }
-                        error.retry_after
-                    }
-                };
-                if let Some(release) = auto_install {
+                let supports_self_update = view.update_install_kind.supports_self_update();
+                let transition = apply_update_check_outcome(
+                    &mut view.update_status,
+                    &mut view.update_failures,
+                    outcome,
+                    blocker,
+                    UpdateCheckContext {
+                        manual,
+                        supports_self_update,
+                        installer_required_update: view.library.installer_required_update,
+                        auto_install_enabled: view.library.auto_install_updates
+                            && supports_self_update
+                            && updates::auto_checks_enabled(),
+                    },
+                );
+                if let Some(release) = transition.auto_install {
                     view.install_update(release, cx);
                 }
                 if view.library.check_updates
                     && view.update_install_kind.auto_check_supported()
                     && updates::auto_checks_enabled()
                 {
-                    let delay = updates::next_delay(view.update_failures, retry_after);
+                    let delay = updates::next_delay(view.update_failures, transition.retry_after);
                     view.schedule_update_check(delay, cx);
                 }
                 cx.notify();
@@ -1006,5 +968,237 @@ impl Music {
             ));
         }
         overlay.into_any_element()
+    }
+}
+
+struct UpdateCheckContext {
+    manual: bool,
+    supports_self_update: bool,
+    installer_required_update: Option<updates::Version>,
+    auto_install_enabled: bool,
+}
+
+struct UpdateCheckTransition {
+    auto_install: Option<updates::ReleaseInfo>,
+    retry_after: Option<std::time::Duration>,
+}
+
+fn apply_update_check_outcome(
+    update_status: &mut UpdateStatus,
+    update_failures: &mut u32,
+    outcome: updates::CheckOutcome,
+    blocker: Option<String>,
+    ctx: UpdateCheckContext,
+) -> UpdateCheckTransition {
+    // Once an install is running or staged for restart, an in-flight check must not
+    // disturb it or kick off a competing install.
+    let protected = matches!(
+        update_status,
+        UpdateStatus::Installing(_) | UpdateStatus::ReadyToRestart(_)
+    );
+    let mut auto_install = None;
+    let retry_after = match outcome {
+        updates::CheckOutcome::UpToDate => {
+            *update_failures = 0;
+            if !protected {
+                *update_status = UpdateStatus::UpToDate {
+                    checked: updates::Version::current(),
+                };
+            }
+            None
+        }
+        updates::CheckOutcome::Available(release) => {
+            *update_failures = 0;
+            if !protected {
+                let installer_required = ctx.supports_self_update
+                    && ctx.installer_required_update == Some(release.version);
+                if installer_required {
+                    let reason = match &*update_status {
+                        UpdateStatus::ManualRequired {
+                            release: failed,
+                            reason,
+                        } if failed.version == release.version => reason.clone(),
+                        _ => INSTALLER_REQUIRED_REASON.into(),
+                    };
+                    *update_status = UpdateStatus::ManualRequired { release, reason };
+                } else if let Some(reason) = blocker {
+                    *update_status = UpdateStatus::ManualRequired { release, reason };
+                } else {
+                    if ctx.auto_install_enabled {
+                        auto_install = Some(release.clone());
+                    }
+                    *update_status = UpdateStatus::Available(release);
+                }
+            }
+            None
+        }
+        updates::CheckOutcome::Failed(error) => {
+            *update_failures = update_failures.saturating_add(1);
+            if ctx.manual && !protected {
+                *update_status = UpdateStatus::Failed(error.message);
+            }
+            error.retry_after
+        }
+    };
+    UpdateCheckTransition {
+        auto_install,
+        retry_after,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{UpdateCheckContext, apply_update_check_outcome};
+    use crate::updates::{CheckError, CheckOutcome, ReleaseInfo, UpdateStatus, Version};
+    use std::time::Duration;
+
+    fn release(patch: u64) -> ReleaseInfo {
+        ReleaseInfo {
+            version: Version {
+                major: 9,
+                minor: 0,
+                patch,
+            },
+            url: format!("https://github.com/AksharP5/yt-music-gpui/releases/tag/v9.0.{patch}"),
+        }
+    }
+
+    #[test]
+    fn in_flight_check_does_not_clobber_installing_state() {
+        let installing = release(1);
+        let newer = release(2);
+        let mut status = UpdateStatus::Installing(installing.clone());
+        let mut failures = 2;
+
+        // A newer release with auto-install enabled must not overwrite Installing or start a second install.
+        let transition = apply_update_check_outcome(
+            &mut status,
+            &mut failures,
+            CheckOutcome::Available(newer.clone()),
+            None,
+            UpdateCheckContext {
+                manual: false,
+                supports_self_update: true,
+                installer_required_update: None,
+                auto_install_enabled: true,
+            },
+        );
+        assert_eq!(status, UpdateStatus::Installing(installing.clone()));
+        assert_eq!(transition.auto_install, None);
+        assert_eq!(failures, 0);
+
+        // Blocker / installer-required outcomes also leave Installing undisturbed.
+        let transition = apply_update_check_outcome(
+            &mut status,
+            &mut failures,
+            CheckOutcome::Available(newer.clone()),
+            Some("App is read-only".into()),
+            UpdateCheckContext {
+                manual: true,
+                supports_self_update: true,
+                installer_required_update: Some(newer.version),
+                auto_install_enabled: true,
+            },
+        );
+        assert_eq!(status, UpdateStatus::Installing(installing.clone()));
+        assert_eq!(transition.auto_install, None);
+
+        // Failed check still increments backoff count and preserves retry_after without clobbering status.
+        let transition = apply_update_check_outcome(
+            &mut status,
+            &mut failures,
+            CheckOutcome::Failed(CheckError {
+                message: "Timed out".into(),
+                retry_after: Some(Duration::from_secs(60)),
+            }),
+            None,
+            UpdateCheckContext {
+                manual: true,
+                supports_self_update: true,
+                installer_required_update: None,
+                auto_install_enabled: true,
+            },
+        );
+        assert_eq!(status, UpdateStatus::Installing(installing));
+        assert_eq!(transition.auto_install, None);
+        assert_eq!(transition.retry_after, Some(Duration::from_secs(60)));
+        assert_eq!(failures, 1);
+    }
+
+    #[test]
+    fn in_flight_check_does_not_clobber_ready_to_restart_state() {
+        let staged = release(1);
+        let newer = release(2);
+        let mut status = UpdateStatus::ReadyToRestart(staged.clone());
+        let mut failures = 1;
+
+        // Newer available release must not replace ReadyToRestart with Available or auto-install.
+        let transition = apply_update_check_outcome(
+            &mut status,
+            &mut failures,
+            CheckOutcome::Available(newer.clone()),
+            None,
+            UpdateCheckContext {
+                manual: false,
+                supports_self_update: true,
+                installer_required_update: None,
+                auto_install_enabled: true,
+            },
+        );
+        assert_eq!(status, UpdateStatus::ReadyToRestart(staged.clone()));
+        assert_eq!(transition.auto_install, None);
+        assert_eq!(failures, 0);
+
+        // Blocker must not replace ReadyToRestart with ManualRequired.
+        let transition = apply_update_check_outcome(
+            &mut status,
+            &mut failures,
+            CheckOutcome::Available(newer.clone()),
+            Some("Cannot replace app".into()),
+            UpdateCheckContext {
+                manual: false,
+                supports_self_update: true,
+                installer_required_update: None,
+                auto_install_enabled: false,
+            },
+        );
+        assert_eq!(status, UpdateStatus::ReadyToRestart(staged.clone()));
+        assert_eq!(transition.auto_install, None);
+
+        // Installer-required release must not replace ReadyToRestart with ManualRequired.
+        let transition = apply_update_check_outcome(
+            &mut status,
+            &mut failures,
+            CheckOutcome::Available(newer.clone()),
+            None,
+            UpdateCheckContext {
+                manual: true,
+                supports_self_update: true,
+                installer_required_update: Some(newer.version),
+                auto_install_enabled: false,
+            },
+        );
+        assert_eq!(status, UpdateStatus::ReadyToRestart(staged.clone()));
+        assert_eq!(transition.auto_install, None);
+
+        // Manual check failure must not replace ReadyToRestart with Failed.
+        let transition = apply_update_check_outcome(
+            &mut status,
+            &mut failures,
+            CheckOutcome::Failed(CheckError {
+                message: "Offline".into(),
+                retry_after: Some(Duration::from_secs(30)),
+            }),
+            None,
+            UpdateCheckContext {
+                manual: true,
+                supports_self_update: true,
+                installer_required_update: None,
+                auto_install_enabled: false,
+            },
+        );
+        assert_eq!(status, UpdateStatus::ReadyToRestart(staged));
+        assert_eq!(transition.retry_after, Some(Duration::from_secs(30)));
+        assert_eq!(failures, 1);
     }
 }
