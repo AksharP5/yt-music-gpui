@@ -1,6 +1,6 @@
 # YouTube Music GPUI
 
-A fast, native YouTube Music client for Linux and macOS, built with Rust and GPUI. Audio and video play through libmpv.
+A fast, native YouTube Music client for Linux, macOS and Windows, built with Rust and GPUI. Audio and video play through libmpv.
 
 ![YouTube Music GPUI Home in guest mode, with the guide and recommendation shelves](docs/screenshot.webp)
 
@@ -9,7 +9,7 @@ A fast, native YouTube Music client for Linux and macOS, built with Rust and GPU
 - Player page with Up next, synced timed lyrics, credits, comments and related music.
 - Sign in with your browser session to use your YouTube Music library, edit playlists and keep history in sync, or browse and play in guest mode.
 - Keeps playing after you close the window (on macOS, click the Dock icon or use the menu bar icon's Show and Quit; on Linux with MPRIS, launch again or use the system tray icon's Show and Quit; on Windows, click the notification area icon) and picks up where you left off after a restart, including window position and size.
-- Responsive down to a 360x480 window (432x480 on macOS, where the window buttons sit in the header), with keyboard shortcuts and system media controls (MPRIS on Linux, Now Playing in Control Center on macOS).
+- Responsive down to a 360x480 window (432x480 on macOS, where the window buttons sit in the header), with keyboard shortcuts and system media controls (MPRIS on Linux, Now Playing in Control Center on macOS, System Media Transport Controls on Windows).
 - Volume levelled between songs like the YouTube Music website (needs mpv 0.38 or newer).
 
 Measured on real hardware, an Arch Linux desktop (Intel Core i5-14400F, NVIDIA RTX 5060, Hyprland on Wayland), with a release build of [commit `f641e57`](https://github.com/AksharP5/yt-music-gpui/commit/f641e579b5d69843dc18e30f82f4c0c30c053acf) in guest mode with a fresh profile:
@@ -67,13 +67,22 @@ Requires Apple Silicon and macOS 12 or newer. Everything needed is bundled in th
 
 To upgrade, install the update in-app (see [Updates](#updates)) or replace the app from a newer `.dmg`. To remove it, move it to the Trash. Your library and settings stay in `~/Library/Application Support/yt-music-gpui`.
 
+### Windows
+
+Requires x86_64 Windows. The portable archive bundles the pinned LGPL `libmpv-2.dll`; put `yt-dlp` and `deno` on your `PATH` when streams need extraction or JavaScript. Windows builds currently support signed-out playback, System Media Transport Controls (media keys, flyout and timeline seeking) and background playback from the notification area.
+
+1. Download `yt-music-gpui-*-x86_64-windows.zip` from the [latest release](https://github.com/AksharP5/yt-music-gpui/releases/latest) and extract it to a folder of your choice.
+2. Run `yt-music-gpui.exe` from that folder (keep `libmpv-2.dll` next to it).
+
+Your queue and settings stay in `%LOCALAPPDATA%\yt-music-gpui`.
+
 ### Updates
 
-Installed builds check GitHub Releases for newer stable versions and show a banner when one is available (configurable in **Settings > About**). Version 0.2.53 and earlier can't check, so upgrade from them once the way you installed them. On a Mac, 0.2.55 and earlier can't install updates, so replace the app from a newer `.dmg` once.
+Installed builds check GitHub Releases for newer stable versions and show a banner when one is available (configurable in **Settings > About**). Version 0.2.53 and earlier can't check, so upgrade from them once the way you installed them. On a Mac, 0.2.55 and earlier can't install updates, so replace the app from a newer `.dmg` once. Version 0.2.59 and earlier needed `gh` 2.68.0 or newer; starting in 0.2.60, build provenance is verified natively in Rust with no external tools.
 
-On x86_64 Linux home-folder installs created with `install.sh`, you can install verified updates in-app (automatic installs are opt-in and off by default). This needs `gh` 2.68.0 or newer on your `PATH` (including `mise`-managed installs, resolved via `mise which` rather than run through a shim), the first version with the verification options the updater uses; Ubuntu 24.04 and Debian 13 package older versions. Updates verify both SHA-256 and signed GitHub build provenance, with no checksum-only fallback. If `gh` is unavailable, verification fails or a release changes helpers or system libraries, your install stays untouched and **Open release** appears; run `install.sh` again to upgrade. The app remembers a release that changes helpers and keeps offering **Open release** for it. The new version starts when you click **Restart to update** or next open the app. Windows and Linux system packages are notify-only. See [SECURITY.md](SECURITY.md) for details.
+On x86_64 Linux home-folder installs created with `install.sh`, you can install verified updates in-app (automatic installs are opt-in and off by default). Updates verify both SHA-256 and signed Sigstore SLSA v1 build provenance directly in Rust, with no checksum-only fallback. If verification fails or a release changes helpers or system libraries, your install stays untouched and **Open release** appears; run `install.sh` again to upgrade. The app remembers a release that changes helpers and keeps offering **Open release** for it. The new version starts when you click **Restart to update** or next open the app. Windows and Linux system packages are notify-only. See [SECURITY.md](SECURITY.md) for details.
 
-On Apple silicon Macs, the app installs verified updates the same way. This also needs `gh` 2.68.0 or newer, which the app looks for on your `PATH` and in Homebrew's `/opt/homebrew/bin` and `/usr/local/bin`, since apps opened from Finder don't get your shell's `PATH`. Without `gh`, or if the app's folder isn't writable, the app offers **Open release** instead of **Install update** and says why in **Settings > About**. The new version is copied beside the app and takes its place when you click **Restart to update** or quit. If macOS doesn't let it replace the app, the previous version keeps running, the next launch offers **Open release** for that version, and automatic installs skip it. Replace the app from the release's `.dmg` instead. After an update, macOS may ask for your login password before the new version can read your saved sign-in (see [Sign in](#sign-in)).
+On Apple silicon Macs, the app installs verified updates the same way with no external tools. If the app's folder isn't writable, the app offers **Open release** instead of **Install update** and says why in **Settings > About**. The new version is copied beside the app and takes its place when you click **Restart to update** or quit. If macOS doesn't let it replace the app, the previous version keeps running, the next launch offers **Open release** for that version, and automatic installs skip it. Replace the app from the release's `.dmg` instead. After an update, macOS may ask for your login password before the new version can read your saved sign-in (see [Sign in](#sign-in)).
 
 ## Sign in
 
