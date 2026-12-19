@@ -209,6 +209,77 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  # Portable Windows x86-64 archive with the pinned LGPL libmpv-2.dll bundled.
+  # The build job's tag checks gate publishing it.
+  windows:
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Git for Windows checks out CRLF by default, which breaks scripts and tests.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache: 'false'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.13"
+      - run: cargo build --release --locked --bin yt-music-gpui
+      - name: Build the Windows portable archive
+        run: python packaging/windows-zip.py dist
+      - name: Verify checksum and packaged --version in a clean directory
+        shell: pwsh
+        run: |
+          $zip = Get-Item dist\yt-music-gpui-*-x86_64-windows.zip
+          $shaFile = Get-Item dist\yt-music-gpui-*-x86_64-windows.zip.sha256
+          $expected = (Get-Content $shaFile -Raw).Trim() -split '\s+'
+          $actual = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected[0] -or $zip.Name -ne $expected[1]) {
+            throw "Checksum mismatch: expected '$($expected -join '  ')', got '$actual  $($zip.Name)'"
+          }
+          $clean = Join-Path $env:RUNNER_TEMP "yt-music-gpui-windows-verify"
+          if (Test-Path $clean) { Remove-Item -Recurse -Force $clean }
+          Expand-Archive -Path $zip.FullName -DestinationPath $clean
+          foreach ($required in @('yt-music-gpui.exe', 'libmpv-2.dll', 'LICENSE', 'LICENSE-LIBMPV.LGPL', 'LIBRARIES.txt', 'NOTICE', 'OFL.txt')) {
+            if (-not (Test-Path (Join-Path $clean $required))) {
+              throw "Missing required file in archive: $required"
+            }
+          }
+          $savedPath = $env:PATH
+          try {
+            $env:PATH = ''
+            $version = & (Join-Path $clean 'yt-music-gpui.exe') --version
+            if ($LASTEXITCODE -ne 0 -or $version[0] -notlike 'yt-music-gpui *') {
+              throw "Expected --version to succeed from a clean extract. Got $LASTEXITCODE. $version"
+            }
+            Write-Host ($version -join "`n")
+          } finally {
+            $env:PATH = $savedPath
+          }
+      - name: Verify offline libmpv playback using the packaged DLL
+        run: |
+          clean=$(cygpath -u "$RUNNER_TEMP/yt-music-gpui-windows-verify")
+          test -f "$clean/libmpv-2.dll"
+          # Remove the setup copy so playback must load libmpv-2.dll from the extracted release archive.
+          rm -rf "$(cygpath -u "$RUNNER_TEMP")/libmpv"
+          test_exe=$(cargo test --release --locked --no-run --bin yt-music-gpui --message-format=json | \
+            python -c 'import json, sys; print(next(m["executable"] for m in map(json.loads, sys.stdin) if m.get("profile", {}).get("test") and m.get("executable")))')
+          cp "$(cygpath -u "$test_exe")" "$clean/yt-music-gpui-tests.exe"
+          "$clean/yt-music-gpui-tests.exe" --ignored --exact \
+            player::tests::plays_with_the_installed_libmpv \
+            player::tests::mpv_shutdown_wakes_the_player_without_socket_readiness \
+            player::tests::verifies_https_with_the_installed_libmpv
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: windows-x86_64
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+
   compatibility:
     needs: build
     runs-on: ubuntu-24.04

@@ -60,6 +60,13 @@ sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 libloading = "0.8"
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Media",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_System_WinRT",
+] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
