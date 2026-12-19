@@ -1,0 +1,150 @@
+use serde_json::Value;
+use std::collections::HashMap;
+
+pub(super) const SECONDARY_SECTIONS: &str =
+    "/contents/twoColumnBrowseResultsRenderer/secondaryContents/sectionListRenderer";
+
+/// Missing or malformed optional lists have no entries.
+pub(crate) fn entries(value: &Value) -> impl Iterator<Item = &Value> {
+    value.as_array().into_iter().flatten()
+}
+
+pub fn text(value: &Value) -> String {
+    if let Some(s) = value["simpleText"].as_str() {
+        return s.to_owned();
+    }
+    entries(&value["runs"])
+        .filter_map(|r| r["text"].as_str())
+        .collect()
+}
+
+pub fn find<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    match value {
+        Value::Object(map) => map
+            .get(key)
+            .or_else(|| map.values().find_map(|v| find(v, key))),
+        Value::Array(items) => items.iter().find_map(|v| find(v, key)),
+        _ => None,
+    }
+}
+
+pub(crate) fn thumbnail(value: &Value) -> Option<String> {
+    find(value, "thumbnails")?
+        .as_array()?
+        .iter()
+        .filter(|t| {
+            t["url"]
+                .as_str()
+                .is_some_and(|url| url.starts_with("https://"))
+        })
+        .min_by_key(|t| t["width"].as_u64().unwrap_or(0).abs_diff(360))?["url"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+pub(crate) fn duration(s: &str) -> Option<u64> {
+    let parts: Vec<_> = s.trim().split(':').collect();
+    if !(2..=3).contains(&parts.len()) {
+        return None;
+    }
+    let mut seconds = 0_u64;
+    for (i, part) in parts.iter().enumerate() {
+        let n = part.parse::<u64>().ok()?;
+        if i > 0 && n >= 60 {
+            return None;
+        }
+        seconds = seconds.checked_mul(60)?.checked_add(n)?;
+    }
+    Some(seconds)
+}
+
+pub(crate) fn valid_video_id(id: &str) -> bool {
+    id.len() == 11
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+}
+
+pub(crate) fn valid_service_params(params: &str) -> bool {
+    if params.len() > 8192 {
+        return false;
+    }
+    let mut bytes = params.bytes();
+    while let Some(byte) = bytes.next() {
+        let valid = if byte == b'%' {
+            bytes.next().is_some_and(|byte| byte.is_ascii_hexdigit())
+                && bytes.next().is_some_and(|byte| byte.is_ascii_hexdigit())
+        } else {
+            byte.is_ascii_alphanumeric() || b"_-+=/.~".contains(&byte)
+        };
+        if !valid {
+            return false;
+        }
+    }
+    true
+}
+
+pub(super) fn valid_browse_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 256
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+}
+
+pub(super) fn valid_artist_id(id: &str) -> bool {
+    id.starts_with("UC") && id.len() > 2 && valid_browse_id(id)
+}
+
+pub(super) fn run_browse_id(run: &Value) -> Option<&str> {
+    run.pointer("/navigationEndpoint/browseEndpoint/browseId")?
+        .as_str()
+}
+
+pub(super) fn valid_show_id(id: &str) -> bool {
+    id.starts_with("MPSP") && id.len() > 4 && valid_browse_id(id)
+}
+
+pub(super) fn description_links(
+    description: &Value,
+) -> Vec<(std::ops::Range<usize>, reqwest::Url)> {
+    if description["simpleText"].is_string() {
+        return Vec::new();
+    }
+    let mut offset = 0;
+    entries(&description["runs"])
+        .filter_map(|run| {
+            let text = run["text"].as_str()?;
+            let start = offset;
+            offset += text.len();
+            let url = external_url(run.pointer("/navigationEndpoint/urlEndpoint/url")?)?;
+            (!text.is_empty()).then_some((start..offset, url))
+        })
+        .collect()
+}
+
+/// A web link from YouTube's text that is safe to hand to the browser.
+pub(crate) fn external_url(url: &Value) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(url.as_str()?).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then_some(url)
+}
+
+pub(super) fn command_entities(update: &Value) -> HashMap<&str, &Value> {
+    entries(&update["entityBatchUpdate"]["mutations"])
+        .filter_map(|mutation| {
+            Some((
+                mutation["entityKey"].as_str()?,
+                mutation.pointer("/payload/commandEntity/command")?,
+            ))
+        })
+        .collect()
+}
+
+pub(super) fn secondary_sections(data: &Value) -> Option<&Value> {
+    data.pointer(SECONDARY_SECTIONS)
+        .or_else(|| data.pointer("/continuationContents/sectionListContinuation"))
+}

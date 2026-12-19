@@ -1,0 +1,431 @@
+use super::{
+    browse::{parse_browse_page, parse_page},
+    home::{chart_choices, parse_home},
+    items::owned_continuation,
+    json::{entries, secondary_sections},
+    playlist::{parse_playlist_suggestions, playlist_metadata_visible, playlist_order_visible},
+    podcast::{apply_episode_page, associate_show},
+    types::{Account, BrowseLink, Continuation, Page, PlaylistSuggestions, Track},
+};
+use crate::auth::{self, Session};
+use anyhow::{Context, Result, bail, ensure};
+use reqwest::{blocking::Client, header::HeaderValue};
+use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    io::Read,
+    sync::{Arc, LazyLock, OnceLock},
+    time::Duration,
+};
+
+pub(crate) const ORIGIN: &str = "https://music.youtube.com";
+pub(super) const CLIENT_VERSION: &str = "1.20261014.01.00";
+pub(super) const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// A client builder for YouTube's hosts. Their requests share one HTTP/2 connection per
+/// host, which sleep or a network change can leave silently dead. Pinging it while
+/// requests wait closes a dead one within 15 s, so the next request opens a fresh
+/// connection instead of timing out on the dead one too.
+pub(crate) fn client_builder() -> reqwest::blocking::ClientBuilder {
+    reqwest::Client::builder()
+        .http2_keep_alive_interval(Duration::from_secs(5))
+        .http2_keep_alive_timeout(Duration::from_secs(10))
+        .into()
+}
+
+/// YouTube Music tries page layouts on a share of visitors, such as a playlist
+/// header with or without Shuffle, and the website keeps its visitor in a
+/// cookie. Guest reads keep the first visitor YouTube assigns, so each page
+/// keeps one layout for the whole run.
+static GUEST_VISITOR: OnceLock<HeaderValue> = OnceLock::new();
+
+static LOCAL_TIMEZONE: OnceLock<Option<String>> = OnceLock::new();
+
+pub(super) fn local_timezone() -> Option<&'static str> {
+    LOCAL_TIMEZONE
+        .get_or_init(|| iana_time_zone::get_timezone().ok())
+        .as_deref()
+}
+
+// Share only transport; account and continuation authority belongs to each request.
+static CLIENT: LazyLock<Result<Client, String>> = LazyLock::new(|| {
+    client_builder()
+        .user_agent(
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36",
+        )
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(25))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| format!("{error:#}"))
+});
+
+/// Whether YouTube Music answers at all. Its empty 204 page checks the connection
+/// without loading anything.
+pub(crate) fn reachable() -> bool {
+    CLIENT
+        .as_ref()
+        .is_ok_and(|client| client.get(format!("{ORIGIN}/generate_204")).send().is_ok())
+}
+
+#[derive(Clone)]
+pub struct Catalog {
+    pub(crate) client: Client,
+    pub(crate) session: Option<Arc<Session>>,
+}
+
+impl Catalog {
+    pub fn new() -> Result<Self> {
+        Self::with_session(None)
+    }
+
+    pub fn with_session(session: Option<Arc<Session>>) -> Result<Self> {
+        let client = CLIENT
+            .as_ref()
+            .map_err(|error| anyhow::anyhow!("{error}"))?
+            .clone();
+        Ok(Self { session, client })
+    }
+
+    pub fn for_session(&self, session: Option<Arc<Session>>) -> Self {
+        Self {
+            client: self.client.clone(),
+            session,
+        }
+    }
+
+    pub fn account(&self) -> Result<Account> {
+        let session = self
+            .session
+            .as_ref()
+            .context("Connect your Google account first")?;
+        let data = self.request("account/account_menu", json!({}))?;
+        session.verify_account_identity(&data, &self.client)?;
+        Account::from_response(&data)
+    }
+
+    pub fn home(&self) -> Result<Page> {
+        // bin/check-performance measures startup against a fixed Home response.
+        #[cfg(ytm_perf)]
+        if let Some(path) = std::env::var_os("YTM_PERF_HOME") {
+            let data: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+            return self.bind_page(parse_home(&data, "Home")?, &data, None);
+        }
+        self.browse(&BrowseLink::new("FEmusic_home", "Home"))
+    }
+
+    pub fn explore(&self) -> Result<Page> {
+        self.browse(&BrowseLink::new("FEmusic_explore", "Explore"))
+    }
+
+    pub fn browse(&self, link: &BrowseLink) -> Result<Page> {
+        let data = self.request("browse", link.body()?)?;
+        let mut page = if link.id == "FEmusic_home" {
+            parse_home(&data, &link.title)?
+        } else {
+            parse_page(&data, &link.title)?
+        };
+        if matches!(link.id.as_str(), "FEmusic_home" | "FEmusic_explore") {
+            page.continuation = data
+                .pointer("/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer")
+                .and_then(owned_continuation);
+        }
+        if link.id == "FEmusic_charts" {
+            (page.countries, page.country_divider) = chart_choices(&data, link)?;
+        }
+        apply_episode_page(&mut page, &data, &link.id)?;
+        self.bind_page(page, &data, None)
+    }
+
+    pub(crate) fn playlist_metadata(
+        &self,
+        id: &str,
+        additions: &[String],
+        removals: &[String],
+        order: Option<&Page>,
+        current: impl Fn() -> bool,
+    ) -> Result<Page> {
+        let link = BrowseLink::new(format!("VL{}", id.trim_start_matches("VL")), "Playlist");
+        // YouTube can acknowledge an edit before browse reflects it. Only retry
+        // these reads, and never walk a long playlist to verify its totals.
+        for attempt in 0..5 {
+            ensure!(current(), "Playlist refresh was superseded");
+            let page = self.browse(&link)?;
+            if page.header.is_some()
+                && playlist_metadata_visible(&page, additions, removals)
+                && order.is_none_or(|order| playlist_order_visible(&page, order) != Some(false))
+            {
+                return Ok(page);
+            }
+            if attempt < 4 {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+        }
+        anyhow::bail!("Playlist saved, but its details have not updated yet. Refresh the playlist.")
+    }
+
+    /// Every song of an album or playlist, in its own order, for Play next
+    /// and Add to queue. Stops between pages once `signed_in` turns false.
+    pub fn collection_tracks(
+        &self,
+        link: &BrowseLink,
+        signed_in: impl Fn() -> bool,
+    ) -> Result<Vec<Track>> {
+        collect_collection_tracks(self.browse(link)?, signed_in, |next| self.more(next))
+    }
+
+    pub fn more(&self, continuation: &Continuation) -> Result<Page> {
+        self.continuation(continuation, true)
+    }
+
+    pub fn reload(&self, continuation: &Continuation) -> Result<Page> {
+        self.continuation(continuation, false)
+    }
+
+    fn continuation(&self, continuation: &Continuation, append: bool) -> Result<Page> {
+        let data = self.request_with_continuation(
+            "browse",
+            json!({"continuation": continuation.token()}),
+            Some(continuation),
+        )?;
+        self.bind_page(
+            parse_browse_page(&data, if append { "More music" } else { "" }, append)?,
+            &data,
+            Some(continuation),
+        )
+    }
+
+    pub(crate) fn playlist_suggestions(
+        &self,
+        continuation: &Continuation,
+        playlist_id: &str,
+    ) -> Result<PlaylistSuggestions> {
+        let data = self.request_with_continuation(
+            "browse",
+            json!({"continuation": continuation.token()}),
+            Some(continuation),
+        )?;
+        parse_playlist_suggestions(&data, playlist_id, continuation)
+    }
+
+    pub(crate) fn bind_page(
+        &self,
+        mut page: Page,
+        response: &Value,
+        previous: Option<&Continuation>,
+    ) -> Result<Page> {
+        let sorts = page
+            .library
+            .iter_mut()
+            .flat_map(|filters| filters.sort.iter_mut().chain(&mut filters.reload_chips))
+            .chain(&mut page.playlist_sort)
+            .chain(
+                page.podcast
+                    .iter_mut()
+                    .flat_map(|podcast| &mut podcast.chips),
+            );
+        let mut tokens = page
+            .continuation
+            .iter_mut()
+            .chain(sorts.map(|sort| &mut sort.reload))
+            .peekable();
+        if tokens.peek().is_some() {
+            let visitor = page_visitor(response, previous)?;
+            for continuation in tokens {
+                continuation.session = self.session.clone();
+                continuation.visitor = visitor.clone();
+            }
+        }
+        if let Some(header) = page.header.as_mut()
+            && let Some(sections) = secondary_sections(response)
+            && (page.editable
+                || entries(&sections["contents"])
+                    .any(|section| section.get("musicPlaylistShelfRenderer").is_some()))
+        {
+            let continuation = sections
+                .pointer("/continuations/0/nextContinuationData/continuation")
+                .and_then(Value::as_str)
+                .and_then(|token| {
+                    Continuation::from_page(token, response, self.session.clone(), previous).ok()
+                });
+            if page.editable {
+                header.suggestions = continuation;
+            } else {
+                header.related_playlists = continuation;
+            }
+        }
+        if let Some(album) = previous.and_then(|continuation| continuation.album.as_ref()) {
+            album.apply(&mut page);
+        }
+        if let Some((id, title)) = previous.and_then(|continuation| continuation.show.as_ref()) {
+            associate_show(&mut page, id, title);
+        }
+        Ok(page)
+    }
+
+    pub fn request(&self, endpoint: &str, body: Value) -> Result<Value> {
+        self.request_with_continuation(endpoint, body, None)
+    }
+
+    pub(crate) fn request_with_continuation(
+        &self,
+        endpoint: &str,
+        body: Value,
+        continuation: Option<&Continuation>,
+    ) -> Result<Value> {
+        let response = self
+            .page_request(endpoint, body, continuation)?
+            .send()
+            .map_err(reqwest::Error::without_url)
+            .context("Could not reach YouTube Music. Check your connection and try again.")?
+            .error_for_status()
+            .map_err(reqwest::Error::without_url)
+            .context("YouTube Music rejected the request")?;
+        let value = read_response(response)?;
+        if let Some(session) = &self.session {
+            session.check_response_identity(&value)?;
+            if matches!(
+                value.pointer("/error/code").and_then(Value::as_u64),
+                Some(401 | 403)
+            ) {
+                return Err(auth::RejectedSession.into());
+            }
+        }
+        if let Some(error) = value.get("error") {
+            bail!(
+                "YouTube Music: {}",
+                error["message"].as_str().unwrap_or("request failed")
+            );
+        }
+        if self.session.is_none() {
+            remember_guest_visitor(&value);
+        }
+        Ok(value)
+    }
+
+    pub(super) fn page_request(
+        &self,
+        endpoint: &str,
+        mut body: Value,
+        continuation: Option<&Continuation>,
+    ) -> Result<reqwest::blocking::RequestBuilder> {
+        if let Some(continuation) = continuation {
+            continuation.require_session(self.session.as_ref())?;
+        }
+        // Parsers read English text, so hl stays fixed. Without gl, YouTube
+        // picks the country from the IP address, as the website does for guests.
+        // Like the web, send the local time zone: Home picks some shelves for the
+        // listener's time of day.
+        body["context"] = json!({"client": {
+            "clientName": "WEB_REMIX", "clientVersion": CLIENT_VERSION, "hl": "en",
+            "utcOffsetMinutes": chrono::Local::now().offset().local_minus_utc() / 60,
+        }});
+        if let Some(zone) = local_timezone() {
+            body["context"]["client"]["timeZone"] = json!(zone);
+        }
+        let session = &self.session;
+        if let Some(session) = session.as_ref() {
+            body["context"]["client"]["clientVersion"] = json!(session.client_version);
+            if let Some(country) = &session.country {
+                body["context"]["client"]["gl"] = json!(country);
+            }
+            if let Some(delegated) = &session.delegated_session_id {
+                body["context"]["user"] = json!({"onBehalfOfUser":delegated});
+            }
+        }
+        let request = self
+            .client
+            .post(format!("{ORIGIN}/youtubei/v1/{endpoint}?prettyPrint=false"))
+            .header("Origin", ORIGIN)
+            .header("Referer", format!("{ORIGIN}/"))
+            .header("X-YouTube-Client-Name", "67")
+            .header(
+                "X-YouTube-Client-Version",
+                session
+                    .as_ref()
+                    .map_or(CLIENT_VERSION, |s| s.client_version.as_str()),
+            )
+            .json(&body);
+        let visitor = continuation
+            .and_then(|continuation| continuation.visitor.as_ref())
+            .or_else(|| session.is_none().then(|| GUEST_VISITOR.get()).flatten());
+        let request = match visitor {
+            Some(visitor) => request.header("X-Goog-Visitor-Id", visitor),
+            None => request,
+        };
+        let request = match session.as_ref() {
+            Some(session) => session.apply(request)?,
+            None => request,
+        };
+        let request = if endpoint == "music/get_search_suggestions" {
+            request.timeout(Duration::from_secs(4))
+        } else {
+            request
+        };
+        Ok(request)
+    }
+}
+
+pub(super) fn collect_collection_tracks(
+    page: Page,
+    signed_in: impl Fn() -> bool,
+    mut more: impl FnMut(&Continuation) -> Result<Page>,
+) -> Result<Vec<Track>> {
+    let mut tracks = page.tracks();
+    let mut continuation = page.continuation;
+    let mut seen = HashSet::new();
+    while let Some(next) = continuation {
+        ensure!(signed_in(), "Signed out while the collection was loading.");
+        ensure!(
+            seen.insert(next.token().to_owned()),
+            "YouTube Music repeated a collection page. Open the collection again to retry."
+        );
+        let page = more(&next)?;
+        tracks.extend(page.tracks());
+        continuation = page.continuation;
+    }
+    Ok(tracks)
+}
+
+pub(crate) fn read_response(response: impl Read) -> Result<Value> {
+    // Limit the decoded body. Content-Length may be missing or describe compressed bytes.
+    let mut bytes = Vec::new();
+    response
+        .take(MAX_RESPONSE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .context("Could not read the YouTube Music response")?;
+    ensure!(
+        bytes.len() as u64 <= MAX_RESPONSE_BYTES,
+        "YouTube Music returned an oversized response"
+    );
+    serde_json::from_slice(&bytes).context("YouTube Music returned an unreadable response")
+}
+
+pub(super) fn remember_guest_visitor(response: &Value) {
+    if GUEST_VISITOR.get().is_none()
+        && let Ok(Some(visitor)) = page_visitor(response, None)
+    {
+        let _ = GUEST_VISITOR.set(visitor);
+    }
+}
+
+pub(super) fn page_visitor(
+    response: &Value,
+    previous: Option<&Continuation>,
+) -> Result<Option<HeaderValue>> {
+    if let Some(visitor) = previous.and_then(|previous| previous.visitor.clone()) {
+        return Ok(Some(visitor));
+    }
+    response
+        .pointer("/responseContext/visitorData")
+        .map(|value| {
+            let visitor = value
+                .as_str()
+                .context("YouTube Music returned an invalid page visitor")?;
+            let mut visitor = HeaderValue::from_str(visitor)
+                .context("YouTube Music returned an invalid page visitor")?;
+            visitor.set_sensitive(true);
+            Ok(visitor)
+        })
+        .transpose()
+}

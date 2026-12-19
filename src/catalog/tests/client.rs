@@ -1,0 +1,352 @@
+use super::*;
+use crate::catalog::{
+    browse::parse_browse_page,
+    client::{
+        CLIENT_VERSION, MAX_RESPONSE_BYTES, collect_collection_tracks, local_timezone,
+        remember_guest_visitor,
+    },
+};
+use anyhow::ensure;
+use serde_json::{Value, json};
+use std::{io::Read, sync::Arc, time::Duration};
+
+#[test]
+fn catalog_response_stops_reading_at_its_size_limit() {
+    let data = br#"{"contents":[]}"#;
+    assert_eq!(
+        read_response(data.as_slice()).unwrap(),
+        json!({"contents": []})
+    );
+
+    let mut padding = std::io::repeat(b' ').take(MAX_RESPONSE_BYTES * 2);
+    let response = data.as_slice().chain(&mut padding);
+    let error = read_response(response).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "YouTube Music returned an oversized response"
+    );
+    assert_eq!(padding.limit(), MAX_RESPONSE_BYTES + data.len() as u64 - 1);
+}
+
+#[test]
+fn collection_tracks_reaches_songs_after_an_empty_page() {
+    let tracks = collect_collection_tracks(
+        playlist_page(&["first"], true),
+        || true,
+        |next| {
+            Ok(match next.token() {
+                "tail" => Page {
+                    continuation: Some(Continuation::new("after-empty-page")),
+                    ..Default::default()
+                },
+                "after-empty-page" => playlist_page(&["last"], false),
+                token => panic!("Unexpected page cursor {token}"),
+            })
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        tracks
+            .iter()
+            .filter_map(|track| track.details.set_video_id.as_deref())
+            .collect::<Vec<_>>(),
+        ["first", "last"]
+    );
+}
+
+#[test]
+fn an_empty_browse_continuation_keeps_the_loaded_playlist() {
+    let end = json!({"responseContext": {}, "trackingParams": "tracking"});
+    let tracks = collect_collection_tracks(
+        playlist_page(&["first"], true),
+        || true,
+        |_| parse_browse_page(&end, "More music", true),
+    )
+    .unwrap();
+
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].details.set_video_id.as_deref(), Some("first"));
+    assert!(parse_page(&end, "Playlist").is_err());
+}
+
+#[test]
+fn collection_tracks_stop_requesting_pages_after_sign_out() {
+    let signed_in = std::cell::Cell::new(true);
+    let mut calls = 0;
+    let error = collect_collection_tracks(
+        playlist_page(&["first"], true),
+        || signed_in.get(),
+        |_| {
+            calls += 1;
+            signed_in.set(false);
+            Ok(playlist_page(&["second"], true))
+        },
+    )
+    .unwrap_err();
+
+    assert_eq!(calls, 1);
+    assert!(error.to_string().contains("Signed out"));
+}
+
+#[test]
+fn collection_tracks_errors_when_a_page_repeats_its_cursor() {
+    let mut calls = 0;
+    let error = collect_collection_tracks(
+        playlist_page(&["first"], true),
+        || true,
+        |_| {
+            calls += 1;
+            ensure!(calls == 1, "Request repeated");
+            Ok(playlist_page(&["second"], true))
+        },
+    )
+    .unwrap_err();
+
+    assert_eq!(calls, 1);
+    assert!(error.to_string().contains("repeated a collection page"));
+}
+
+#[test]
+fn shared_transport_keeps_guest_and_account_requests_separate() {
+    let session = |cookie, authuser, identity, delegated, version| {
+        let mut session = json!({
+            "cookie": cookie,
+            "playback_cookie": "# Netscape HTTP Cookie File\n",
+            "authuser": authuser,
+            "data_sync_id": identity,
+            "delegated_session_id": delegated,
+            "client_version": version
+        });
+        if version == "client-b" {
+            session["country"] = json!("DE");
+        }
+        Arc::new(serde_json::from_value::<Session>(session).unwrap())
+    };
+    let first = Catalog::with_session(Some(session(
+        "SAPISID=synthetic-a",
+        "1",
+        "user-a||",
+        None::<&str>,
+        "client-a",
+    )))
+    .unwrap();
+    let second = Catalog::with_session(Some(session(
+        "SAPISID=synthetic-b",
+        "2",
+        "brand-b||user-b",
+        Some("brand-b"),
+        "client-b",
+    )))
+    .unwrap();
+    let request = |catalog: &Catalog| {
+        catalog
+            .page_request("browse", json!({"browseId":"FEmusic_home"}), None)
+            .unwrap()
+            .build()
+            .unwrap()
+    };
+    // Guests keep their first visitor, so YouTube's layout trials stay put.
+    let visitor = |id| json!({"responseContext":{"visitorData":id}});
+    remember_guest_visitor(&visitor("guest-visitor"));
+    let first = request(&first);
+    let guest = request(&Catalog::new().unwrap());
+    remember_guest_visitor(&visitor("later-guest-visitor"));
+    let second = request(&second);
+    let next_guest = request(&Catalog::new().unwrap());
+    for guest in [&guest, &next_guest] {
+        for header in [
+            "Cookie",
+            "Authorization",
+            "X-Goog-AuthUser",
+            "X-Goog-PageId",
+        ] {
+            assert!(guest.headers().get(header).is_none());
+        }
+        assert_eq!(guest.headers()["X-Goog-Visitor-Id"], "guest-visitor");
+        let body: Value =
+            serde_json::from_slice(guest.body().unwrap().as_bytes().unwrap()).unwrap();
+        assert_eq!(body["context"]["client"]["clientVersion"], CLIENT_VERSION);
+        assert_eq!(body["context"]["client"]["hl"], "en");
+        assert!(body["context"]["client"]["utcOffsetMinutes"].is_i64());
+        assert!(body["context"]["client"].get("gl").is_none());
+        assert!(body["context"].get("user").is_none());
+    }
+    assert_eq!(first.headers()["Cookie"], "SAPISID=synthetic-a");
+    assert_eq!(second.headers()["Cookie"], "SAPISID=synthetic-b");
+    assert_eq!(first.headers()["X-Goog-AuthUser"], "1");
+    assert_eq!(second.headers()["X-Goog-AuthUser"], "2");
+    assert_ne!(
+        first.headers()["Authorization"],
+        second.headers()["Authorization"]
+    );
+    for request in [&first, &second] {
+        assert!(request.headers().get("X-Goog-Visitor-Id").is_none());
+        assert!(request.headers()["Cookie"].is_sensitive());
+        assert!(request.headers()["Authorization"].is_sensitive());
+    }
+    let first_body: Value =
+        serde_json::from_slice(first.body().unwrap().as_bytes().unwrap()).unwrap();
+    let second_body: Value =
+        serde_json::from_slice(second.body().unwrap().as_bytes().unwrap()).unwrap();
+    assert_eq!(first_body["context"]["client"]["clientVersion"], "client-a");
+    assert_eq!(
+        second_body["context"]["client"]["clientVersion"],
+        "client-b"
+    );
+    assert!(
+        first_body["context"]["client"].get("gl").is_none(),
+        "A session saved before its country was captured lets YouTube choose"
+    );
+    assert_eq!(second_body["context"]["client"]["gl"], "DE");
+    assert!(first_body["context"].get("user").is_none());
+    assert_eq!(second_body["context"]["user"]["onBehalfOfUser"], "brand-b");
+}
+
+#[test]
+fn suggestions_have_a_short_deadline_without_limiting_catalog_pages() {
+    let catalog = Catalog::new().unwrap();
+    let suggestions = catalog
+        .page_request(
+            "music/get_search_suggestions",
+            json!({"input":"Song"}),
+            None,
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+    assert_eq!(suggestions.timeout(), Some(&Duration::from_secs(4)));
+    let browse = catalog
+        .page_request("browse", json!({"browseId":"FEmusic_home"}), None)
+        .unwrap()
+        .build()
+        .unwrap();
+    assert!(browse.timeout().is_none());
+}
+
+#[test]
+fn account_name_requires_a_signed_in_header() {
+    let mut response = json!({"activeAccountHeaderRenderer":{
+        "accountName":{"simpleText":"Test account"},
+        "channelHandle":{"simpleText":"@test"},
+        "accountPhoto":{"thumbnails":[{"url":"https://yt3.ggpht.com/test-account", "width":88}]}
+    }});
+    let account = Account::from_response(&response).unwrap();
+    assert_eq!(account.name, "Test account");
+    assert_eq!(account.handle, "@test");
+    assert_eq!(
+        account.thumbnail.as_deref(),
+        Some("https://yt3.ggpht.com/test-account")
+    );
+    response["activeAccountHeaderRenderer"]
+        .as_object_mut()
+        .unwrap()
+        .remove("accountPhoto");
+    assert!(
+        Account::from_response(&response)
+            .unwrap()
+            .thumbnail
+            .is_none()
+    );
+    response["activeAccountHeaderRenderer"]["accountName"] = json!({});
+    assert!(Account::from_response(&response).is_err());
+    assert!(Account::from_response(&json!({})).is_err());
+}
+
+#[test]
+fn continuation_keeps_its_page_token_and_originating_visitor() {
+    let catalog = Catalog::new().unwrap();
+    let response = continued_page(json!("original-visitor"), "page-token");
+    let page = bind_first_page(&catalog, &response, "More").unwrap();
+    assert_eq!(page.shelves.len(), 1);
+    assert_eq!(page.shelves[0].items.len(), 1);
+    let first = page.continuation.unwrap();
+    assert_eq!(first.token(), "page-token");
+    let response = continued_page(json!("later-visitor"), "next-page-token");
+    let next = catalog
+        .bind_page(
+            parse_page(&response, "More").unwrap(),
+            &response,
+            Some(&first),
+        )
+        .unwrap()
+        .continuation
+        .unwrap();
+    let request = catalog
+        .page_request("browse", json!({"continuation":next.token()}), Some(&next))
+        .unwrap()
+        .build()
+        .unwrap();
+    let visitor = &request.headers()["X-Goog-Visitor-Id"];
+    assert_eq!(visitor, "original-visitor");
+    assert!(visitor.is_sensitive());
+    let body: Value = serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+    assert_eq!(body["continuation"], "next-page-token");
+    assert_eq!(request.url().host_str(), Some("music.youtube.com"));
+    assert_eq!(request.url().path(), "/youtubei/v1/browse");
+    let debug = format!("{next:?}");
+    assert!(!debug.contains("visitor") && !debug.contains("token"));
+}
+
+#[test]
+fn continuation_requires_the_exact_account_snapshot_before_preparing_a_request() {
+    let session = || synthetic_session("2", "user||");
+    let expected = session();
+    let catalog = Catalog::with_session(Some(expected.clone())).unwrap();
+    let response = continued_page(json!("visitor"), "token");
+    let continuation = bind_first_page(&catalog, &response, "More")
+        .unwrap()
+        .continuation
+        .unwrap();
+    assert!(
+        catalog
+            .page_request("browse", json!({}), Some(&continuation))
+            .is_ok()
+    );
+    for current in [None, Some(session())] {
+        let other = catalog.for_session(current);
+        assert!(
+            other
+                .page_request("browse", json!({}), Some(&continuation))
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("account changed")
+        );
+    }
+    let guest = Catalog::new().unwrap();
+    let guest_context = bind_first_page(&guest, &response, "More")
+        .unwrap()
+        .continuation
+        .unwrap();
+    assert!(
+        catalog
+            .page_request("browse", json!({}), Some(&guest_context))
+            .is_err()
+    );
+}
+
+#[test]
+fn invalid_page_visitors_fail_without_disclosing_the_value() {
+    let catalog = Catalog::new().unwrap();
+    for visitor in [
+        json!(null),
+        json!(42),
+        json!("private-visitor\r\ninjected:value"),
+    ] {
+        let response = continued_page(visitor, "token");
+        let error = bind_first_page(&catalog, &response, "More").unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("invalid page visitor"));
+        assert!(!message.contains("private-visitor") && !message.contains("injected"));
+    }
+}
+
+#[test]
+fn local_timezone_is_cached_across_calls() {
+    let expected = iana_time_zone::get_timezone().ok();
+    let first = local_timezone();
+    let second = local_timezone();
+    assert_eq!(first, expected.as_deref());
+    assert_eq!(first.map(str::as_ptr), second.map(str::as_ptr));
+}
