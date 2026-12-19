@@ -87,6 +87,7 @@ impl Music {
         self.finish_listening(false);
         self.next_session_refresh = None;
         self.sync = sync::SyncState::default();
+        self.sync.disk_cache_session_generation = self.account_generation;
         self.clear_suggestions();
         self.page_cache.clear();
         self.forward.clear();
@@ -268,7 +269,12 @@ impl Music {
                 Some(AccountOperation::Restoring(_) | AccountOperation::Activating { .. })
             )
         {
-            self.request(Query::Home, cx);
+            if let Some(cached) = self.take_startup_guest_home(false) {
+                self.hydrate_disk_page(cached);
+                self.request(Query::Revalidate(Box::new(Query::Home)), cx);
+            } else {
+                self.request(Query::Home, cx);
+            }
         }
     }
 
@@ -661,6 +667,8 @@ impl Music {
             *session = None;
         }
         self.account = None;
+        self.startup_cache = None;
+        self.disk_page_cache.wipe();
         self.clear_account_state(cx);
         self.notice = Some("Signing out…".into());
         self.error = None;
@@ -1010,6 +1018,12 @@ impl Music {
                                         let label = format!("Connected as {}", connection.account.name);
                                         view.account = Some(connection);
                                         if renewing {
+                                            if previous_session
+                                                .as_ref()
+                                                .is_some_and(|prev| prev.resume_scope() != session.resume_scope())
+                                            {
+                                                view.disk_page_cache.wipe();
+                                            }
                                             view.account_generation = view.account_generation.wrapping_add(1);
                                             // Read continuations belong to the exact session snapshot.
                                             view.page_cache.clear();
@@ -1054,9 +1068,19 @@ impl Music {
                                             view.error = retry_change.then(|| "Your account reconnected. Retry the failed change.".into());
                                             view.refresh_remote(cx);
                                         } else {
+                                            let scope = CacheScope::for_session(&session);
+                                            if previous_session
+                                                .as_ref()
+                                                .is_some_and(|prev| prev.resume_scope() != session.resume_scope())
+                                            {
+                                                view.disk_page_cache.wipe();
+                                            } else {
+                                                view.disk_page_cache.ensure_scope(&scope);
+                                            }
                                             view.clear_account_state(cx);
                                             if let Some(window) = window { window.focus(&view.focus, cx); }
                                             view.open_account_home(cx);
+                                            view.hydrate_startup_sidebar(&session);
                                             view.request(Query::SidebarPlaylists, cx);
                                             view.notice = (!restoring).then_some(label);
                                             view.refresh_current_account(cx);
@@ -1159,6 +1183,11 @@ impl Music {
                         }
                         match effect {
                             Effect::CreatedPlaylist { id, page } => {
+                                self.disk_page_cache
+                                    .invalidate(CacheKey::Library(Section::Landing));
+                                self.disk_page_cache
+                                    .invalidate(CacheKey::Library(Section::Playlists));
+                                self.disk_page_cache.invalidate(CacheKey::Sidebar);
                                 self.record_recent_playlist(&id);
                                 self.request(
                                     Query::Revalidate(Box::new(Query::SidebarPlaylists)),
@@ -1179,6 +1208,10 @@ impl Music {
                             }
                             Effect::PlaylistAdded { additions, toast } => {
                                 if let Mutation::AddToPlaylist { id, .. } = &mutation {
+                                    self.disk_page_cache
+                                        .invalidate(CacheKey::Library(Section::Landing));
+                                    self.disk_page_cache
+                                        .invalidate(CacheKey::Library(Section::Playlists));
                                     self.record_recent_playlist(id);
                                     self.acknowledge_suggestions(id, &additions, cx);
                                     self.patch_added(id, additions, cx);

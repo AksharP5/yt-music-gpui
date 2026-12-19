@@ -12,6 +12,7 @@ use crate::{
     country_picker::{CountryPicker, CountryPickerEvent, PICKER_WIDTH},
     library::{LastPosition, Library, LibraryWriter, Queue, Repeat, Store},
     media_controls,
+    page_cache::{self, CacheKey, CacheScope, CachedSidebar, PageCache},
     player::{
         AudioQuality, PlayOptions, PlaybackSpeed, Player, PlayerEvent, PlayerOptions,
         VideoAttachment, VideoQuality, VideoStatus,
@@ -202,6 +203,8 @@ pub struct Music {
     back: Vec<NavigationState>,
     forward: Vec<NavigationState>,
     page_cache: VecDeque<CachedPage>,
+    disk_page_cache: PageCache,
+    startup_cache: Option<StartupPageCache>,
     forward_page: Option<ForwardPage>,
     /// A route waiting for its first read while the previous page stays on screen.
     pending_navigation: Option<PendingNavigation>,

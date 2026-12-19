@@ -56,12 +56,12 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (session_prefetch, catalog_prefetch) = match home {
+        let (session_prefetch, catalog_prefetch, startup_cache) = match home {
             Some(prefetch) => {
-                let (session, catalog) = prefetch.split();
-                (session, Some(catalog))
+                let (session, catalog, startup_cache) = prefetch.split();
+                (session, Some(catalog), Some(startup_cache))
             }
-            None => (None, None),
+            None => (None, None, None),
         };
         let restore_operation = session_prefetch
             .as_ref()
@@ -69,6 +69,7 @@ impl Music {
         Self::new_with_workers_and_operation(
             startup,
             restore_operation,
+            startup_cache,
             window,
             cx,
             Player::new,
@@ -95,6 +96,7 @@ impl Music {
         Self::new_with_workers_and_operation(
             startup,
             None,
+            None,
             window,
             cx,
             start_player,
@@ -103,9 +105,14 @@ impl Music {
         )
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal constructor accepting test worker overrides and startup prefetch handles"
+    )]
     fn new_with_workers_and_operation(
         startup: Startup,
         restore_operation: Option<Operation>,
+        startup_cache: Option<StartupPageCache>,
         window: &mut Window,
         cx: &mut Context<Self>,
         start_player: impl FnOnce(PlayerOptions) -> anyhow::Result<Player>,
@@ -452,6 +459,8 @@ impl Music {
             back: Vec::new(),
             forward: Vec::new(),
             page_cache: VecDeque::new(),
+            disk_page_cache: PageCache::open_default(),
+            startup_cache,
             forward_page: Some(ForwardPage::new(0, 0, 0)),
             pending_navigation: None,
             list_id: 0,
@@ -571,7 +580,7 @@ impl Music {
             view.schedule_update_check(updates::INITIAL_DELAY, cx);
         }
         if startup != Startup::Restore || !auth::ACCOUNT_LOGIN_ENABLED {
-            view.request(Query::Home, cx);
+            view.open_startup_guest_home(cx);
         }
         view
     }
