@@ -1,36 +1,32 @@
 //! Downloads one asset of a GitHub release and checks it before any install uses it.
 //!
 //! Resolves the release tag to its commit (peeling annotated tags), verifies
-//! the published SHA-256 digest and a signed GitHub build provenance
-//! attestation via an isolated unauthenticated `gh attestation verify` run.
-//! There is no checksum-only fallback.
+//! the published SHA-256 digest and a signed Sigstore SLSA v1 build provenance
+//! attestation natively in Rust. There is no checksum-only fallback.
 
-use super::{InstallFailure, Version};
+use super::{
+    InstallFailure, Version,
+    sigstore::{self, ExpectedProvenance},
+};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     ffi::{CString, OsStr},
     fs,
-    io::{self, Read},
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    io::Read,
     os::unix::ffi::OsStrExt,
-    os::unix::fs::PermissionsExt,
-    path::{Component, Path, PathBuf},
+    path::Path,
     process::{Command, Stdio},
     sync::OnceLock,
     time::{Duration, Instant},
 };
-
-pub(super) const GH_REQUIRED: &str =
-    "Install GitHub CLI (gh) for verified in-app updates, or update from the release page.";
-
-const REPO_SLUG: &str = "AksharP5/yt-music-gpui";
-const REPO_URI: &str = "https://github.com/AksharP5/yt-music-gpui";
-const SIGNER_WORKFLOW: &str = "AksharP5/yt-music-gpui/.github/workflows/release.yml";
-const OIDC_ISSUER: &str = "https://token.actions.githubusercontent.com";
-const PREDICATE_TYPE: &str = "https://slsa.dev/provenance/v1";
-const RUNNER_ENV_GITHUB_HOSTED: &str = "github-hosted";
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+use std::{
+    io,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    path::{Component, PathBuf},
+};
 
 pub(super) const GITHUB_API_BASE: &str = "https://api.github.com/repos/AksharP5/yt-music-gpui";
 pub(super) const GITHUB_RELEASE_DOWNLOAD_BASE: &str =
@@ -47,7 +43,9 @@ const MAX_REDIRECTS: usize = 5;
 const MAX_TAG_PEELS: usize = 4;
 const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DOWNLOAD_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub(super) const SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(super) const BINARY_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
 const MAX_METADATA_BYTES: usize = 2_000_000;
@@ -80,6 +78,7 @@ pub(super) fn path_to_cstr(os: &OsStr) -> Result<CString> {
     CString::new(os.as_bytes()).map_err(|_| anyhow!("Path contains an embedded NUL byte"))
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(super) fn stat_fd(fd: i32) -> io::Result<libc::stat> {
     let mut info: libc::stat = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstat(fd, &mut info) } != 0 {
@@ -88,38 +87,18 @@ pub(super) fn stat_fd(fd: i32) -> io::Result<libc::stat> {
     Ok(info)
 }
 
-fn is_safe_dir_stat(info: &libc::stat, euid: u32, path: &Path) -> bool {
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn is_safe_dir_stat(info: &libc::stat, euid: u32) -> bool {
     let uid_ok = info.st_uid == 0 || info.st_uid == euid;
-    let group_writable = (info.st_mode & 0o020) != 0 && !admin_may_write(info.st_gid, path);
-    let writable_by_others = group_writable || (info.st_mode & 0o002) != 0;
+    let writable_by_others = (info.st_mode & 0o022) != 0;
     let sticky_root = info.st_uid == 0 && (info.st_mode & libc::S_ISVTX) != 0;
     uid_ok && (!writable_by_others || sticky_root)
-}
-
-/// Where Homebrew installs on Apple silicon and Intel Macs.
-#[cfg(target_os = "macos")]
-pub(super) const HOMEBREW_PREFIXES: [&str; 2] = ["/opt/homebrew", "/usr/local"];
-
-/// Homebrew makes its folders writable by the `admin` group, whose members can already act as
-/// root, so inside Homebrew's prefixes a folder only that group can also change still counts.
-/// Paths reach here component by component without following links.
-#[cfg(target_os = "macos")]
-fn admin_may_write(gid: libc::gid_t, path: &Path) -> bool {
-    const MACOS_ADMIN_GID: libc::gid_t = 80;
-    gid == MACOS_ADMIN_GID
-        && HOMEBREW_PREFIXES
-            .iter()
-            .any(|prefix| path.starts_with(prefix))
-}
-
-#[cfg(not(target_os = "macos"))]
-fn admin_may_write(_gid: libc::gid_t, _path: &Path) -> bool {
-    false
 }
 
 /// Anchors every read and atomic write to a checked directory descriptor.
 /// `O_NOFOLLOW` rejects redirected parents, and holding the descriptor prevents
 /// concurrent renames from redirecting subsequent file operations.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(super) fn open_safe_dir(path: &Path, create: bool) -> Result<OwnedFd> {
     if !path.is_absolute() {
         bail!("Install directories must be absolute: {}", path.display());
@@ -177,7 +156,7 @@ pub(super) fn open_safe_dir(path: &Path, create: bool) -> Result<OwnedFd> {
                 }
                 fd = unsafe { OwnedFd::from_raw_fd(child_fd) };
                 let info = stat_fd(fd.as_raw_fd())?;
-                if !is_safe_dir_stat(&info, euid, &current) {
+                if !is_safe_dir_stat(&info, euid) {
                     bail!(
                         "Unsafe install directory permissions or owner: {}",
                         current.display()
@@ -368,30 +347,21 @@ fn parse_sha256_file(contents: &[u8], expected_name: &str) -> Result<String> {
 }
 
 #[derive(Deserialize)]
-struct AttestationsApiResponse {
-    attestations: Vec<AttestationRecord>,
+struct AttestationsApiPresence {
+    attestations: Vec<serde_json::Value>,
 }
 
-#[derive(Deserialize)]
-struct AttestationRecord {
-    bundle: serde_json::Value,
-}
-
-fn extract_attestation_jsonl(api_json: &[u8]) -> Result<Vec<u8>> {
-    let parsed: AttestationsApiResponse =
+fn ensure_attestations_present(api_json: &[u8]) -> Result<()> {
+    let parsed: AttestationsApiPresence =
         serde_json::from_slice(api_json).context("Invalid GitHub attestations response")?;
     if parsed.attestations.is_empty() {
         bail!("No signed build provenance attestations were published for this release archive");
     }
-    let mut out = Vec::new();
-    for record in &parsed.attestations {
-        serde_json::to_writer(&mut out, &record.bundle)?;
-        out.push(b'\n');
-    }
-    Ok(out)
+    Ok(())
 }
 
-pub(super) fn is_safe_executable(path: &Path) -> bool {
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn is_safe_executable(path: &Path) -> bool {
     let Some(parent) = path.parent() else {
         return false;
     };
@@ -422,103 +392,6 @@ pub(super) fn find_safe_tool_on_path(tool_name: &str, path_env: Option<&OsStr>) 
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(tool_name))
         .find(|candidate| is_safe_executable(candidate))
-}
-
-fn is_mise_shim(path: &Path) -> Option<PathBuf> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    if !meta.file_type().is_symlink() {
-        return None;
-    }
-    let resolved = fs::canonicalize(path).ok()?;
-    let is_mise = resolved
-        .file_name()
-        .and_then(OsStr::to_str)
-        .is_some_and(|name| name == "mise");
-    (is_mise && is_safe_executable(&resolved)).then_some(resolved)
-}
-
-fn resolve_mise_tool(
-    mise_path: &Path,
-    tool_name: &str,
-    path_env: Option<&OsStr>,
-) -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)?;
-    if !home.is_absolute() {
-        return None;
-    }
-    let mut command = Command::new(mise_path);
-    command
-        .env_clear()
-        .current_dir(&home)
-        .env("HOME", &home)
-        .env("MISE_YES", "0")
-        .env("NO_COLOR", "1");
-    if let Some(path_env) = path_env {
-        command.env("PATH", path_env);
-    }
-    for var in [
-        "XDG_CONFIG_HOME",
-        "XDG_DATA_HOME",
-        "XDG_STATE_HOME",
-        "XDG_CACHE_HOME",
-        "MISE_CONFIG_DIR",
-        "MISE_DATA_DIR",
-        "MISE_STATE_DIR",
-        "MISE_CACHE_DIR",
-    ] {
-        if let Some(value) = std::env::var_os(var)
-            && !value.is_empty()
-        {
-            command.env(var, value);
-        }
-    }
-    command.arg("which").arg(tool_name);
-    let output = run_command_with_timeout(command, BINARY_CHECK_TIMEOUT).ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let line = std::str::from_utf8(&output.stdout)
-        .ok()?
-        .lines()
-        .next()?
-        .trim();
-    if line.is_empty() {
-        return None;
-    }
-    let resolved = PathBuf::from(line);
-    if !resolved.is_absolute()
-        || !is_safe_executable(&resolved)
-        || is_mise_shim(&resolved).is_some()
-    {
-        return None;
-    }
-    Some(resolved)
-}
-
-/// Finds a trusted `gh` executable on `PATH`.
-///
-/// Prefers a direct binary over a `mise` shim. When only a `mise` shim is on
-/// `PATH` (for example in a desktop launcher session), resolves the underlying
-/// `gh` binary first so provenance verification can still run `gh` with an
-/// isolated temporary `HOME` and `XDG_CONFIG_HOME` without triggering `mise`
-/// config trust errors.
-pub(super) fn find_safe_gh(path_env: Option<&OsStr>) -> Option<PathBuf> {
-    let mut mise_shim = None;
-    for dir in std::env::split_paths(path_env?).filter(|dir| dir.is_absolute()) {
-        let candidate = dir.join("gh");
-        if !is_safe_executable(&candidate) {
-            continue;
-        }
-        if let Some(mise_path) = is_mise_shim(&candidate) {
-            mise_shim.get_or_insert(mise_path);
-            continue;
-        }
-        return Some(candidate);
-    }
-    let mise_path = mise_shim?;
-    resolve_mise_tool(&mise_path, "gh", path_env)
 }
 
 pub(super) fn run_command_with_timeout(
@@ -573,162 +446,23 @@ pub(super) fn run_command_with_timeout(
     })
 }
 
-#[derive(Deserialize)]
-struct GhVerifyEntry {
-    #[serde(rename = "verificationResult")]
-    verification_result: GhVerificationResult,
-}
-
-#[derive(Deserialize)]
-struct GhVerificationResult {
-    signature: GhSignature,
-    statement: GhStatement,
-}
-
-#[derive(Deserialize)]
-struct GhSignature {
-    certificate: GhCertificate,
-}
-
-#[derive(Deserialize)]
-struct GhCertificate {
-    issuer: String,
-    #[serde(rename = "runnerEnvironment")]
-    runner_environment: String,
-    #[serde(rename = "sourceRepositoryURI")]
-    source_repository_uri: String,
-    #[serde(rename = "sourceRepositoryRef")]
-    source_repository_ref: String,
-    #[serde(rename = "sourceRepositoryDigest")]
-    source_repository_digest: String,
-    #[serde(rename = "buildSignerURI")]
-    build_signer_uri: String,
-}
-
-#[derive(Deserialize)]
-struct GhStatement {
-    #[serde(rename = "predicateType")]
-    predicate_type: String,
-    subject: Vec<GhSubject>,
-}
-
-#[derive(Deserialize)]
-struct GhSubject {
-    name: String,
-    digest: GhDigest,
-}
-
-#[derive(Deserialize)]
-struct GhDigest {
-    sha256: Option<String>,
-}
-
-fn verify_attestation_output_json(
-    json_bytes: &[u8],
-    version: Version,
-    commit_sha: &str,
-    archive_name: &str,
-    archive_sha256: &str,
-) -> Result<()> {
-    let entries: Vec<GhVerifyEntry> = serde_json::from_slice(json_bytes)
-        .context("Could not parse gh attestation verify JSON output")?;
-    let expected_ref = format!("refs/tags/v{version}");
-    let expected_signer_uri = format!("{REPO_URI}/.github/workflows/release.yml@{expected_ref}");
-    let matched = entries.iter().any(|entry| {
-        let cert = &entry.verification_result.signature.certificate;
-        let stmt = &entry.verification_result.statement;
-        cert.issuer == OIDC_ISSUER
-            && cert.runner_environment == RUNNER_ENV_GITHUB_HOSTED
-            && cert.source_repository_uri == REPO_URI
-            && cert.source_repository_ref == expected_ref
-            && cert.source_repository_digest == commit_sha
-            && cert.build_signer_uri == expected_signer_uri
-            && stmt.predicate_type == PREDICATE_TYPE
-            && stmt.subject.iter().any(|subject| {
-                subject.name == archive_name
-                    && subject.digest.sha256.as_deref() == Some(archive_sha256)
-            })
-    });
-    if !matched {
-        bail!(
-            "Build provenance attestation did not match the release tag, commit, workflow, and archive digest"
-        );
-    }
-    Ok(())
-}
-
 pub(super) struct ProvenanceTarget<'a> {
-    pub(super) stage_dir: &'a Path,
-    pub(super) archive_path: &'a Path,
-    pub(super) bundle_path: &'a Path,
+    pub(super) bundle_bytes: &'a [u8],
     pub(super) version: Version,
     pub(super) commit_sha: &'a str,
     pub(super) archive_name: &'a str,
     pub(super) archive_sha256: &'a str,
 }
 
-pub(super) fn verify_provenance_with_gh(
-    gh_path: &Path,
-    target: &ProvenanceTarget<'_>,
-) -> Result<()> {
-    let gh_home = target.stage_dir.join("gh-home");
-    let gh_cfg = target.stage_dir.join("gh-cfg");
-    fs::create_dir_all(&gh_home)?;
-    fs::create_dir_all(&gh_cfg)?;
-    fs::set_permissions(&gh_home, fs::Permissions::from_mode(0o700))?;
-    fs::set_permissions(&gh_cfg, fs::Permissions::from_mode(0o700))?;
-
-    let mut command = Command::new(gh_path);
-    command.env_clear().current_dir(target.stage_dir);
-    if let Some(path_env) = std::env::var_os("PATH") {
-        command.env("PATH", path_env);
-    }
-    command
-        .env("HOME", &gh_home)
-        .env("XDG_CONFIG_HOME", &gh_cfg)
-        .env("GH_CONFIG_DIR", &gh_cfg)
-        .env("GH_NO_UPDATE_NOTIFIER", "1")
-        .env("NO_COLOR", "1")
-        .arg("attestation")
-        .arg("verify")
-        .arg(target.archive_path)
-        .arg("--bundle")
-        .arg(target.bundle_path)
-        .arg("--hostname")
-        .arg("github.com")
-        .arg("--repo")
-        .arg(REPO_SLUG)
-        .arg("--signer-workflow")
-        .arg(SIGNER_WORKFLOW)
-        .arg("--source-ref")
-        .arg(format!("refs/tags/v{}", target.version))
-        .arg("--source-digest")
-        .arg(target.commit_sha)
-        .arg("--deny-self-hosted-runners")
-        .arg("--cert-oidc-issuer")
-        .arg(OIDC_ISSUER)
-        .arg("--predicate-type")
-        .arg(PREDICATE_TYPE)
-        .arg("--digest-alg")
-        .arg("sha256")
-        .arg("--format")
-        .arg("json");
-
-    let output = run_command_with_timeout(command, SUBPROCESS_TIMEOUT)?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let detail = stderr
-            .lines()
-            .next()
-            .unwrap_or("attestation verification failed");
-        bail!("Build provenance verification failed: {detail}");
-    }
-    verify_attestation_output_json(
-        &output.stdout,
-        target.version,
-        target.commit_sha,
-        target.archive_name,
-        target.archive_sha256,
+pub(super) fn verify_provenance_native(target: &ProvenanceTarget<'_>) -> Result<()> {
+    sigstore::verify_provenance_bundle(
+        target.bundle_bytes,
+        &ExpectedProvenance {
+            version: target.version,
+            commit_sha: target.commit_sha,
+            archive_name: target.archive_name,
+            archive_sha256: target.archive_sha256,
+        },
     )
 }
 
@@ -784,22 +518,18 @@ impl ReleaseSource<'_> {
             MAX_METADATA_BYTES,
             self.enforce_allowlist,
         )?;
-        let bundle_jsonl = extract_attestation_jsonl(&attestations_json)?;
-
-        let asset_path = stage.join(asset_name);
-        let bundle_path = stage.join("bundle.jsonl");
-        fs::write(&asset_path, &asset_bytes)?;
-        fs::write(&bundle_path, &bundle_jsonl)?;
+        ensure_attestations_present(&attestations_json)?;
 
         (self.verify_provenance)(&ProvenanceTarget {
-            stage_dir: stage,
-            archive_path: &asset_path,
-            bundle_path: &bundle_path,
+            bundle_bytes: &attestations_json,
             version,
             commit_sha: &commit_sha,
             archive_name: asset_name,
             archive_sha256: &actual_sha256,
         })?;
+
+        let asset_path = stage.join(asset_name);
+        fs::write(&asset_path, &asset_bytes)?;
         Ok(asset_bytes)
     }
 }
@@ -810,7 +540,7 @@ pub(super) fn install_failure(error: anyhow::Error) -> InstallFailure {
         .unwrap_or_else(|error| InstallFailure::Other(error.to_string()))
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod tests {
     use super::*;
 
@@ -825,114 +555,11 @@ mod tests {
     #[test]
     fn only_the_owner_and_root_may_change_trusted_folders() {
         let me = 501;
-        let bin = Path::new("/Users/me/bin");
-        assert!(is_safe_dir_stat(&dir(me, 20, 0o755), me, bin));
-        assert!(is_safe_dir_stat(&dir(0, 0, 0o755), me, bin));
-        assert!(!is_safe_dir_stat(&dir(502, 20, 0o755), me, bin));
-        assert!(!is_safe_dir_stat(&dir(me, 20, 0o775), me, bin));
-        assert!(is_safe_dir_stat(&dir(0, 0, 0o1777), me, bin));
-        let homebrew = Path::new("/opt/homebrew/bin");
-        assert!(!is_safe_dir_stat(&dir(me, 80, 0o777), me, homebrew));
-        assert!(!is_safe_dir_stat(&dir(502, 80, 0o775), me, homebrew));
-        assert!(!is_safe_dir_stat(&dir(me, 20, 0o775), me, homebrew));
-        assert!(!is_safe_dir_stat(&dir(me, 80, 0o775), me, bin));
-        assert!(!is_safe_dir_stat(
-            &dir(me, 80, 0o775),
-            me,
-            Path::new("/opt/homebrewx/bin")
-        ));
-        for prefix in [
-            "/opt/homebrew",
-            "/opt/homebrew/bin",
-            "/usr/local",
-            "/usr/local/bin",
-        ] {
-            assert_eq!(
-                is_safe_dir_stat(&dir(me, 80, 0o775), me, Path::new(prefix)),
-                cfg!(target_os = "macos"),
-                "admin-writable folders count only inside Homebrew's prefixes on macOS"
-            );
-        }
-    }
-
-    #[test]
-    fn verifies_provenance_json_fields_strictly() {
-        let ver = Version::parse_semver("0.2.54").unwrap();
-        let commit = "a".repeat(40);
-        let sha = "c".repeat(64);
-        let name = "yt-music-gpui-0.2.54-x86_64-linux.tar.gz";
-        let valid = format!(
-            r#"[{{"verificationResult":{{"signature":{{"certificate":{{"issuer":"{OIDC_ISSUER}","runnerEnvironment":"github-hosted","sourceRepositoryURI":"{REPO_URI}","sourceRepositoryRef":"refs/tags/v0.2.54","sourceRepositoryDigest":"{commit}","buildSignerURI":"{REPO_URI}/.github/workflows/release.yml@refs/tags/v0.2.54"}}}},"statement":{{"predicateType":"{PREDICATE_TYPE}","subject":[{{"name":"{name}","digest":{{"sha256":"{sha}"}}}}]}}}}}}]"#
-        );
-        assert!(verify_attestation_output_json(valid.as_bytes(), ver, &commit, name, &sha).is_ok());
-
-        let self_hosted = valid.replace("github-hosted", "self-hosted");
-        assert!(
-            verify_attestation_output_json(self_hosted.as_bytes(), ver, &commit, name, &sha)
-                .is_err()
-        );
-
-        let wrong_commit = valid.replace(&commit, &"d".repeat(40));
-        assert!(
-            verify_attestation_output_json(wrong_commit.as_bytes(), ver, &commit, name, &sha)
-                .is_err()
-        );
-
-        let wrong_digest = valid.replace(&sha, &"e".repeat(64));
-        assert!(
-            verify_attestation_output_json(wrong_digest.as_bytes(), ver, &commit, name, &sha)
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn find_safe_gh_resolves_mise_shim_and_prefers_direct_binary() {
-        use std::os::unix::fs::symlink;
-
-        let root = tempfile::tempdir().unwrap();
-        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        // macOS temporary folders sit behind the /var link, which the safe-folder walk refuses.
-        let root_path = root.path().canonicalize().unwrap();
-
-        let mise_dir = root_path.join("mise-bin");
-        let shims_dir = root_path.join("shims");
-        let real_dir = root_path.join("real-gh");
-        let direct_dir = root_path.join("direct-gh");
-        for dir in [&mise_dir, &shims_dir, &real_dir, &direct_dir] {
-            fs::create_dir_all(dir).unwrap();
-            fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-
-        let real_gh = real_dir.join("gh");
-        fs::write(&real_gh, "#!/bin/sh\necho real\n").unwrap();
-        fs::set_permissions(&real_gh, fs::Permissions::from_mode(0o755)).unwrap();
-
-        let direct_gh = direct_dir.join("gh");
-        fs::write(&direct_gh, "#!/bin/sh\necho direct\n").unwrap();
-        fs::set_permissions(&direct_gh, fs::Permissions::from_mode(0o755)).unwrap();
-
-        let mise_bin = mise_dir.join("mise");
-        let mise_script = format!(
-            "#!/bin/sh\nif [ \"$1\" = which ] && [ \"$2\" = gh ]; then printf '%s\\n' '{}'; else exit 1; fi\n",
-            real_gh.display()
-        );
-        fs::write(&mise_bin, mise_script).unwrap();
-        fs::set_permissions(&mise_bin, fs::Permissions::from_mode(0o755)).unwrap();
-
-        let shim_gh = shims_dir.join("gh");
-        symlink(&mise_bin, &shim_gh).unwrap();
-
-        // 1. Direct non-shim binary later on PATH wins over an earlier mise shim.
-        let both = std::env::join_paths([&shims_dir, &direct_dir]).unwrap();
-        assert_eq!(find_safe_gh(Some(both.as_os_str())), Some(direct_gh));
-
-        // 2. When only a mise shim is on PATH, resolve to the underlying gh binary.
-        let only_shim = std::env::join_paths([&shims_dir]).unwrap();
-        assert_eq!(find_safe_gh(Some(only_shim.as_os_str())), Some(real_gh));
-
-        // 3. Refuse a mise-resolved gh inside a group-writable directory.
-        fs::set_permissions(&real_dir, fs::Permissions::from_mode(0o775)).unwrap();
-        assert_eq!(find_safe_gh(Some(only_shim.as_os_str())), None);
-        fs::set_permissions(&real_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_safe_dir_stat(&dir(me, 20, 0o755), me));
+        assert!(is_safe_dir_stat(&dir(0, 0, 0o755), me));
+        assert!(!is_safe_dir_stat(&dir(502, 20, 0o755), me));
+        assert!(!is_safe_dir_stat(&dir(me, 20, 0o775), me));
+        assert!(!is_safe_dir_stat(&dir(me, 20, 0o777), me));
+        assert!(is_safe_dir_stat(&dir(0, 0, 0o1777), me));
     }
 }

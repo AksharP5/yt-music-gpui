@@ -33,6 +33,9 @@ flate2 = "1"
 # Already built for GPUI and zbus.
 futures-lite = "2"
 resvg = { version = "0.46", default-features = false }
+ring = "0.17"
+rustls-pki-types = "1"
+rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "std"] }
 sha2 = "0.10"
 zbus = "=5.19.0"
 
@@ -56,6 +59,9 @@ objc2-media-player = { version = "0.3", default-features = false, features = [
 core-foundation = "0.10"
 security-framework = { version = "3", default-features = false }
 security-framework-sys = { version = "2", default-features = false }
+ring = "0.17"
+rustls-pki-types = "1"
+rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "std"] }
 sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
