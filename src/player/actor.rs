@@ -1819,7 +1819,7 @@ pub(super) mod tests {
 
     #[test]
     fn wait_for_player_events_distinguishes_socket_ticks_from_waker_signals() {
-        let (mut mpv, socket) = IpcStream::pair().unwrap();
+        let (mut mpv, mut socket) = IpcStream::pair().unwrap();
         let (commands, _received) = command_channel().unwrap();
 
         mpv.write_all(b"{\"event\":\"property-change\"}\n").unwrap();
@@ -1827,7 +1827,7 @@ pub(super) mod tests {
             wait_for_player_events(&socket, &commands.wake, None, None).unwrap();
         assert!(socket_ready && !woken);
         let mut drained = [0u8; 64];
-        let _ = (&socket).read(&mut drained).unwrap();
+        let _ = socket.read(&mut drained).unwrap();
 
         commands.wake.wake();
         let (socket_ready, woken) =
