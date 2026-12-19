@@ -5,14 +5,23 @@ use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
     io::{Read, Write},
-    path::PathBuf,
-    sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, LazyLock, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
     thread,
     time::{Duration, Instant, SystemTime},
 };
 
+#[cfg(test)]
+use std::sync::Condvar;
+
 const CACHE_ENTRIES: usize = 512;
 const DISK_BYTES: u64 = 256 * 1024 * 1024;
+/// Evict down to ~85% of [`DISK_BYTES`] when the disk cap is exceeded so
+/// subsequent writes do not re-sort the full index on every write.
+const DISK_EVICT_TARGET_BYTES: u64 = 220 * 1024 * 1024;
 const DOWNLOAD_BYTES: u64 = 4 * 1024 * 1024;
 const DISK_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const DISK_MTIME_REFRESH: Duration = Duration::from_secs(60 * 60);
@@ -98,9 +107,27 @@ pub struct LoadedArtwork {
     image: Option<Arc<RenderImage>>,
 }
 
+impl LoadedArtwork {
+    pub fn url(&self) -> &str {
+        &self.request.url
+    }
+
+    pub fn is_loaded(&self) -> bool {
+        self.image.is_some()
+    }
+}
+
+struct WorkerPool {
+    disk: Arc<OnceLock<DiskCache>>,
+    results: async_channel::Sender<LoadedArtwork>,
+    spawned: usize,
+    idle: Arc<AtomicUsize>,
+}
+
 pub struct Artwork {
     requests: async_channel::Sender<ArtworkRequest>,
     queued: async_channel::Receiver<ArtworkRequest>,
+    pool: Option<WorkerPool>,
     pending: HashSet<ArtworkRequest>,
     cache: HashMap<String, HashMap<Resolution, CachedArtwork>>,
     cache_entries: usize,
@@ -136,50 +163,19 @@ impl Artwork {
         self.pending.is_empty()
     }
 
-    #[expect(
-        clippy::expect_used,
-        reason = "the app cannot run without this worker, and spawning one fails only when the OS is out of threads"
-    )]
     pub fn new() -> (Self, async_channel::Receiver<LoadedArtwork>) {
-        let (requests, receiver) = async_channel::bounded::<ArtworkRequest>(64);
+        let (requests, queued) = async_channel::bounded::<ArtworkRequest>(64);
         let (results, loaded) = async_channel::bounded(WORKERS);
-        let disk = Arc::new(OnceLock::new());
-        for n in 0..WORKERS {
-            let disk = disk.clone();
-            let receiver = receiver.clone();
-            let results = results.clone();
-            thread::Builder::new()
-                .name(format!("artwork-{n}"))
-                .spawn(move || {
-                    let client = CLIENT.as_ref();
-                    while let Ok(request) = receiver.recv_blocking() {
-                        let image = client
-                            .and_then(|client| {
-                                load(
-                                    client,
-                                    &request,
-                                    disk.get_or_init(|| {
-                                        DiskCache::new(
-                                            crate::dirs::cache().map(|cache| cache.join("artwork")),
-                                        )
-                                    }),
-                                )
-                            })
-                            .map(Arc::new);
-                        if results
-                            .send_blocking(LoadedArtwork { request, image })
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                })
-                .expect("start artwork worker");
-        }
         (
             Self {
                 requests,
-                queued: receiver,
+                queued,
+                pool: Some(WorkerPool {
+                    disk: Arc::new(OnceLock::new()),
+                    results,
+                    spawned: 0,
+                    idle: Arc::new(AtomicUsize::new(0)),
+                }),
                 pending: HashSet::new(),
                 cache: HashMap::new(),
                 cache_entries: 0,
@@ -189,6 +185,57 @@ impl Artwork {
             },
             loaded,
         )
+    }
+
+    /// Spawn an artwork worker on demand up to [`WORKERS`] when no existing
+    /// worker is idle. Returns false only if no workers exist and spawning
+    /// the first worker failed.
+    fn ensure_worker(&mut self) -> bool {
+        let Some(pool) = &mut self.pool else {
+            return true;
+        };
+        if pool.spawned >= WORKERS {
+            return true;
+        }
+        if pool.spawned > 0 && pool.idle.load(Ordering::Acquire) > 0 {
+            return true;
+        }
+        let worker_index = pool.spawned;
+        let disk = pool.disk.clone();
+        let receiver = self.queued.clone();
+        let results = pool.results.clone();
+        let idle = pool.idle.clone();
+        if thread::Builder::new()
+            .name(format!("artwork-{worker_index}"))
+            .spawn(move || {
+                loop {
+                    idle.fetch_add(1, Ordering::AcqRel);
+                    let received = receiver.recv_blocking();
+                    idle.fetch_sub(1, Ordering::AcqRel);
+                    let Ok(request) = received else {
+                        break;
+                    };
+                    let image = load(
+                        || CLIENT.as_ref(),
+                        &request,
+                        disk.get_or_init(|| {
+                            DiskCache::new(crate::dirs::cache().map(|cache| cache.join("artwork")))
+                        }),
+                    )
+                    .map(Arc::new);
+                    if results
+                        .send_blocking(LoadedArtwork { request, image })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .is_ok()
+        {
+            pool.spawned += 1;
+        }
+        pool.spawned > 0
     }
 
     /// The window's device pixels per logical pixel, used to size every image.
@@ -275,7 +322,10 @@ impl Artwork {
             url: url.to_owned(),
             resolution,
         };
-        if !self.pending.contains(&request) && self.requests.try_send(request.clone()).is_ok() {
+        if !self.pending.contains(&request)
+            && self.ensure_worker()
+            && self.requests.try_send(request.clone()).is_ok()
+        {
             self.pending.insert(request);
         }
         None
@@ -360,8 +410,8 @@ impl Artwork {
     }
 }
 
-fn load(
-    client: &reqwest::blocking::Client,
+fn load<'c>(
+    client: impl Fn() -> Option<&'c reqwest::blocking::Client> + Copy,
     request: &ArtworkRequest,
     disk: &DiskCache,
 ) -> Option<RenderImage> {
@@ -372,8 +422,8 @@ fn load(
     load_sources(client, request.resolution, disk, sources)
 }
 
-fn load_sources<'a>(
-    client: &reqwest::blocking::Client,
+fn load_sources<'a, 'c>(
+    client: impl Fn() -> Option<&'c reqwest::blocking::Client> + Copy,
     resolution: Resolution,
     disk: &DiskCache,
     sources: impl IntoIterator<Item = (&'a str, reqwest::Url)>,
@@ -497,8 +547,8 @@ fn artwork_url(url: &str) -> anyhow::Result<reqwest::Url> {
     Ok(parsed)
 }
 
-fn load_source(
-    client: &reqwest::blocking::Client,
+fn load_source<'c>(
+    client: impl Fn() -> Option<&'c reqwest::blocking::Client>,
     url: &str,
     parsed: &reqwest::Url,
     resolution: Resolution,
@@ -514,6 +564,7 @@ fn load_source(
         }
         disk.remove(&key);
     }
+    let client = client().ok_or_else(|| anyhow::anyhow!("Artwork HTTP client unavailable"))?;
     let request = client.get(parsed.clone());
     let request = match timeout {
         Some(timeout) => request.timeout(timeout),
@@ -585,6 +636,59 @@ pub(crate) fn download_square(
     Err(failure)
 }
 
+fn is_valid_disk_key(key: &str) -> bool {
+    key.len() == 40 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn open_regular_file(path: &Path) -> Option<(File, fs::Metadata)> {
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+            .ok()?
+    };
+    #[cfg(not(unix))]
+    let file = {
+        if !fs::symlink_metadata(path).ok()?.is_file() {
+            return None;
+        }
+        File::open(path).ok()?
+    };
+    let metadata = file.metadata().ok()?;
+    metadata.is_file().then_some((file, metadata))
+}
+
+fn read_bounded_file(file: &File, expected_bytes: u64) -> Option<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(
+        (expected_bytes as usize)
+            .saturating_add(1)
+            .min(DOWNLOAD_BYTES as usize + 1),
+    );
+    file.take(DOWNLOAD_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= DOWNLOAD_BYTES).then_some(bytes)
+}
+
+fn refresh_file_mtime(path: &Path, file: &File, used: SystemTime) {
+    // Persist LRU recency across launches without rewriting encoded image bytes.
+    // Windows requires write access to update file timestamps.
+    #[cfg(windows)]
+    {
+        let _ = file;
+        let _ = File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_modified(used));
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        let _ = file.set_modified(used);
+    }
+}
+
 struct DiskEntry {
     bytes: u64,
     used: SystemTime,
@@ -592,14 +696,19 @@ struct DiskEntry {
 
 struct DiskIndex {
     entries: HashMap<String, DiskEntry>,
+    /// Keys deleted before the initial background directory scan completed,
+    /// so the scan merge does not re-introduce them.
+    removed: HashSet<String>,
     bytes: u64,
+    scanned: bool,
 }
 
 impl DiskIndex {
-    fn take_evicted(&mut self, budget: u64) -> Vec<String> {
-        if self.bytes <= budget {
+    fn take_evicted(&mut self, high_water: u64, low_water: u64) -> Vec<String> {
+        if self.bytes <= high_water {
             return Vec::new();
         }
+        let target = low_water.min(high_water);
         let mut oldest = self
             .entries
             .iter()
@@ -609,7 +718,7 @@ impl DiskIndex {
         let mut remaining = self.bytes;
         let mut evicted = Vec::new();
         for (used, bytes, key) in oldest {
-            if remaining <= budget && used.elapsed().unwrap_or_default() <= DISK_MAX_AGE {
+            if remaining <= target && used.elapsed().unwrap_or_default() <= DISK_MAX_AGE {
                 break;
             }
             remaining = remaining.saturating_sub(bytes);
@@ -625,31 +734,76 @@ impl DiskIndex {
 }
 
 enum DiskReadPlan {
-    Read {
+    Indexed {
         expected_bytes: u64,
         refresh_mtime: Option<SystemTime>,
     },
+    Direct,
     Expired,
+    Miss,
 }
 
 struct DiskCache {
     directory: Option<PathBuf>,
-    index: Mutex<DiskIndex>,
+    index: Arc<Mutex<DiskIndex>>,
+    #[cfg(test)]
+    scan_done: Arc<Condvar>,
 }
 
 impl DiskCache {
     fn new(directory: Option<PathBuf>) -> Self {
-        let mut index = DiskIndex {
+        let directory = directory.filter(|directory| fs::create_dir_all(directory).is_ok());
+        let scanned = directory.is_none();
+        let index = Arc::new(Mutex::new(DiskIndex {
             entries: HashMap::new(),
+            removed: HashSet::new(),
             bytes: 0,
-        };
-        if let Some(directory) = &directory
-            && fs::create_dir_all(directory).is_ok()
-            && let Ok(entries) = fs::read_dir(directory)
-        {
+            scanned,
+        }));
+        #[cfg(test)]
+        let scan_done = Arc::new(Condvar::new());
+        if let Some(scan_dir) = directory.clone() {
+            let scan_index = index.clone();
+            #[cfg(test)]
+            let scan_done_thread = scan_done.clone();
+            if thread::Builder::new()
+                .name("artwork-disk-index".into())
+                .spawn(move || {
+                    Self::scan_directory(
+                        &scan_dir,
+                        &scan_index,
+                        #[cfg(test)]
+                        &scan_done_thread,
+                    );
+                })
+                .is_err()
+            {
+                let mut guard = index.lock().unwrap_or_else(PoisonError::into_inner);
+                guard.scanned = true;
+                guard.removed.clear();
+                #[cfg(test)]
+                scan_done.notify_all();
+            }
+        }
+        Self {
+            directory,
+            index,
+            #[cfg(test)]
+            scan_done,
+        }
+    }
+
+    fn scan_directory(
+        directory: &Path,
+        index: &Mutex<DiskIndex>,
+        #[cfg(test)] scan_done: &Condvar,
+    ) {
+        let mut discovered = Vec::new();
+        let mut expired = Vec::new();
+        if let Ok(entries) = fs::read_dir(directory) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if name.len() != 40 || !name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                if !is_valid_disk_key(&name) {
                     continue;
                 }
                 let Ok(metadata) = entry.metadata() else {
@@ -662,87 +816,146 @@ impl DiskCache {
                 if metadata.len() > DOWNLOAD_BYTES
                     || used.elapsed().unwrap_or_default() > DISK_MAX_AGE
                 {
-                    let _ = fs::remove_file(entry.path());
+                    expired.push(name);
                     continue;
                 }
-                index.bytes += metadata.len();
-                index.entries.insert(
+                discovered.push((
                     name,
                     DiskEntry {
                         bytes: metadata.len(),
                         used,
                     },
-                );
+                ));
             }
         }
-        let cache = Self {
-            directory,
-            index: Mutex::new(index),
+        let (to_remove, evicted) = {
+            let mut guard = index.lock().unwrap_or_else(PoisonError::into_inner);
+            for (name, entry) in discovered {
+                if guard.removed.contains(&name) || guard.entries.contains_key(&name) {
+                    continue;
+                }
+                guard.bytes += entry.bytes;
+                guard.entries.insert(name, entry);
+            }
+            let to_remove: Vec<_> = expired
+                .into_iter()
+                .filter(|name| !guard.entries.contains_key(name))
+                .collect();
+            guard.removed.clear();
+            guard.scanned = true;
+            let evicted = guard.take_evicted(DISK_BYTES, DISK_EVICT_TARGET_BYTES);
+            (to_remove, evicted)
         };
-        cache.evict(DISK_BYTES);
-        cache
+        for key in to_remove.into_iter().chain(evicted) {
+            let _ = fs::remove_file(directory.join(key));
+        }
+        #[cfg(test)]
+        scan_done.notify_all();
+    }
+
+    #[cfg(test)]
+    fn wait_for_index(&self) {
+        let mut index = self.index.lock().unwrap_or_else(PoisonError::into_inner);
+        while !index.scanned {
+            index = self
+                .scan_done
+                .wait(index)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
     }
 
     fn read(&self, key: &str) -> Option<Vec<u8>> {
         let directory = self.directory.as_ref()?;
+        if !is_valid_disk_key(key) {
+            return None;
+        }
         let plan = {
             let mut index = self.index.lock().unwrap_or_else(PoisonError::into_inner);
-            let entry = index.entries.get_mut(key)?;
-            let elapsed = entry.used.elapsed().unwrap_or_default();
-            if entry.bytes > DOWNLOAD_BYTES || elapsed > DISK_MAX_AGE {
-                if let Some(removed) = index.entries.remove(key) {
-                    index.bytes -= removed.bytes;
+            if let Some(entry) = index.entries.get_mut(key) {
+                let elapsed = entry.used.elapsed().unwrap_or_default();
+                if entry.bytes > DOWNLOAD_BYTES || elapsed > DISK_MAX_AGE {
+                    if let Some(removed) = index.entries.remove(key) {
+                        index.bytes -= removed.bytes;
+                    }
+                    if !index.scanned {
+                        index.removed.insert(key.to_owned());
+                    }
+                    DiskReadPlan::Expired
+                } else {
+                    let now = SystemTime::now();
+                    entry.used = now;
+                    DiskReadPlan::Indexed {
+                        expected_bytes: entry.bytes,
+                        refresh_mtime: (elapsed >= DISK_MTIME_REFRESH).then_some(now),
+                    }
                 }
-                DiskReadPlan::Expired
+            } else if index.scanned || index.removed.contains(key) {
+                DiskReadPlan::Miss
             } else {
-                let now = SystemTime::now();
-                entry.used = now;
-                DiskReadPlan::Read {
-                    expected_bytes: entry.bytes,
-                    refresh_mtime: (elapsed >= DISK_MTIME_REFRESH).then_some(now),
-                }
+                DiskReadPlan::Direct
             }
         };
         let path = directory.join(key);
-        let DiskReadPlan::Read {
-            expected_bytes,
-            refresh_mtime,
-        } = plan
-        else {
-            let _ = fs::remove_file(path);
-            return None;
-        };
-        let file = File::open(&path).ok()?;
-        let mut bytes = Vec::with_capacity(
-            (expected_bytes as usize)
-                .saturating_add(1)
-                .min(DOWNLOAD_BYTES as usize + 1),
-        );
-        (&file)
-            .take(DOWNLOAD_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        if bytes.len() as u64 > DOWNLOAD_BYTES {
-            return None;
+        match plan {
+            DiskReadPlan::Miss => None,
+            DiskReadPlan::Expired => {
+                let _ = fs::remove_file(&path);
+                None
+            }
+            DiskReadPlan::Indexed {
+                expected_bytes,
+                refresh_mtime,
+            } => {
+                let (file, _) = open_regular_file(&path)?;
+                let bytes = read_bounded_file(&file, expected_bytes)?;
+                if let Some(used) = refresh_mtime {
+                    refresh_file_mtime(&path, &file, used);
+                }
+                Some(bytes)
+            }
+            DiskReadPlan::Direct => {
+                let (file, metadata) = open_regular_file(&path)?;
+                let file_bytes = metadata.len();
+                let used = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                let elapsed = used.elapsed().unwrap_or_default();
+                if file_bytes > DOWNLOAD_BYTES || elapsed > DISK_MAX_AGE {
+                    let _ = fs::remove_file(&path);
+                    let mut index = self.index.lock().unwrap_or_else(PoisonError::into_inner);
+                    if !index.scanned {
+                        index.removed.insert(key.to_owned());
+                    }
+                    return None;
+                }
+                let bytes = read_bounded_file(&file, file_bytes)?;
+                let now = SystemTime::now();
+                if elapsed >= DISK_MTIME_REFRESH {
+                    refresh_file_mtime(&path, &file, now);
+                }
+                let mut index = self.index.lock().unwrap_or_else(PoisonError::into_inner);
+                if !index.removed.contains(key) {
+                    if let Some(previous) = index.entries.insert(
+                        key.to_owned(),
+                        DiskEntry {
+                            bytes: bytes.len() as u64,
+                            used: now,
+                        },
+                    ) {
+                        index.bytes -= previous.bytes;
+                    }
+                    index.bytes += bytes.len() as u64;
+                }
+                Some(bytes)
+            }
         }
-        if let Some(used) = refresh_mtime {
-            // Persist LRU recency across launches without rewriting encoded image bytes.
-            // Windows requires write access to update file timestamps.
-            #[cfg(windows)]
-            let _ = File::options()
-                .write(true)
-                .open(&path)
-                .and_then(|file| file.set_modified(used));
-            #[cfg(not(windows))]
-            let _ = file.set_modified(used);
-        }
-        Some(bytes)
     }
 
     fn write(&self, key: &str, bytes: &[u8]) {
         let Some(directory) = &self.directory else {
             return;
         };
+        if !is_valid_disk_key(key) {
+            return;
+        }
         let result = (|| -> std::io::Result<()> {
             // tempfile passes the paths directly to Win32 when it persists
             // the file, so use the extended-length paths on Windows.
@@ -759,6 +972,7 @@ impl DiskCache {
         }
         let evicted = {
             let mut index = self.index.lock().unwrap_or_else(PoisonError::into_inner);
+            index.removed.remove(key);
             if let Some(previous) = index.entries.insert(
                 key.to_owned(),
                 DiskEntry {
@@ -769,7 +983,7 @@ impl DiskCache {
                 index.bytes -= previous.bytes;
             }
             index.bytes += bytes.len() as u64;
-            index.take_evicted(DISK_BYTES)
+            index.take_evicted(DISK_BYTES, DISK_EVICT_TARGET_BYTES)
         };
         for evicted_key in evicted {
             let _ = fs::remove_file(directory.join(evicted_key));
@@ -777,26 +991,39 @@ impl DiskCache {
     }
 
     fn remove(&self, key: &str) {
-        let removed = {
+        if !is_valid_disk_key(key) {
+            return;
+        }
+        let unlink = {
             let mut index = self.index.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(entry) = index.entries.remove(key) {
+            let removed = if let Some(entry) = index.entries.remove(key) {
                 index.bytes -= entry.bytes;
                 true
             } else {
                 false
+            };
+            if !index.scanned {
+                index.removed.insert(key.to_owned());
             }
+            removed || !index.scanned
         };
-        if removed && let Some(directory) = &self.directory {
+        if unlink && let Some(directory) = &self.directory {
             let _ = fs::remove_file(directory.join(key));
         }
     }
 
+    #[cfg(test)]
     fn evict(&self, budget: u64) {
+        self.evict_to(budget, budget);
+    }
+
+    #[cfg(test)]
+    fn evict_to(&self, high_water: u64, low_water: u64) {
         let evicted = self
             .index
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take_evicted(budget);
+            .take_evicted(high_water, low_water);
         if let Some(directory) = &self.directory {
             for evicted_key in evicted {
                 let _ = fs::remove_file(directory.join(evicted_key));
@@ -926,6 +1153,7 @@ mod tests {
             Artwork {
                 requests,
                 queued: queued.clone(),
+                pool: None,
                 pending: HashSet::new(),
                 cache: HashMap::new(),
                 cache_entries: 0,
@@ -1010,6 +1238,7 @@ mod tests {
         disk.write(&b, b"second");
         drop(disk);
         let disk = DiskCache::new(Some(directory.path().to_owned()));
+        disk.wait_for_index();
         assert_eq!(disk.read(&a).unwrap(), b"first");
         disk.evict(6);
         assert!(disk.read(&a).is_some());
@@ -1050,7 +1279,7 @@ mod tests {
         let requests = ["default.jpg", "mqdefault.jpg", "hqdefault.jpg"]
             .map(|name| request(&format!("https://i.ytimg.com/vi/csILUDfmtqM/{name}"), ROW));
         for request in &requests {
-            load(&online, request, &disk).unwrap();
+            load(|| Some(&online), request, &disk).unwrap();
         }
         assert_eq!(disk.index.lock().unwrap().entries.len(), 3);
         drop(disk);
@@ -1061,14 +1290,14 @@ mod tests {
             .unwrap();
         let disk = DiskCache::new(Some(directory.path().to_owned()));
         for request in &requests {
-            load(&offline, request, &disk).unwrap();
+            load(|| Some(&offline), request, &disk).unwrap();
         }
         println!("cold_artwork_downloads=3 warm_restart_artwork_downloads=0");
         // A corrupt entry must be discarded, allowing a subsequent online retry.
         let key = format!("{:x}", Sha1::digest(requests[0].url.as_bytes()));
         fs::write(directory.path().join(&key), b"broken image").unwrap();
-        assert!(load(&offline, &requests[0], &disk).is_none());
-        load(&online, &requests[0], &disk).unwrap();
+        assert!(load(|| Some(&offline), &requests[0], &disk).is_none());
+        load(|| Some(&online), &requests[0], &disk).unwrap();
     }
 
     #[test]
@@ -1345,7 +1574,7 @@ mod tests {
             target.set_query(parsed.query());
             (url.as_str(), target)
         });
-        let image = load_sources(&client, request.resolution, &disk, sources);
+        let image = load_sources(|| Some(&client), request.resolution, &disk, sources);
         drop(TcpStream::connect(address).unwrap());
         (image, server.join().unwrap())
     }
@@ -1782,6 +2011,7 @@ mod tests {
         drop(disk);
 
         let disk = DiskCache::new(Some(directory.path().to_owned()));
+        disk.wait_for_index();
         assert!(!directory.path().join(&expired).exists());
         assert_eq!(disk.index.lock().unwrap().entries.len(), 2);
 
@@ -1839,6 +2069,197 @@ mod tests {
                 });
             }
         });
+        disk.wait_for_index();
         assert_eq!(disk.index.lock().unwrap().entries.len(), 64 + WORKERS);
+    }
+
+    #[test]
+    fn disk_cache_reads_directly_before_index_scan_finishes() {
+        let directory = tempfile::tempdir().unwrap();
+        let valid = "1".repeat(40);
+        let stale = "2".repeat(40);
+        let expired = "3".repeat(40);
+        let untouched = "4".repeat(40);
+        let removed_early = "5".repeat(40);
+        let oversized = "6".repeat(40);
+        fs::write(directory.path().join(&valid), b"direct-hit").unwrap();
+        fs::write(directory.path().join(&stale), b"stale-hit").unwrap();
+        fs::write(directory.path().join(&expired), b"too-old").unwrap();
+        fs::write(directory.path().join(&untouched), b"scanned-later").unwrap();
+        fs::write(directory.path().join(&removed_early), b"bad-data").unwrap();
+        File::create(directory.path().join(&oversized))
+            .unwrap()
+            .set_len(DOWNLOAD_BYTES + 1)
+            .unwrap();
+
+        let two_hours_ago = SystemTime::now()
+            .checked_sub(Duration::from_secs(2 * 60 * 60))
+            .unwrap();
+        let too_old = SystemTime::now()
+            .checked_sub(DISK_MAX_AGE + Duration::from_secs(60))
+            .unwrap();
+        File::options()
+            .write(true)
+            .open(directory.path().join(&stale))
+            .unwrap()
+            .set_modified(two_hours_ago)
+            .unwrap();
+        File::options()
+            .write(true)
+            .open(directory.path().join(&expired))
+            .unwrap()
+            .set_modified(too_old)
+            .unwrap();
+
+        #[cfg(unix)]
+        let symlink_key = {
+            let key = "7".repeat(40);
+            let outside = directory.path().join("outside-secret");
+            fs::write(&outside, b"secret").unwrap();
+            std::os::unix::fs::symlink(&outside, directory.path().join(&key)).unwrap();
+            key
+        };
+
+        // Construct an unscanned cache to exercise O(1) direct reads while the
+        // background directory scan has not completed yet.
+        let disk = DiskCache {
+            directory: Some(directory.path().to_owned()),
+            index: Arc::new(Mutex::new(DiskIndex {
+                entries: HashMap::new(),
+                removed: HashSet::new(),
+                bytes: 0,
+                scanned: false,
+            })),
+            scan_done: Arc::new(Condvar::new()),
+        };
+
+        assert_eq!(disk.read(&valid).unwrap(), b"direct-hit");
+        assert!(disk.read("../outside").is_none());
+        assert!(disk.read(&expired).is_none());
+        assert!(!directory.path().join(&expired).exists());
+        assert!(disk.read(&oversized).is_none());
+        assert!(!directory.path().join(&oversized).exists());
+        #[cfg(unix)]
+        assert!(disk.read(&symlink_key).is_none());
+
+        let stale_before = fs::metadata(directory.path().join(&stale))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(disk.read(&stale).unwrap(), b"stale-hit");
+        let stale_after = fs::metadata(directory.path().join(&stale))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert!(stale_after > stale_before);
+
+        disk.remove(&removed_early);
+        assert!(!directory.path().join(&removed_early).exists());
+        assert!(disk.read(&removed_early).is_none());
+
+        // Finishing the scan merges untouched entries without re-adding removed
+        // keys or double-counting entries already read directly.
+        DiskCache::scan_directory(directory.path(), &disk.index, &disk.scan_done);
+        let index = disk.index.lock().unwrap();
+        assert!(index.scanned);
+        assert!(index.removed.is_empty());
+        assert_eq!(index.entries.len(), 3);
+        assert_eq!(
+            index.bytes,
+            (b"direct-hit".len() + b"stale-hit".len() + b"scanned-later".len()) as u64
+        );
+        drop(index);
+        assert_eq!(disk.read(&untouched).unwrap(), b"scanned-later");
+    }
+
+    #[test]
+    fn disk_cache_eviction_hysteresis_evicts_down_to_target_budget() {
+        let directory = tempfile::tempdir().unwrap();
+        let disk = DiskCache::new(Some(directory.path().to_owned()));
+        disk.wait_for_index();
+
+        let now = SystemTime::now();
+        let keys: Vec<String> = (0..10).map(|i| format!("{i:040x}")).collect();
+        for (i, key) in keys.iter().enumerate() {
+            disk.write(key, &[i as u8; 10]);
+            disk.index
+                .lock()
+                .unwrap()
+                .entries
+                .get_mut(key)
+                .unwrap()
+                .used = now
+                .checked_sub(Duration::from_secs((10 - i) as u64 * 10))
+                .unwrap();
+        }
+        assert_eq!(disk.index.lock().unwrap().bytes, 100);
+
+        // Below high-water mark: no eviction occurs.
+        disk.evict_to(100, 70);
+        assert_eq!(disk.index.lock().unwrap().bytes, 100);
+        assert_eq!(disk.index.lock().unwrap().entries.len(), 10);
+
+        // Crossing high-water mark evicts oldest entries down to the low-water target.
+        disk.evict_to(95, 70);
+        assert_eq!(disk.index.lock().unwrap().bytes, 70);
+        assert_eq!(disk.index.lock().unwrap().entries.len(), 7);
+        for old in &keys[..3] {
+            assert!(!directory.path().join(old).exists());
+        }
+        for kept in &keys[3..] {
+            assert!(directory.path().join(kept).exists());
+        }
+
+        // Additional writes within hysteresis headroom trigger no eviction until high_water.
+        let extra = format!("{:040x}", 99);
+        disk.write(&extra, &[0; 20]);
+        assert_eq!(disk.index.lock().unwrap().bytes, 90);
+        disk.evict_to(95, 70);
+        assert_eq!(disk.index.lock().unwrap().bytes, 90);
+    }
+
+    #[test]
+    fn disk_cache_hit_skips_http_client_initialization() {
+        let directory = tempfile::tempdir().unwrap();
+        let disk = DiskCache::new(Some(directory.path().to_owned()));
+        let url = "https://lh3.googleusercontent.com/cached=w48-h48-l90-rj";
+        let key = format!("{:x}", Sha1::digest(url.as_bytes()));
+        disk.write(&key, &png(48, 48));
+
+        let client_calls = AtomicUsize::new(0);
+        let parsed = artwork_url(url).unwrap();
+        let image = load_source(
+            || {
+                client_calls.fetch_add(1, Ordering::SeqCst);
+                None
+            },
+            url,
+            &parsed,
+            ROW,
+            &disk,
+            None,
+        )
+        .unwrap();
+        assert_eq!(client_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(image.size(0).width.0, 48);
+    }
+
+    #[test]
+    fn artwork_spawns_workers_lazily_on_demand() {
+        let (mut artwork, _loaded) = Artwork::new();
+        assert_eq!(artwork.pool.as_ref().unwrap().spawned, 0);
+
+        artwork.get("https://invalid.example/not-allowlisted-1", edge(48.));
+        assert_eq!(artwork.pool.as_ref().unwrap().spawned, 1);
+
+        // Requesting many items in a burst scales up to at most WORKERS.
+        for i in 0..WORKERS * 2 {
+            artwork.get(
+                &format!("https://invalid.example/not-allowlisted-{i}"),
+                edge(48.),
+            );
+        }
+        assert!(artwork.pool.as_ref().unwrap().spawned <= WORKERS);
+        assert!(artwork.pool.as_ref().unwrap().spawned >= 1);
     }
 }

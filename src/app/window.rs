@@ -144,7 +144,131 @@ impl Render for MusicContent {
     }
 }
 
+/// Surfaces whose cached paint depends on an arriving artwork batch.
+/// `SidebarView` renders no artwork and is never invalidated directly.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(in crate::app) struct ArtworkTargets {
+    pub(in crate::app) root: bool,
+    pub(in crate::app) content: bool,
+    pub(in crate::app) header: bool,
+    pub(in crate::app) search: bool,
+    pub(in crate::app) player_bar: bool,
+    pub(in crate::app) player_slide: bool,
+}
+
+impl ArtworkTargets {
+    pub(in crate::app) fn merge(&mut self, other: Self) {
+        self.root |= other.root;
+        self.content |= other.content;
+        self.header |= other.header;
+        self.search |= other.search;
+        self.player_bar |= other.player_bar;
+        self.player_slide |= other.player_slide;
+    }
+
+    pub(in crate::app) fn is_empty(self) -> bool {
+        !(self.root
+            || self.content
+            || self.header
+            || self.search
+            || self.player_bar
+            || self.player_slide)
+    }
+}
+
 impl Music {
+    fn matches_account_avatar(&self, url: &str) -> bool {
+        self.account
+            .as_ref()
+            .and_then(|connection| connection.account.thumbnail.as_deref())
+            == Some(url)
+    }
+
+    fn matches_page_background_artwork(&self, url: &str) -> bool {
+        if !self.immersive_header() {
+            return false;
+        }
+        if self.route.is_home() {
+            return self.page.background.as_deref() == Some(url);
+        }
+        self.page
+            .header
+            .as_ref()
+            .and_then(|header| header.thumbnail.as_deref())
+            == Some(url)
+    }
+
+    fn matches_overlay_artwork(&self, url: &str) -> bool {
+        match self.overlay_kind() {
+            Some(Overlay::Account) => self.matches_account_avatar(url),
+            Some(Overlay::SongText {
+                content: Some(Ok(SongText::Credits(credits))),
+                ..
+            }) => {
+                credits
+                    .song
+                    .as_ref()
+                    .and_then(|song| song.thumbnail.as_deref())
+                    == Some(url)
+            }
+            Some(Overlay::PlaylistPicker { .. }) => true,
+            _ => false,
+        }
+    }
+
+    pub(in crate::app) fn artwork_targets(&self, url: &str, cx: &App) -> ArtworkTargets {
+        let avatar = self.matches_account_avatar(url);
+        let search = self.search.read(cx).displays_thumbnail(url);
+        let root = self.matches_page_background_artwork(url) || self.matches_overlay_artwork(url);
+        let player_bar = self.matches_player_bar_artwork(url);
+        let player_slide = self.player_slide.is_some();
+        ArtworkTargets {
+            root,
+            content: !root,
+            header: !root && (avatar || search),
+            search,
+            player_bar: !root && player_bar,
+            player_slide,
+        }
+    }
+
+    pub(in crate::app) fn notify_artwork_targets(
+        &self,
+        targets: ArtworkTargets,
+        cx: &mut Context<Self>,
+    ) {
+        if targets.is_empty() {
+            return;
+        }
+        if targets.root {
+            // Root Music observers invalidate MusicContent, HeaderView, SidebarView and PlayerBar.
+            cx.notify();
+            if targets.search {
+                self.search.update(cx, |_, cx| cx.notify());
+            }
+            if targets.player_slide {
+                self.player_slide_view.update(cx, |_, cx| cx.notify());
+            }
+            return;
+        }
+        if targets.content {
+            self.content_view.update(cx, |_, cx| cx.notify());
+        }
+        if targets.header {
+            let header_view = self.content_view.read(cx).header_view.clone();
+            header_view.update(cx, |_, cx| cx.notify());
+        }
+        if targets.search {
+            self.search.update(cx, |_, cx| cx.notify());
+        }
+        if targets.player_bar {
+            self.player_bar.update(cx, |_, cx| cx.notify());
+        }
+        if targets.player_slide {
+            self.player_slide_view.update(cx, |_, cx| cx.notify());
+        }
+    }
+
     /// Mouse Back and Forward close a More menu and still navigate, as on the web. A dialog
     /// keeps them from leaving the page under it.
     pub(super) fn mouse_history(
@@ -1140,7 +1264,35 @@ impl Render for PageProgress {
 
 #[cfg(test)]
 mod tests {
-    use super::{Network, cubic_bezier, fullscreen_video_inset, player_bar_height};
+    use super::{ArtworkTargets, Network, cubic_bezier, fullscreen_video_inset, player_bar_height};
+
+    #[test]
+    fn artwork_targets_merge_accumulates_surface_flags() {
+        let mut targets = ArtworkTargets::default();
+        assert!(targets.is_empty());
+
+        targets.merge(ArtworkTargets {
+            content: true,
+            ..ArtworkTargets::default()
+        });
+        assert!(!targets.is_empty());
+        assert!(targets.content);
+        assert!(!targets.header);
+        assert!(!targets.player_bar);
+        assert!(!targets.root);
+
+        targets.merge(ArtworkTargets {
+            player_bar: true,
+            header: true,
+            search: true,
+            ..ArtworkTargets::default()
+        });
+        assert!(targets.content);
+        assert!(targets.player_bar);
+        assert!(targets.header);
+        assert!(targets.search);
+        assert!(!targets.root);
+    }
 
     #[test]
     fn fullscreen_video_stops_at_the_raised_bar_unless_controls_overlay_it() {

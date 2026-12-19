@@ -298,20 +298,52 @@ impl Music {
         })
         .detach();
         cx.spawn(async move |view, cx| {
+            let pending_targets = Rc::new(Cell::new(window::ArtworkTargets::default()));
+            let scheduled_window = Rc::new(Cell::new(None::<WindowId>));
             while let Ok(first) = loaded.recv().await {
-                if view
-                    .update(cx, |view, cx| {
-                        for item in std::iter::once(first)
-                            .chain(std::iter::from_fn(|| loaded.try_recv().ok()))
-                        {
-                            for old in view.artwork.insert(item) {
-                                cx.drop_image(old, None);
-                            }
+                let pending_ref = pending_targets.clone();
+                let scheduled_ref = scheduled_window.clone();
+                let updated = Self::update_with_window(&view, cx, |view, window, cx| {
+                    let mut batch_targets = window::ArtworkTargets::default();
+                    for item in
+                        std::iter::once(first).chain(std::iter::from_fn(|| loaded.try_recv().ok()))
+                    {
+                        if item.is_loaded() {
+                            batch_targets.merge(view.artwork_targets(item.url(), cx));
                         }
-                        cx.notify();
-                    })
-                    .is_err()
-                {
+                        for old in view.artwork.insert(item) {
+                            cx.drop_image(old, None);
+                        }
+                    }
+                    if batch_targets.is_empty() {
+                        return;
+                    }
+                    let mut merged = pending_ref.get();
+                    merged.merge(batch_targets);
+                    pending_ref.set(merged);
+                    let Some(window) = window else {
+                        scheduled_ref.set(None);
+                        let targets = pending_ref.take();
+                        view.notify_artwork_targets(targets, cx);
+                        return;
+                    };
+                    let window_id = window.window_handle().window_id();
+                    if scheduled_ref.get() == Some(window_id) {
+                        return;
+                    }
+                    scheduled_ref.set(Some(window_id));
+                    let weak = cx.weak_entity();
+                    let pending_flush = pending_ref.clone();
+                    let scheduled_flush = scheduled_ref.clone();
+                    window.on_next_frame(move |_, cx| {
+                        scheduled_flush.set(None);
+                        let targets = pending_flush.take();
+                        let _ = weak.update(cx, |view, cx| {
+                            view.notify_artwork_targets(targets, cx);
+                        });
+                    });
+                });
+                if updated.is_err() {
                     break;
                 }
             }

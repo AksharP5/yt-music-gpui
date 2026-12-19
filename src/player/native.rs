@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::{
     cmp::Ordering,
     io::Read,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -28,11 +28,11 @@ struct Visitor {
 
 #[derive(Clone)]
 pub(super) struct Lookup {
-    client: Client,
+    client: Arc<OnceLock<std::result::Result<Client, String>>>,
     visitor: Arc<Mutex<Visitor>>,
     homepage: String,
     player: String,
-    prefer_h264: bool,
+    prefer_h264: Arc<OnceLock<bool>>,
 }
 
 /// Macs before the M3 decode H.264 but not AV1 in hardware. There H.264 plays
@@ -55,19 +55,35 @@ fn prefer_h264() -> bool {
 
 impl Lookup {
     pub(super) fn new() -> Result<Self> {
-        // No cookie store, account headers, extractor options or browser state.
+        // Defer building the blocking HTTP client (Tokio runtime + OS TLS root certs)
+        // and probing hardware codec support until first use on a background thread.
         Ok(Self {
-            client: Client::builder()
-                .gzip(true)
-                .connect_timeout(TIMEOUT)
-                .timeout(TIMEOUT)
-                .user_agent(USER_AGENT)
-                .build()?,
+            client: Arc::new(OnceLock::new()),
             visitor: Arc::default(),
             homepage: "https://music.youtube.com/".into(),
             player: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false".into(),
-            prefer_h264: prefer_h264(),
+            prefer_h264: Arc::new(OnceLock::new()),
         })
+    }
+
+    fn client(&self) -> Result<&Client> {
+        self.client
+            .get_or_init(|| {
+                // No cookie store, account headers, extractor options or browser state.
+                Client::builder()
+                    .gzip(true)
+                    .connect_timeout(TIMEOUT)
+                    .timeout(TIMEOUT)
+                    .user_agent(USER_AGENT)
+                    .build()
+                    .map_err(|error| format!("{error:#}"))
+            })
+            .as_ref()
+            .map_err(|error| anyhow::anyhow!("Native HTTP client unavailable: {error}"))
+    }
+
+    fn prefer_h264(&self) -> bool {
+        *self.prefer_h264.get_or_init(prefer_h264)
     }
 
     pub(super) fn lookup(
@@ -80,7 +96,7 @@ impl Lookup {
         let epoch = self.epoch()?;
         let result = self
             .player_response(video_id, deadline, epoch)
-            .and_then(|player| select(&player, audio, video, self.prefer_h264));
+            .and_then(|player| select(&player, audio, video, self.prefer_h264()));
         if result.as_ref().err().is_some_and(|error| {
             Instant::now() >= deadline
                 || error.chain().any(|cause| {
@@ -100,9 +116,11 @@ impl Lookup {
     pub(super) fn warm_up(&self) -> Result<()> {
         let epoch = self.epoch()?;
         let deadline = Instant::now() + BUDGET;
+        let client = self.client()?;
+        let _ = self.prefer_h264();
         let empty = reqwest::Url::parse(&self.player)?.join("/generate_204")?;
         let (visitor, preconnect) = std::thread::scope(|scope| {
-            let preconnect = scope.spawn(|| self.send(self.client.head(empty), deadline).map(drop));
+            let preconnect = scope.spawn(|| self.send(client.head(empty), deadline).map(drop));
             let visitor = self.visitor_data(false, deadline, epoch);
             let preconnect = preconnect
                 .join()
@@ -181,10 +199,11 @@ impl Lookup {
         {
             return Ok(data);
         }
+        let client = self.client()?;
         // Do not hold the cache lock across IO: an obsolete preparation must
         // never make a click wait for its request to finish.
         let result = self
-            .send(self.client.get(&self.homepage), deadline)
+            .send(client.get(&self.homepage), deadline)
             .and_then(visitor_data);
         match result {
             Ok(data) => {
@@ -210,10 +229,11 @@ impl Lookup {
     }
 
     fn player_response(&self, video_id: &str, deadline: Instant, epoch: u64) -> Result<Value> {
+        let client = self.client()?;
         let mut visitor = self.visitor_data(false, deadline, epoch)?;
         for attempt in 0..2 {
             let response = self.send(
-                self.client.post(&self.player)
+                client.post(&self.player)
                     .header("X-YouTube-Client-Name", "101")
                     .header("X-YouTube-Client-Version", "1.02")
                     .header("X-Goog-Visitor-Id", &visitor)
@@ -769,7 +789,7 @@ pub(super) mod tests {
     /// A lookup that sends its page and player requests to a local server.
     pub(in crate::player) fn lookup_at(base: &str) -> Lookup {
         let mut lookup = Lookup::new().unwrap();
-        lookup.prefer_h264 = false;
+        let _ = lookup.prefer_h264.set(false);
         lookup.homepage = format!("{base}/");
         lookup.player = format!("{base}/player");
         lookup
@@ -1353,7 +1373,8 @@ print('27 selectors matched')
                         .unwrap();
                     for start in [0, length / 2] {
                         let response = lookup
-                            .client
+                            .client()
+                            .unwrap()
                             .get(&url)
                             .header("Range", format!("bytes={start}-{}", start + 1023))
                             .timeout(Duration::from_secs(20))
@@ -1368,7 +1389,8 @@ print('27 selectors matched')
                     for start in (0..length).step_by(1024 * 1024) {
                         let end = (start + 1024 * 1024 - 1).min(length - 1);
                         let mut response = lookup
-                            .client
+                            .client()
+                            .unwrap()
                             .get(&url)
                             .header("Range", format!("bytes={start}-{end}"))
                             .timeout(Duration::from_secs(20))
@@ -1384,5 +1406,18 @@ print('27 selectors matched')
                 }
             }
         }
+    }
+
+    #[test]
+    fn lookup_defers_client_and_codec_probe_until_first_use() {
+        let lookup = Lookup::new().unwrap();
+        let clone = lookup.clone();
+        assert!(lookup.client.get().is_none());
+        assert!(lookup.prefer_h264.get().is_none());
+
+        let _ = clone.client().unwrap();
+        let _ = clone.prefer_h264();
+        assert!(lookup.client.get().is_some());
+        assert!(lookup.prefer_h264.get().is_some());
     }
 }

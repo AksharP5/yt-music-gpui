@@ -339,6 +339,25 @@ impl Music {
         }
     }
 
+    pub(in crate::app) fn matches_player_bar_artwork(&self, url: &str) -> bool {
+        if let Some(song) = self.player_bar_song() {
+            return song.thumbnail.as_deref() == Some(url);
+        }
+        let Some(current) = self.library.queue.current() else {
+            return false;
+        };
+        let watch = self
+            .current_watch()
+            .and_then(|watch| watch.current.as_ref());
+        match watch {
+            Some(video) if video.details.wide_thumbnail => {
+                video.thumbnail.as_deref().or(current.thumbnail.as_deref()) == Some(url)
+            }
+            Some(watch) => current.thumbnail.as_deref().or(watch.thumbnail.as_deref()) == Some(url),
+            None => current.thumbnail.as_deref() == Some(url),
+        }
+    }
+
     /// The playing song's artists: the mobile bar and page keep only that part of the
     /// byline, dropping the album and year, as the web does.
     pub(in crate::app) fn current_artists(&self) -> String {
