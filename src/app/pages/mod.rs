@@ -282,12 +282,12 @@ pub(in crate::app) struct DetailList {
     pub(in crate::app) episode_focus: VirtualListFocus,
     pub(in crate::app) viewport_snapshot: ListViewportSnapshot,
     artist_about: Option<artist::ArtistAbout>,
-    /// One per item, in list order. GPUI keeps rendering an item that holds keyboard focus
-    /// after it scrolls out of view only if the item came with a focus handle, so a focused
-    /// row keeps its place in the Tab order, as on the web. Items added since the last
-    /// frame are `None` until `attach_focus` gives them one.
-    focus: Vec<Option<FocusHandle>>,
-    needs_focus_handles: bool,
+    /// Focus handles for visible items and the currently focused item, so
+    /// `focused_item` and off-screen focus retention never allocate O(N) handles.
+    handles: HashMap<usize, FocusHandle>,
+    /// At most one item index currently spliced into `state` with `Some(FocusHandle)`,
+    /// keeping GPUI's `ListState` unfocusable (O(1) layout) when focus is outside the list.
+    attached_focus: Option<usize>,
     estimate: RowEstimate,
 }
 impl DetailList {
@@ -298,92 +298,119 @@ impl DetailList {
             episode_focus: VirtualListFocus::default(),
             viewport_snapshot: ListViewportSnapshot::default(),
             artist_about: None,
-            focus: Vec::new(),
-            needs_focus_handles: false,
+            handles: HashMap::new(),
+            attached_focus: None,
             estimate: RowEstimate::default(),
         }
     }
 
     pub(in crate::app) fn reset(&mut self, items: usize) {
         self.state.reset(items);
-        self.focus = vec![None; items];
-        self.needs_focus_handles = items != 0;
+        self.handles.clear();
+        self.attached_focus = None;
         self.estimate.invalidate();
     }
 
     pub(in crate::app) fn splice(&mut self, range: std::ops::Range<usize>, items: usize) {
-        self.state.splice(range.clone(), items);
-        self.focus.splice(range, std::iter::repeat_n(None, items));
-        self.needs_focus_handles |= items != 0;
+        let old_count = self.state.item_count();
+        let start = range.start.min(old_count);
+        let end = range.end.min(old_count).max(start);
+        self.state.splice(range, items);
+        if start < old_count {
+            if !self.handles.is_empty() {
+                let mut updated = HashMap::with_capacity(self.handles.len());
+                for (index, handle) in self.handles.drain() {
+                    if let Some(next) = remap_index(index, start, end, items) {
+                        updated.insert(next, handle);
+                    }
+                }
+                self.handles = updated;
+            }
+            self.attached_focus = self
+                .attached_focus
+                .and_then(|index| remap_index(index, start, end, items));
+        }
         self.estimate.invalidate();
     }
 
-    /// Gives the items added since the last frame their focus handles, keeping the scroll
-    /// position that splicing them again would reset.
-    fn attach_focus(&mut self, cx: &App) {
-        if !std::mem::take(&mut self.needs_focus_handles) {
-            return;
-        }
+    fn handle(&mut self, item: usize, cx: &App) -> FocusHandle {
+        self.handles
+            .entry(item)
+            .or_insert_with(|| cx.focus_handle())
+            .clone()
+    }
+
+    fn set_item_focus(&self, item: usize, focus: Option<FocusHandle>) {
         let top = self.state.logical_scroll_top();
-        let mut start = 0;
-        while let Some(offset) = self.focus[start..].iter().position(Option::is_none) {
-            let begin = start + offset;
-            let end = self.focus[begin..]
-                .iter()
-                .position(Option::is_some)
-                .map_or(self.focus.len(), |length| begin + length);
-            let handles = (begin..end)
-                .map(|_| Some(cx.focus_handle()))
-                .collect::<Vec<_>>();
-            self.state
-                .splice_focusable(begin..end, handles.iter().cloned());
-            self.focus.splice(begin..end, handles);
-            if (begin..end).contains(&top.item_ix) {
-                self.state.scroll_to(top);
-            }
-            start = end;
+        self.state.splice_focusable(item..item + 1, [focus]);
+        if top.item_ix == item && top.offset_in_item != px(0.) {
+            self.state.scroll_to(top);
         }
+    }
+
+    /// Attaches at most one focus handle to GPUI's `ListState` — for the item currently
+    /// holding focus — so GPUI keeps rendering it after it scrolls out of view, while
+    /// leaving all other items unfocusable so `List::layout_items` stays O(1) when focus
+    /// is outside the list.
+    fn sync_focus(&mut self, window: &Window, cx: &App) {
+        let count = self.state.item_count();
+        let focused = self.focused_item(window, cx).filter(|&item| item < count);
+        if self.attached_focus != focused {
+            if let Some(old) = self.attached_focus.take()
+                && old < count
+            {
+                self.set_item_focus(old, None);
+            }
+            if let Some(new) = focused
+                && let Some(focus) = self.handles.get(&new).cloned()
+            {
+                self.set_item_focus(new, Some(focus));
+                self.attached_focus = Some(new);
+            }
+        }
+        let attached = self.attached_focus;
+        let state = &self.state;
+        let viewport = state.viewport_bounds();
+        self.handles.retain(|&index, _| {
+            Some(index) == attached
+                || (index < count
+                    && state
+                        .bounds_for_item(index)
+                        .is_some_and(|bounds| bounds.intersects(&viewport)))
+        });
     }
 
     /// Focuses the item itself rather than a control in it, so the next Tab reaches its
     /// first control. GPUI's list keeps drawing the item while it holds focus.
-    fn focus_item(&self, item: usize, window: &mut Window, cx: &mut App) {
-        if let Some(Some(focus)) = self.focus.get(item) {
-            window.focus(focus, cx);
+    fn focus_item(&mut self, item: usize, window: &mut Window, cx: &mut App) {
+        if item < self.state.item_count() {
+            let focus = self.handle(item, cx);
+            window.focus(&focus, cx);
         }
     }
 
     /// Whether the item itself, not a control in it, holds keyboard focus.
     fn item_focused(&self, item: usize, window: &Window) -> bool {
-        matches!(self.focus.get(item), Some(Some(focus)) if focus.is_focused(window))
+        self.handles
+            .get(&item)
+            .is_some_and(|focus| focus.is_focused(window))
     }
 
     /// The item holding keyboard focus.
     pub(in crate::app) fn focused_item(&self, window: &Window, cx: &App) -> Option<usize> {
         let focused = window.focused(cx)?;
-        let len = self.focus.len();
-        if len == 0 {
-            return None;
-        }
-        let matches = |focus: &Option<FocusHandle>| {
-            focus
-                .as_ref()
+        if let Some(item) = self.attached_focus
+            && self
+                .handles
+                .get(&item)
                 .is_some_and(|focus| focus.contains(&focused, window))
-        };
-        // Focused items are almost always in or near the visible viewport; check that
-        // window before scanning thousands of offscreen handles.
-        let top = self.state.logical_scroll_top().item_ix.min(len);
-        let start = top.saturating_sub(4);
-        let end = (top + 32).min(len);
-        if let Some(offset) = self.focus[start..end].iter().position(matches) {
-            return Some(start + offset);
+        {
+            return Some(item);
         }
-        self.focus[..start].iter().position(matches).or_else(|| {
-            self.focus[end..]
-                .iter()
-                .position(matches)
-                .map(|offset| end + offset)
-        })
+        self.handles
+            .iter()
+            .find(|(_, focus)| focus.contains(&focused, window))
+            .map(|(&item, _)| item)
     }
 
     /// Whether the item is on screen, which is what gives its controls Tab stops: GPUI's
@@ -450,6 +477,16 @@ impl DetailList {
             });
         }
         self.state.remeasure();
+    }
+}
+
+fn remap_index(index: usize, start: usize, end: usize, inserted: usize) -> Option<usize> {
+    if index < start {
+        Some(index)
+    } else if index < end {
+        None
+    } else {
+        Some(index - (end - start) + inserted)
     }
 }
 
@@ -904,20 +941,18 @@ impl Music {
         cx: &mut Context<Self>,
         render: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) -> AnyElement + 'static,
     ) -> List {
-        self.detail_list.attach_focus(cx);
         self.detail_list
             .estimate
             .apply(&self.detail_list.state, window);
         self.capture_grid_viewport();
+        self.detail_list.sync_focus(window, cx);
         self.scroll_areas.page = Some(Scroller::List(self.detail_list.state.clone()));
         list(
             self.detail_list.state.clone(),
             cx.processor(move |view, index: usize, window, cx| {
                 let item = render(view, index, window, cx);
-                match view.detail_list.focus.get(index) {
-                    Some(Some(focus)) => div().track_focus(focus).child(item).into_any_element(),
-                    _ => item,
-                }
+                let focus = view.detail_list.handle(index, cx);
+                div().track_focus(&focus).child(item).into_any_element()
             }),
         )
         .flex_1()
@@ -1886,8 +1921,9 @@ struct CardGrid {
 
 #[cfg(test)]
 mod tests {
-    use super::Rows;
+    use super::{DetailList, Rows, remap_index};
     use crate::catalog::{Collection, Item, Shelf, ShelfLayout, Track};
+    use gpui::{ListOffset, px};
 
     fn collection_item(id: &str) -> Item {
         Item::Collection(Collection {
@@ -1957,5 +1993,87 @@ mod tests {
         rows.clear();
         assert!(!rows.all_collections());
         assert_eq!(rows.iter_from(&shelves, 0).count(), 0);
+    }
+
+    #[test]
+    fn detail_list_keeps_focus_handles_o1_across_large_reset_and_splice() {
+        let mut details = DetailList::new();
+        details.reset(10_000);
+        assert_eq!(details.state.item_count(), 10_000);
+        assert!(details.handles.is_empty());
+        assert_eq!(details.attached_focus, None);
+
+        details.splice(10_000..10_000, 5_000);
+        assert_eq!(details.state.item_count(), 15_000);
+        assert!(details.handles.is_empty());
+        assert_eq!(details.attached_focus, None);
+
+        details.set_inline_header(true);
+        assert_eq!(details.state.item_count(), 15_001);
+        assert!(details.handles.is_empty());
+        assert_eq!(details.attached_focus, None);
+
+        details.replace_tail(100, 50);
+        assert_eq!(details.state.item_count(), 151);
+        assert!(details.handles.is_empty());
+        assert_eq!(details.attached_focus, None);
+    }
+
+    #[test]
+    fn detail_list_remaps_and_clears_attached_focus_on_splice_and_reset() {
+        assert_eq!(remap_index(2, 5, 8, 1), Some(2));
+        assert_eq!(remap_index(5, 5, 8, 1), None);
+        assert_eq!(remap_index(7, 5, 8, 1), None);
+        assert_eq!(remap_index(8, 5, 8, 1), Some(6));
+        assert_eq!(remap_index(0, 0, 0, 1), Some(1));
+        assert_eq!(remap_index(0, 0, 1, 0), None);
+        assert_eq!(remap_index(1, 0, 1, 0), Some(0));
+
+        let mut details = DetailList::new();
+        details.reset_rows(100);
+        details.attached_focus = Some(5);
+
+        // Appending rows at the tail leaves earlier attached focus intact.
+        details.set_rows(200);
+        assert_eq!(details.attached_focus, Some(5));
+
+        // Toggling the inline header shifts the attached focus index with its row.
+        details.set_inline_header(true);
+        assert_eq!(details.attached_focus, Some(6));
+        details.set_inline_header(false);
+        assert_eq!(details.attached_focus, Some(5));
+
+        // Replacing a range strictly after the focused row preserves it.
+        details.replace_tail(10, 20);
+        assert_eq!(details.attached_focus, Some(5));
+
+        // Replacing a range that includes the focused row clears it.
+        details.replace_tail(5, 20);
+        assert_eq!(details.attached_focus, None);
+
+        // Removing the inline header while the header itself is attached clears it.
+        details.set_inline_header(true);
+        details.attached_focus = Some(0);
+        details.set_inline_header(false);
+        assert_eq!(details.attached_focus, None);
+
+        // Detaching a focused item at the scroll top preserves its pixel offset.
+        details.state.scroll_to(ListOffset {
+            item_ix: 4,
+            offset_in_item: px(12.),
+        });
+        details.set_item_focus(4, None);
+        assert_eq!(
+            details.state.logical_scroll_top(),
+            ListOffset {
+                item_ix: 4,
+                offset_in_item: px(12.),
+            }
+        );
+
+        // Reset always clears attached focus.
+        details.attached_focus = Some(3);
+        details.reset(50);
+        assert_eq!(details.attached_focus, None);
     }
 }
