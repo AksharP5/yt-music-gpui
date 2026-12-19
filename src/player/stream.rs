@@ -387,11 +387,15 @@ impl Drop for NativeResolver {
 /// stalling behind a hung lookup.
 const DRAIN_TIMEOUT_PLAY: Duration = Duration::from_secs(2);
 const DRAIN_TIMEOUT_PREPARE: Duration = Duration::from_secs(5);
+/// Reap an idle Python/yt-dlp warm resolver after five minutes of inactivity
+/// so its memory returns to the OS when full-lane extraction is no longer used.
+const WARM_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 pub(super) struct StreamResolver {
     ytdlp: PathBuf,
     warm: Option<WarmResolver>,
     warm_enabled: bool,
+    warm_idle_timeout: Duration,
     one_shot: Option<StreamPreparation>,
     target: Option<PreparedTarget>,
     started: Instant,
@@ -408,6 +412,7 @@ impl StreamResolver {
         let mut resolver = Self {
             ytdlp: ytdlp.to_owned(),
             warm_enabled: true,
+            warm_idle_timeout: WARM_IDLE_TIMEOUT,
             warm: None,
             one_shot: None,
             target: None,
@@ -454,6 +459,11 @@ impl StreamResolver {
             .filter(|warm| warm.discarding)
             .and_then(|warm| warm.in_flight)
             .map(|started| started + self.drain_timeout());
+        let idle = self
+            .warm
+            .as_ref()
+            .filter(|warm| self.target.is_none() && warm.is_idle())
+            .map(|warm| warm.last_used + self.warm_idle_timeout);
         let request = self
             .target
             .as_ref()
@@ -466,6 +476,7 @@ impl StreamResolver {
         startup
             .into_iter()
             .chain(draining)
+            .chain(idle)
             .chain(request)
             .chain(native)
             .min()
@@ -661,6 +672,13 @@ impl StreamResolver {
                     }
                 }
             }
+        }
+        if self.target.is_none()
+            && self.warm.as_ref().is_some_and(|warm| {
+                warm.is_idle() && warm.last_used.elapsed() >= self.warm_idle_timeout
+            })
+        {
+            self.warm.take();
         }
         if let Some(warm) = &mut self.warm {
             let response = if !warm.ready && warm.started.elapsed() >= RESOLVER_TIMEOUT {
@@ -1851,5 +1869,60 @@ YtMusicAccountIE._real_extract = extract
         let worker = native.worker.take().unwrap();
         drop(worker.requests);
         worker.thread.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn idle_warm_resolver_is_reaped_at_deadline_and_respawns_cleanly() {
+        let directory = tempfile::tempdir().unwrap();
+        let extractor = counting_full_extractor(directory.path(), 0);
+        let mut resolver = StreamResolver::new(&extractor, None, None);
+        resolver.warm_idle_timeout = Duration::from_millis(60);
+
+        resolver
+            .start(resolver_target("abcdefghijk", 1), None)
+            .unwrap();
+        assert!(resolved(&mut resolver, None).url.ends_with("call=1"));
+        let pid = resolver.warm.as_ref().unwrap().child.id();
+        assert!(alive(pid));
+
+        // Idle warm resolver publishes its idle deadline so the actor wakes once to reap it.
+        let idle_deadline = resolver
+            .deadline()
+            .expect("idle warm resolver must schedule its reap deadline");
+        let (socket, _mpv) = IpcStream::pair().unwrap();
+        let (commands, _received) = command_channel().unwrap();
+        assert!(
+            !wait_for_player_input(&socket, &commands.wake, resolver.fd(), Some(idle_deadline))
+                .unwrap()
+        );
+        assert!(resolver.finish(None, None).is_none());
+        assert!(resolver.warm.is_none());
+        assert!(!alive(pid), "idle warm resolver must be reaped at deadline");
+        assert!(resolver.fd().is_none() && resolver.deadline().is_none());
+        assert!(resolver.warm_enabled);
+
+        // The next full-lane request cleanly respawns a fresh warm resolver.
+        resolver
+            .start(resolver_target("dQw4w9WgXcQ", 2), None)
+            .unwrap();
+        assert!(resolved(&mut resolver, None).url.ends_with("call=1"));
+        let respawned = resolver.warm.as_ref().unwrap().child.id();
+        assert_ne!(respawned, pid);
+        assert!(alive(respawned));
+
+        // An active in-flight request is never reaped by the idle timeout.
+        let blocked_dir = tempfile::tempdir().unwrap();
+        let blocked_extractor = synthetic_full_extractor(blocked_dir.path(), true);
+        let mut active = StreamResolver::new(&blocked_extractor, None, None);
+        active.warm_idle_timeout = Duration::from_millis(20);
+        active
+            .start(resolver_target("blocked0000", 3), None)
+            .unwrap();
+        let active_pid = active.warm.as_ref().unwrap().child.id();
+        thread::sleep(Duration::from_millis(40));
+        assert!(active.finish(None, None).is_none());
+        assert!(active.warm.is_some());
+        assert!(alive(active_pid));
     }
 }

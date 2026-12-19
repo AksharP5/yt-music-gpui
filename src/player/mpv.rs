@@ -572,10 +572,12 @@ pub(super) struct ActiveSeek {
     phase: SeekPhase,
 }
 
-const POSITION_EMIT_INTERVAL: Duration = Duration::from_millis(200);
+const HIGH_RES_POSITION_INTERVAL: Duration = Duration::from_millis(200);
+const EARLY_TRACK_HIGH_RES_SECONDS: f64 = 3.5;
+const LOW_RES_POSITION_INTERVAL: Duration = Duration::from_secs(2);
 const POSITION_JUMP_SECONDS: f64 = 0.5;
-const BUFFERED_EMIT_INTERVAL: Duration = Duration::from_millis(500);
-const BUFFERED_JUMP_SECONDS: f64 = 1.;
+const BUFFERED_EMIT_INTERVAL: Duration = Duration::from_millis(1000);
+const BUFFERED_JUMP_SECONDS: f64 = 5.;
 
 #[derive(Clone, Copy)]
 pub(super) struct EmittedPosition {
@@ -647,6 +649,8 @@ pub(super) struct PlaybackState {
     pub(super) video_source_size: Option<(i32, i32)>,
     pub(super) last_position: Option<EmittedPosition>,
     pub(super) last_buffered: Option<EmittedBuffered>,
+    pub(super) buffered: Option<f64>,
+    pub(super) high_res_position: bool,
 }
 
 /// glibc and macOS libmalloc keep freed memory resident, so the decoder and
@@ -824,6 +828,7 @@ impl PlaybackState {
     fn reset_telemetry(&mut self) {
         self.last_position = None;
         self.last_buffered = None;
+        self.buffered = None;
     }
 
     fn flush_position_for_pause(
@@ -1327,7 +1332,10 @@ impl PlaybackState {
                 else {
                     return;
                 };
-                self.position = Some(seconds);
+                let prev_position = self.position.replace(seconds);
+                let high_res = self.high_res_position || seconds < EARLY_TRACK_HIGH_RES_SECONDS;
+                let jumped = prev_position
+                    .is_some_and(|prev| (seconds - prev).abs() >= POSITION_JUMP_SECONDS);
                 let emit = match self.last_position {
                     Some(last) if last.track_id == track_id => {
                         if last.seconds == seconds {
@@ -1335,8 +1343,12 @@ impl PlaybackState {
                         } else {
                             (!last.advancing && seconds > last.seconds)
                                 || seconds.floor() != last.seconds.floor()
-                                || (seconds - last.seconds).abs() >= POSITION_JUMP_SECONDS
-                                || now.saturating_duration_since(last.at) >= POSITION_EMIT_INTERVAL
+                                || jumped
+                                || (high_res
+                                    && now.saturating_duration_since(last.at)
+                                        >= HIGH_RES_POSITION_INTERVAL)
+                                || now.saturating_duration_since(last.at)
+                                    >= LOW_RES_POSITION_INTERVAL
                         }
                     }
                     _ => true,
@@ -1352,6 +1364,21 @@ impl PlaybackState {
                         advancing,
                     });
                     let _ = events.send_blocking(PlayerEvent::Position { track_id, seconds });
+                    if let Some(buffered) = self.buffered
+                        && self.last_buffered.is_none_or(|last| {
+                            last.track_id != track_id || last.seconds != buffered
+                        })
+                    {
+                        self.last_buffered = Some(EmittedBuffered {
+                            track_id,
+                            seconds: buffered,
+                            at: now,
+                        });
+                        let _ = events.send_blocking(PlayerEvent::Buffered {
+                            track_id,
+                            seconds: buffered,
+                        });
+                    }
                 }
             }
             Some("demuxer-cache-time") => {
@@ -1361,9 +1388,20 @@ impl PlaybackState {
                 else {
                     return;
                 };
+                self.buffered = Some(seconds);
                 let emit = match self.last_buffered {
                     Some(last) if last.track_id == track_id => {
                         if last.seconds == seconds {
+                            false
+                        } else if !self.paused
+                            && self.last_position.is_some_and(|pos| {
+                                pos.track_id == track_id
+                                    && now.saturating_duration_since(pos.at)
+                                        < BUFFERED_EMIT_INTERVAL
+                            })
+                        {
+                            // While playing, the next 1 Hz Position event flushes the
+                            // updated buffered edge in the same main-thread wakeup batch.
                             false
                         } else {
                             (seconds - last.seconds).abs() >= BUFFERED_JUMP_SECONDS
@@ -2743,6 +2781,96 @@ pub(super) mod tests {
                 seconds
             }) if seconds == 35.
         ));
+    }
+
+    #[test]
+    fn low_res_mode_emits_positions_at_1hz_and_coalesces_buffered_ticks() {
+        let mut playback = Playback::with_loaded_track(true);
+        let start = Instant::now();
+        let time_pos_at = |playback: &mut Playback, seconds: f64, elapsed_ms: u64| {
+            playback.state.message_at(
+                json!({"event":"property-change","id":1,"name":"time-pos","data":seconds}),
+                &playback.events,
+                start + Duration::from_millis(elapsed_ms),
+            );
+        };
+        let buffered_at = |playback: &mut Playback, seconds: f64, elapsed_ms: u64| {
+            playback.state.message_at(
+                json!({"event":"property-change","id":6,"name":"demuxer-cache-time","data":seconds}),
+                &playback.events,
+                start + Duration::from_millis(elapsed_ms),
+            );
+        };
+
+        // Prime past EARLY_TRACK_HIGH_RES_SECONDS (3.5s).
+        time_pos_at(&mut playback, 10., 0);
+        time_pos_at(&mut playback, 10.05, 50);
+        buffered_at(&mut playback, 30., 50);
+        while playback.received.try_recv().is_ok() {}
+
+        // 10 seconds of steady 20 Hz time-pos + 2 Hz demuxer-cache-time ticks in default low-res mode.
+        let mut positions = 0usize;
+        let mut standalone_buffered = 0usize;
+        let mut coalesced_buffered = 0usize;
+        for step in 2..=200 {
+            let ms = step * 50;
+            let seconds = 10. + ms as f64 / 1000.;
+            if step % 10 == 5 {
+                buffered_at(&mut playback, 30. + step as f64 * 0.1, ms);
+                while let Ok(PlayerEvent::Buffered { .. }) = playback.received.try_recv() {
+                    standalone_buffered += 1;
+                }
+            }
+            time_pos_at(&mut playback, seconds, ms);
+            while let Ok(event) = playback.received.try_recv() {
+                match event {
+                    PlayerEvent::Position { .. } => positions += 1,
+                    PlayerEvent::Buffered { .. } => coalesced_buffered += 1,
+                    other => panic!("unexpected event: {other:?}"),
+                }
+            }
+        }
+        assert_eq!(positions, 10, "low-res steady playback must emit at 1 Hz");
+        assert_eq!(
+            standalone_buffered, 0,
+            "buffered ticks during active playback must coalesce with Position"
+        );
+        assert_eq!(
+            coalesced_buffered, 10,
+            "each 1 Hz Position tick flushes the latest buffered value in the same batch"
+        );
+
+        // Enabling high-res mode (e.g. timed lyrics open) switches back to 200ms (5 Hz).
+        playback.state.high_res_position = true;
+        let mut high_res_positions = 0usize;
+        for step in 201..=300 {
+            let ms = step * 50;
+            let seconds = 10. + ms as f64 / 1000.;
+            time_pos_at(&mut playback, seconds, ms);
+            while let Ok(PlayerEvent::Position { .. }) = playback.received.try_recv() {
+                high_res_positions += 1;
+            }
+        }
+        assert!(
+            (24..=30).contains(&high_res_positions),
+            "expected ~25 high-res Position events over 5s, got {high_res_positions}"
+        );
+
+        // Paused playback still emits Buffered at 1 Hz without Position ticks.
+        playback.state.high_res_position = false;
+        playback.state.paused = true;
+        let mut paused_buffered = 0usize;
+        for step in 1..=25 {
+            let ms = 16_000 + step * 200;
+            buffered_at(&mut playback, 60. + step as f64 * 0.2, ms);
+            while let Ok(PlayerEvent::Buffered { .. }) = playback.received.try_recv() {
+                paused_buffered += 1;
+            }
+        }
+        assert!(
+            (4..=6).contains(&paused_buffered),
+            "expected ~5 paused Buffered events over 5s (1 Hz), got {paused_buffered}"
+        );
     }
 
     #[test]

@@ -24,10 +24,7 @@ impl PageRequest {
     /// Playlists, albums and podcast shows keep their ID so a queue started
     /// from their page can load the rest after a restart.
     pub fn for_page(id: &str) -> Self {
-        if ["VL", "MPREb", "MPSP"]
-            .iter()
-            .any(|prefix| id.starts_with(prefix))
-        {
+        if reloadable_browse(id) {
             Self::Collection(id.to_owned())
         } else {
             Self::Browse
@@ -36,9 +33,10 @@ impl PageRequest {
 }
 
 fn reloadable_browse(id: &str) -> bool {
-    ["VLPL", "VLOLAK5uy", "MPREb", "MPSP"]
-        .iter()
-        .any(|prefix| id.starts_with(prefix))
+    matches!(id, "VLLM" | "VLSE")
+        || ["VLPL", "VLOLAK5uy", "VLRDCLAK5uy", "MPREb", "MPSP"]
+            .iter()
+            .any(|prefix| id.starts_with(prefix))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2082,6 +2080,94 @@ pub(crate) mod tests {
         assert_eq!(ids(&queue), ["episode1", "episode2", "episode3"]);
         assert_eq!(queue.index, Some(1));
         assert!(!queue.incomplete);
+    }
+
+    #[test]
+    fn curated_liked_and_saved_episode_queues_restore_while_unreloadable_ids_do_not_persist() {
+        for id in [
+            "VLRDCLAK5uy_k0UsUzNCizrQpUspNsoj2iO-EsevEywLY",
+            "VLLM",
+            "VLSE",
+            "VLPLsource",
+            "VLOLAK5uy_album",
+            "MPREbalbum",
+            "MPSPPLshow",
+        ] {
+            assert!(reloadable_browse(id), "{id} must be reloadable");
+            assert!(
+                matches!(PageRequest::for_page(id), PageRequest::Collection(ref saved) if saved == id),
+                "{id} must map to PageRequest::Collection"
+            );
+        }
+        for id in [
+            "VLunknown",
+            "VLRDother",
+            "VLLMextra",
+            "VLSEextra",
+            "FEmusic_home",
+            "UCartist",
+        ] {
+            assert!(!reloadable_browse(id), "{id} must not be reloadable");
+            assert!(
+                matches!(PageRequest::for_page(id), PageRequest::Browse),
+                "{id} must map to PageRequest::Browse"
+            );
+            let (mut worker, _) = Worker::spawn(|_| panic!());
+            let mut queue = Queue::default();
+            worker.replace_queue(
+                &mut queue,
+                &page(&["track1"], Some("next-page")),
+                0,
+                PageRequest::for_page(id),
+                None,
+            );
+            assert!(
+                queue.source.is_none(),
+                "unreloadable {id} must never persist a SavedTarget::Browse"
+            );
+        }
+
+        for id in [
+            "VLRDCLAK5uy_k0UsUzNCizrQpUspNsoj2iO-EsevEywLY",
+            "VLLM",
+            "VLSE",
+        ] {
+            let (mut worker, _) = Worker::spawn(|_| panic!());
+            let mut queue = Queue::default();
+            worker.replace_queue(
+                &mut queue,
+                &page(&["track1", "track2"], Some("old-token")),
+                1,
+                PageRequest::for_page(id),
+                None,
+            );
+            assert_eq!(
+                queue.source.as_ref().and_then(SavedSource::browse_id),
+                Some(id)
+            );
+            drop(worker);
+            let mut queue: Queue =
+                serde_json::from_str(&serde_json::to_string(&queue).unwrap()).unwrap();
+            let expected_id = id.to_owned();
+            let (mut worker, events) = Worker::spawn(move |request| {
+                request.read(|next| {
+                    let SourceContinuation::Restore(saved) = next else {
+                        panic!("Restart must restore from the saved browse ID");
+                    };
+                    assert!(
+                        matches!(&saved.target, SavedTarget::Browse(saved_id) if saved_id == &expected_id && reloadable_browse(saved_id))
+                    );
+                    Ok(next_page(&["track1", "track2", "track3"], None))
+                })
+            });
+            worker.restore(&mut queue, None);
+            assert!(worker.load(None, false).unwrap());
+            worker.deliver(&events, &mut queue, None).unwrap();
+            assert_eq!(ids(&queue), ["track1", "track2", "track3"]);
+            assert!(!queue.incomplete);
+            assert!(queue.advance(Repeat::All, false));
+            assert_eq!(queue.index, Some(2));
+        }
     }
 
     #[test]

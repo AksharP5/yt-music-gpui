@@ -266,6 +266,7 @@ pub(super) struct WarmResolver {
     /// should be discarded once it arrives so the warm process stays alive.
     pub(super) discarding: bool,
     pub(super) started: Instant,
+    pub(super) last_used: Instant,
 }
 
 impl WarmResolver {
@@ -294,6 +295,7 @@ impl WarmResolver {
                 return Err(error).context("Could not read resolver output asynchronously");
             }
         };
+        let now = Instant::now();
         let resolver = Self {
             input: Arc::new(input),
             output,
@@ -304,7 +306,8 @@ impl WarmResolver {
             request: None,
             in_flight: None,
             discarding: false,
-            started: Instant::now(),
+            started: now,
+            last_used: now,
         };
         if let Some(credentials) = credentials {
             send_credentials(resolver.input.clone(), credentials)?;
@@ -312,11 +315,16 @@ impl WarmResolver {
         Ok(resolver)
     }
 
+    pub(super) fn is_idle(&self) -> bool {
+        self.ready && self.in_flight.is_none() && self.request.is_none()
+    }
+
     pub(super) fn send(&mut self, target: &PreparedTarget) -> Result<()> {
         let mut request =
             serde_json::to_vec(&json!({"url": target.key.url, "format": target.key.selector()}))?;
         request.push(b'\n');
         self.request = Some(request);
+        self.last_used = Instant::now();
         self.flush()?;
         Ok(())
     }
@@ -334,7 +342,9 @@ impl WarmResolver {
             && let Some(request) = self.request.take()
         {
             (&*self.input).write_all(&request)?;
-            self.in_flight = Some(Instant::now());
+            let now = Instant::now();
+            self.in_flight = Some(now);
+            self.last_used = now;
         }
         Ok(())
     }
@@ -346,6 +356,7 @@ impl WarmResolver {
                 match serde_json::from_slice(&line)? {
                     ResolverResponse::Ready { ready: true } if !self.ready => {
                         self.ready = true;
+                        self.last_used = Instant::now();
                         self.flush()?;
                     }
                     ResolverResponse::Stream {
@@ -358,6 +369,7 @@ impl WarmResolver {
                         let discarding = self.discarding;
                         self.in_flight = None;
                         self.discarding = false;
+                        self.last_used = Instant::now();
                         self.flush()?;
                         if discarding {
                             continue;
