@@ -285,7 +285,7 @@ fn parse_candidate_bundles(bytes: &[u8]) -> Result<Vec<SigstoreBundle>> {
         return Ok(api
             .attestations
             .into_iter()
-            .map(|record| record.bundle)
+            .filter_map(|record| serde_json::from_value::<SigstoreBundle>(record.bundle).ok())
             .collect());
     }
     if let Ok(single) = serde_json::from_slice::<SigstoreBundle>(bytes)
@@ -478,6 +478,8 @@ fn verify_single_tlog_entry(
 
     let integrated_time = entry
         .integrated_time
+        .as_ref()
+        .ok_or_else(|| anyhow!("Rekor entry is missing integratedTime"))?
         .as_u64()
         .context("Invalid Rekor integratedTime")?;
     if integrated_time == 0 {
@@ -1076,7 +1078,8 @@ struct AttestationsApiResponse {
 
 #[derive(Deserialize)]
 struct AttestationRecord {
-    bundle: SigstoreBundle,
+    #[serde(default)]
+    bundle: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -1112,7 +1115,7 @@ struct X509Certificate {
 struct TlogEntry {
     log_index: Option<JsonInt>,
     log_id: LogId,
-    integrated_time: JsonInt,
+    integrated_time: Option<JsonInt>,
     inclusion_promise: Option<InclusionPromise>,
     inclusion_proof: Option<InclusionProof>,
     canonicalized_body: String,
@@ -1764,6 +1767,61 @@ mod tests {
         );
         fx.verify_with(jsonl.as_bytes(), RekorAlgorithm::EcdsaP256Sha256)
             .unwrap();
+    }
+
+    #[test]
+    fn skips_rekor_v2_and_unparseable_records_in_api_response() {
+        let fx = build_fixture(&FixtureOverrides::default());
+
+        // Non-SLSA attestation recorded in Rekor v2 style (no integratedTime, no SET).
+        let rekor_v2_non_slsa = serde_json::json!({
+            "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+            "verificationMaterial": {
+                "tlogEntries": [{
+                    "logIndex": "42",
+                    "logId": { "keyId": BASE64.encode(fx.rekor_key_id) },
+                    "canonicalizedBody": BASE64.encode(b"{}")
+                }]
+            },
+            "dsseEnvelope": {
+                "payload": BASE64.encode(br#"{"_type":"https://in-toto.io/Statement/v1","predicateType":"https://spdx.dev/Document/v2.3","subject":[]}"#),
+                "payloadType": DSSE_PAYLOAD_TYPE_INTOTO,
+                "signatures": []
+            }
+        });
+        // Future/unparseable record that does not match SigstoreBundle at all.
+        let future_record = serde_json::json!({
+            "mediaType": "application/vnd.dev.sigstore.bundle.v0.4+json",
+            "futureMaterial": { "unsupported": true }
+        });
+
+        let api_json = serde_json::to_vec(&serde_json::json!({
+            "attestations": [
+                { "bundle": rekor_v2_non_slsa },
+                { "bundle": future_record },
+                { "bundle": fx.bundle_json }
+            ]
+        }))
+        .unwrap();
+        fx.verify_with(&api_json, RekorAlgorithm::EcdsaP256Sha256)
+            .unwrap();
+
+        // A SLSA v1 bundle whose only tlog entry omits integratedTime must still be rejected.
+        let mut missing_time = fx.bundle_json.clone();
+        missing_time["verificationMaterial"]["tlogEntries"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("integratedTime");
+        let rejected = serde_json::to_vec(&serde_json::json!({
+            "attestations": [
+                { "bundle": missing_time }
+            ]
+        }))
+        .unwrap();
+        assert!(
+            fx.verify_with(&rejected, RekorAlgorithm::EcdsaP256Sha256)
+                .is_err()
+        );
     }
 
     #[test]

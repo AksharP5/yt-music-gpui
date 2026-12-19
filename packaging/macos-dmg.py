@@ -21,6 +21,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 import urllib.request
 import zipfile
@@ -247,13 +248,28 @@ run("codesign", "--force", "--sign", "-", str(app))
 run("codesign", "--verify", "--deep", "--strict", str(app))
 
 dmg = f"yt-music-gpui-{version}-aarch64-macos.dmg"
-(dist / dmg).unlink(missing_ok=True)
+dmg_path = dist / dmg
 (volume / "Applications").symlink_to("/Applications")
-run(
-    "hdiutil", "create", "-volname", APP_NAME, "-srcfolder", str(volume),
-    "-fs", "HFS+", "-format", "ULMO", "-ov", str(dist / dmg),
-)
-digest = hashlib.sha256((dist / dmg).read_bytes()).hexdigest()
+for attempt in range(1, 6):
+    dmg_path.unlink(missing_ok=True)
+    try:
+        run(
+            "hdiutil", "create", "-volname", APP_NAME, "-srcfolder", str(volume),
+            "-fs", "HFS+", "-format", "ULMO", "-ov", str(dmg_path),
+        )
+        break
+    except subprocess.CalledProcessError as error:
+        if "resource busy" not in (error.stderr or "").lower() or attempt == 5:
+            raise
+        delay = attempt * 2
+        print(
+            f"hdiutil create failed with Resource busy (attempt {attempt}/5); retrying in {delay}s",
+            file=sys.stderr,
+            flush=True,
+        )
+        dmg_path.unlink(missing_ok=True)
+        time.sleep(delay)
+digest = hashlib.sha256(dmg_path.read_bytes()).hexdigest()
 (dist / f"{dmg}.sha256").write_text(f"{digest}  {dmg}\n")
 shutil.rmtree(work)
-print(f"{dist / dmg}: {(dist / dmg).stat().st_size} bytes, macOS {minimum} or newer")
+print(f"{dmg_path}: {dmg_path.stat().st_size} bytes, macOS {minimum} or newer")

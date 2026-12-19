@@ -768,19 +768,39 @@ fn apply_staged_files(
 }
 
 fn rollback(paths: &InstallPaths, applied: &[&FilePlan], original_manifest_raw: &[u8]) {
+    let mut all_restored = true;
     for plan in applied.iter().rev() {
         if let Some((original_bytes, mode)) = &plan.rollback_original {
-            let _ = atomic_write_safe(&plan.dest, original_bytes, *mode);
-        } else if let (Some(parent), Some(name)) = (plan.dest.parent(), plan.dest.file_name())
-            && let Ok(dir_fd) = open_safe_dir(parent, false)
-            && let Ok(cname) = path_to_cstr(name)
-        {
-            unsafe {
-                libc::unlinkat(dir_fd.as_raw_fd(), cname.as_ptr(), 0);
+            if atomic_write_safe(&plan.dest, original_bytes, *mode).is_err() {
+                all_restored = false;
+            }
+        } else {
+            let unlinked = match (plan.dest.parent(), plan.dest.file_name()) {
+                (Some(parent), Some(name)) => open_safe_dir(parent, false)
+                    .and_then(|dir_fd| {
+                        let cname = path_to_cstr(name)?;
+                        let rc = unsafe { libc::unlinkat(dir_fd.as_raw_fd(), cname.as_ptr(), 0) };
+                        if rc == 0
+                            || io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT)
+                        {
+                            Ok(())
+                        } else {
+                            Err(anyhow!("unlinkat failed"))
+                        }
+                    })
+                    .is_ok(),
+                _ => false,
+            };
+            if !unlinked {
+                all_restored = false;
             }
         }
     }
-    let _ = atomic_write_safe(&paths.manifest, original_manifest_raw, 0o600);
+    // Only restore the original manifest if every file rollback succeeded; otherwise keep
+    // the Phase 1 manifest on disk so `previous_sha256` allows recovery on the next attempt.
+    if all_restored {
+        let _ = atomic_write_safe(&paths.manifest, original_manifest_raw, 0o600);
+    }
 }
 
 struct InstallHooks<'a> {
@@ -1381,6 +1401,92 @@ mod tests {
         fs::set_permissions(bin_dir, fs::Permissions::from_mode(orig_mode | 0o020)).unwrap();
         assert!(open_safe_dir(bin_dir, false).is_err());
         fs::set_permissions(bin_dir, fs::Permissions::from_mode(orig_mode)).unwrap();
+    }
+
+    #[test]
+    fn rollback_preserves_phase1_manifest_when_file_restore_fails() {
+        let ytdlp = b"fake-ytdlp-zipapp";
+        let (_root, paths, bin) = setup_fake_home(ytdlp, "2.9.8");
+        let original_bin = fs::read(&bin).unwrap();
+        let new_bin = b"#!/bin/sh\necho 'yt-music-gpui 0.2.54'\n";
+        let pins = make_pins_json(ytdlp, "2.9.8");
+        let archive = make_valid_archive(new_bin, b"[Desktop Entry]\nExec=yt-music-gpui\n", &pins);
+        let commit_sha = "7".repeat(40);
+        let tag_sha = "8".repeat(40);
+        let base = start_fixture_server(fixture_routes(
+            v(0, 2, 54),
+            &archive,
+            None,
+            &commit_sha,
+            &tag_sha,
+        ));
+        let client = test_client();
+
+        let bin_dir = bin.parent().unwrap().to_path_buf();
+        let orig_bin_dir_mode = fs::metadata(&bin_dir).unwrap().permissions().mode();
+        let bin_target = bin.clone();
+        let manifest_target = paths.manifest.clone();
+        let mut bin_written = false;
+        let mut failing_phase2 = move |path: &Path, content: &[u8], mode: u32| -> Result<()> {
+            if bin_written && path == manifest_target.as_path() {
+                // Make the binary's parent directory unsafe before failing Phase 2 so
+                // rollback's `atomic_write_safe` cannot restore the old binary.
+                fs::set_permissions(
+                    &bin_dir,
+                    fs::Permissions::from_mode(orig_bin_dir_mode | 0o020),
+                )?;
+                bail!("simulated phase 2 manifest write failure");
+            }
+            atomic_write_safe(path, content, mode)?;
+            if path == bin_target.as_path() {
+                bin_written = true;
+            }
+            Ok(())
+        };
+        let mut hooks = InstallHooks {
+            client: &client,
+            api_base: &format!("{base}/api"),
+            release_download_base: &format!("{base}/dl"),
+            enforce_allowlist: false,
+            path_env: std::env::var_os("PATH"),
+            verify_provenance: &|_| Ok(()),
+            verify_libraries: &|| Ok(()),
+            verify_binary: &verify_staged_binary,
+            write_file: &mut failing_phase2,
+        };
+
+        let result = install_release_with(&paths, v(0, 2, 54), &mut hooks);
+        fs::set_permissions(
+            bin.parent().unwrap(),
+            fs::Permissions::from_mode(orig_bin_dir_mode),
+        )
+        .unwrap();
+        assert!(result.is_err());
+
+        // The new binary could not be rolled back, so the Phase 1 manifest must remain on disk
+        // with `previous_sha256` intact instead of being overwritten by the original manifest.
+        assert_eq!(fs::read(&bin).unwrap(), new_bin);
+        let (manifest, _) = load_and_validate_manifest(&paths).unwrap();
+        assert_eq!(manifest["yt-music-gpui"].sha256, sha256_hex(new_bin));
+        assert_eq!(
+            manifest["yt-music-gpui"].previous_sha256.as_deref(),
+            Some(sha256_hex(&original_bin).as_str())
+        );
+
+        // Subsequent self-update recovers cleanly using the preserved Phase 1 manifest.
+        let mut ok_write = atomic_write_safe;
+        let mut hooks = InstallHooks {
+            client: &client,
+            api_base: &format!("{base}/api"),
+            release_download_base: &format!("{base}/dl"),
+            enforce_allowlist: false,
+            path_env: std::env::var_os("PATH"),
+            verify_provenance: &|_| Ok(()),
+            verify_libraries: &|| Ok(()),
+            verify_binary: &verify_staged_binary,
+            write_file: &mut ok_write,
+        };
+        install_release_with(&paths, v(0, 2, 54), &mut hooks).unwrap();
     }
 
     #[test]
