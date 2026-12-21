@@ -386,7 +386,7 @@ impl Music {
         let at_start = offset < 1.;
         let at_end = offset + viewport + 1. >= row_width;
         let page_step = px(carousel_page(viewport, width, gap));
-        let first_page_step = px(card_lead + carousel_page(viewport - card_lead, width, gap));
+        let first_page_step = card_lead + carousel_page(viewport - card_lead, width, gap);
         // The web scales shelf titles with the window on Home, Explore,
         // Podcasts and album pages; artist, Charts, New releases and genre
         // pages keep them at 24px (20px when narrow), and playlists stop at 28px.
@@ -587,13 +587,13 @@ impl Music {
                     let base = ongoing
                         .filter(|active| animate && active.offset == offset.x)
                         .map_or(offset.x, |active| active.target);
-                    let x = if previous {
-                        (base + step).min(px(0.))
-                    } else if base > px(-1.) {
-                        (-first_page_step).max(-end)
-                    } else {
-                        (base + step).max(-end)
-                    };
+                    let x = px(carousel_arrow_target(
+                        base.into(),
+                        step.into(),
+                        first_page_step,
+                        card_lead,
+                        end.into(),
+                    ));
                     if let Some(motion) = &motion
                         && animate
                         && x != offset.x
@@ -1219,6 +1219,20 @@ pub(in crate::app) fn carousel_page(viewport: f32, width: f32, gap: f32) -> f32 
     ((viewport + gap) / stride + 0.001).floor().max(1.) * stride
 }
 
+/// The offset an arrow scrolls a carousel to from `base`, by `step`: positive for Previous.
+/// Next from the start also scrolls past the card lead. Previous back onto that lead goes on
+/// to the start, as the first page is a lead wider than the others.
+fn carousel_arrow_target(base: f32, step: f32, first_page: f32, lead: f32, end: f32) -> f32 {
+    if step > 0. {
+        let x = base + step;
+        return if x > -lead - 1. { 0. } else { x };
+    }
+    if base > -1. {
+        return (-first_page).max(-end);
+    }
+    (base + step).max(-end)
+}
+
 /// The columns a carousel renders: those in view, plus one hidden on either side so Tab
 /// and Shift+Tab can reach the next one and bring it into view.
 fn carousel_columns(
@@ -1266,11 +1280,31 @@ pub(in crate::app) fn visible_cards(
 
 #[cfg(test)]
 mod tests {
-    use super::{ShelfSize, UnwrappedWidths, measure_shelf_height_with, visible_grid_rows};
+    use super::{
+        ShelfSize, UnwrappedWidths, carousel_arrow_target, carousel_page,
+        measure_shelf_height_with, visible_grid_rows,
+    };
     use crate::{
         app::Route,
         catalog::{BrowseLink, Item, Shelf, ShelfLayout},
     };
+
+    #[test]
+    fn previous_after_next_returns_a_narrow_carousel_to_its_start() {
+        // A 900px window: 180px cards with 16px gaps in an 828px bleed, a 56px card lead.
+        let (viewport, width, gap, lead, end) = (828., 180., 16., 56., 2000.);
+        let page = carousel_page(viewport, width, gap);
+        let first_page = lead + carousel_page(viewport - lead, width, gap);
+        let next = carousel_arrow_target(0., -page, first_page, lead, end);
+        assert_eq!(next, -840.);
+        assert_eq!(carousel_arrow_target(next, page, first_page, lead, end), 0.);
+        // Further along, Previous steps back a page at a time.
+        let third = carousel_arrow_target(next, -page, first_page, lead, end);
+        assert_eq!(
+            carousel_arrow_target(third, page, first_page, lead, end),
+            next
+        );
+    }
 
     #[test]
     fn visible_grid_rows_limits_rendered_rows_to_viewport_plus_overdraw() {

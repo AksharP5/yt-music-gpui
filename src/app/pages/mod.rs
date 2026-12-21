@@ -1049,12 +1049,10 @@ impl Music {
                 row
             }
             ListRow::Shelf(index) => self.shelf(index, inset, window, cx),
-            ListRow::EmptyPlaylist if self.playlist_find.is_some() => {
-                let query = self
-                    .playlist_find
-                    .as_ref()
-                    .map(|find| find.text(cx))
-                    .unwrap_or_default();
+            ListRow::EmptyPlaylist
+                if let Some(find) = self.playlist_find.as_ref().filter(|find| find.filtering()) =>
+            {
+                let query = find.text(cx);
                 div()
                     .px(px(inset))
                     .py(px(16.))
@@ -1292,15 +1290,14 @@ impl Music {
         if (!guest_empty || filtered) && !title_scrolls {
             content = self.library_filters(content, inset, false, cx);
         }
+        // A failure to reach YouTube elsewhere is the page's own offline state.
+        let error_hidden = self.error.as_deref().is_some_and(only_offline)
+            && self.sync.page_error.as_deref().is_some_and(is_offline);
         if !matches!(self.overlay_kind(), Some(Overlay::SignIn { .. }))
             && let Some(error) = self
                 .error
                 .as_ref()
-                // A failure to reach YouTube elsewhere is the page's own offline state.
-                .filter(|error| {
-                    !(only_offline(error)
-                        && self.sync.page_error.as_deref().is_some_and(is_offline))
-                })
+                .filter(|_| !error_hidden)
                 .or(self.sync.page_error.as_ref())
         {
             let theme = self.theme;
@@ -1387,8 +1384,12 @@ impl Music {
                     .child(
                         button("dismiss-error", "close", "Close or remove", self.theme)
                             .flex_shrink_0()
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                if view.error.is_none() || view.error == view.sync.page_error {
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                // Close the message shown, and the one it stood in for.
+                                if error_hidden
+                                    || view.error.is_none()
+                                    || view.error == view.sync.page_error
+                                {
                                     view.sync.page_error = None;
                                 }
                                 view.error = None;
