@@ -2993,6 +2993,83 @@ fn switching_from_longer_video_to_shorter_song_clamps_position() -> Result<()> {
 
 #[test]
 #[cfg(target_os = "linux")]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn switching_to_video_while_a_songs_playlist_loads_keeps_the_playlist() -> Result<()> {
+    use crate::{
+        app::PlaybackQuery,
+        player::record_play_requests,
+        watch::{MediaPair, Watch, WatchMode},
+    };
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let (player, _requests) = record_play_requests();
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.player = Some(player);
+            view.library.autoplay = false;
+            let mut tracks = continuation_page(0..4, None).tracks();
+            let video = tracks.remove(3);
+            let song = tracks[1].clone();
+            let pair = MediaPair {
+                song: song.clone(),
+                video: video.clone(),
+            };
+            for loaded in [true, false] {
+                view.library.video = false;
+                view.media_pair = Some(Box::new(pair.clone()));
+                view.library.queue.replace(vec![song.clone()], 0);
+                view.play_current_at(Some(0.), false, WatchMode::Issued, cx);
+                let job = view.playback_jobs.captured().try_recv().unwrap();
+                assert!(matches!(&job.query, PlaybackQuery::Watch {
+                    track, mode: WatchMode::Issued
+                } if track.id == song.id));
+
+                view.set_video_mode(true, cx);
+                let reply = if loaded {
+                    Ok(Watch {
+                        current: Some(song.clone()),
+                        queue: tracks.clone(),
+                        current_index: Some(1),
+                        source: Some("Album".into()),
+                        alternatives: Some(Box::new(pair.clone())),
+                        ..Watch::default()
+                    })
+                } else {
+                    Err(anyhow::anyhow!("Synthetic playlist failure"))
+                };
+                view.playback_result(job.watch_result(reply), cx);
+                // A Details lookup for the video follows the switch.
+                view.playback_jobs.captured().try_recv().ok();
+
+                let queue = &view.library.queue;
+                assert_eq!(
+                    queue.tracks.len(),
+                    if loaded { 3 } else { 1 },
+                    "The song's playlist must still replace the queue"
+                );
+                assert_eq!(
+                    queue.current().unwrap().id,
+                    video.id,
+                    "Play the video the user switched to"
+                );
+                assert!(view.library.video);
+                assert!(view.active_id.is_some());
+                if !loaded {
+                    assert!(
+                        view.notice
+                            .as_deref()
+                            .is_some_and(|notice| notice.starts_with("Could not load the playlist")),
+                        "Keep the playlist failure visible"
+                    );
+                }
+            }
+        });
+    })
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playback only"]
 fn playback_state_machines_clear_empty_player_open_can_pause_chip_and_reload() -> Result<()> {
     use crate::{
