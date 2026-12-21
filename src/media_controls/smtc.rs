@@ -1,7 +1,7 @@
 //! Windows System Media Transport Controls (SMTC): publishes the playing track,
-//! playback status, capabilities, and timeline to the Windows media flyout and
-//! lock screen, and receives media key commands through a hidden window that
-//! stays alive while the app plays from the notification area.
+//! its cover, playback status, capabilities, and timeline to the Windows media
+//! flyout and lock screen, and receives media key commands through a hidden
+//! window that stays alive while the app plays from the notification area.
 
 use super::{Event, PlaybackStatus, State};
 
@@ -152,17 +152,18 @@ mod platform {
             Arc, Mutex, PoisonError,
             mpsc::{self, TryRecvError},
         },
-        time::Instant,
+        thread,
+        time::{Duration, Instant},
     };
     use windows::{
-        Foundation::{TimeSpan, TypedEventHandler, Uri},
+        Foundation::{TimeSpan, TypedEventHandler},
         Media::{
             MediaPlaybackStatus, MediaPlaybackType, PlaybackPositionChangeRequestedEventArgs,
             SystemMediaTransportControls, SystemMediaTransportControlsButton,
             SystemMediaTransportControlsButtonPressedEventArgs,
             SystemMediaTransportControlsTimelineProperties,
         },
-        Storage::Streams::RandomAccessStreamReference,
+        Storage::Streams::{DataWriter, InMemoryRandomAccessStream, RandomAccessStreamReference},
         Win32::{
             Foundation::{HWND as WinRtHwnd, RPC_E_CHANGED_MODE},
             System::WinRT::{
@@ -189,6 +190,10 @@ mod platform {
 
     const WINDOW_CLASS: PCWSTR = w!("yt-music-gpui::MediaControls");
     const WINDOW_TITLE: PCWSTR = w!("YouTube Music");
+    const ARTWORK_SIDE: u32 = 512;
+
+    /// A track's cover, downloaded for the URL it was asked for.
+    type Artwork = (String, Vec<u8>);
 
     struct WinRtGuard {
         uninitialize: bool,
@@ -272,6 +277,9 @@ mod platform {
         last_status: Option<PlaybackStatus>,
         last_display: Option<Option<DisplayInfo>>,
         last_rate: Option<f64>,
+        client: Option<reqwest::blocking::Client>,
+        artwork: mpsc::Sender<Artwork>,
+        waker: Arc<Waker>,
     }
 
     impl SmtcSession {
@@ -279,6 +287,8 @@ mod platform {
             hwnd: HWND,
             published: Arc<Mutex<Published>>,
             events: async_channel::Sender<Event>,
+            artwork: mpsc::Sender<Artwork>,
+            waker: Arc<Waker>,
         ) -> Result<Self> {
             let interop: ISystemMediaTransportControlsInterop =
                 factory::<SystemMediaTransportControls, ISystemMediaTransportControlsInterop>()
@@ -356,6 +366,14 @@ mod platform {
                 last_status: None,
                 last_display: None,
                 last_rate: None,
+                client: reqwest::blocking::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .connect_timeout(Duration::from_secs(3))
+                    .timeout(Duration::from_secs(6))
+                    .build()
+                    .ok(),
+                artwork,
+                waker,
             })
         }
 
@@ -417,11 +435,10 @@ mod platform {
                             .map(|previous| previous.thumbnail_url.as_deref())
                             != Some(info.thumbnail_url.as_deref());
                         if thumbnail_changed {
-                            let thumbnail = info.thumbnail_url.as_deref().and_then(|url| {
-                                let uri = Uri::CreateUri(&HSTRING::from(url)).ok()?;
-                                RandomAccessStreamReference::CreateFromUri(&uri).ok()
-                            });
-                            let _ = updater.SetThumbnail(thumbnail.as_ref());
+                            let _ = updater.SetThumbnail(None::<&RandomAccessStreamReference>);
+                            if let Some(url) = &info.thumbnail_url {
+                                self.download_artwork(url.clone());
+                            }
                         }
                         updater.Update()?;
                     }
@@ -450,6 +467,46 @@ mod platform {
                 let _ = self.controls.UpdateTimelineProperties(&props);
             }
 
+            Ok(())
+        }
+
+        /// Windows shows no cover from a web address, so it is downloaded and
+        /// handed over as bytes once it arrives.
+        fn download_artwork(&self, url: String) {
+            let Some(client) = self.client.clone() else {
+                return;
+            };
+            let (artwork, waker) = (self.artwork.clone(), self.waker.clone());
+            let _ = thread::Builder::new()
+                .name("media-artwork".into())
+                .spawn(move || {
+                    if let Ok(bytes) = crate::artwork::download_square(&client, &url, ARTWORK_SIDE)
+                    {
+                        let _ = artwork.send((url, bytes));
+                        waker.wake();
+                    }
+                });
+        }
+
+        /// Shows the cover if its track is still the one published.
+        fn show_artwork(&self, (url, bytes): Artwork) -> Result<()> {
+            let current = self
+                .last_display
+                .as_ref()
+                .and_then(Option::as_ref)
+                .and_then(|display| display.thumbnail_url.as_deref());
+            if current != Some(url.as_str()) {
+                return Ok(());
+            }
+            let stream = InMemoryRandomAccessStream::new()?;
+            let writer = DataWriter::CreateDataWriter(&stream)?;
+            writer.WriteBytes(&bytes)?;
+            writer.StoreAsync()?.join()?;
+            writer.DetachStream()?;
+            stream.Seek(0)?;
+            let updater = self.controls.DisplayUpdater()?;
+            updater.SetThumbnail(&RandomAccessStreamReference::CreateFromStream(&stream)?)?;
+            updater.Update()?;
             Ok(())
         }
     }
@@ -494,7 +551,14 @@ mod platform {
         let _winrt = WinRtGuard::init_sta()?;
         let window =
             HiddenWindow::create().context("Could not create the Windows SMTC message window")?;
-        let mut session = SmtcSession::attach(window.hwnd, published.clone(), events)?;
+        let (artwork, downloaded) = mpsc::channel();
+        let mut session = SmtcSession::attach(
+            window.hwnd,
+            published.clone(),
+            events,
+            artwork,
+            waker.clone(),
+        )?;
         session.apply(&published)?;
 
         loop {
@@ -519,6 +583,10 @@ mod platform {
             }
             if should_update {
                 session.apply(&published)?;
+            }
+            for artwork in downloaded.try_iter() {
+                // A cover Windows refuses leaves the track without one.
+                let _ = session.show_artwork(artwork);
             }
             if !pump_messages() {
                 break;

@@ -288,7 +288,16 @@ pub(in crate::app) fn restorable_bounds(
 }
 
 fn centered(cx: &App) -> WindowBounds {
-    WindowBounds::Windowed(Bounds::centered(None, size(px(1320.), px(860.)), cx))
+    let preferred = size(px(1320.), px(860.));
+    // GPUI fits the bounds to the screen, then Windows adds its frame, half above them and
+    // half below, which left the title bar above the top of a smaller screen.
+    #[cfg(windows)]
+    let preferred = cx.primary_display().map_or(preferred, |display| {
+        let visible = display.visible_bounds().size;
+        let frame = px(crate::os::frame_height());
+        preferred.min(&size(visible.width, visible.height - frame))
+    });
+    WindowBounds::Windowed(Bounds::centered(None, preferred, cx))
 }
 
 fn window_options(display_id: Option<DisplayId>, bounds: WindowBounds) -> WindowOptions {

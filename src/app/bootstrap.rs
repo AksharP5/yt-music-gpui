@@ -671,7 +671,10 @@ impl Music {
     fn bind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.window_handle = Some(window.window_handle());
         #[cfg(windows)]
-        crate::os::mark_app_window(window);
+        {
+            crate::os::mark_app_window(window);
+            crate::os::dark_title_bar(window);
+        }
         self.window_title = "YouTube Music".into();
         self.video_transparent = false;
         self.player_slide = None;
@@ -778,6 +781,14 @@ impl Music {
             view.artwork.set_scale(window.scale_factor());
             view.window_bounds = Some(lifecycle::restorable_bounds(window, view.window_bounds));
         });
+        // GPUI sets the system's title bar color once this callback returns.
+        #[cfg(windows)]
+        let title_bar = cx.observe_window_appearance(window, |_, window, cx| {
+            cx.spawn_in(window, async |_, cx| {
+                let _ = cx.update(|window, _| crate::os::dark_title_bar(window));
+            })
+            .detach();
+        });
         #[cfg(target_os = "macos")]
         let window_buttons = cx.observe_window_bounds(window, Self::track_window_buttons);
         #[cfg(target_os = "macos")]
@@ -789,6 +800,8 @@ impl Music {
             visibility,
             focus_lost,
             rescale,
+            #[cfg(windows)]
+            title_bar,
             #[cfg(target_os = "macos")]
             window_buttons,
         ];
