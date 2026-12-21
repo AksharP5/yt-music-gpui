@@ -1362,6 +1362,10 @@ impl Music {
                 {
                     return;
                 }
+                if !watchtime {
+                    self.listening
+                        .playback_start_reported(&session, &video_id, result.is_ok());
+                }
                 if result.is_ok()
                     && let Some(seconds) = resume_seconds
                     && self

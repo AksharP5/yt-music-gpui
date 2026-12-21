@@ -11,6 +11,10 @@ pub(in crate::app) struct ListeningState {
 }
 
 impl ListeningState {
+    pub(in crate::app) fn is_active(&self) -> bool {
+        self.active.is_some()
+    }
+
     /// Where Play would start `current` without consuming the restored position.
     pub(in crate::app) fn restored_position(&self, current: Option<&Track>) -> Option<f64> {
         self.restored
@@ -80,6 +84,32 @@ impl ListeningState {
         Some((restored.seconds, synced))
     }
 
+    /// Starts or stops listening-time reports once YouTube answers whether it saved the start
+    /// of `video_id` for `session`. Without that start it refuses every listening-time report.
+    pub(in crate::app) fn playback_start_reported(
+        &mut self,
+        session: &Arc<Session>,
+        video_id: &str,
+        saved: bool,
+    ) {
+        let Some(active) = self
+            .active
+            .as_mut()
+            .filter(|active| active.track.id == video_id)
+        else {
+            return;
+        };
+        if let Reporting::Starting(starting) = &active.reporting
+            && Arc::ptr_eq(starting, session)
+        {
+            active.reporting = if saved {
+                Reporting::On(starting.clone())
+            } else {
+                Reporting::Off
+            };
+        }
+    }
+
     fn finish(
         &mut self,
         library: &mut Library,
@@ -108,21 +138,7 @@ impl ListeningState {
                 duration,
                 completed,
             );
-            let intervals = active.time.take();
-            if !intervals.is_empty()
-                && let Some(session) = active.session
-            {
-                report = Some((
-                    session,
-                    Watchtime {
-                        playback_id: active.playback_id,
-                        video_id: active.track.id,
-                        intervals,
-                        position: active.position,
-                        final_report: true,
-                    },
-                ));
-            }
+            report = active.take_report(true);
         }
         self.resume_candidate = None;
         FinishedListening { had_active, report }
@@ -134,14 +150,48 @@ struct FinishedListening {
     report: Option<(Arc<Session>, Watchtime)>,
 }
 
+/// Whether listening time goes to the account. YouTube accepts it only for a playback whose
+/// start it saved to history.
+enum Reporting {
+    Off,
+    /// Waiting for YouTube to save the start; listening time is held until then.
+    Starting(Arc<Session>),
+    On(Arc<Session>),
+}
+
 struct ActiveListening {
     track: Track,
     playback_id: u64,
     scope: String,
-    session: Option<Arc<Session>>,
+    reporting: Reporting,
     time: ListeningTime,
     position: f64,
     checkpoint: Instant,
+}
+
+impl ActiveListening {
+    /// Takes the listening time to send now, discarding it when nothing will accept it.
+    fn take_report(&mut self, final_report: bool) -> Option<(Arc<Session>, Watchtime)> {
+        if matches!(self.reporting, Reporting::Starting(_)) {
+            return None;
+        }
+        let intervals = self.time.take();
+        let Reporting::On(session) = &self.reporting else {
+            return None;
+        };
+        (!intervals.is_empty()).then(|| {
+            (
+                session.clone(),
+                Watchtime {
+                    playback_id: self.playback_id,
+                    video_id: self.track.id.clone(),
+                    intervals,
+                    position: self.position,
+                    final_report,
+                },
+            )
+        })
+    }
 }
 
 impl Music {
@@ -189,7 +239,14 @@ impl Music {
         }
     }
 
-    pub(in crate::app) fn begin_listening(&mut self, track: &Track, playback_id: u64) {
+    /// Tracks this playback's position and listening time. `history` is the account session the
+    /// playback's start was sent to, or `None` when YouTube will not take its listening time.
+    pub(in crate::app) fn begin_listening(
+        &mut self,
+        track: &Track,
+        playback_id: u64,
+        history: Option<Arc<Session>>,
+    ) {
         let mut time = ListeningTime::default();
         time.sample(
             self.position,
@@ -201,7 +258,7 @@ impl Music {
             track: track.clone(),
             playback_id,
             scope: self.listening_scope(),
-            session: self.account.as_ref().map(|account| account.session.clone()),
+            reporting: history.map_or(Reporting::Off, Reporting::Starting),
             time,
             position: self.position,
             checkpoint: Instant::now(),
@@ -291,24 +348,14 @@ impl Music {
     }
 
     pub(in crate::app) fn report_listening(&mut self, final_report: bool) {
-        let Some(active) = &mut self.listening.active else {
-            return;
-        };
-        let intervals = active.time.take();
-        if intervals.is_empty() {
-            return;
+        if let Some((session, report)) = self
+            .listening
+            .active
+            .as_mut()
+            .and_then(|active| active.take_report(final_report))
+        {
+            self.send_watchtime(&session, report);
         }
-        let Some(session) = active.session.clone() else {
-            return;
-        };
-        let report = Watchtime {
-            playback_id: active.playback_id,
-            video_id: active.track.id.clone(),
-            intervals,
-            position: active.position,
-            final_report,
-        };
-        self.send_watchtime(&session, report);
     }
 
     pub(in crate::app) fn finish_listening(&mut self, completed: bool) {
@@ -365,7 +412,7 @@ impl Music {
 
 #[cfg(test)]
 mod tests {
-    use super::{ActiveListening, ListeningState};
+    use super::{ActiveListening, ListeningState, Reporting};
     use crate::{
         auth::Session,
         catalog::Track,
@@ -400,6 +447,80 @@ mod tests {
             }))
             .unwrap(),
         )
+    }
+
+    fn starting(song: &Track, session: &Arc<Session>, t0: Instant) -> ListeningState {
+        let mut time = ListeningTime::default();
+        time.sample(0., true, 1., t0);
+        time.sample(1., true, 1., t0 + Duration::from_secs(1));
+        ListeningState {
+            active: Some(ActiveListening {
+                track: song.clone(),
+                playback_id: 7,
+                scope: "guest".into(),
+                reporting: Reporting::Starting(session.clone()),
+                time,
+                position: 1.,
+                checkpoint: t0,
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn take(listening: &mut ListeningState) -> Option<Vec<crate::listening::Interval>> {
+        let active = listening.active.as_mut()?;
+        active
+            .take_report(false)
+            .map(|(_, report)| report.intervals)
+    }
+
+    fn listen(listening: &mut ListeningState, from: f64, to: f64, t0: Instant) {
+        let active = listening.active.as_mut().unwrap();
+        active.time.discontinuity();
+        active.time.sample(from, true, 1., t0);
+        active
+            .time
+            .sample(to, true, 1., t0 + Duration::from_secs(1));
+    }
+
+    #[test]
+    fn listening_time_waits_for_youtube_to_save_the_start_of_the_playback() {
+        let song = track("song0000001", Some(240));
+        let account = session();
+        let t0 = Instant::now();
+        let mut listening = starting(&song, &account, t0);
+
+        // A pause before YouTube answers keeps the time for later.
+        assert_eq!(take(&mut listening), None);
+        // An answer for another session or song says nothing about this playback.
+        listening.playback_start_reported(&session(), &song.id, true);
+        listening.playback_start_reported(&account, "other000001", true);
+        assert_eq!(take(&mut listening), None);
+
+        listening.playback_start_reported(&account, &song.id, true);
+        listen(&mut listening, 50., 51., t0);
+        let sent = take(&mut listening).expect("time held while starting must be sent");
+        assert_eq!(
+            sent.iter().map(|i| (i.start, i.end)).collect::<Vec<_>>(),
+            [(0., 1.), (50., 51.)]
+        );
+    }
+
+    #[test]
+    fn a_failed_playback_start_sends_no_listening_time_for_the_rest_of_the_playback() {
+        let song = track("song0000001", Some(240));
+        let account = session();
+        let t0 = Instant::now();
+        let mut listening = starting(&song, &account, t0);
+
+        listening.playback_start_reported(&account, &song.id, false);
+        // YouTube would refuse each of these, replacing the real error with a misleading one.
+        assert_eq!(take(&mut listening), None);
+        listen(&mut listening, 50., 51., t0);
+        assert_eq!(take(&mut listening), None);
+        let finished = listening.finish(&mut Library::default(), None, false);
+        assert!(finished.had_active);
+        assert!(finished.report.is_none());
     }
 
     #[test]
@@ -473,7 +594,7 @@ mod tests {
                 track: song.clone(),
                 playback_id: 7,
                 scope: "guest".into(),
-                session: Some(session()),
+                reporting: Reporting::On(session()),
                 time,
                 position: 65.,
                 checkpoint: t0,

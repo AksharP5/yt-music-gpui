@@ -1184,25 +1184,35 @@ impl Music {
                     paused,
                     buffering: false,
                 };
-                if self.history_track != Some(track_id)
-                    && let Some(track) = self.library.queue.current().cloned()
-                {
+                // A reload or a renewed session continues a play already in history. Keep
+                // tracking it without a second history entry.
+                let current = self.library.queue.current().cloned();
+                if self.history_track == Some(track_id) {
+                    if let Some(track) = current
+                        && !self.listening.is_active()
+                    {
+                        self.begin_listening(&track, track_id, None);
+                    }
+                } else if let Some(track) = current {
                     self.history_track = Some(track_id);
-                    self.begin_listening(&track, track_id);
-                    if let Some(connection) = &self.account {
+                    let history = if let Some(connection) = &self.account {
+                        let session = connection.session.clone();
                         if self
                             .account_commands
                             .try_send(account::Command::ReportPlayback {
-                                session: connection.session.clone(),
-                                video_id: track.id,
+                                session: session.clone(),
+                                video_id: track.id.clone(),
                                 playback_id: track_id,
                             })
-                            .is_err()
+                            .is_ok()
                         {
+                            Some(session)
+                        } else {
                             self.error = Some(
                                 "Could not queue playback history. Restart the app to reconnect."
                                     .into(),
                             );
+                            None
                         }
                     } else {
                         self.library.record_play(&track);
@@ -1210,7 +1220,9 @@ impl Music {
                         if self.route == Route::Recent {
                             self.reload_current_page(cx);
                         }
-                    }
+                        None
+                    };
+                    self.begin_listening(&track, track_id, history);
                 }
             }
             PlayerEvent::Position { track_id, seconds }

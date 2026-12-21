@@ -766,6 +766,127 @@ fn play_requests_use_the_latest_listening_position() -> Result<()> {
     })
 }
 
+/// A failed history start sends no listening time YouTube would refuse, and a renewed session
+/// keeps saving the resumed episode's position without a second history entry.
+#[test]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn account_listening_stops_after_a_failed_start_and_survives_renewal() -> Result<()> {
+    use crate::{
+        account::{Command, Event},
+        app::{PlaybackIntent, PlaybackResume},
+        player::{PlayerEvent, record_play_requests},
+        watch::WatchMode,
+    };
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            super::isolate_playback(view);
+            view.account_operation = None;
+            let (player, requests) = record_play_requests();
+            view.player = Some(player);
+            let session = super::account::session("listening-before-renewal");
+            *view.session.write().unwrap() = Some(session.clone());
+            view.account = Some(super::account::connection(session.clone()));
+            let (commands, pending) = async_channel::bounded(64);
+            view.account_commands = commands;
+            let mut songs = crate::queue_source::tests::watch(&["aaaaaaaaaaa"], None, None).queue;
+            songs[0].details.episode = Some(Default::default());
+            songs[0].duration = Some(100);
+            let episode = songs[0].clone();
+            view.library.queue.replace(songs, 0);
+            view.toggle_play(cx);
+            requests();
+            let started = |view: &mut Music, cx: &mut gpui::Context<Music>| {
+                let track_id = view.active_id.unwrap();
+                view.player_event(
+                    PlayerEvent::Started {
+                        track_id,
+                        paused: false,
+                        captions: false,
+                    },
+                    cx,
+                );
+                track_id
+            };
+            let listen = |view: &mut Music, seconds: &[f64], cx: &mut gpui::Context<Music>| {
+                let track_id = view.active_id.unwrap();
+                for &seconds in seconds {
+                    view.player_event(PlayerEvent::Position { track_id, seconds }, cx);
+                }
+                view.player_event(
+                    PlayerEvent::Paused {
+                        track_id,
+                        paused: true,
+                    },
+                    cx,
+                );
+            };
+
+            started(view, cx);
+            assert!(matches!(
+                pending.try_recv(),
+                Ok(Command::ReportPlayback { .. })
+            ));
+            view.account_event(
+                Event::PlaybackReported {
+                    session: session.clone(),
+                    video_id: episode.id.clone(),
+                    result: Err("synthetic history failure".into()),
+                    session_rejected: false,
+                    watchtime: false,
+                    resume_seconds: None,
+                },
+                Some(window),
+                cx,
+            );
+            let error = view.error.clone();
+            assert!(
+                error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("synthetic history failure"))
+            );
+            listen(view, &[0.5, 1.], cx);
+            assert!(
+                pending.try_recv().is_err(),
+                "No listening time may follow a failed history start"
+            );
+            assert_eq!(view.error, error, "The history failure stays visible");
+
+            let renewed = super::account::session("listening-after-renewal");
+            *view.session.write().unwrap() = Some(renewed.clone());
+            view.account = Some(super::account::connection(renewed.clone()));
+            view.finish_account_playback(
+                Some(PlaybackIntent::Track(PlaybackResume {
+                    video_id: episode.id.clone(),
+                    position: Some(20.),
+                    paused: false,
+                    mode: WatchMode::Details,
+                    watch: None,
+                    record_history: false,
+                    advance: None,
+                })),
+                true,
+                cx,
+            );
+            assert_eq!(requests(), [(20., false)]);
+            started(view, cx);
+            assert!(
+                pending.try_recv().is_err(),
+                "The renewed play is already in history"
+            );
+            listen(view, &[40.], cx);
+            view.finish_listening(false);
+            assert_eq!(
+                view.library
+                    .positions
+                    .get(&renewed.resume_scope(), &episode),
+                40.,
+                "The episode keeps saving where it stopped after the renewal"
+            );
+        });
+    })
+}
+
 /// A long stream can drop more than once. Each drop after real progress reopens it.
 #[test]
 #[ignore = "requires an isolated native window; records player commands without loading media"]
