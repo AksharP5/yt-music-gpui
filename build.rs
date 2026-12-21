@@ -17,6 +17,8 @@ fn main() {
     let target = std::env::var("CARGO_CFG_TARGET_OS");
     // Windows has no video renderer and loads libmpv-2.dll at runtime.
     if target.as_deref() == Ok("windows") {
+        #[cfg(windows)]
+        embed_icon();
         return;
     }
     if target.as_deref() == Ok("macos") {
@@ -65,4 +67,17 @@ fn main() {
     println!("cargo:rerun-if-changed=native/video.c");
     println!("cargo:rerun-if-changed=native/viewporter-protocol.c");
     println!("cargo:rerun-if-changed=native/viewporter-client-protocol.h");
+}
+
+/// The window, taskbar and Explorer icon. Windows builds are built on Windows.
+#[cfg(windows)]
+fn embed_icon() {
+    embed_resource::compile(
+        "packaging/yt-music-gpui.rc",
+        embed_resource::ParamsIncludeDirs(["packaging"]),
+    )
+    .manifest_optional()
+    .expect("embed the window icon");
+    println!("cargo:rerun-if-changed=packaging/yt-music-gpui.rc");
+    println!("cargo:rerun-if-changed=packaging/yt-music-gpui.ico");
 }

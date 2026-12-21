@@ -1,0 +1,3 @@
+// GPUI gives its windows the icon with ID 1, and Explorer shows the first icon.
+// yt-music-gpui.ico is yt-music-gpui.svg rendered as PNGs from 16 to 256 px.
+1 ICON "yt-music-gpui.ico"

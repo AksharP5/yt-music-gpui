@@ -1,3 +1,7 @@
+// Started from Start or Explorer, a console program opens a console window beside
+// the app, and closing it quits the app. os::attach_parent_console keeps terminals working.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod account;
 mod app;
 #[cfg(target_os = "macos")]
@@ -71,6 +75,8 @@ fn absolute_paths(path: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
 }
 
 fn main() {
+    #[cfg(windows)]
+    os::attach_parent_console();
     // glibc gives busy threads their own malloc arenas, up to eight per core, and
     // freed memory stays resident in each. Two arenas cut playing PSS by about
     // 20 MiB with no measurable CPU cost. Set before any thread starts.

@@ -10,6 +10,7 @@ use std::{
     os::windows::{
         ffi::OsStrExt,
         io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle},
+        process::CommandExt,
     },
     path::{Path, PathBuf},
     process::{Child, ChildStdout, Command},
@@ -32,6 +33,7 @@ use windows_sys::Win32::{
         SECURITY_SQOS_PRESENT, WriteFile,
     },
     System::{
+        Console::{ATTACH_PARENT_PROCESS, AttachConsole},
         ErrorReporting::{WER_FAULT_REPORTING_FLAG_NOHEAP, WerSetFlags},
         IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
         JobObjects::{
@@ -40,8 +42,8 @@ use windows_sys::Win32::{
             JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
         },
         Threading::{
-            CreateEventW, CreateMutexW, INFINITE, ResetEvent, SetEvent, WaitForMultipleObjects,
-            WaitForSingleObject,
+            CREATE_NO_WINDOW, CreateEventW, CreateMutexW, INFINITE, ResetEvent, SetEvent,
+            WaitForMultipleObjects, WaitForSingleObject,
         },
     },
     UI::WindowsAndMessaging::{
@@ -59,6 +61,13 @@ pub fn disable_core_dumps() -> io::Result<()> {
         return Err(io::Error::from_raw_os_error(result));
     }
     Ok(())
+}
+
+/// The app is built without a console, so a launch from Start or Explorer opens no
+/// console window beside it. Launched from a terminal, it joins that terminal's
+/// console, so `--help`, `--version`, errors and Ctrl+C work as before.
+pub fn attach_parent_console() {
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
 }
 
 /// Windows has no anonymous RAM files. This one lives in the per-user temp
@@ -105,6 +114,9 @@ impl Group {
         {
             return Err(io::Error::last_os_error());
         }
+        // yt-dlp is a console program. Without this, an app launched without a
+        // console would open a console window for every helper it starts.
+        command.creation_flags(CREATE_NO_WINDOW);
         let mut child = command.spawn()?;
         if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0 {
             let error = io::Error::last_os_error();
@@ -757,6 +769,51 @@ mod tests {
         let child = group.id();
         drop(group);
         assert!(exits_within(child, 5000) && exits_within(grandchild, 5000));
+    }
+
+    /// Launched from Start, the app has no console, so a helper that inherited
+    /// one would show a console window of its own.
+    #[test]
+    fn helpers_run_without_a_console_window() {
+        use windows_sys::Win32::System::Console::GetConsoleWindow;
+
+        const CHILD: &str = "YT_MUSIC_HELPER_CONSOLE_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            std::process::exit(i32::from(!unsafe { GetConsoleWindow() }.is_null()));
+        }
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", "os::tests::helpers_run_without_a_console_window"])
+            .env(CHILD, "1")
+            .stdout(Stdio::null());
+        let mut group = Group::spawn(&mut command).unwrap();
+        assert!(
+            group.wait().unwrap().success(),
+            "the helper had a console window"
+        );
+    }
+
+    /// GPUI gives every window the icon with ID 1; without it the taskbar,
+    /// Alt+Tab and Explorer show a blank program icon.
+    #[test]
+    fn the_executable_carries_the_window_icon() {
+        use windows_sys::Win32::{
+            System::LibraryLoader::GetModuleHandleW,
+            UI::WindowsAndMessaging::{DestroyIcon, IMAGE_ICON, LR_DEFAULTSIZE, LoadImageW},
+        };
+
+        let icon = unsafe {
+            LoadImageW(
+                GetModuleHandleW(null()),
+                std::ptr::without_provenance(1),
+                IMAGE_ICON,
+                0,
+                0,
+                LR_DEFAULTSIZE,
+            )
+        };
+        assert!(!icon.is_null(), "{}", io::Error::last_os_error());
+        unsafe { DestroyIcon(icon) };
     }
 
     #[test]
