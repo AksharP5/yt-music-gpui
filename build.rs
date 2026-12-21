@@ -43,7 +43,7 @@ fn main() {
     // Windows has no video renderer and loads libmpv-2.dll at runtime.
     if target.as_deref() == Ok("windows") {
         #[cfg(windows)]
-        embed_icon();
+        embed_resources();
         return;
     }
     if target.as_deref() == Ok("macos") {
@@ -94,15 +94,29 @@ fn main() {
     println!("cargo:rerun-if-changed=native/viewporter-client-protocol.h");
 }
 
-/// The window, taskbar and Explorer icon. Windows builds are built on Windows.
+/// The window, taskbar and Explorer icon, and the name and version that Task Manager
+/// and Properties show. Windows builds are built on Windows.
 #[cfg(windows)]
-fn embed_icon() {
+fn embed_resources() {
+    let out = std::env::var("OUT_DIR").expect("cargo sets OUT_DIR");
+    let version = |part| std::env::var(part).expect("cargo sets the package version");
+    std::fs::write(
+        std::path::Path::new(&out).join("version.h"),
+        format!(
+            "#define VERSION_NUMBER {},{},{},0\n#define VERSION_TEXT \"{}\"\n",
+            version("CARGO_PKG_VERSION_MAJOR"),
+            version("CARGO_PKG_VERSION_MINOR"),
+            version("CARGO_PKG_VERSION_PATCH"),
+            version("CARGO_PKG_VERSION"),
+        ),
+    )
+    .expect("write the version header");
     embed_resource::compile(
         "packaging/yt-music-gpui.rc",
-        embed_resource::ParamsIncludeDirs(["packaging"]),
+        embed_resource::ParamsIncludeDirs(["packaging", out.as_str()]),
     )
     .manifest_optional()
-    .expect("embed the window icon");
+    .expect("embed the icon and version");
     println!("cargo:rerun-if-changed=packaging/yt-music-gpui.rc");
     println!("cargo:rerun-if-changed=packaging/yt-music-gpui.ico");
 }

@@ -987,6 +987,40 @@ mod tests {
         unsafe { DestroyIcon(icon) };
     }
 
+    /// Task Manager and Properties read the app's name and version from its version
+    /// resource; without one they show blank fields.
+    #[test]
+    fn the_executable_names_itself() {
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+        };
+
+        let exe = wide(std::env::current_exe().unwrap().as_os_str());
+        let size = unsafe { GetFileVersionInfoSizeW(exe.as_ptr(), null_mut()) };
+        assert_ne!(size, 0, "{}", io::Error::last_os_error());
+        let mut info = vec![0u8; size as usize];
+        assert_ne!(
+            unsafe { GetFileVersionInfoW(exe.as_ptr(), 0, size, info.as_mut_ptr().cast()) },
+            FALSE
+        );
+        let value = |name: &str| {
+            let key = wide(OsStr::new(&format!(r"\StringFileInfo\040904B0\{name}")));
+            let mut text = null_mut();
+            let mut length = 0;
+            let found = unsafe {
+                VerQueryValueW(info.as_ptr().cast(), key.as_ptr(), &mut text, &mut length)
+            };
+            assert_ne!(found, FALSE, "no {name}");
+            let text = unsafe { std::slice::from_raw_parts(text.cast::<u16>(), length as usize) };
+            String::from_utf16_lossy(text)
+                .trim_end_matches('\0')
+                .to_owned()
+        };
+        assert_eq!(value("FileDescription"), "YouTube Music");
+        assert_eq!(value("ProductName"), "YouTube Music");
+        assert_eq!(value("ProductVersion"), env!("CARGO_PKG_VERSION"));
+    }
+
     #[test]
     fn child_output_wakes_a_wait_and_reports_the_end() {
         let mut child = Command::new("cmd")
