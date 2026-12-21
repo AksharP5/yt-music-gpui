@@ -251,9 +251,6 @@ pub(super) fn run(
         plugin_dir: plugin_dir.clone(),
         source,
     });
-    // Destroy the core before removing the private runtime.
-    let mut core = MpvCore::new(&options, &socket_path)?;
-    core.wake_on_events(wake);
     let native = lookup.map(|lookup| NativeResolver::new(lookup, wake.clone()));
     let mut resolver = StreamResolver::new(ytdlp, credentials.as_ref(), native);
     if needs_eager_warm(
@@ -263,6 +260,19 @@ pub(super) fn run(
     ) {
         resolver.warm_up(credentials.as_ref());
     }
+    // libmpv brings in its whole dependency tree, and loading it at launch
+    // holds the dynamic loader while the window loads its GPU driver. The app
+    // sends Load once startup settles, or its first play or preparation.
+    let mut first = match commands.recv() {
+        Ok(PlayerCommand::Quit) | Err(_) => {
+            resolver.stop();
+            return Ok(());
+        }
+        Ok(command) => Some(command),
+    };
+    // Destroy the core before removing the private runtime.
+    let mut core = MpvCore::new(&options, &socket_path)?;
+    core.wake_on_events(wake);
     #[cfg(test)]
     let connection = match test_socket {
         Some(socket) => MpvConnection::new(socket),
@@ -296,7 +306,8 @@ pub(super) fn run(
     let mut check_video_status = true;
     loop {
         loop {
-            match commands.try_recv() {
+            match first.take().map_or_else(|| commands.try_recv(), Ok) {
+                Ok(PlayerCommand::Load) => {}
                 Ok(PlayerCommand::Prepare(target)) => actor.prepare(target)?,
                 Ok(PlayerCommand::Play {
                     track_id,
@@ -1294,6 +1305,7 @@ pub(super) mod tests {
             );
             finished.send(result).unwrap();
         });
+        commands.send(PlayerCommand::Load).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut ready = false;
         while Instant::now() < deadline && !ready {

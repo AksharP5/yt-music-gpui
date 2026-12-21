@@ -6,7 +6,7 @@ Bug reports, fixes and focused features are welcome. For a larger change, open a
 
 To build on Linux, use stable Rust, a C compiler, pkg-config, the libmpv headers and development files for EGL, GLES, Wayland, X11, Xext, xcb, xkbcommon, xkbcommon-x11, fontconfig and FreeType. On Arch, install `base-devel` and use the dependency lists in [`packaging/PKGBUILD`](packaging/PKGBUILD). On Debian and Ubuntu, [the CI setup](.github/actions/setup/install-linux) lists the build packages.
 
-To run the Linux app, you need a working Vulkan driver. Playback requires `libmpv.so.2`, which the player thread loads at startup. `--help` and `--version` work without it. Put `yt-dlp` and `deno` on your desktop session's `PATH`. The player won't start without yt-dlp, even in guest mode. yt-dlp uses Deno when a stream needs JavaScript.
+To run the Linux app, you need a working Vulkan driver. Playback requires `libmpv.so.2`, which the player thread loads once the first frame has drawn, or at the first play if that comes sooner. `--help` and `--version` work without it. Put `yt-dlp` and `deno` on your desktop session's `PATH`. The player won't start without yt-dlp, even in guest mode. yt-dlp uses Deno when a stream needs JavaScript.
 
 Sign-in on Linux needs system Python 3, xdg-utils and libsecret's `secret-tool`, plus KWallet's `kwallet-query` on KDE Plasma for Chromium-family browsers. Firefox and Zen also need PyGObject and GIO introspection (`python-gobject` and `glib2` on Arch, `python3-gi` and `gir1.2-glib-2.0` on Debian and Ubuntu). Without a Secret Service keyring, you can keep the session in memory or choose **Save without a keyring** (see [SECURITY.md](SECURITY.md)).
 

@@ -619,6 +619,21 @@ impl Music {
         if startup != Startup::Restore || !auth::ACCOUNT_LOGIN_ENABLED {
             view.open_startup_guest_home(cx);
         }
+        if view.player.is_some() {
+            let music = cx.weak_entity();
+            window.on_next_frame(move |window, _| {
+                // GPUI runs next-frame callbacks before drawing, so waiting one
+                // more frame loads libmpv only after the first frame presents and
+                // the GPU driver is loaded, even when offline or before Home loads.
+                window.on_next_frame(move |_, cx| {
+                    let _ = music.update(cx, |view, _| {
+                        if let Some(player) = &view.player {
+                            player.load();
+                        }
+                    });
+                });
+            });
+        }
         view
     }
 
