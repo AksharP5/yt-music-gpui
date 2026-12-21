@@ -11,7 +11,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use ring::signature::{self, ECDSA_P256_SHA256_ASN1, ED25519, UnparsedPublicKey};
 use rustls_pki_types::{CertificateDer, UnixTime};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha384, Sha512};
 use std::{collections::BTreeMap, io::Write as _, time::Duration};
 
 const REPO_URI: &str = "https://github.com/AksharP5/yt-music-gpui";
@@ -24,6 +24,25 @@ const SLSA_PROVENANCE_V1: &str = "https://slsa.dev/provenance/v1";
 // X.509 OID value bytes (DER without the 0x06 tag and length prefix).
 // 1.3.6.1.5.5.7.3.3 (id-kp-codeSigning)
 const EKU_CODE_SIGNING: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x03];
+// 1.3.6.1.5.5.7.3.8 (id-kp-timeStamping)
+const EKU_TIME_STAMPING: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x08];
+// 1.2.840.113549.1.7.2 (id-signedData)
+const OID_SIGNED_DATA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02];
+// 1.2.840.113549.1.9.16.1.4 (id-ct-TSTInfo)
+const OID_TST_INFO: &[u8] = &[
+    0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x10, 0x01, 0x04,
+];
+// 1.2.840.113549.1.9.3 (id-contentType)
+const OID_CONTENT_TYPE: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x03];
+// 1.2.840.113549.1.9.4 (id-messageDigest)
+const OID_MESSAGE_DIGEST: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x04];
+// 2.16.840.1.101.3.4.2.{1,2,3} (SHA-256, SHA-384, SHA-512)
+const OID_SHA256: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01];
+const OID_SHA384: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02];
+const OID_SHA512: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03];
+// 1.2.840.10045.4.3.{2,3} (ecdsa-with-SHA256, ecdsa-with-SHA384)
+const OID_ECDSA_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
+const OID_ECDSA_SHA384: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03];
 // 2.5.29.17 (id-ce-subjectAltName)
 const OID_SAN: &[u8] = &[0x55, 0x1d, 0x11];
 // 1.3.6.1.4.1.57264.1.1 (Fulcio OIDC Issuer v1, raw UTF-8)
@@ -152,6 +171,87 @@ const REKOR_V2_PUBKEY_ED25519: &[u8] = &[
 ];
 const REKOR_V2_VALID_START: u64 = 1_758_585_600;
 
+// Rekor v2 entries carry no signed integration time, so the signing time comes
+// from an RFC 3161 timestamp by the Sigstore timestamp authority
+// (https://timestamp.sigstore.dev), valid from 2025-07-04T00:00:00Z.
+//
+// TSA leaf: O=sigstore.dev, CN=sigstore-tsa (P-384, EKU timeStamping, valid 2025-04-08..2035-04-06)
+// SHA-256: 85f927bc07ab62cac3b44356c10efc81b2c6883fda7ab9e6d870d9d13acd05b7 (532 bytes)
+const SIGSTORE_TSA_LEAF_DER: &[u8] = &[
+    0x30, 0x82, 0x02, 0x10, 0x30, 0x82, 0x01, 0x96, 0xa0, 0x03, 0x02, 0x01, 0x02, 0x02, 0x14, 0x3a,
+    0x13, 0x54, 0x2f, 0x0c, 0x90, 0x61, 0xee, 0xbc, 0xc1, 0x43, 0x2f, 0xcb, 0x8a, 0x8e, 0x8b, 0x2a,
+    0x23, 0x8b, 0x0c, 0x30, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03, 0x30,
+    0x39, 0x31, 0x15, 0x30, 0x13, 0x06, 0x03, 0x55, 0x04, 0x0a, 0x13, 0x0c, 0x73, 0x69, 0x67, 0x73,
+    0x74, 0x6f, 0x72, 0x65, 0x2e, 0x64, 0x65, 0x76, 0x31, 0x20, 0x30, 0x1e, 0x06, 0x03, 0x55, 0x04,
+    0x03, 0x13, 0x17, 0x73, 0x69, 0x67, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x2d, 0x74, 0x73, 0x61, 0x2d,
+    0x73, 0x65, 0x6c, 0x66, 0x73, 0x69, 0x67, 0x6e, 0x65, 0x64, 0x30, 0x1e, 0x17, 0x0d, 0x32, 0x35,
+    0x30, 0x34, 0x30, 0x38, 0x30, 0x36, 0x35, 0x39, 0x34, 0x33, 0x5a, 0x17, 0x0d, 0x33, 0x35, 0x30,
+    0x34, 0x30, 0x36, 0x30, 0x36, 0x35, 0x39, 0x34, 0x33, 0x5a, 0x30, 0x2e, 0x31, 0x15, 0x30, 0x13,
+    0x06, 0x03, 0x55, 0x04, 0x0a, 0x13, 0x0c, 0x73, 0x69, 0x67, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x2e,
+    0x64, 0x65, 0x76, 0x31, 0x15, 0x30, 0x13, 0x06, 0x03, 0x55, 0x04, 0x03, 0x13, 0x0c, 0x73, 0x69,
+    0x67, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x2d, 0x74, 0x73, 0x61, 0x30, 0x76, 0x30, 0x10, 0x06, 0x07,
+    0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22, 0x03, 0x62,
+    0x00, 0x04, 0xe2, 0xb6, 0xb6, 0x67, 0xc8, 0x4a, 0x36, 0x28, 0x36, 0x4f, 0xd9, 0x05, 0x8c, 0x20,
+    0x13, 0xa0, 0x61, 0xb7, 0xd2, 0x39, 0x32, 0xf9, 0x64, 0x2f, 0xdc, 0x1c, 0xcb, 0xfa, 0x62, 0xaf,
+    0x87, 0x54, 0x8a, 0x35, 0x1f, 0xd4, 0xc2, 0xec, 0x2c, 0x7c, 0xd0, 0xa0, 0xe2, 0xca, 0xf2, 0xa1,
+    0x80, 0x1d, 0xf0, 0x4e, 0xa2, 0xb2, 0x8b, 0xd5, 0x03, 0x73, 0x38, 0x6a, 0x83, 0x5d, 0x9b, 0xd4,
+    0x03, 0x8b, 0x9d, 0x19, 0xf2, 0x74, 0xc4, 0xca, 0xfa, 0xa0, 0x7c, 0x33, 0xed, 0x4c, 0x8c, 0x17,
+    0x22, 0xd7, 0xe2, 0x5b, 0xf0, 0x05, 0x7f, 0x55, 0x7b, 0xbb, 0x09, 0x1b, 0x90, 0x0a, 0x23, 0xd3,
+    0x1c, 0x5c, 0xa3, 0x6a, 0x30, 0x68, 0x30, 0x0e, 0x06, 0x03, 0x55, 0x1d, 0x0f, 0x01, 0x01, 0xff,
+    0x04, 0x04, 0x03, 0x02, 0x07, 0x80, 0x30, 0x1d, 0x06, 0x03, 0x55, 0x1d, 0x0e, 0x04, 0x16, 0x04,
+    0x14, 0x89, 0xfd, 0x79, 0x43, 0x87, 0xcf, 0xd0, 0x65, 0x46, 0xc3, 0x02, 0x46, 0xc7, 0x2c, 0x73,
+    0x5b, 0x7d, 0xb4, 0xeb, 0x03, 0x30, 0x1f, 0x06, 0x03, 0x55, 0x1d, 0x23, 0x04, 0x18, 0x30, 0x16,
+    0x80, 0x14, 0x98, 0xec, 0x01, 0xef, 0x7f, 0xbb, 0x51, 0xff, 0xd4, 0x95, 0x1e, 0x6f, 0x8a, 0x88,
+    0x98, 0x53, 0x07, 0x89, 0xce, 0xbf, 0x30, 0x16, 0x06, 0x03, 0x55, 0x1d, 0x25, 0x01, 0x01, 0xff,
+    0x04, 0x0c, 0x30, 0x0a, 0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x08, 0x30, 0x0a,
+    0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03, 0x03, 0x68, 0x00, 0x30, 0x65, 0x02,
+    0x30, 0x3b, 0x69, 0xb1, 0x5f, 0xfa, 0x29, 0xa3, 0xb4, 0xab, 0x21, 0x7f, 0x50, 0xcb, 0x17, 0xd9,
+    0xa4, 0x94, 0x5c, 0xa4, 0x05, 0x76, 0x81, 0x93, 0xa6, 0xd4, 0x06, 0x73, 0x47, 0xed, 0xab, 0x57,
+    0x2c, 0xba, 0x51, 0xcf, 0x18, 0x6e, 0x9d, 0xb2, 0x6c, 0x8c, 0x35, 0xdd, 0xc9, 0x07, 0xe1, 0xb7,
+    0x11, 0x02, 0x31, 0x00, 0xe6, 0xa3, 0xbc, 0x17, 0x23, 0xa4, 0x99, 0x8a, 0x6f, 0x83, 0x6f, 0xfb,
+    0x64, 0xda, 0xa2, 0x3f, 0x14, 0x73, 0x9f, 0x9b, 0xea, 0x28, 0x7a, 0x15, 0x70, 0x82, 0x2a, 0xb6,
+    0x92, 0xaa, 0xea, 0x5e, 0xd3, 0xbc, 0xea, 0xb3, 0x03, 0x1c, 0x5c, 0x94, 0xde, 0xd5, 0xc1, 0x31,
+    0xbc, 0x7b, 0xef, 0x97,
+];
+
+// TSA root: O=sigstore.dev, CN=sigstore-tsa-selfsigned (P-384, valid 2025-04-08..2035-04-06)
+// SHA-256: 2aca8fea5d3ce48b01cc77076293c280e6c23ffe44034757ee7833ca9f45d633 (507 bytes)
+const SIGSTORE_TSA_ROOT_DER: &[u8] = &[
+    0x30, 0x82, 0x01, 0xf7, 0x30, 0x82, 0x01, 0x7c, 0xa0, 0x03, 0x02, 0x01, 0x02, 0x02, 0x14, 0x57,
+    0xb7, 0xf4, 0x18, 0xb0, 0xce, 0xa0, 0x4c, 0xc8, 0x87, 0xc2, 0xd7, 0x49, 0x6f, 0x34, 0x38, 0x98,
+    0x94, 0xa7, 0x5e, 0x30, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03, 0x30,
+    0x39, 0x31, 0x15, 0x30, 0x13, 0x06, 0x03, 0x55, 0x04, 0x0a, 0x13, 0x0c, 0x73, 0x69, 0x67, 0x73,
+    0x74, 0x6f, 0x72, 0x65, 0x2e, 0x64, 0x65, 0x76, 0x31, 0x20, 0x30, 0x1e, 0x06, 0x03, 0x55, 0x04,
+    0x03, 0x13, 0x17, 0x73, 0x69, 0x67, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x2d, 0x74, 0x73, 0x61, 0x2d,
+    0x73, 0x65, 0x6c, 0x66, 0x73, 0x69, 0x67, 0x6e, 0x65, 0x64, 0x30, 0x1e, 0x17, 0x0d, 0x32, 0x35,
+    0x30, 0x34, 0x30, 0x38, 0x30, 0x36, 0x35, 0x39, 0x34, 0x33, 0x5a, 0x17, 0x0d, 0x33, 0x35, 0x30,
+    0x34, 0x30, 0x36, 0x30, 0x36, 0x35, 0x39, 0x34, 0x33, 0x5a, 0x30, 0x39, 0x31, 0x15, 0x30, 0x13,
+    0x06, 0x03, 0x55, 0x04, 0x0a, 0x13, 0x0c, 0x73, 0x69, 0x67, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x2e,
+    0x64, 0x65, 0x76, 0x31, 0x20, 0x30, 0x1e, 0x06, 0x03, 0x55, 0x04, 0x03, 0x13, 0x17, 0x73, 0x69,
+    0x67, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x2d, 0x74, 0x73, 0x61, 0x2d, 0x73, 0x65, 0x6c, 0x66, 0x73,
+    0x69, 0x67, 0x6e, 0x65, 0x64, 0x30, 0x76, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d,
+    0x02, 0x01, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22, 0x03, 0x62, 0x00, 0x04, 0x14, 0x40, 0xdb,
+    0x5f, 0x45, 0x3f, 0xe8, 0xbb, 0x76, 0x00, 0x4d, 0xae, 0xb0, 0x07, 0xf9, 0x0a, 0x4d, 0xee, 0xf4,
+    0x71, 0xf2, 0x70, 0xc9, 0x12, 0x01, 0xa2, 0xf3, 0x27, 0xb7, 0xc4, 0x5c, 0x26, 0x98, 0x7f, 0x08,
+    0xe1, 0x3c, 0xda, 0xec, 0x92, 0xe8, 0x59, 0xa9, 0xa4, 0xb2, 0xcb, 0xd5, 0x50, 0x4f, 0x19, 0xc3,
+    0xdf, 0xa5, 0x03, 0xd8, 0x24, 0xd5, 0xf3, 0x5b, 0x08, 0xbc, 0x89, 0xcc, 0x21, 0x29, 0x0e, 0x96,
+    0xfd, 0x07, 0xb6, 0x87, 0x7a, 0x1e, 0x6c, 0x16, 0xf6, 0x14, 0x7a, 0x70, 0x34, 0x90, 0xea, 0xa3,
+    0xe4, 0xcc, 0x68, 0x2f, 0xed, 0x75, 0xf9, 0x2f, 0xfc, 0x49, 0x49, 0x07, 0xbd, 0xa3, 0x45, 0x30,
+    0x43, 0x30, 0x0e, 0x06, 0x03, 0x55, 0x1d, 0x0f, 0x01, 0x01, 0xff, 0x04, 0x04, 0x03, 0x02, 0x01,
+    0x06, 0x30, 0x12, 0x06, 0x03, 0x55, 0x1d, 0x13, 0x01, 0x01, 0xff, 0x04, 0x08, 0x30, 0x06, 0x01,
+    0x01, 0xff, 0x02, 0x01, 0x00, 0x30, 0x1d, 0x06, 0x03, 0x55, 0x1d, 0x0e, 0x04, 0x16, 0x04, 0x14,
+    0x98, 0xec, 0x01, 0xef, 0x7f, 0xbb, 0x51, 0xff, 0xd4, 0x95, 0x1e, 0x6f, 0x8a, 0x88, 0x98, 0x53,
+    0x07, 0x89, 0xce, 0xbf, 0x30, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03,
+    0x03, 0x69, 0x00, 0x30, 0x66, 0x02, 0x31, 0x00, 0xc0, 0x61, 0x06, 0xad, 0xf1, 0x99, 0x47, 0x57,
+    0x1e, 0x9f, 0x54, 0x7c, 0xfc, 0x34, 0xd5, 0x30, 0x8f, 0x78, 0xdc, 0xbb, 0x2c, 0x66, 0x62, 0x51,
+    0xb4, 0x3a, 0x7f, 0x8b, 0xb4, 0x9f, 0x18, 0x79, 0x86, 0x44, 0xfe, 0xa0, 0x45, 0xbb, 0xa3, 0xf6,
+    0xf3, 0x8a, 0xdd, 0xbe, 0xbb, 0x67, 0x44, 0x10, 0x02, 0x31, 0x00, 0xb9, 0x3d, 0x87, 0xeb, 0xbd,
+    0xcb, 0x40, 0x46, 0x87, 0x4d, 0xcc, 0x90, 0x49, 0x9a, 0xe4, 0xa7, 0x89, 0x97, 0xed, 0x6c, 0x24,
+    0x98, 0x5f, 0xac, 0x55, 0xb9, 0x18, 0x63, 0x99, 0x97, 0x37, 0xe4, 0x4c, 0x1f, 0x5d, 0xca, 0x50,
+    0x41, 0xc7, 0x3a, 0xa0, 0x12, 0x69, 0xe9, 0x98, 0x58, 0xaf, 0xc4,
+];
+const SIGSTORE_TSA_VALID_START: u64 = 1_751_587_200;
+
 #[derive(Clone, Copy)]
 enum RekorAlgorithm {
     EcdsaP256Sha256,
@@ -176,7 +276,15 @@ struct RekorLogKey<'a> {
     valid_end: Option<u64>,
 }
 
+fn is_within(time: u64, start: u64, end: Option<u64>) -> bool {
+    time >= start && end.is_none_or(|end| time <= end)
+}
+
 impl RekorLogKey<'_> {
+    fn is_valid_at(&self, time: u64) -> bool {
+        is_within(time, self.valid_start, self.valid_end)
+    }
+
     fn verify(&self, message: &[u8], sig: &[u8]) -> Result<()> {
         UnparsedPublicKey::new(self.algorithm.ring_alg(), self.public_key)
             .verify(message, sig)
@@ -184,10 +292,19 @@ impl RekorLogKey<'_> {
     }
 }
 
+struct TimestampAuthority<'a> {
+    leaf: &'a [u8],
+    intermediates: &'a [&'a [u8]],
+    root: &'a [u8],
+    valid_start: u64,
+    valid_end: Option<u64>,
+}
+
 struct TrustedRoot<'a> {
     fulcio_roots: &'a [&'a [u8]],
     fulcio_intermediates: &'a [&'a [u8]],
     tlogs: &'a [RekorLogKey<'a>],
+    timestamp_authorities: &'a [TimestampAuthority<'a>],
 }
 
 const SIGSTORE_PUBLIC_GOOD: TrustedRoot<'static> = TrustedRoot {
@@ -211,6 +328,13 @@ const SIGSTORE_PUBLIC_GOOD: TrustedRoot<'static> = TrustedRoot {
             valid_end: None,
         },
     ],
+    timestamp_authorities: &[TimestampAuthority {
+        leaf: SIGSTORE_TSA_LEAF_DER,
+        intermediates: &[],
+        root: SIGSTORE_TSA_ROOT_DER,
+        valid_start: SIGSTORE_TSA_VALID_START,
+        valid_end: None,
+    }],
 };
 
 pub(super) struct ExpectedProvenance<'a> {
@@ -325,6 +449,20 @@ fn verify_slsa_bundle(
         bail!("SLSA provenance statement does not match the release archive name and SHA-256");
     }
 
+    let leaf_der = verify_signed_envelope(bundle, envelope, payload_bytes, root)?;
+
+    // 6. Enforce all Fulcio GitHub Actions OIDC identity extensions on the verified leaf cert.
+    verify_fulcio_extensions(&leaf_der, expected)
+}
+
+/// Verifies that a pinned Fulcio certificate signed the DSSE envelope while it
+/// was valid, as recorded in a pinned Rekor log, and returns that certificate.
+fn verify_signed_envelope(
+    bundle: &SigstoreBundle,
+    envelope: &DsseEnvelope,
+    payload_bytes: &[u8],
+    root: &TrustedRoot<'_>,
+) -> Result<Vec<u8>> {
     // 2. Decode the DSSE signature and leaf certificate.
     let sig_entry = match envelope.signatures.as_slice() {
         [only] => only,
@@ -335,56 +473,81 @@ fn verify_slsa_bundle(
         .decode(&sig_entry.sig)
         .context("Invalid base64 in DSSE signature")?;
     let leaf_der = extract_leaf_certificate(&bundle.verification_material)?;
+    let pae = dsse_pae(&envelope.payload_type, payload_bytes);
 
     // 3. Require a valid Rekor transparency log entry binding the leaf cert, DSSE signature,
-    //    and DSSE payload hash, and obtain the authenticated integratedTime.
-    let integrated_time = verify_tlog_entries(
-        &bundle.verification_material.tlog_entries,
-        &leaf_der,
-        &dsse_sig,
-        payload_bytes,
+    //    and DSSE payload, and obtain the authenticated signing time.
+    let signing_time = verify_signing_time(
+        &bundle.verification_material,
+        &SignedContent {
+            leaf_der: &leaf_der,
+            signature: &dsse_sig,
+            payload: payload_bytes,
+            pae: &pae,
+        },
         root,
     )?;
 
-    // 4. Verify the X.509 certificate chain to a pinned Fulcio Root CA at integratedTime
+    // 4. Verify the X.509 certificate chain to a pinned Fulcio Root CA at the signing time
     //    with required codeSigning EKU.
     let leaf_cert_der = CertificateDer::from(leaf_der.as_slice());
-    let end_entity = webpki::EndEntityCert::try_from(&leaf_cert_der)
-        .map_err(|error| anyhow!("Could not parse signing certificate: {error:?}"))?;
+    let end_entity = verify_certificate_chain(
+        &leaf_cert_der,
+        root.fulcio_roots,
+        root.fulcio_intermediates,
+        signing_time,
+        EKU_CODE_SIGNING,
+    )
+    .context("Fulcio certificate chain verification failed")?;
 
-    let mut anchors = Vec::with_capacity(root.fulcio_roots.len());
-    for &root_der in root.fulcio_roots {
+    // 5. Verify the DSSEv1 Pre-Authentication Encoding signature with the verified leaf key.
+    verify_signature_with_any(
+        &end_entity,
+        &[
+            webpki::ring::ECDSA_P256_SHA256,
+            webpki::ring::ECDSA_P384_SHA384,
+            webpki::ring::ED25519,
+        ],
+        &pae,
+        &dsse_sig,
+    )
+    .context("DSSE signature verification failed")?;
+
+    Ok(leaf_der)
+}
+
+fn verify_certificate_chain<'c>(
+    leaf: &'c CertificateDer<'c>,
+    roots: &[&[u8]],
+    intermediates: &[&[u8]],
+    time: u64,
+    eku: &'static [u8],
+) -> Result<webpki::EndEntityCert<'c>> {
+    let end_entity = webpki::EndEntityCert::try_from(leaf)
+        .map_err(|error| anyhow!("Could not parse certificate: {error:?}"))?;
+    let mut anchors = Vec::with_capacity(roots.len());
+    for &root_der in roots {
         let cert_der = CertificateDer::from(root_der);
         let anchor = webpki::anchor_from_trusted_cert(&cert_der)
-            .map_err(|error| anyhow!("Pinned Fulcio root certificate is invalid: {error:?}"))?;
+            .map_err(|error| anyhow!("Pinned root certificate is invalid: {error:?}"))?;
         anchors.push(anchor.to_owned());
     }
-    let intermediates: Vec<CertificateDer<'_>> = root
-        .fulcio_intermediates
+    let intermediates: Vec<CertificateDer<'_>> = intermediates
         .iter()
         .map(|&der| CertificateDer::from(der))
         .collect();
-
     end_entity
         .verify_for_usage(
             webpki::ALL_VERIFICATION_ALGS,
             &anchors,
             &intermediates,
-            UnixTime::since_unix_epoch(Duration::from_secs(integrated_time)),
-            webpki::KeyUsage::required(EKU_CODE_SIGNING),
+            UnixTime::since_unix_epoch(Duration::from_secs(time)),
+            webpki::KeyUsage::required(eku),
             None,
             None,
         )
-        .map_err(|error| anyhow!("Fulcio certificate chain verification failed: {error:?}"))?;
-
-    // 5. Verify the DSSEv1 Pre-Authentication Encoding signature with the verified leaf key.
-    let pae = dsse_pae(&envelope.payload_type, payload_bytes);
-    verify_dsse_signature(&end_entity, &pae, &dsse_sig)?;
-
-    // 6. Enforce all Fulcio GitHub Actions OIDC identity extensions on the verified leaf cert.
-    verify_fulcio_extensions(&leaf_der, expected)?;
-
-    Ok(())
+        .map_err(|error| anyhow!("{error:?}"))?;
+    Ok(end_entity)
 }
 
 fn extract_leaf_certificate(vm: &VerificationMaterial) -> Result<Vec<u8>> {
@@ -416,42 +579,60 @@ fn dsse_pae(payload_type: &str, payload: &[u8]) -> Vec<u8> {
     pae
 }
 
-fn verify_dsse_signature(
+/// Tries each algorithm the signature could use; the key type rules out the rest.
+fn verify_signature_with_any(
     end_entity: &webpki::EndEntityCert<'_>,
-    pae: &[u8],
+    algs: &[&dyn rustls_pki_types::SignatureVerificationAlgorithm],
+    message: &[u8],
     sig: &[u8],
 ) -> Result<()> {
-    let algs = [
-        webpki::ring::ECDSA_P256_SHA256,
-        webpki::ring::ECDSA_P384_SHA384,
-        webpki::ring::ED25519,
-    ];
-    for alg in algs {
-        match end_entity.verify_signature(alg, pae, sig) {
+    for &alg in algs {
+        match end_entity.verify_signature(alg, message, sig) {
             Ok(()) => return Ok(()),
             Err(webpki::Error::UnsupportedSignatureAlgorithmForPublicKeyContext(_)) => continue,
-            Err(error) => bail!("DSSE signature verification failed: {error:?}"),
+            Err(error) => bail!("{error:?}"),
         }
     }
-    bail!("Signing certificate uses an unsupported public key algorithm")
+    bail!("Certificate uses an unsupported public key algorithm")
 }
 
-fn verify_tlog_entries(
-    entries: &[TlogEntry],
-    leaf_der: &[u8],
-    dsse_sig: &[u8],
-    payload_bytes: &[u8],
+/// What the signer produced, for checking a log entry's binding.
+struct SignedContent<'a> {
+    leaf_der: &'a [u8],
+    signature: &'a [u8],
+    payload: &'a [u8],
+    pae: &'a [u8],
+}
+
+/// Returns the signing time a log entry proves: its signed integration time
+/// (Rekor v1), or else an RFC 3161 timestamp over the signature from a pinned
+/// timestamp authority (Rekor v2, whose entries carry no signed time).
+fn verify_signing_time(
+    vm: &VerificationMaterial,
+    signed: &SignedContent<'_>,
     root: &TrustedRoot<'_>,
 ) -> Result<u64> {
-    if entries.is_empty() {
+    if vm.tlog_entries.is_empty() {
         bail!("Sigstore bundle is missing Rekor transparency log entries");
     }
-    let payload_sha256 = sha256_hex(payload_bytes);
     let mut last_error: Option<anyhow::Error> = None;
 
-    for entry in entries {
-        match verify_single_tlog_entry(entry, leaf_der, dsse_sig, &payload_sha256, root) {
-            Ok(integrated_time) => return Ok(integrated_time),
+    for entry in &vm.tlog_entries {
+        let result =
+            verify_single_tlog_entry(entry, signed, root).and_then(|logged| match logged {
+                LoggedTime::Integrated(time) => Ok(time),
+                LoggedTime::Unsigned(rekor_key) => {
+                    let time = verify_timestamps(vm, signed.signature, root)?;
+                    if !rekor_key.is_valid_at(time) {
+                        bail!(
+                            "RFC 3161 timestamp is outside the pinned Rekor log key validity window"
+                        );
+                    }
+                    Ok(time)
+                }
+            });
+        match result {
+            Ok(time) => return Ok(time),
             Err(error) => last_error = Some(error),
         }
     }
@@ -459,13 +640,18 @@ fn verify_tlog_entries(
     Err(last_error.unwrap_or_else(|| anyhow!("No valid Rekor transparency log entry found")))
 }
 
-fn verify_single_tlog_entry(
+enum LoggedTime<'r> {
+    /// Rekor v1: `integratedTime`, authenticated by the Signed Entry Timestamp.
+    Integrated(u64),
+    /// Rekor v2: inclusion proven by a signed checkpoint, which carries no time.
+    Unsigned(&'r RekorLogKey<'r>),
+}
+
+fn verify_single_tlog_entry<'r>(
     entry: &TlogEntry,
-    leaf_der: &[u8],
-    dsse_sig: &[u8],
-    payload_sha256: &str,
-    root: &TrustedRoot<'_>,
-) -> Result<u64> {
+    signed: &SignedContent<'_>,
+    root: &'r TrustedRoot<'r>,
+) -> Result<LoggedTime<'r>> {
     let key_id_bytes = BASE64
         .decode(&entry.log_id.key_id)
         .context("Invalid base64 in Rekor logId")?;
@@ -474,6 +660,35 @@ fn verify_single_tlog_entry(
         .map_err(|_| anyhow!("Rekor logId is not 32 bytes"))?;
     let Some(rekor_key) = root.tlogs.iter().find(|k| k.key_id == key_id) else {
         bail!("Rekor transparency log key is not in the pinned trust root");
+    };
+
+    if !is_strict_base64(&entry.canonicalized_body) {
+        bail!("Rekor canonicalizedBody contains invalid base64 characters");
+    }
+    let body_bytes = BASE64
+        .decode(&entry.canonicalized_body)
+        .context("Invalid base64 in Rekor canonicalizedBody")?;
+
+    // Whenever an inclusion proof is present, verify both the Merkle proof and
+    // its signed checkpoint (never silently skip a missing checkpoint).
+    if let Some(proof) = &entry.inclusion_proof {
+        verify_merkle_inclusion_proof(proof, &body_bytes)?;
+        let checkpoint = proof
+            .checkpoint
+            .as_ref()
+            .ok_or_else(|| anyhow!("Rekor inclusion proof is missing a signed checkpoint"))?;
+        verify_checkpoint(&checkpoint.envelope, proof, rekor_key)?;
+    }
+
+    verify_canonicalized_body(&body_bytes, signed)?;
+
+    // A checkpoint signs only the tree, not `integratedTime`. Without a Signed
+    // Entry Timestamp the entry proves inclusion but not when it happened.
+    let Some(promise) = &entry.inclusion_promise else {
+        if entry.inclusion_proof.is_none() {
+            bail!("Rekor entry has neither a Signed Entry Timestamp nor an inclusion proof");
+        }
+        return Ok(LoggedTime::Unsigned(rekor_key));
     };
 
     let integrated_time = entry
@@ -485,26 +700,13 @@ fn verify_single_tlog_entry(
     if integrated_time == 0 {
         bail!("Rekor integratedTime must be positive");
     }
-    if integrated_time < rekor_key.valid_start
-        || rekor_key.valid_end.is_some_and(|end| integrated_time > end)
-    {
+    if !rekor_key.is_valid_at(integrated_time) {
         bail!("Rekor integratedTime is outside the pinned log key validity window");
     }
-
-    if !is_strict_base64(&entry.canonicalized_body) {
-        bail!("Rekor canonicalizedBody contains invalid base64 characters");
-    }
-    let body_bytes = BASE64
-        .decode(&entry.canonicalized_body)
-        .context("Invalid base64 in Rekor canonicalizedBody")?;
 
     // Require a verified Signed Entry Timestamp (SET) to cryptographically bind
     // `integratedTime` to the pinned Rekor log key before trusting it as the
     // leaf certificate verification timestamp.
-    let promise = entry
-        .inclusion_promise
-        .as_ref()
-        .ok_or_else(|| anyhow!("Rekor entry is missing a Signed Entry Timestamp"))?;
     let log_index = entry
         .log_index
         .as_ref()
@@ -527,19 +729,7 @@ fn verify_single_tlog_entry(
         .verify(set_payload.as_bytes(), &set_sig)
         .context("Rekor Signed Entry Timestamp (SET) verification failed")?;
 
-    // Whenever an inclusion proof is present, verify both the Merkle proof and
-    // its signed checkpoint (never silently skip a missing checkpoint).
-    if let Some(proof) = &entry.inclusion_proof {
-        verify_merkle_inclusion_proof(proof, &body_bytes)?;
-        let checkpoint = proof
-            .checkpoint
-            .as_ref()
-            .ok_or_else(|| anyhow!("Rekor inclusion proof is missing a signed checkpoint"))?;
-        verify_checkpoint(&checkpoint.envelope, proof, rekor_key)?;
-    }
-
-    verify_canonicalized_body(&body_bytes, leaf_der, dsse_sig, payload_sha256)?;
-    Ok(integrated_time)
+    Ok(LoggedTime::Integrated(integrated_time))
 }
 
 fn is_strict_base64(value: &str) -> bool {
@@ -721,17 +911,350 @@ fn verify_checkpoint(
     Ok(())
 }
 
-fn verify_canonicalized_body(
-    body_bytes: &[u8],
-    leaf_der: &[u8],
-    dsse_sig: &[u8],
-    payload_sha256: &str,
-) -> Result<()> {
+// ============================================================================
+// RFC 3161 timestamps: the signing time for Rekor v2 entries
+// ============================================================================
+
+/// Returns the time of the first bundle timestamp that a pinned timestamp
+/// authority signed over `signature`.
+fn verify_timestamps(
+    vm: &VerificationMaterial,
+    signature: &[u8],
+    root: &TrustedRoot<'_>,
+) -> Result<u64> {
+    let timestamps = vm
+        .timestamp_verification_data
+        .as_ref()
+        .map_or(&[][..], |data| data.rfc3161_timestamps.as_slice());
+    let mut last_error: Option<anyhow::Error> = None;
+    for timestamp in timestamps {
+        let result = BASE64
+            .decode(&timestamp.signed_timestamp)
+            .context("Invalid base64 in RFC 3161 timestamp")
+            .and_then(|der| verify_rfc3161_timestamp(&der, signature, root));
+        match result {
+            Ok(time) => return Ok(time),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| {
+        anyhow!("Rekor entry has neither a Signed Entry Timestamp nor an RFC 3161 timestamp")
+    }))
+}
+
+fn verify_rfc3161_timestamp(der: &[u8], signature: &[u8], root: &TrustedRoot<'_>) -> Result<u64> {
+    let token = parse_timestamp_response(der)?;
+
+    // The TSA signs attributes that carry the TSTInfo digest, and the TSTInfo
+    // carries the digest of the timestamped data: the DSSE signature.
+    let message_digest = parse_signed_attributes(token.signed_attrs_content)?;
+    if message_digest != token.digest_alg.digest(token.tst_info) {
+        bail!("RFC 3161 timestamp messageDigest does not match its TSTInfo");
+    }
+    let tst_info = parse_tst_info(token.tst_info)?;
+    if tst_info.imprint != tst_info.imprint_alg.digest(signature) {
+        bail!("RFC 3161 timestamp is not over the DSSE signature");
+    }
+
+    let algs: [&dyn rustls_pki_types::SignatureVerificationAlgorithm; 2] = match token.signature_alg
+    {
+        OID_ECDSA_SHA256 => [
+            webpki::ring::ECDSA_P256_SHA256,
+            webpki::ring::ECDSA_P384_SHA256,
+        ],
+        OID_ECDSA_SHA384 => [
+            webpki::ring::ECDSA_P256_SHA384,
+            webpki::ring::ECDSA_P384_SHA384,
+        ],
+        _ => bail!("Unsupported RFC 3161 timestamp signature algorithm"),
+    };
+    let time = tst_info.gen_time;
+    for tsa in root.timestamp_authorities {
+        // An authority vouches only for times inside its own validity window.
+        if !is_within(time, tsa.valid_start, tsa.valid_end) {
+            continue;
+        }
+        let leaf = CertificateDer::from(tsa.leaf);
+        let Ok(end_entity) = verify_certificate_chain(
+            &leaf,
+            &[tsa.root],
+            tsa.intermediates,
+            time,
+            EKU_TIME_STAMPING,
+        ) else {
+            continue;
+        };
+        if verify_signature_with_any(&end_entity, &algs, &token.signed_attrs, token.signature)
+            .is_ok()
+        {
+            return Ok(time);
+        }
+    }
+    bail!("RFC 3161 timestamp is not signed by a pinned timestamp authority valid at its time")
+}
+
+#[derive(Clone, Copy)]
+enum DigestAlgorithm {
+    Sha256,
+    Sha384,
+    Sha512,
+}
+
+impl DigestAlgorithm {
+    fn from_algorithm_identifier(alg_id: &[u8]) -> Result<Self> {
+        match algorithm_oid(alg_id)? {
+            OID_SHA256 => Ok(Self::Sha256),
+            OID_SHA384 => Ok(Self::Sha384),
+            OID_SHA512 => Ok(Self::Sha512),
+            _ => bail!("Unsupported digest algorithm in RFC 3161 timestamp"),
+        }
+    }
+
+    fn digest(self, data: &[u8]) -> Vec<u8> {
+        match self {
+            Self::Sha256 => Sha256::digest(data).to_vec(),
+            Self::Sha384 => Sha384::digest(data).to_vec(),
+            Self::Sha512 => Sha512::digest(data).to_vec(),
+        }
+    }
+}
+
+/// Reads an AlgorithmIdentifier's OID, allowing only absent or NULL parameters.
+fn algorithm_oid(alg_id: &[u8]) -> Result<&[u8]> {
+    let mut reader = DerReader::new(alg_id);
+    let oid = reader.expect_tag(0x06)?;
+    if reader.peek_tag() == Some(0x05) && !reader.expect_tag(0x05)?.is_empty() {
+        bail!("Invalid NULL algorithm parameters");
+    }
+    reader.ensure_empty()?;
+    Ok(oid)
+}
+
+struct TimestampToken<'a> {
+    tst_info: &'a [u8],
+    digest_alg: DigestAlgorithm,
+    /// Signed attributes re-tagged as the SET OF that the signature covers.
+    signed_attrs: Vec<u8>,
+    signed_attrs_content: &'a [u8],
+    signature_alg: &'a [u8],
+    signature: &'a [u8],
+}
+
+/// Parses a granted TimeStampResp (RFC 3161) holding a CMS SignedData token
+/// (RFC 5652) with exactly one signer.
+fn parse_timestamp_response(der: &[u8]) -> Result<TimestampToken<'_>> {
+    let mut outer = DerReader::new(der);
+    let mut response = DerReader::new(outer.expect_tag(0x30)?);
+    outer.ensure_empty()?;
+    let mut status_info = DerReader::new(response.expect_tag(0x30)?);
+    // PKIStatus granted (0) or grantedWithMods (1)
+    if !matches!(status_info.expect_tag(0x02)?, [0x00] | [0x01]) {
+        bail!("RFC 3161 timestamp response was not granted");
+    }
+    let mut content_info = DerReader::new(response.expect_tag(0x30)?);
+    response.ensure_empty()?;
+    if content_info.expect_tag(0x06)? != OID_SIGNED_DATA {
+        bail!("RFC 3161 timestamp token is not CMS SignedData");
+    }
+    let mut explicit = DerReader::new(content_info.expect_tag(0xa0)?);
+    content_info.ensure_empty()?;
+    let mut signed_data = DerReader::new(explicit.expect_tag(0x30)?);
+    explicit.ensure_empty()?;
+
+    let _version = signed_data.expect_tag(0x02)?;
+    let _digest_algorithms = signed_data.expect_tag(0x31)?;
+    let mut encap = DerReader::new(signed_data.expect_tag(0x30)?);
+    // Embedded certificates and CRLs are ignored: only pinned authorities count.
+    if signed_data.peek_tag() == Some(0xa0) {
+        signed_data.expect_tag(0xa0)?;
+    }
+    if signed_data.peek_tag() == Some(0xa1) {
+        signed_data.expect_tag(0xa1)?;
+    }
+    let mut signer_infos = DerReader::new(signed_data.expect_tag(0x31)?);
+    signed_data.ensure_empty()?;
+
+    if encap.expect_tag(0x06)? != OID_TST_INFO {
+        bail!("RFC 3161 timestamp token does not contain a TSTInfo");
+    }
+    let mut econtent = DerReader::new(encap.expect_tag(0xa0)?);
+    encap.ensure_empty()?;
+    let tst_info = econtent.expect_tag(0x04)?;
+    econtent.ensure_empty()?;
+
+    let mut signer_info = DerReader::new(signer_infos.expect_tag(0x30)?);
+    if !signer_infos.is_empty() {
+        bail!("RFC 3161 timestamp token must have exactly one signer");
+    }
+    let _version = signer_info.expect_tag(0x02)?;
+    let _sid = signer_info.read_tlv()?;
+    let digest_alg = DigestAlgorithm::from_algorithm_identifier(signer_info.expect_tag(0x30)?)?;
+    let signed_attrs_der = signer_info.expect_tag_raw(0xa0)?;
+    let signature_alg = algorithm_oid(signer_info.expect_tag(0x30)?)?;
+    let signature = signer_info.expect_tag(0x04)?;
+    if signer_info.peek_tag() == Some(0xa1) {
+        signer_info.expect_tag(0xa1)?;
+    }
+    signer_info.ensure_empty()?;
+
+    let signed_attrs_content = DerReader::new(signed_attrs_der).expect_tag(0xa0)?;
+    let mut signed_attrs = signed_attrs_der.to_vec();
+    if let Some(tag) = signed_attrs.first_mut() {
+        *tag = 0x31;
+    }
+    Ok(TimestampToken {
+        tst_info,
+        digest_alg,
+        signed_attrs,
+        signed_attrs_content,
+        signature_alg,
+        signature,
+    })
+}
+
+/// Returns the messageDigest attribute after checking the content type is TSTInfo.
+fn parse_signed_attributes(attrs: &[u8]) -> Result<&[u8]> {
+    let mut reader = DerReader::new(attrs);
+    let mut content_type = None;
+    let mut message_digest = None;
+    while !reader.is_empty() {
+        let mut attr = DerReader::new(reader.expect_tag(0x30)?);
+        let oid = attr.expect_tag(0x06)?;
+        let mut values = DerReader::new(attr.expect_tag(0x31)?);
+        attr.ensure_empty()?;
+        let slot = match oid {
+            OID_CONTENT_TYPE => (&mut content_type, 0x06),
+            OID_MESSAGE_DIGEST => (&mut message_digest, 0x04),
+            _ => continue,
+        };
+        let value = values.expect_tag(slot.1)?;
+        values.ensure_empty()?;
+        if slot.0.replace(value).is_some() {
+            bail!("RFC 3161 timestamp repeats a signed attribute");
+        }
+    }
+    if content_type != Some(OID_TST_INFO) {
+        bail!("RFC 3161 timestamp signed attributes do not name TSTInfo");
+    }
+    message_digest.ok_or_else(|| anyhow!("RFC 3161 timestamp is missing messageDigest"))
+}
+
+struct TstInfo<'a> {
+    imprint_alg: DigestAlgorithm,
+    imprint: &'a [u8],
+    gen_time: u64,
+}
+
+fn parse_tst_info(der: &[u8]) -> Result<TstInfo<'_>> {
+    let mut outer = DerReader::new(der);
+    let mut tst = DerReader::new(outer.expect_tag(0x30)?);
+    outer.ensure_empty()?;
+    if tst.expect_tag(0x02)? != [0x01] {
+        bail!("Unsupported TSTInfo version");
+    }
+    let _policy = tst.expect_tag(0x06)?;
+    let mut message_imprint = DerReader::new(tst.expect_tag(0x30)?);
+    let _serial = tst.expect_tag(0x02)?;
+    let gen_time = parse_generalized_time(tst.expect_tag(0x18)?)?;
+    // accuracy, ordering, nonce, tsa and extensions do not affect the time.
+
+    let imprint_alg =
+        DigestAlgorithm::from_algorithm_identifier(message_imprint.expect_tag(0x30)?)?;
+    let imprint = message_imprint.expect_tag(0x04)?;
+    message_imprint.ensure_empty()?;
+    Ok(TstInfo {
+        imprint_alg,
+        imprint,
+        gen_time,
+    })
+}
+
+/// Parses a DER GeneralizedTime (`YYYYMMDDHHMMSS[.f*]Z`) into Unix seconds.
+fn parse_generalized_time(raw: &[u8]) -> Result<u64> {
+    let invalid = || anyhow!("Invalid GeneralizedTime in RFC 3161 timestamp");
+    let (fields, suffix) = raw.split_at_checked(14).ok_or_else(invalid)?;
+    let suffix_ok = match suffix {
+        b"Z" => true,
+        [b'.', fraction @ .., b'Z'] => {
+            !fraction.is_empty() && fraction.iter().all(u8::is_ascii_digit)
+        }
+        _ => false,
+    };
+    if !suffix_ok || !fields.iter().all(u8::is_ascii_digit) {
+        return Err(invalid());
+    }
+    let number = |range: std::ops::Range<usize>| {
+        fields[range]
+            .iter()
+            .fold(0_u64, |acc, digit| acc * 10 + u64::from(digit - b'0'))
+    };
+    let (year, month, day) = (number(0..4), number(4..6), number(6..8));
+    let (hour, minute, second) = (number(8..10), number(10..12), number(12..14));
+    if year < 1970
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return Err(invalid());
+    }
+    // Days since 1970-01-01 in the proleptic Gregorian calendar (Howard Hinnant's days_from_civil).
+    let shifted_year = if month <= 2 { year - 1 } else { year };
+    let era = shifted_year / 400;
+    let year_of_era = shifted_year % 400;
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    Ok(days * 86_400 + hour * 3_600 + minute * 60 + second)
+}
+
+fn verify_canonicalized_body(body_bytes: &[u8], signed: &SignedContent<'_>) -> Result<()> {
     let body: RekorBody =
         serde_json::from_slice(body_bytes).context("Invalid Rekor canonicalizedBody JSON")?;
+    let SignedContent {
+        leaf_der,
+        signature: dsse_sig,
+        payload,
+        pae,
+    } = *signed;
+    let payload_sha256 = sha256_hex(payload);
 
-    match body.kind.as_str() {
-        "dsse" => {
+    match (body.kind.as_str(), body.api_version.as_str()) {
+        // Rekor v2 logs DSSE as a hashedrekord over the PAE the DSSE signature signs.
+        ("hashedrekord", "0.0.2") => {
+            let spec: RekorV2HashedRekordSpec = serde_json::from_value(body.spec)
+                .context("Invalid Rekor v2 hashedrekord entry spec")?;
+            let entry = spec.hashed_rekord_v002;
+            if !entry.data.is_sha256_of(pae) {
+                bail!("Rekor v2 hashedrekord digest does not match the DSSE envelope");
+            }
+            if !entry.signature.binds(dsse_sig, leaf_der) {
+                bail!(
+                    "Rekor v2 hashedrekord entry does not bind the signing certificate and DSSE signature"
+                );
+            }
+            Ok(())
+        }
+        ("dsse", "0.0.2") => {
+            let spec: RekorV2DsseSpec =
+                serde_json::from_value(body.spec).context("Invalid Rekor v2 dsse entry spec")?;
+            let entry = spec.dsse_v002;
+            if !entry.payload_hash.is_sha256_of(payload) {
+                bail!("Rekor v2 dsse entry payloadHash does not match DSSE payload");
+            }
+            if !entry
+                .signatures
+                .iter()
+                .any(|signature| signature.binds(dsse_sig, leaf_der))
+            {
+                bail!(
+                    "Rekor v2 dsse entry does not bind the signing certificate and DSSE signature"
+                );
+            }
+            Ok(())
+        }
+        ("dsse", _) => {
             let spec: RekorDsseSpec =
                 serde_json::from_value(body.spec).context("Invalid Rekor dsse entry spec")?;
             if spec.payload_hash.algorithm != "sha256" || spec.payload_hash.value != payload_sha256
@@ -751,7 +1274,7 @@ fn verify_canonicalized_body(
             }
             Ok(())
         }
-        "intoto" => {
+        ("intoto", _) => {
             let spec: RekorIntotoSpec =
                 serde_json::from_value(body.spec).context("Invalid Rekor intoto entry spec")?;
             let hash_matches = spec
@@ -775,7 +1298,7 @@ fn verify_canonicalized_body(
             }
             Ok(())
         }
-        other => bail!("Unsupported Rekor entry kind: {other}"),
+        (kind, version) => bail!("Unsupported Rekor entry kind: {kind} {version}"),
     }
 }
 
@@ -885,6 +1408,14 @@ impl<'a> DerReader<'a> {
             bail!("Unexpected DER tag: expected 0x{expected_tag:02x}, got 0x{tag:02x}");
         }
         Ok(value)
+    }
+
+    /// Like `expect_tag`, but returns the whole element including its header.
+    fn expect_tag_raw(&mut self, expected_tag: u8) -> Result<&'a [u8]> {
+        let start = self.bytes;
+        self.expect_tag(expected_tag)?;
+        let consumed = start.len() - self.bytes.len();
+        Ok(&start[..consumed])
     }
 
     fn ensure_empty(&self) -> Result<()> {
@@ -1096,6 +1627,20 @@ struct VerificationMaterial {
     x509_certificate_chain: Option<X509CertificateChain>,
     #[serde(default)]
     tlog_entries: Vec<TlogEntry>,
+    timestamp_verification_data: Option<TimestampVerificationData>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TimestampVerificationData {
+    #[serde(default)]
+    rfc3161_timestamps: Vec<Rfc3161Timestamp>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Rfc3161Timestamp {
+    signed_timestamp: String,
 }
 
 #[derive(Deserialize)]
@@ -1211,9 +1756,78 @@ struct InTotoDigest {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RekorBody {
+    api_version: String,
     kind: String,
     spec: serde_json::Value,
+}
+
+#[derive(Deserialize)]
+struct RekorV2HashedRekordSpec {
+    #[serde(rename = "hashedRekordV002")]
+    hashed_rekord_v002: RekorV2HashedRekord,
+}
+
+#[derive(Deserialize)]
+struct RekorV2HashedRekord {
+    data: RekorV2Hash,
+    signature: RekorV2Signature,
+}
+
+#[derive(Deserialize)]
+struct RekorV2DsseSpec {
+    #[serde(rename = "dsseV002")]
+    dsse_v002: RekorV2Dsse,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RekorV2Dsse {
+    payload_hash: RekorV2Hash,
+    #[serde(default)]
+    signatures: Vec<RekorV2Signature>,
+}
+
+#[derive(Deserialize)]
+struct RekorV2Hash {
+    algorithm: String,
+    digest: String,
+}
+
+impl RekorV2Hash {
+    fn is_sha256_of(&self, data: &[u8]) -> bool {
+        self.algorithm == "SHA2_256"
+            && BASE64
+                .decode(&self.digest)
+                .is_ok_and(|digest| digest == Sha256::digest(data).as_slice())
+    }
+}
+
+#[derive(Deserialize)]
+struct RekorV2Signature {
+    content: String,
+    verifier: RekorV2Verifier,
+}
+
+impl RekorV2Signature {
+    fn binds(&self, signature: &[u8], leaf_der: &[u8]) -> bool {
+        let sig_ok = BASE64
+            .decode(&self.content)
+            .is_ok_and(|decoded| decoded == signature);
+        let cert_ok = self.verifier.x509_certificate.as_ref().is_some_and(|cert| {
+            BASE64
+                .decode(&cert.raw_bytes)
+                .is_ok_and(|decoded| decoded == leaf_der)
+        });
+        sig_ok && cert_ok
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RekorV2Verifier {
+    x509_certificate: Option<X509Certificate>,
 }
 
 #[derive(Deserialize)]
@@ -1719,6 +2333,7 @@ mod tests {
                 fulcio_roots: &roots,
                 fulcio_intermediates: &inters,
                 tlogs: &tlogs,
+                timestamp_authorities: &[],
             };
             let expected = ExpectedProvenance {
                 version: self.expected_version,
@@ -1825,21 +2440,9 @@ mod tests {
     }
 
     #[test]
-    fn verifies_rekor_v2_ed25519_with_set_and_signed_checkpoint() {
-        let fx = build_fixture(&FixtureOverrides {
-            include_set: true,
-            include_checkpoint: true,
-            use_ed25519_rekor: true,
-            ..FixtureOverrides::default()
-        });
-        let raw = serde_json::to_vec(&fx.bundle_json).unwrap();
-        fx.verify_with(&raw, RekorAlgorithm::Ed25519).unwrap();
-    }
-
-    #[test]
     fn rejects_checkpoint_only_without_set_and_proof_without_checkpoint() {
         // Checkpoint signs only (origin, tree_size, root_hash) and NOT integratedTime,
-        // so omitting inclusionPromise leaves integratedTime unauthenticated and must fail.
+        // so without a SET or an RFC 3161 timestamp the signing time is unauthenticated.
         for use_ed25519 in [false, true] {
             let fx = build_fixture(&FixtureOverrides {
                 include_set: false,
@@ -1913,6 +2516,7 @@ mod tests {
             fulcio_roots: &roots,
             fulcio_intermediates: &inters,
             tlogs: &tlogs,
+            timestamp_authorities: &[],
         };
         assert!(
             verify_provenance_with_root(
@@ -2131,6 +2735,272 @@ mod tests {
             sha256_hex(FULCIO_INTERMEDIATE_CA_DER),
             "15d795348226b4649f750f5802592c393bee7cc53c3b86982175b7ad087efe47"
         );
+
+        let tsa = &SIGSTORE_PUBLIC_GOOD.timestamp_authorities[0];
+        let leaf = CertificateDer::from(tsa.leaf);
+        // 2026-06-15T12:00:00Z
+        verify_certificate_chain(&leaf, &[tsa.root], &[], 1_781_524_800, EKU_TIME_STAMPING)
+            .unwrap();
+        assert_eq!(
+            sha256_hex(SIGSTORE_TSA_LEAF_DER),
+            "85f927bc07ab62cac3b44356c10efc81b2c6883fda7ab9e6d870d9d13acd05b7"
+        );
+        assert_eq!(
+            sha256_hex(SIGSTORE_TSA_ROOT_DER),
+            "2aca8fea5d3ce48b01cc77076293c280e6c23ffe44034757ee7833ca9f45d633"
+        );
+    }
+
+    /// Runs `f` with the staging trust root the sigstore-conformance Rekor v2
+    /// bundles were signed with (production has no Rekor v2 sample yet), with the
+    /// timestamp authority's validity window replaced by `tsa_window`.
+    fn with_staging_root<R>(
+        tsa_window: (u64, Option<u64>),
+        f: impl FnOnce(&TrustedRoot<'_>) -> R,
+    ) -> R {
+        let trust: serde_json::Value =
+            serde_json::from_str(include_str!("testdata/rekor-v2/staging-trusted-root.json"))
+                .unwrap();
+        let chain = |value: &serde_json::Value| -> Vec<Vec<u8>> {
+            value["certChain"]["certificates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|cert| BASE64.decode(cert["rawBytes"].as_str().unwrap()).unwrap())
+                .collect()
+        };
+        let cas: Vec<Vec<Vec<u8>>> = trust["certificateAuthorities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(chain)
+            .collect();
+        let fulcio_roots: Vec<&[u8]> = cas.iter().map(|c| c.last().unwrap().as_slice()).collect();
+        let fulcio_intermediates: Vec<&[u8]> = cas
+            .iter()
+            .flat_map(|c| &c[..c.len() - 1])
+            .map(Vec::as_slice)
+            .collect();
+
+        let tlog_keys: Vec<(String, [u8; 32], RekorAlgorithm, Vec<u8>)> = trust["tlogs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tlog| {
+                let spki = BASE64
+                    .decode(tlog["publicKey"]["rawBytes"].as_str().unwrap())
+                    .unwrap();
+                let (algorithm, raw_len) = match tlog["publicKey"]["keyDetails"].as_str().unwrap() {
+                    "PKIX_ED25519" => (RekorAlgorithm::Ed25519, 32),
+                    "PKIX_ECDSA_P256_SHA_256" => (RekorAlgorithm::EcdsaP256Sha256, 65),
+                    other => panic!("unexpected key type {other}"),
+                };
+                let origin = tlog["baseUrl"].as_str().unwrap();
+                let key_id = BASE64
+                    .decode(tlog["logId"]["keyId"].as_str().unwrap())
+                    .unwrap();
+                (
+                    origin.strip_prefix("https://").unwrap().to_owned(),
+                    key_id.try_into().unwrap(),
+                    algorithm,
+                    spki[spki.len() - raw_len..].to_vec(),
+                )
+            })
+            .collect();
+        let tlogs: Vec<RekorLogKey<'_>> = tlog_keys
+            .iter()
+            .map(|(origin, key_id, algorithm, public_key)| RekorLogKey {
+                origin,
+                key_id: *key_id,
+                algorithm: *algorithm,
+                public_key,
+                valid_start: 0,
+                valid_end: None,
+            })
+            .collect();
+
+        let tsa_chains: Vec<Vec<Vec<u8>>> = trust["timestampAuthorities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(chain)
+            .collect();
+        let tsa_intermediates: Vec<Vec<&[u8]>> = tsa_chains
+            .iter()
+            .map(|c| c[1..c.len() - 1].iter().map(Vec::as_slice).collect())
+            .collect();
+        let timestamp_authorities: Vec<TimestampAuthority<'_>> = tsa_chains
+            .iter()
+            .zip(&tsa_intermediates)
+            .map(|(c, intermediates)| TimestampAuthority {
+                leaf: &c[0],
+                intermediates,
+                root: c.last().unwrap(),
+                valid_start: tsa_window.0,
+                valid_end: tsa_window.1,
+            })
+            .collect();
+
+        let root = TrustedRoot {
+            fulcio_roots: &fulcio_roots,
+            fulcio_intermediates: &fulcio_intermediates,
+            tlogs: &tlogs,
+            timestamp_authorities: &timestamp_authorities,
+        };
+        f(&root)
+    }
+
+    fn verify_with_staging_root(
+        bundle_json: &serde_json::Value,
+        tsa_window: (u64, Option<u64>),
+    ) -> Result<Vec<u8>> {
+        let bundle: SigstoreBundle = serde_json::from_value(bundle_json.clone()).unwrap();
+        let envelope = bundle.dsse_envelope.as_ref().unwrap();
+        let payload = BASE64.decode(&envelope.payload).unwrap();
+        with_staging_root(tsa_window, |root| {
+            verify_signed_envelope(&bundle, envelope, &payload, root)
+        })
+    }
+
+    fn signed_timestamp_der(bundle: &serde_json::Value) -> Vec<u8> {
+        let timestamp = &bundle["verificationMaterial"]["timestampVerificationData"]["rfc3161Timestamps"]
+            [0]["signedTimestamp"];
+        BASE64.decode(timestamp.as_str().unwrap()).unwrap()
+    }
+
+    fn with_signed_timestamp(bundle: &serde_json::Value, der: &[u8]) -> serde_json::Value {
+        let mut bundle = bundle.clone();
+        bundle["verificationMaterial"]["timestampVerificationData"]["rfc3161Timestamps"][0]["signedTimestamp"] =
+            serde_json::Value::String(BASE64.encode(der));
+        bundle
+    }
+
+    fn conformance_bundle(name: &str) -> serde_json::Value {
+        let json = match name {
+            "happy" => include_str!("testdata/rekor-v2/dsse-happy-path.json"),
+            "invalid-sig" => include_str!("testdata/rekor-v2/dsse-invalid-sig_fail.json"),
+            "mismatch-envelope" => {
+                include_str!("testdata/rekor-v2/dsse-mismatch-envelope_fail.json")
+            }
+            "mismatch-sig" => include_str!("testdata/rekor-v2/dsse-mismatch-sig_fail.json"),
+            other => panic!("unknown conformance bundle {other}"),
+        };
+        serde_json::from_str(json).unwrap()
+    }
+
+    const ANY_TIME: (u64, Option<u64>) = (0, None);
+
+    #[test]
+    fn verifies_a_real_rekor_v2_bundle_by_its_rfc3161_timestamp() {
+        // Rekor v2 entries have no integratedTime and no Signed Entry Timestamp.
+        let bundle = conformance_bundle("happy");
+        let entry = &bundle["verificationMaterial"]["tlogEntries"][0];
+        assert!(entry.get("integratedTime").is_none());
+        assert!(entry.get("inclusionPromise").is_none());
+
+        let leaf = verify_with_staging_root(&bundle, ANY_TIME).unwrap();
+        let bundle_cert = bundle["verificationMaterial"]["certificate"]["rawBytes"]
+            .as_str()
+            .unwrap();
+        assert_eq!(leaf, BASE64.decode(bundle_cert).unwrap());
+    }
+
+    #[test]
+    fn rejects_real_rekor_v2_bundles_whose_signature_does_not_match_the_log() {
+        for name in ["invalid-sig", "mismatch-envelope", "mismatch-sig"] {
+            assert!(
+                verify_with_staging_root(&conformance_bundle(name), ANY_TIME).is_err(),
+                "{name} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn rekor_v2_entries_need_a_pinned_timestamp_and_an_inclusion_proof() {
+        let happy = conformance_bundle("happy");
+
+        let mut no_timestamp = happy.clone();
+        no_timestamp["verificationMaterial"]
+            .as_object_mut()
+            .unwrap()
+            .remove("timestampVerificationData");
+        let error = verify_with_staging_root(&no_timestamp, ANY_TIME).unwrap_err();
+        assert!(format!("{error:#}").contains("RFC 3161"), "{error:#}");
+
+        // The timestamp is over the DSSE signature and signed by the pinned TSA.
+        let der = signed_timestamp_der(&happy);
+        let dsse_sig = BASE64
+            .decode(
+                happy["dsseEnvelope"]["signatures"][0]["sig"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap();
+        with_staging_root(ANY_TIME, |root| {
+            assert_eq!(
+                verify_rfc3161_timestamp(&der, &dsse_sig, root).unwrap(),
+                1_778_700_213
+            );
+            let error = verify_rfc3161_timestamp(&der, b"another signature", root).unwrap_err();
+            assert!(error.to_string().contains("not over the DSSE signature"));
+        });
+
+        // Moving genTime by one second no longer matches the signed TSTInfo digest.
+        let mut moved_time = der.clone();
+        let at = moved_time
+            .windows(15)
+            .position(|window| window == b"20260513192333Z")
+            .unwrap();
+        moved_time[at + 13] = b'4';
+        let error = verify_with_staging_root(&with_signed_timestamp(&happy, &moved_time), ANY_TIME)
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("messageDigest"), "{error:#}");
+
+        // The TSA's signature over the signed attributes is the token's last field.
+        let mut forged = der;
+        *forged.last_mut().unwrap() ^= 0x01;
+        let error = verify_with_staging_root(&with_signed_timestamp(&happy, &forged), ANY_TIME)
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("pinned timestamp authority"),
+            "{error:#}"
+        );
+
+        // 2026-05-13T19:23:33Z is genTime: the TSA must be trusted at that moment.
+        let gen_time = 1_778_700_213;
+        verify_with_staging_root(&happy, (gen_time, Some(gen_time))).unwrap();
+        assert!(verify_with_staging_root(&happy, (0, Some(gen_time - 1))).is_err());
+        assert!(verify_with_staging_root(&happy, (gen_time + 1, None)).is_err());
+
+        let mut no_proof = happy;
+        no_proof["verificationMaterial"]["tlogEntries"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("inclusionProof");
+        assert!(verify_with_staging_root(&no_proof, ANY_TIME).is_err());
+    }
+
+    #[test]
+    fn generalized_time_converts_to_unix_seconds() {
+        assert_eq!(parse_generalized_time(b"19700101000000Z").unwrap(), 0);
+        assert_eq!(
+            parse_generalized_time(b"20260513192333Z").unwrap(),
+            1_778_700_213
+        );
+        assert_eq!(
+            parse_generalized_time(b"20240229235959.125Z").unwrap(),
+            1_709_251_199
+        );
+        for bad in [
+            &b"20260513192333"[..],
+            b"2026051319233Z",
+            b"20261313192333Z",
+            b"20260513246033Z",
+            b"20260513192333.Z",
+            b"20260513192333+0100",
+        ] {
+            assert!(parse_generalized_time(bad).is_err());
+        }
     }
 
     #[test]
