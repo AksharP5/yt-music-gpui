@@ -149,7 +149,8 @@ fn radio_page_without_playable_rows_ends_autoplay() -> Result<()> {
             view.account = None;
             view.account_operation = None;
             view.startup_settled = false;
-            view.player = None;
+            let (player, _requests) = crate::player::record_play_requests();
+            view.player = Some(player);
             view.library.autoplay = true;
             let (jobs, pending) = async_channel::bounded(1);
             view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
