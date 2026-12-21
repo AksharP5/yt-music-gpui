@@ -3629,6 +3629,61 @@ fn a_scrolled_up_next_autoscrolls_only_at_its_visible_top_edge() -> Result<()> {
 
 #[test]
 #[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
+fn removing_a_row_above_the_playing_song_keeps_up_next_in_place() -> Result<()> {
+    fn offset(music: &Music) -> gpui::Pixels {
+        music
+            .player_page
+            .queue_scroll
+            .0
+            .borrow()
+            .base_handle
+            .offset()
+            .y
+    }
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|music, _, cx| {
+            music
+                .library
+                .queue
+                .replace(crate::app::sync::tests::page(30, false).tracks(), 20);
+            music.toggle_player_page(cx);
+            music.select_player_tab(PlayerTab::UpNext, cx);
+        });
+        ui.frame().await;
+        ui.update(|music, _, cx| {
+            assert!(
+                offset(music) < px(0.),
+                "Up next must open at the playing song"
+            );
+            music
+                .player_page
+                .queue_scroll
+                .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
+            cx.notify();
+        });
+        ui.frame().await;
+        let playing = ui.update(|music, _, cx| {
+            assert_eq!(offset(music), px(0.));
+            let playing = music.library.queue.current().unwrap().id.clone();
+            music.remove_queue_track(3, cx);
+            playing
+        });
+        ui.frame().await;
+        ui.update(|music, _, _| {
+            assert_eq!(music.library.queue.index, Some(19));
+            assert_eq!(music.library.queue.current().unwrap().id, playing);
+            assert_eq!(
+                offset(music),
+                px(0.),
+                "Up next must stay where the user is editing it"
+            );
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
 fn song_and_video_select_the_requested_mode_and_escape_dismisses_help_first() -> Result<()> {
     use crate::app::{PlaybackJobs, PlaybackQuery};
     use crate::watch::{MediaPair, WatchMode};

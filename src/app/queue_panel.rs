@@ -1055,14 +1055,18 @@ impl Music {
         let (Some(index), Some(current)) = (queue.index, queue.current()) else {
             return;
         };
-        let followed = &mut self.player_page.followed;
-        if followed
-            .as_ref()
-            .is_some_and(|(row, id)| *row == index && *id == current.id)
-        {
+        let previous = self
+            .player_page
+            .followed
+            .replace((index, current.id.clone()));
+        // Removing or moving a row above the song shifts its index without starting
+        // another song. Only a different song, or another copy of it, is followed.
+        if previous.is_some_and(|(row, id)| {
+            id == current.id
+                && (row == index || queue.tracks.get(row).is_none_or(|track| track.id != id))
+        }) {
             return;
         }
-        *followed = Some((index, current.id.clone()));
         let scroll = self.player_page.queue_scroll.0.borrow();
         // A scroll asked for this frame, such as opening the page or moving focus, wins.
         // The stacked page, which scrolls as a whole on the web, doesn't follow at all.
