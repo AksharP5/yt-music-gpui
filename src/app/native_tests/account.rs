@@ -2123,3 +2123,135 @@ fn a_confirmed_delete_leaves_only_the_deleted_playlist_page() -> Result<()> {
         });
     })
 }
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn dialogs_say_an_edit_waits_for_the_reconnect_it_started() -> Result<()> {
+    use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point};
+    const RECONNECTING: &str = "Reconnecting your account. Try again once it's connected.";
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let (sender, commands) = async_channel::unbounded();
+        let failed_reconnect = move |view: &mut Music| {
+            view.account_operation = Some(AccountOperation::RefreshFailed { resume: None });
+            view.error = None;
+            while commands.try_recv().is_ok() {}
+        };
+        let reconnecting = |view: &Music, dialog: &str| {
+            assert!(
+                matches!(
+                    view.account_operation,
+                    Some(AccountOperation::Refreshing { .. })
+                ),
+                "{dialog} must start the reconnect"
+            );
+            assert_eq!(
+                view.error.as_deref(),
+                Some(RECONNECTING),
+                "{dialog} must say why it stayed open"
+            );
+        };
+        ui.update(|view, _, cx| {
+            view.account_commands = sender;
+            view.navigate(Route::Browse(BrowseLink::new("VLPLmine", "Mine")), cx);
+            super::navigation::reply(view, crate::app::sync::tests::page(2, false), cx);
+            view.page.title = "Mine".into();
+            view.page.editable = true;
+            view.page.privacy = Some("PRIVATE".into());
+            view.rebuild_rows();
+        });
+        ui.frame().await;
+        ui.update(|view, window, cx| {
+            failed_reconnect(view);
+            view.playlist_form(true, Vec::new(), window, cx);
+        });
+        ui.frame().await;
+        // Enter in the title saves the form.
+        ui.key("enter").await;
+        ui.update(|view, _, _| {
+            assert!(matches!(
+                view.overlay_kind(),
+                Some(Overlay::PlaylistForm { .. })
+            ));
+            reconnecting(view, "Save in the playlist form");
+        });
+        ui.frame().await;
+        super::render::capture_frame(window, ui.cx, "reconnect-playlist-form");
+
+        ui.update(|view, window, cx| {
+            view.close_overlay(window, cx);
+            failed_reconnect(view);
+            view.delete_playlist_prompt(window, cx);
+        });
+        ui.frame().await;
+        for key in ["shift-tab", "shift-tab", "enter"] {
+            ui.key(key).await;
+        }
+        ui.update(|view, _, _| {
+            assert!(matches!(
+                view.overlay_kind(),
+                Some(Overlay::DeletePlaylist { .. })
+            ));
+            reconnecting(view, "Delete playlist");
+        });
+        super::render::capture_frame(window, ui.cx, "reconnect-delete-playlist");
+
+        ui.update(|view, window, cx| {
+            view.close_overlay(window, cx);
+            failed_reconnect(view);
+            view.sidebar_playlists = vec![crate::catalog::Collection {
+                id: "VLPLother".into(),
+                title: "Other".into(),
+                subtitle: String::new(),
+                thumbnail: None,
+                details: crate::catalog::CollectionDetails {
+                    editable: true,
+                    ..Default::default()
+                },
+            }];
+            view.playlist_picker(view.page.tracks()[..1].to_vec(), window, cx);
+        });
+        ui.frame().await;
+        let position = ui.update(|view, _, _| {
+            let scroll = view.picker_scroll.0.borrow();
+            let bounds = scroll.base_handle.bounds();
+            let row_height = scroll.last_item_size.unwrap().item.height;
+            point(bounds.center().x, bounds.top() + row_height / 2.)
+        });
+        for event in [
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: None,
+                modifiers: Default::default(),
+            }),
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Default::default(),
+                click_count: 1,
+            }),
+        ] {
+            ui.cx
+                .update_window(window.into(), |_, window, cx| {
+                    window.dispatch_event(event, cx);
+                })
+                .unwrap();
+        }
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            let Some(Overlay::PlaylistPicker { error, .. }) = view.overlay_kind() else {
+                panic!("Save to playlist must stay open");
+            };
+            assert_eq!(error.as_deref(), Some(RECONNECTING));
+        });
+        super::render::capture_frame(window, ui.cx, "reconnect-save-to-playlist");
+    })
+}

@@ -577,7 +577,20 @@ impl Music {
             self.error = None;
             self.next_session_refresh = None;
             self.refresh_session(true, cx);
-            return false;
+        }
+        match self.account_operation {
+            // The dialog that sent the edit stays open, so it says why. Once connected,
+            // the reconnect asks for the edit again.
+            Some(AccountOperation::Refreshing { .. }) => {
+                self.refresh_session(true, cx);
+                self.error =
+                    Some("Reconnecting your account. Try again once it's connected.".into());
+                cx.notify();
+                return false;
+            }
+            // The reconnect could not start and already says so.
+            Some(AccountOperation::RefreshFailed { .. }) => return false,
+            _ => {}
         }
         if self.account_operation.is_some() {
             self.error = Some("Finish the account change before saving edits.".into());
