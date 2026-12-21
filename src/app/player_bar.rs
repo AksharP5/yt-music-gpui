@@ -745,7 +745,10 @@ impl Music {
                         match key {
                             SliderKey::Step(seconds) => view.seek_by(seconds, cx),
                             SliderKey::Start => view.seek_current(0., cx),
-                            SliderKey::End => view.seek_current(duration, cx),
+                            // Like a drag or a step, End needs the song's length, or it would
+                            // restart the song.
+                            SliderKey::End if duration > 0. => view.seek_current(duration, cx),
+                            SliderKey::End => {}
                         }
                     }))
                     .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
