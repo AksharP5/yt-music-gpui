@@ -105,13 +105,13 @@ On Linux, `bin/test-native` loads the bundled Roboto before system fonts so a di
 ```sh
 bin/test-native                    # every native test except the two timing measurements below
 bin/test-native --offline          # also skip the tests that reach YouTube
-bin/test-native --offline --shard 2/4  # only every fourth of those, starting with the second
+bin/test-native --offline --shard 2/8  # only every eighth of those, starting with the second
 bin/test-native app::native_tests::search::tab_reaches_the_clear_button
 ```
 
 Each run's files, including screenshots from the render checks, stay in the `/tmp/yt-music-native.*` directory it prints. Remove them when you are done.
 
-CI runs `bin/test-native --offline` on every pull request in a virtual display, split across four machines with `--shard K/4`. YouTube blocks GitHub's runners, so the tests that play, read or download from YouTube are listed in `bin/test-native` and run only locally. Add a new test to that list if it needs YouTube.
+CI runs `bin/test-native --offline` on every pull request in a virtual display, split across eight machines with `--shard K/8`. YouTube blocks GitHub's runners, so the tests that play, read or download from YouTube are listed in `bin/test-native` and run only locally. Add a new test to that list if it needs YouTube.
 
 ### Performance checks
 
@@ -134,7 +134,7 @@ The Linux performance job in CI compares the pull request with its base commit o
 - how many requests the fast lookup sends between Play and mpv opening the stream, for a prepared play, the first unprepared play and a later one (`measure_play_requests`, against a local server),
 - launch to the first frame and to the first Home frame, and memory on a settled Home. The app is built with `--cfg ytm_perf`, which prints frame timestamps and reads Home from the fixture in `YTM_PERF_HOME`. It runs under a private bus, with every connection sent to a closed port.
 
-It fails when the binary grows past the budget in `bin/performance-budget.json` or a play sends more requests, and warns on playback timing regressions, since shared runners vary. Release builds use `codegen-units = 1` and `lto = "fat"` (`[profile.bench]` sets `lto = false` so the unit-test harness stays fast in CI). Memory and startup times are reported, not gated: CI renders in software in Xvfb. Reproduce it with `bin/check-performance BASE_COMMIT`, optionally passing the reviewed yt-dlp zipapp as a second argument to skip the download. Startup is measured only when `DISPLAY` is set; the launches open windows on that display.
+It fails when the binary grows past the budget in `bin/performance-budget.json` or a play sends more requests, and warns on playback timing regressions, since shared runners vary. Release builds use `codegen-units = 1` and `lto = "fat"` (`[profile.bench]` sets `lto = false` and `codegen-units = 16` so CI's unit-test harness and reported-only `ytm_perf` startup binary build quickly). Memory and startup times are reported, not gated: CI renders in software in Xvfb. Reproduce it with `bin/check-performance BASE_COMMIT`, optionally passing the reviewed yt-dlp zipapp as a second argument to skip the download. Startup is measured only when `DISPLAY` is set; the launches open windows on that display.
 
 ## Run an isolated instance
 
