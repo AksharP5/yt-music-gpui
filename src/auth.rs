@@ -871,7 +871,12 @@ impl AccountProcess {
     fn spawn(command: &mut Command) -> Result<Self> {
         // Account helpers run only where sign-in is available.
         #[cfg(unix)]
-        exit_with_parent(command, libc::SIGTERM);
+        {
+            // The browser reader starts secret-tool and kwallet-query, which
+            // must stop with it when sign-in is cancelled or times out.
+            std::os::unix::process::CommandExt::process_group(command, 0);
+            exit_with_parent(command, libc::SIGTERM);
+        }
         Ok(Self(
             command
                 .spawn()
@@ -905,6 +910,12 @@ impl Drop for AccountProcess {
         if self.0.try_wait().ok().flatten().is_some() {
             return;
         }
+        // The unreaped helper still holds its process group's ID.
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(-(self.0.id() as libc::pid_t), libc::SIGKILL)
+        };
+        #[cfg(not(unix))]
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
@@ -1677,6 +1688,45 @@ mod tests {
         assert_eq!(
             std::io::Error::last_os_error().raw_os_error(),
             Some(libc::ECHILD)
+        );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn cancelling_a_helper_also_stops_the_keyring_lookup_it_started() {
+        let directory = tempfile::tempdir().unwrap();
+        let pid_file = directory.path().join("lookup.pid");
+        let operation = Arc::new(Operation::default());
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "sleep 30 & echo $! > \"$0\"; wait"])
+            .arg(&pid_file);
+        let cancel = {
+            let operation = operation.clone();
+            let pid_file = pid_file.clone();
+            thread::spawn(move || {
+                while !fs::read_to_string(&pid_file).is_ok_and(|pid| pid.ends_with('\n')) {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                operation.cancel();
+            })
+        };
+        let error = AccountProcess::output(&mut command, Some(&operation), Duration::from_secs(10))
+            .unwrap_err();
+        cancel.join().unwrap();
+        assert!(error.to_string().contains("cancelled"));
+        let lookup: libc::pid_t = fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while unsafe { libc::kill(lookup, 0) } == 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_ne!(
+            unsafe { libc::kill(lookup, 0) },
+            0,
+            "the lookup outlived its helper"
         );
     }
     #[cfg(unix)]
