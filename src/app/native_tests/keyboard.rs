@@ -168,6 +168,32 @@ fn menu_keys_open_a_focused_autoplay_songs_menu() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn a_modified_key_cancels_a_pending_navigation_shortcut() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            view.account = None;
+            view.navigate(Route::Home, cx);
+        });
+        ui.frame().await;
+        for key in ["shift-h", "ctrl-shift-right", "alt-x"] {
+            ui.key("g").await;
+            ui.key(key).await;
+            ui.key("e").await;
+            ui.update(|view, _, _| {
+                assert!(
+                    matches!(destination(view), Route::Home),
+                    "G, {key}, E must stay on Home"
+                );
+            });
+        }
+        ui.key("g").await;
+        ui.key("e").await;
+        ui.update(|view, _, _| assert!(matches!(destination(view), Route::Explore)));
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn tab_in_up_next_cancels_a_pending_navigation_shortcut() -> anyhow::Result<()> {
     use crate::app::{player_page::PlayerTab, sync::tests::page};
 
