@@ -835,9 +835,15 @@ fn install_release_with(
         bail!("The installed yt-music-gpui binary was modified outside the installer.");
     }
 
+    // The staged binary runs its own version check, and /tmp is often mounted noexec.
+    // Stage in the private folder, in the home folder beside the installed app.
+    let private = paths
+        .manifest
+        .parent()
+        .ok_or_else(|| anyhow!("Install manifest has no parent directory"))?;
     let stage = tempfile::Builder::new()
-        .prefix("yt-music-update-")
-        .tempdir()
+        .prefix(".yt-music-update-")
+        .tempdir_in(private)
         .context("Could not create private staging directory")?;
     fs::set_permissions(stage.path(), fs::Permissions::from_mode(0o700))?;
 
@@ -1158,6 +1164,12 @@ mod tests {
             *seen_commit_clone.lock().unwrap() = target.commit_sha.to_owned();
             Ok(())
         };
+        let private = paths.manifest.parent().unwrap().to_path_buf();
+        // /tmp can be mounted noexec, so the staged binary must run from the home folder.
+        let verify_binary = |stage: &Path, bytes: &[u8], version: Version| {
+            assert!(stage.starts_with(&private), "{}", stage.display());
+            verify_staged_binary(stage, bytes, version)
+        };
         let mut write_file = atomic_write_safe;
         let mut hooks = InstallHooks {
             client: &client,
@@ -1167,11 +1179,18 @@ mod tests {
             path_env: std::env::var_os("PATH"),
             verify_provenance: &verify_prov,
             verify_libraries: &|| Ok(()),
-            verify_binary: &verify_staged_binary,
+            verify_binary: &verify_binary,
             write_file: &mut write_file,
         };
 
         install_release_with(&paths, v(0, 2, 54), &mut hooks).unwrap();
+
+        let leftovers: Vec<_> = fs::read_dir(&private)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().starts_with(".yt-music-update-"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
 
         assert_eq!(*seen_commit.lock().unwrap(), commit_sha);
         assert_eq!(fs::read(&bin).unwrap(), new_bin);

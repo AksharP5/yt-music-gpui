@@ -160,8 +160,12 @@ def fixture_home(path):
     ]}}}))
 
 
-def launch(app, home, fixture, directory):
-    """Start the app with the fixture Home and no network, then time its frames and memory."""
+def launch(app, home, fixture, directory, shaders):
+    """Start the app with the fixture Home and no network, then time its frames and memory.
+
+    The profile in `directory` is fresh, but Mesa's shader cache in `shaders` is kept across
+    launches, as it is on a user's machine. Recompiling GPUI's shaders in software takes about
+    300 ms and 20 MiB, enough to hide a real regression."""
     data = directory / "data"
     (data / "yt-music-gpui").mkdir(parents=True)
     (data / "yt-music-gpui" / "library.json").write_text('{"volume":0}')
@@ -174,7 +178,7 @@ def launch(app, home, fixture, directory):
     dead = "http://127.0.0.1:9"
     env.update(
         HOME=str(home), XDG_DATA_HOME=str(data), XDG_CACHE_HOME=str(directory / "cache"),
-        XDG_RUNTIME_DIR=str(runtime), YTM_PERF_HOME=str(fixture),
+        XDG_RUNTIME_DIR=str(runtime), YTM_PERF_HOME=str(fixture), MESA_SHADER_CACHE_DIR=str(shaders),
         HTTP_PROXY=dead, HTTPS_PROXY=dead, ALL_PROXY=dead, NO_PROXY="",
         http_proxy=dead, https_proxy=dead, all_proxy=dead, no_proxy="",
     )
@@ -231,18 +235,25 @@ def measure_startup(apps, home, scratch):
     fixture_home(fixture)
     samples = {name: {} for name in apps}
     marked = set(apps)
-    for run in range(STARTUP_RUNS):
+    # Each build gets its own shader cache, since a change can alter the shaders, and one unrecorded
+    # launch to fill it.
+    shaders = {name: scratch / f"{name}-shaders" for name in apps}
+    for folder in shaders.values():
+        folder.mkdir()
+    for run in range(-1, STARTUP_RUNS):
         order = list(apps) if run % 2 == 0 else list(reversed(apps))
         for name in filter(marked.__contains__, order):
             # The app keeps its private runtime in RAM, so the whole profile lives there.
             directory = Path(tempfile.mkdtemp(prefix="yt-music-ci.", dir="/dev/shm"))
-            measured = launch(apps[name], home, fixture, directory)
+            measured = launch(apps[name], home, fixture, directory, shaders[name])
             if not measured:
                 # Most likely a base from before the startup marks: launching it again tells nothing.
                 marked.discard(name)
                 log = (directory / "stderr").read_text(errors="replace").splitlines()[-15:]
                 print(f"The {name} build printed no startup marks. Its last output:", *log, sep="\n")
             shutil.rmtree(directory)
+            if run < 0:
+                continue
             for key, value in measured.items():
                 samples[name].setdefault(key, []).append(value)
     return {
