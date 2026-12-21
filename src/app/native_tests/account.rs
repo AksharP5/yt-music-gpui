@@ -139,6 +139,65 @@ fn renew(
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn renewing_the_session_keeps_saved_pages_opening_at_once() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        let album = Route::Browse(BrowseLink::new("MPREdisk", "Disk album"));
+        let (sender, commands) = async_channel::unbounded();
+        let renewed = async |ui: &mut super::NativeWindow<'_>, name: &'static str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            ui.update(|view, window, cx| {
+                view.next_session_refresh = None;
+                renew(view, session(name), &commands, window, cx);
+            });
+            loop {
+                ui.frame().await;
+                if ui.update(|view, _, _| view.account_operation.is_none()) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "Synthetic renewal stalled");
+            }
+            ui.update(|view, _, cx| {
+                view.navigate(album.clone(), cx);
+                view.route == album
+            })
+        };
+        ui.update(|view, _, cx| {
+            view.account_commands = sender.clone();
+            *view.session.write().unwrap() = Some(view.account.as_ref().unwrap().session.clone());
+            view.player = Some(muted_player());
+            view.navigate(album.clone(), cx);
+            super::navigation::reply(view, crate::app::sync::tests::page(2, false), cx);
+            view.navigate(Route::Explore, cx);
+        });
+        assert!(
+            renewed(&mut ui, "renewed-disk").await,
+            "Renewal changes no saved page, so the album opens from disk at once"
+        );
+        ui.update(|view, _, cx| {
+            assert!(view.sync.page_from_disk);
+            view.navigate(Route::Explore, cx);
+            assert!(matches!(view.route, Route::Explore));
+            assert!(view.mutate(
+                Mutation::SongLibrary {
+                    track: track("in-flight"),
+                    save: true,
+                },
+                cx
+            ));
+            assert!(
+                std::iter::from_fn(|| commands.try_recv().ok())
+                    .any(|command| matches!(command, account::Command::Apply { .. }))
+            );
+        });
+        assert!(
+            !renewed(&mut ui, "renewed-with-edit").await,
+            "An edit in flight during renewal may have landed, so the album waits for its read"
+        );
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn renewed_session_preserves_loaded_rows_and_can_continue_them() -> Result<()> {
     super::navigation::check_cache_window(async |mut ui| {
         let next = session("renewed-navigation");
@@ -308,16 +367,12 @@ fn renewed_session_preserves_loaded_rows_and_can_continue_them() -> Result<()> {
                 Route::Browse(BrowseLink::new("VLrenewed", "Renewed playlist")),
                 cx,
             );
-            assert!(
-                view.pending_navigation.is_some()
-                    && view
-                        .catalog_requests
-                        .is_loading(crate::app::CatalogTarget::Page),
-                "A new visit must fetch its own first page after renewal"
-            );
+            // Renewal changes no saved page, so the visit opens its saved copy, which
+            // keeps no continuation, and reads its first page under the renewed session.
+            assert!(view.sync.page_from_disk && view.page.continuation.is_none());
             assert!(matches!(
                 super::navigation::reply(view, fresh, cx),
-                crate::app::Query::Browse(_)
+                crate::app::Query::Revalidate(_)
             ));
             view.prefetch_page(100, 100, 0, cx);
             let job = view.catalog_requests.pending.try_recv().unwrap();
