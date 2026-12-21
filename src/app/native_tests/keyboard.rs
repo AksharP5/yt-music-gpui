@@ -3571,6 +3571,69 @@ fn enter_on_a_shelf_arrow_focuses_the_card_it_brings_in() -> anyhow::Result<()> 
     })
 }
 
+/// Quick picks and other song shelves scroll by columns of rows. Enter on Next focuses the
+/// first song of the column it brought in, as a card shelf focuses its card.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn enter_on_a_song_shelf_arrow_focuses_the_song_it_brings_in() -> anyhow::Result<()> {
+    use crate::app::CatalogTarget;
+    use crate::app::sync::tests::page;
+    use gpui::{px, size};
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            window.resize(size(px(1280.), px(800.)));
+            view.route = Route::Home;
+            view.page = page(40, false);
+            view.player_open = false;
+            view.error = None;
+            view.shelf_scroll.clear();
+            view.catalog_requests.cancel(CatalogTarget::Page);
+            view.rebuild_rows();
+            cx.notify();
+        });
+        let mut row = None;
+        for _ in 0..10 {
+            ui.frame().await;
+            row = ui.update(|view, _, _| {
+                view.shelf_scroll
+                    .get(&0)
+                    .and_then(|shelf| shelf.bounds_for_item(0))
+            });
+            if row.is_some() {
+                break;
+            }
+        }
+        let row = row.expect("the shelf is drawn");
+        // Pressed past the first song's title and released off it: the row keeps focus.
+        let song = point(row.left() + px(180.), row.top() + px(24.));
+        ui.press(song).await;
+        ui.release(point(px(2.), px(2.)));
+        ui.frame().await;
+        let first_song = ui.update(|_, window, cx| window.focused(cx).unwrap());
+
+        ui.key("shift-tab").await;
+        let next = ui.update(|view, window, cx| {
+            assert_eq!(view.shelf_scroll[&0].offset().x, px(0.));
+            window.focused(cx).unwrap()
+        });
+        assert_ne!(next, first_song, "Shift-Tab reaches the shelf's Next arrow");
+        ui.key("enter").await;
+        ui.frame().await;
+        ui.update(|view, window, cx| {
+            assert!(
+                view.shelf_scroll[&0].offset().x < px(0.),
+                "Next scrolls the shelf"
+            );
+            let focused = window.focused(cx).unwrap();
+            assert_ne!(focused, next, "focus leaves the arrow");
+            assert_ne!(focused, first_song, "for a song further along");
+            assert_ne!(focused, view.focus);
+            assert_eq!(view.card_focus, None);
+        });
+    })
+}
+
 /// As on the web, Enter on a page control past an open sign-in prompt works the control and
 /// closes the prompt, back on its opener, as a click there would. A prompt or menu the
 /// control opens stays.

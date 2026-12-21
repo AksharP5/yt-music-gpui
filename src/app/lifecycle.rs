@@ -100,7 +100,7 @@ pub(in crate::app) fn open(
 ) -> anyhow::Result<WindowHandle<Music>> {
     // The close rules below decide when to quit, on every platform.
     cx.set_quit_mode(QuitMode::Explicit);
-    let (display_id, bounds) = saved_window(cx).unwrap_or_else(|| (None, centered(cx)));
+    let (display_id, bounds) = placement(cx);
     let window = cx.open_window(window_options(display_id, bounds), |window, cx| {
         cx.new(|cx| {
             let mut music = build(window, cx);
@@ -195,6 +195,12 @@ pub(in crate::app) fn reopened_window(
         .bounds
         .contains(&bounds.center())
         .then(|| (screen.id, saved.window_bounds(bounds)))
+}
+
+/// Where the window opens, at launch and after it closed: where it was last saved, or
+/// centered when that display is gone. Bounds are relative to their display on macOS.
+fn placement(cx: &App) -> (Option<DisplayId>, WindowBounds) {
+    saved_window(cx).unwrap_or_else(|| (None, centered(cx)))
 }
 
 fn saved_window(cx: &App) -> Option<(Option<DisplayId>, WindowBounds)> {
@@ -316,9 +322,13 @@ pub(in crate::app) fn show_window(music: Entity<Music>, cx: &mut App) {
         let _ = window.update(cx, |_, window, _| window.activate_window());
         return;
     }
-    let bounds = music.read(cx).window_bounds.unwrap_or_else(|| centered(cx));
-    let opened = cx.open_window(window_options(None, bounds), |window, cx| {
-        music.update(cx, |music, cx| music.attach_window(window, cx));
+    // Closing saved the window, so it reopens on the display it closed on.
+    let (display_id, bounds) = placement(cx);
+    let opened = cx.open_window(window_options(display_id, bounds), |window, cx| {
+        music.update(cx, |music, cx| {
+            music.window_bounds = Some(bounds);
+            music.attach_window(window, cx);
+        });
         music.clone()
     });
     match opened {

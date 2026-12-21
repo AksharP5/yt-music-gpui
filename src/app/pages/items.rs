@@ -1002,6 +1002,24 @@ impl Music {
             .into_any_element()
     }
 
+    /// A shelf arrow pressed from the keyboard focuses the item it brought in, once drawn.
+    /// An item that takes no focus still ends the request, so it never fires later.
+    fn focus_brought_in(
+        &mut self,
+        id: usize,
+        focus: Option<&FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.card_focus != Some(id) {
+            return;
+        }
+        self.card_focus = None;
+        if let Some(focus) = focus.cloned() {
+            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        }
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "shelves and grids pass each card's item, position, width and layouts separately"
@@ -1036,8 +1054,15 @@ impl Music {
                 PlaybackQuery::collection(collection, PlaybackOrder::Original)
             });
             let title_route = play.as_ref().and_then(|_| self.row_route(id));
-            let has_play = ranked_collection.is_none() || play.is_some();
-            let song = item.track().is_some_and(|track| !track.details.unavailable);
+            // As in list rows, a greyed-out song gets no play button and no hover controls.
+            let unavailable = item.track().is_some_and(|track| track.details.unavailable);
+            let group = if unavailable {
+                "unavailable-row"
+            } else {
+                "music-row"
+            };
+            let has_play = !unavailable && (ranked_collection.is_none() || play.is_some());
+            let song = item.track().is_some() && !unavailable;
             let active = song
                 && self.active_id.is_some()
                 && item.track().is_some_and(|track| {
@@ -1046,14 +1071,18 @@ impl Music {
                         .current()
                         .is_some_and(|current| track.matches_playback(current))
                 });
-            let art = self.row_thumbnail(
-                item.thumbnail(),
-                art_edge,
-                item.artwork_shape(),
-                item.track().is_some_and(|t| t.details.wide_thumbnail),
-                (has_play && !active).then_some("music-row"),
-                false,
-            );
+            let art = if unavailable {
+                unavailable_art(art_edge)
+            } else {
+                self.row_thumbnail(
+                    item.thumbnail(),
+                    art_edge,
+                    item.artwork_shape(),
+                    item.track().is_some_and(|t| t.details.wide_thumbnail),
+                    (has_play && !active).then_some("music-row"),
+                    false,
+                )
+            };
             let art = if active {
                 self.current_song_button(art, true, cx)
             } else if song {
@@ -1104,12 +1133,14 @@ impl Music {
                     .read(cx)
                     .clone()
             });
+            self.focus_brought_in(id, focus.as_ref(), window, cx);
             let keyboard_controls = window.last_input_was_keyboard()
                 && focus
                     .as_ref()
                     .is_some_and(|focus| focus.contains_focused(window, cx));
             let controls = match rated {
                 Some(track) => self.song_row_controls(&track, id, keyboard_controls, cx),
+                None if unavailable => div().into_any_element(),
                 // The web gives titles the menu's room until the row is hovered.
                 None => self
                     .item_row_menu("quick-menu", id, "music-row", cx)
@@ -1125,10 +1156,11 @@ impl Music {
                     div()
                         .id(("quick-pick", id))
                         .when_some(focus.as_ref(), |row, focus| row.track_focus(focus)),
-                    "music-row",
+                    group,
                     id,
                     cx,
                 )
+                .when(unavailable, |row| row.opacity(0.6).cursor_default())
                 .when(title_route.is_some(), |row| row.tab_stop(false))
                 .w(px(width))
                 .h(px(row_height))
@@ -1203,11 +1235,7 @@ impl Music {
             })
             .read(cx)
             .clone();
-        if self.card_focus == Some(id) {
-            self.card_focus = None;
-            let focus = focus.clone();
-            window.defer(cx, move |window, cx| window.focus(&focus, cx));
-        }
+        self.focus_brought_in(id, Some(&focus), window, cx);
         let creator_focus = window
             .use_keyed_state(("card-creator-focus", id), cx, |_, cx| {
                 cx.focus_handle().tab_index(0).tab_stop(true)
@@ -1617,16 +1645,8 @@ impl Music {
             // The web offers no play button on an artist's or profile's row.
             let channel =
                 matches!(&item, Item::Collection(collection) if collection.id.starts_with("UC"));
-            // The web marks a song it won't play with an error sign, not its art.
             if unavailable {
-                div()
-                    .size(px(style.thumbnail()))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon("error-filled", 24., rgb(0xaaaaaa).into()))
-                    .into_any_element()
+                unavailable_art(style.thumbnail())
             } else {
                 self.row_thumbnail(
                     thumbnail.as_deref(),
@@ -2164,6 +2184,18 @@ impl RowStyle {
             _ => 48.,
         }
     }
+}
+
+/// The web marks a song it won't play with an error sign in place of its art.
+fn unavailable_art(edge: f32) -> AnyElement {
+    div()
+        .size(px(edge))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon("error-filled", 24., rgb(0xaaaaaa).into()))
+        .into_any_element()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

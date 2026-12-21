@@ -3848,6 +3848,72 @@ fn the_playing_song_in_related_pauses_and_resumes_in_place() -> Result<()> {
     })
 }
 
+/// A song YouTube Music won't play shows no play button on hover in a song shelf such as
+/// Quick picks, as in a list, while the songs beside it still do.
+#[test]
+#[ignore = "requires an isolated native X11 window; synthetic songs only"]
+fn an_unavailable_song_in_a_song_shelf_shows_no_play_button_on_hover() -> Result<()> {
+    use crate::app::sync::tests::page;
+    use crate::catalog::Item;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            window.resize(size(px(1280.), px(800.)));
+            view.route = Route::Home;
+            view.page = page(4, false);
+            if let Item::Track(track) = &mut view.page.shelves[0].items[0] {
+                track.details.unavailable = true;
+            }
+            view.player_open = false;
+            view.error = None;
+            view.shelf_scroll.clear();
+            view.catalog_requests.cancel(CatalogTarget::Page);
+            view.rebuild_rows();
+            cx.notify();
+        });
+        let mut column = None;
+        for _ in 0..10 {
+            ui.frame().await;
+            column = ui.update(|view, _, _| {
+                view.shelf_scroll
+                    .get(&0)
+                    .and_then(|shelf| shelf.bounds_for_item(0))
+            });
+            if column.is_some() {
+                break;
+            }
+        }
+        let column = column.expect("the shelf is drawn");
+        let scale = ui.update(|_, window, _| window.scale_factor());
+        // The first column holds four 48px rows 16px apart; hover each row's art.
+        let row_top = |row: f32| column.top() + px(row * 64.);
+        let changed_when_hovered =
+            |ui: &mut super::NativeWindow<'_>, idle: &image::RgbaImage, row: f32, name: &str| {
+                let hovered = capture_frame(ui.window, ui.cx, name);
+                let top = (f32::from(row_top(row)) * scale) as u32;
+                let left = (f32::from(column.left()) * scale) as u32;
+                let right = (f32::from(column.right()) * scale) as u32;
+                (top..top + (48. * scale) as u32)
+                    .flat_map(|y| (left..right).map(move |x| (x, y)))
+                    .any(|(x, y)| idle.get_pixel(x, y) != hovered.get_pixel(x, y))
+            };
+        ui.hover(point(px(2.), px(400.))).await;
+        let idle = capture_frame(ui.window, ui.cx, "song-shelf-idle");
+        ui.hover(point(column.left() + px(32.), row_top(1.) + px(24.)))
+            .await;
+        assert!(
+            changed_when_hovered(&mut ui, &idle, 1., "song-shelf-hover-available"),
+            "an available song shows its play button"
+        );
+        ui.hover(point(column.left() + px(32.), row_top(0.) + px(24.)))
+            .await;
+        assert!(
+            !changed_when_hovered(&mut ui, &idle, 0., "song-shelf-hover-unavailable"),
+            "an unavailable song shows nothing new on hover"
+        );
+    })
+}
+
 #[test]
 #[ignore = "requires an isolated native window; synthetic lyrics only"]
 fn unavailable_lyrics_do_not_redraw_on_position_samples() -> Result<()> {
