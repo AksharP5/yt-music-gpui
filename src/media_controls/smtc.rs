@@ -175,13 +175,16 @@ mod platform {
     };
     use windows_sys::{
         Win32::{
-            Foundation::{ERROR_CLASS_ALREADY_EXISTS, FALSE, GetLastError, HWND, WAIT_FAILED},
+            Foundation::{
+                ERROR_CLASS_ALREADY_EXISTS, FALSE, GetLastError, HWND, LPARAM, LRESULT,
+                WAIT_FAILED, WPARAM,
+            },
             System::{LibraryLoader::GetModuleHandleW, Threading::INFINITE},
             UI::WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, MSG,
-                MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW,
-                QS_ALLINPUT, RegisterClassW, TranslateMessage, WM_QUIT, WNDCLASSW,
-                WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
+                GetWindowLongPtrW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
+                PM_REMOVE, PeekMessageW, QS_ALLINPUT, RegisterClassW, SetWindowLongPtrW,
+                TranslateMessage, WM_CLOSE, WM_QUIT, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
             },
         },
         core::PCWSTR,
@@ -219,15 +222,37 @@ mod platform {
         }
     }
 
+    /// Destroyed before its `events`, which its window procedure reads.
     struct HiddenWindow {
         hwnd: HWND,
+        events: Box<async_channel::Sender<Event>>,
+    }
+
+    /// Once the app's window has closed, taskkill closes this one, the app's only titled
+    /// window left. Destroying it would silence SMTC while the player kept playing, so a
+    /// close quits the app instead.
+    unsafe extern "system" fn procedure(
+        window: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if message != WM_CLOSE {
+            return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+        }
+        let events = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) }
+            as *const async_channel::Sender<Event>;
+        if let Some(events) = unsafe { events.as_ref() } {
+            let _ = events.try_send(Event::Quit);
+        }
+        0
     }
 
     impl HiddenWindow {
-        fn create() -> io::Result<Self> {
+        fn create(events: async_channel::Sender<Event>) -> io::Result<Self> {
             let module = unsafe { GetModuleHandleW(null()) };
             let class = WNDCLASSW {
-                lpfnWndProc: Some(DefWindowProcW),
+                lpfnWndProc: Some(procedure),
                 hInstance: module,
                 lpszClassName: WINDOW_CLASS,
                 ..Default::default()
@@ -259,7 +284,12 @@ mod platform {
             if hwnd.is_null() {
                 return Err(io::Error::last_os_error());
             }
-            Ok(Self { hwnd })
+            let window = Self {
+                hwnd,
+                events: Box::new(events),
+            };
+            unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&raw const *window.events) as isize) };
+            Ok(window)
         }
     }
 
@@ -549,8 +579,8 @@ mod platform {
         // Drop order is strict: SMTC detaches before the hidden window is
         // destroyed, and both finish before RoUninitialize tears down the STA.
         let _winrt = WinRtGuard::init_sta()?;
-        let window =
-            HiddenWindow::create().context("Could not create the Windows SMTC message window")?;
+        let window = HiddenWindow::create(events.clone())
+            .context("Could not create the Windows SMTC message window")?;
         let (artwork, downloaded) = mpsc::channel();
         let mut session = SmtcSession::attach(
             window.hwnd,
@@ -600,6 +630,21 @@ mod platform {
             }
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, SendMessageW};
+
+        #[test]
+        fn closing_the_media_window_quits_instead_of_silencing_smtc() {
+            let (events, received) = async_channel::unbounded();
+            let window = HiddenWindow::create(events).unwrap();
+            unsafe { SendMessageW(window.hwnd, WM_CLOSE, 0, 0) };
+            assert_eq!(received.try_recv(), Ok(Event::Quit));
+            assert_ne!(unsafe { IsWindow(window.hwnd) }, FALSE);
+        }
     }
 }
 
