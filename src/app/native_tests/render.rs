@@ -4096,6 +4096,97 @@ fn unavailable_lyrics_do_not_redraw_on_position_samples() -> Result<()> {
     })
 }
 
+/// Lyrics under the lowered phone-width sheet are not on screen, so positions must neither
+/// redraw them nor keep arriving several times a second. Raising the sheet shows the playing
+/// line at once and asks for those positions again, without waiting for the next sample.
+#[test]
+#[ignore = "requires an isolated native window; synthetic lyrics only"]
+fn hidden_lyrics_stay_idle_until_the_sheet_shows_them() -> Result<()> {
+    use crate::song_text::{Lyrics, LyricsText, TimedLine};
+
+    fn position(ui: &mut NativeWindow<'_>, seconds: f64) {
+        ui.update(|music, _, cx| {
+            music.player_event(
+                PlayerEvent::Position {
+                    track_id: 42,
+                    seconds,
+                },
+                cx,
+            );
+        });
+    }
+
+    super::navigation::check_cache_window(async |mut ui| {
+        resize_for_render(&mut ui, (400., 800.), |music, _, cx| {
+            let song = prepare_panel_song(music);
+            music.catalog_requests = crate::app::CatalogRequests::new();
+            music.active_id = Some(42);
+            music.playback = Playback::Loaded {
+                paused: false,
+                buffering: false,
+            };
+            music.position = 6.;
+            music.now_playing = Some(Watch {
+                lyrics: Some("MPLYtimed".into()),
+                ..watch_without_panels(song)
+            });
+            let lines = (0..40)
+                .map(|line| TimedLine {
+                    start_seconds: f64::from(line) * 5. + 0.5,
+                    text: format!("Line {line}"),
+                })
+                .collect();
+            music.player_page.show_lyrics(
+                "MPLYtimed",
+                Lyrics {
+                    text: LyricsText::Timed(lines),
+                    source: None,
+                },
+            );
+            music.select_player_tab(PlayerTab::Lyrics, cx);
+            music.set_sheet(true, cx);
+        });
+        wait_for_quiescence(ui.window, ui.cx).await;
+        ui.update(|music, _, cx| {
+            assert_eq!(music.player_page.lyrics_follow.line, Some(1));
+            assert!(
+                music.wants_high_res_position(),
+                "Shown lyrics follow closely"
+            );
+            music.set_sheet(false, cx);
+        });
+        position(&mut ui, 11.);
+        let before = wait_for_quiescence(ui.window, ui.cx).await;
+        ui.update(|music, _, _| {
+            assert!(
+                !music.wants_high_res_position(),
+                "Hidden lyrics need no more than a position a second"
+            );
+        });
+        // Samples within one second change only the hidden line.
+        position(&mut ui, 11.2);
+        ui.frame().await;
+        position(&mut ui, 11.4);
+        ui.frame().await;
+        let after = ui.update(|music, _, cx| render_counts(music, cx));
+        assert_eq!(after.0, before.0, "Hidden lyrics must not redraw");
+
+        ui.update(|music, _, cx| music.set_sheet(true, cx));
+        wait_for_quiescence(ui.window, ui.cx).await;
+        ui.update(|music, _, _| {
+            assert_eq!(
+                music.player_page.lyrics_follow.line,
+                Some(2),
+                "The sheet shows the playing line as it rises"
+            );
+            assert!(
+                music.wants_high_res_position(),
+                "Shown lyrics follow closely again before the next position"
+            );
+        });
+    })
+}
+
 #[test]
 #[ignore = "requires an isolated native window; synthetic lyrics only"]
 fn paused_lyrics_keep_the_current_line_visible_after_rewrapping() -> Result<()> {
