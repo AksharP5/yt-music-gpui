@@ -457,7 +457,8 @@ fn parse_watch_more(response: &Value, previous: &WatchContinuation) -> Result<Wa
         .context("YouTube Music returned an unreadable continued radio queue")?;
     // Continuation rows are recommendations, never authoritative metadata for the selected song.
     let (queue, _, _) = parse_queue(contents, "");
-    let continuation = if queue.is_empty() {
+    // Only a page without rows ends the queue. A page of unavailable rows can still continue.
+    let continuation = if contents.is_empty() {
         None
     } else {
         watch_continuation(panel, previous.request.clone(), previous.session.clone())
@@ -1347,7 +1348,7 @@ mod tests {
         unavailable["playlistPanelVideoRenderer"]["unplayableText"] =
             json!({"simpleText":"Unavailable"});
         let response = json!({"continuationContents":{"playlistPanelContinuation":{
-            "contents":[row("abcdefghijk",true),row("abcdefghijk",false),unavailable,
+            "contents":[row("abcdefghijk",true),row("abcdefghijk",false),unavailable.clone(),
                 {"playlistPanelVideoWrapperRenderer":{"primaryRenderer":row("vwxyzABCDEF",false)}}],
             "continuations":[{"nextRadioContinuationData":{"continuation":"second-token"}}]
         }}});
@@ -1375,6 +1376,20 @@ mod tests {
             "contents":[], "continuations":[{"nextRadioContinuationData":{"continuation":"unusable"}}]
         }}}), &next).unwrap();
         assert!(terminal.queue.is_empty() && terminal.continuation.is_none());
+        // A playlist can hold a run of removed or blocked songs; the rest of it still loads.
+        let blocked = parse_watch_more(
+            &json!({"continuationContents":{"playlistPanelContinuation":{
+                "contents":[unavailable],
+                "continuations":[{"nextContinuationData":{"continuation":"third-token"}}]
+            }}}),
+            &next,
+        )
+        .unwrap();
+        assert!(blocked.queue.is_empty());
+        assert_eq!(
+            blocked.continuation.unwrap().request["continuation"],
+            "third-token"
+        );
         assert!(parse_watch_more(&json!({}), &next).is_err());
     }
 
