@@ -185,13 +185,9 @@ pub(super) fn download_client() -> Result<&'static reqwest::blocking::Client> {
         .map_err(|message| anyhow!("{message}"))
 }
 
-/// Gives the macOS disk image time to arrive at 100 KB/s, and other files the usual limit.
+/// The timeout covers the whole body, so give a release asset time to arrive at 100 KB/s.
 fn download_timeout(max_bytes: usize) -> Duration {
-    if cfg!(target_os = "macos") {
-        DOWNLOAD_REQUEST_TIMEOUT.max(Duration::from_secs(max_bytes as u64 / 100_000))
-    } else {
-        DOWNLOAD_REQUEST_TIMEOUT
-    }
+    DOWNLOAD_REQUEST_TIMEOUT.max(Duration::from_secs(max_bytes as u64 / 100_000))
 }
 
 fn validate_allowed_url(url: &reqwest::Url) -> Result<()> {
@@ -253,7 +249,7 @@ fn download_bytes(
         }
         if !status.is_success() {
             bail!(
-                "GitHub returned HTTP {} while downloading update metadata",
+                "GitHub returned HTTP {} while downloading the update",
                 status.as_u16()
             );
         }
@@ -543,6 +539,16 @@ pub(super) fn install_failure(error: anyhow::Error) -> InstallFailure {
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_archives_have_time_to_download_on_a_slow_connection() {
+        // reqwest's timeout covers the body: a 15 MB archive needs 150 s at 100 KB/s.
+        assert_eq!(download_timeout(15_000_000), Duration::from_secs(150));
+        assert_eq!(
+            download_timeout(MAX_METADATA_BYTES),
+            DOWNLOAD_REQUEST_TIMEOUT
+        );
+    }
 
     fn dir(uid: u32, gid: libc::gid_t, mode: libc::mode_t) -> libc::stat {
         let mut info: libc::stat = unsafe { std::mem::zeroed() };
