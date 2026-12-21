@@ -4570,3 +4570,32 @@ fn failed_page_reload_clears_reload_state_so_press_link_keeps_working() -> Resul
         assert!(view.sync.page_reload.is_none());
     })
 }
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn delete_playlist_dialog_opens_without_an_earlier_error() -> Result<()> {
+    check_cache_window(async move |mut ui| {
+        ui.update(|view, window, cx| {
+            view.navigate(Route::Browse(BrowseLink::new("VLPLmine", "Mine")), cx);
+            reply(view, page("Mine", "mine-tail"), cx);
+            view.page.editable = true;
+            view.page.privacy = None;
+            // Edit refuses a playlist whose privacy hasn't loaded and says so on the page.
+            view.playlist_form(true, Vec::new(), window, cx);
+            assert!(view.overlay.is_none());
+            assert!(view.error.is_some());
+            view.delete_playlist_prompt(window, cx);
+            assert!(matches!(
+                view.overlay_kind(),
+                Some(crate::app::Overlay::DeletePlaylist { .. })
+            ));
+            assert_eq!(
+                view.error, None,
+                "Delete must not open looking as if it had already failed"
+            );
+        });
+        ui.frame().await;
+        ui.frame().await;
+        super::render::capture_frame(ui.window, ui.cx, "delete-playlist-dialog");
+    })
+}

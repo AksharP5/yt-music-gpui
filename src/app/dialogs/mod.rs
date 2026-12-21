@@ -322,6 +322,23 @@ impl Music {
         cx.notify();
     }
 
+    pub(in crate::app) fn delete_playlist_prompt(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Route::Browse(link) = &self.route else {
+            return;
+        };
+        let delete = Overlay::DeletePlaylist {
+            id: link.id.clone(),
+            title: self.page.title.clone(),
+        };
+        self.open_overlay(delete, window, cx);
+        // The dialog shows only its own delete's error, not one left on the page.
+        self.error = None;
+    }
+
     /// Show loaded destinations at once while YouTube Music returns this selection's choices.
     pub(in crate::app) fn playlist_picker(
         &mut self,
