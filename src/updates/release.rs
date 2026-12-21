@@ -43,6 +43,9 @@ const MAX_REDIRECTS: usize = 5;
 const MAX_TAG_PEELS: usize = 4;
 const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DOWNLOAD_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+/// Pauses before each retry of a download that failed on a network error,
+/// HTTP 408, 429 or 5xx. Each attempt keeps the request timeout and size cap.
+const DOWNLOAD_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub(super) const SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -220,6 +223,58 @@ fn download_bytes(
     max_bytes: usize,
     enforce_allowlist: bool,
 ) -> Result<Vec<u8>> {
+    download_with_retries(
+        client,
+        initial_url,
+        accept,
+        max_bytes,
+        enforce_allowlist,
+        &DOWNLOAD_RETRY_DELAYS,
+    )
+}
+
+/// How a download attempt failed: `Retry` when repeating it may succeed.
+enum AttemptError {
+    Retry(anyhow::Error),
+    Fail(anyhow::Error),
+}
+
+impl From<anyhow::Error> for AttemptError {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Fail(error)
+    }
+}
+
+fn download_with_retries(
+    client: &reqwest::blocking::Client,
+    initial_url: &str,
+    accept: Option<&str>,
+    max_bytes: usize,
+    enforce_allowlist: bool,
+    retry_delays: &[Duration],
+) -> Result<Vec<u8>> {
+    let mut delays = retry_delays.iter();
+    loop {
+        match download_once(client, initial_url, accept, max_bytes, enforce_allowlist) {
+            Ok(bytes) => return Ok(bytes),
+            Err(AttemptError::Retry(error)) => {
+                let Some(&delay) = delays.next() else {
+                    return Err(error);
+                };
+                std::thread::sleep(delay);
+            }
+            Err(AttemptError::Fail(error)) => return Err(error),
+        }
+    }
+}
+
+fn download_once(
+    client: &reqwest::blocking::Client,
+    initial_url: &str,
+    accept: Option<&str>,
+    max_bytes: usize,
+    enforce_allowlist: bool,
+) -> Result<Vec<u8>, AttemptError> {
     let mut url = reqwest::Url::parse(initial_url).context("Invalid download URL")?;
     for _ in 0..=MAX_REDIRECTS {
         if enforce_allowlist {
@@ -229,11 +284,17 @@ fn download_bytes(
         if let Some(accept) = accept {
             request = request.header(reqwest::header::ACCEPT, accept);
         }
-        let response = request.send().with_context(|| {
-            format!(
+        let response = request.send().map_err(|error| {
+            let retry = !error.is_builder();
+            let error = anyhow!(error).context(format!(
                 "Download request failed for {}",
                 url.host_str().unwrap_or("host")
-            )
+            ));
+            if retry {
+                AttemptError::Retry(error)
+            } else {
+                AttemptError::Fail(error)
+            }
         })?;
         let status = response.status();
         if status.is_redirection() {
@@ -242,25 +303,40 @@ fn download_bytes(
                 .get(reqwest::header::LOCATION)
                 .and_then(|value| value.to_str().ok())
             else {
-                bail!("Redirect response missing Location header");
+                return Err(anyhow!("Redirect response missing Location header").into());
             };
             url = url.join(location).context("Invalid redirect URL")?;
             continue;
         }
         if !status.is_success() {
-            bail!(
+            let error = anyhow!(
                 "GitHub returned HTTP {} while downloading the update",
                 status.as_u16()
             );
+            let transient = status.is_server_error()
+                || status == reqwest::StatusCode::REQUEST_TIMEOUT
+                || status == reqwest::StatusCode::TOO_MANY_REQUESTS;
+            return Err(if transient {
+                AttemptError::Retry(error)
+            } else {
+                AttemptError::Fail(error)
+            });
         }
         if let Some(len) = response.content_length()
             && len > max_bytes as u64
         {
-            bail!("Update asset exceeds maximum allowed size");
+            return Err(anyhow!("Update asset exceeds maximum allowed size").into());
         }
-        return read_limited(response, max_bytes);
+        // A connection that drops mid-body is worth retrying; the size limit is not.
+        return read_limited(response, max_bytes).map_err(|error| {
+            if error.is::<std::io::Error>() {
+                AttemptError::Retry(error.context("Download was interrupted"))
+            } else {
+                AttemptError::Fail(error)
+            }
+        });
     }
-    bail!("Too many redirects while downloading update");
+    Err(anyhow!("Too many redirects while downloading update").into())
 }
 
 #[derive(Deserialize)]
@@ -548,6 +624,130 @@ mod tests {
             download_timeout(MAX_METADATA_BYTES),
             DOWNLOAD_REQUEST_TIMEOUT
         );
+    }
+
+    /// Serves one scripted raw HTTP response per connection, in order, and
+    /// counts the requests it answered.
+    fn scripted_server(
+        responses: Vec<Vec<u8>>,
+    ) -> io::Result<(String, std::sync::Arc<std::sync::atomic::AtomicUsize>)> {
+        use std::{
+            io::Write as _,
+            net::TcpListener,
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+        };
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}/asset", listener.local_addr()?);
+        let served = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&served);
+        std::thread::spawn(move || {
+            for (mut stream, response) in listener.incoming().flatten().zip(responses) {
+                let mut request = Vec::new();
+                let mut buf = [0_u8; 1024];
+                while !request.ends_with(b"\r\n\r\n") {
+                    let Ok(n @ 1..) = stream.read(&mut buf) else {
+                        break;
+                    };
+                    request.extend_from_slice(&buf[..n]);
+                }
+                counter.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.write_all(&response);
+            }
+        });
+        Ok((url, served))
+    }
+
+    fn response(status: &str, body: &[u8]) -> Vec<u8> {
+        let mut out = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn fetch(url: &str, max_bytes: usize, enforce_allowlist: bool) -> Result<Vec<u8>> {
+        let client = reqwest::blocking::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(5))
+            .build()?;
+        download_with_retries(
+            &client,
+            url,
+            None,
+            max_bytes,
+            enforce_allowlist,
+            &[Duration::ZERO; DOWNLOAD_RETRY_DELAYS.len()],
+        )
+    }
+
+    fn served(counter: &std::sync::atomic::AtomicUsize) -> usize {
+        counter.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[test]
+    fn downloads_retry_through_server_errors_rate_limits_and_dropped_connections() {
+        let (url, count) = scripted_server(vec![
+            response("503 Service Unavailable", b""),
+            response("429 Too Many Requests", b""),
+            response("200 OK", b"release"),
+        ])
+        .unwrap();
+        assert_eq!(fetch(&url, 1_000, false).unwrap(), b"release");
+        assert_eq!(served(&count), 3);
+
+        // The connection closes after 3 of the promised 7 bytes.
+        let (url, count) = scripted_server(vec![
+            b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nrel".to_vec(),
+            response("200 OK", b"release"),
+        ])
+        .unwrap();
+        assert_eq!(fetch(&url, 1_000, false).unwrap(), b"release");
+        assert_eq!(served(&count), 2);
+    }
+
+    #[test]
+    fn downloads_give_up_after_two_retries() {
+        let (url, count) = scripted_server(vec![
+            response("502 Bad Gateway", b""),
+            response("500 Internal Server Error", b""),
+            response("504 Gateway Timeout", b""),
+            response("200 OK", b"too late"),
+        ])
+        .unwrap();
+        let error = fetch(&url, 1_000, false).unwrap_err();
+        assert!(error.to_string().contains("HTTP 504"), "{error:#}");
+        assert_eq!(served(&count), 3);
+    }
+
+    #[test]
+    fn downloads_do_not_retry_client_errors_size_limits_or_blocked_hosts() {
+        let (url, count) = scripted_server(vec![
+            response("404 Not Found", b""),
+            response("200 OK", b"release"),
+        ])
+        .unwrap();
+        let error = fetch(&url, 1_000, false).unwrap_err();
+        assert!(error.to_string().contains("HTTP 404"), "{error:#}");
+        assert_eq!(served(&count), 1);
+
+        let (url, count) = scripted_server(vec![
+            response("200 OK", b"oversized"),
+            response("200 OK", b"oversized"),
+        ])
+        .unwrap();
+        assert!(fetch(&url, 4, false).is_err());
+        assert_eq!(served(&count), 1);
+
+        // The allowlist refuses loopback HTTP before any request is sent.
+        let (url, count) = scripted_server(vec![response("200 OK", b"release")]).unwrap();
+        let error = fetch(&url, 1_000, true).unwrap_err();
+        assert!(error.to_string().contains("non-HTTPS"), "{error:#}");
+        assert_eq!(served(&count), 0);
     }
 
     fn dir(uid: u32, gid: libc::gid_t, mode: libc::mode_t) -> libc::stat {
