@@ -69,7 +69,7 @@ To upgrade, install the update in-app (see [Updates](#updates)) or replace the a
 
 ### Windows
 
-Requires x86_64 Windows. The portable archive bundles the pinned LGPL `libmpv-2.dll`; put `yt-dlp` and `deno` on your `PATH` when streams need extraction or JavaScript. Windows builds currently support signed-out playback, System Media Transport Controls (media keys, a flyout with album art and timeline seeking) and background playback from the notification area.
+Requires x86_64 Windows. The portable archive bundles the pinned LGPL `libmpv-2.dll`; put `yt-dlp` on your `PATH`, since nothing plays without it, and `deno` for streams that need JavaScript. Windows builds currently support signed-out playback, System Media Transport Controls (media keys, a flyout with album art and timeline seeking) and background playback from the notification area.
 
 1. Download `yt-music-gpui-*-x86_64-windows.zip` from the [latest release](https://github.com/AksharP5/yt-music-gpui/releases/latest) and extract it to a folder of your choice.
 2. Run `yt-music-gpui.exe` from that folder (keep `libmpv-2.dll` next to it).
