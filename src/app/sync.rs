@@ -470,7 +470,7 @@ impl SyncState {
     }
 }
 
-fn matches_playlist(route: &Route, id: &str) -> bool {
+pub(super) fn matches_playlist(route: &Route, id: &str) -> bool {
     route
         .collection_browse_id(true)
         .is_some_and(|browse_id| browse_id.trim_start_matches("VL") == id.trim_start_matches("VL"))

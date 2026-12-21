@@ -175,6 +175,9 @@ fn confirmed_playlist_deletion_survives_stale_library_and_guide_replies() -> Res
             .expect("Expected a guide read");
         deliver(view, initial, Ok(stale.clone()), cx);
         assert_eq!(guide_ids(view), [deleted, remaining]);
+        // Deleting from the playlist's own page leads to the library.
+        view.navigate(Route::Browse(BrowseLink::new(deleted, "Alpha")), cx);
+        reply(view, page(3, false), cx);
 
         confirm(
             view,

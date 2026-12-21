@@ -858,7 +858,13 @@ impl Music {
         let Some(overlay) = self.overlay.take() else {
             return;
         };
-        if matches!(overlay.kind, Overlay::SignIn { .. }) {
+        // A stale sign-in dialog must not cancel a reconnect that started after it.
+        if matches!(overlay.kind, Overlay::SignIn { .. })
+            && matches!(
+                self.account_operation,
+                Some(AccountOperation::Connecting(..))
+            )
+        {
             self.cancel_connection(cx);
         }
         self.song_text.cancel();
