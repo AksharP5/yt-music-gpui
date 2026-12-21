@@ -1672,6 +1672,42 @@ fn the_mobile_player_page_raises_and_lowers_its_sheet() -> anyhow::Result<()> {
     })
 }
 
+/// Above the raised phone-width sheet the video shrinks into the bar's 48px thumbnail slot.
+/// In a short window the video's full-size box is wide, and scaling that box down used to
+/// push the video over the song's title.
+#[test]
+#[ignore = "requires X11 pixel capture and isolated guest data"]
+fn the_video_above_a_raised_sheet_stays_clear_of_the_title() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            win.resize(size(px(400.), px(600.)));
+            view.library.queue.replace(page(1, false).tracks(), 0);
+            view.library.video = true;
+            view.player_open = true;
+            view.set_sheet(true, cx);
+            cx.notify();
+        });
+        // Let the sheet finish sliding up.
+        for _ in 0..30 {
+            ui.frame().await;
+        }
+        ui.update(|view, win, _| {
+            let video = view
+                .player_page
+                .video_bounds
+                .get()
+                .expect("the video is drawn");
+            let slot = px(16. + view.window_buttons);
+            capture(win, "mobile-video-sheet");
+            assert!(
+                video.left() >= slot && video.right() <= slot + px(48.),
+                "the video must stay in the 48px thumbnail slot, clear of the title: {video:?}"
+            );
+            assert!(video.top() >= px(8.) && video.bottom() <= px(56.));
+        });
+    })
+}
+
 /// The full-window player page hides the page under it, so scroll keys must leave that page
 /// where it was.
 #[test]
