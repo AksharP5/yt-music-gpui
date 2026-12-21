@@ -118,24 +118,16 @@ impl PlaylistForm {
             cx.stop_propagation();
             return;
         }
-        if modifiers.shift || key != "enter" {
-            return;
-        }
-        if let Some(index) = self
+        // GPUI clicks a focused control when Enter comes back up, so acting here too
+        // would save twice whenever the form stays open.
+        let control = self
             .privacy_focus
             .iter()
-            .position(|handle| handle.is_focused(window))
-        {
-            self.privacy = PRIVACY_CHOICES[index].2;
-        } else if self.cancel_focus.is_focused(window) {
-            cx.emit(PlaylistFormEvent::Cancel);
-        } else if self.save_focus.is_focused(window) {
-            self.save(cx);
-        } else {
-            return;
+            .chain([&self.cancel_focus, &self.save_focus])
+            .any(|handle| handle.is_focused(window));
+        if key == "enter" && !modifiers.shift && control {
+            cx.stop_propagation();
         }
-        cx.stop_propagation();
-        cx.notify();
     }
 }
 
