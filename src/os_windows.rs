@@ -36,6 +36,7 @@ use windows_sys::Win32::{
     System::{
         Console::{
             ATTACH_PARENT_PROCESS, AttachConsole, GetConsoleWindow, GetStdHandle, STD_ERROR_HANDLE,
+            STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
         },
         ErrorReporting::{WER_FAULT_REPORTING_FLAG_NOHEAP, WerSetFlags},
         IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
@@ -72,21 +73,31 @@ pub fn disable_core_dumps() -> io::Result<()> {
 /// The app is built without a console, so a launch from Start or Explorer opens no
 /// console window beside it. Launched from a terminal, it joins that terminal's
 /// console, so `--help`, `--version`, errors and Ctrl+C work as before.
+///
+/// Joining a console points every standard handle at it, so `--version > file` in
+/// cmd would write nothing. Streams the shell redirected stay where they were.
 pub fn attach_parent_console() {
-    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    let streams = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
+        .map(|stream| (stream, unsafe { GetStdHandle(stream) }));
+    if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) } == FALSE {
+        return;
+    }
+    for (stream, handle) in streams.into_iter().filter(|&(_, handle)| usable(handle)) {
+        unsafe { SetStdHandle(stream, handle) };
+    }
+}
+
+fn usable(handle: HANDLE) -> bool {
+    !handle.is_null()
+        && handle != INVALID_HANDLE_VALUE
+        && unsafe { GetFileType(handle) } != FILE_TYPE_UNKNOWN
 }
 
 /// Launched from Start or Explorer, the app has no console or redirected stderr, so
 /// an error that stops it before its window opens would leave nothing on screen.
 /// Show it in a dialog only then; terminal and piped runs already read stderr.
 pub fn show_startup_error(message: &str) {
-    if !unsafe { GetConsoleWindow() }.is_null() {
-        return;
-    }
-    let stderr = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
-    if !stderr.is_null()
-        && stderr != INVALID_HANDLE_VALUE
-        && unsafe { GetFileType(stderr) } != FILE_TYPE_UNKNOWN
+    if !unsafe { GetConsoleWindow() }.is_null() || usable(unsafe { GetStdHandle(STD_ERROR_HANDLE) })
     {
         return;
     }
@@ -914,6 +925,42 @@ mod tests {
         assert!(
             group.wait().unwrap().success(),
             "the helper had a console window"
+        );
+    }
+
+    /// `yt-music-gpui --version > file` in cmd starts the app with stdout on the file
+    /// but not in its startup info, which AttachConsole then replaced with the console.
+    #[test]
+    fn joining_the_parent_console_keeps_redirected_output() {
+        use windows_sys::Win32::System::Console::FreeConsole;
+
+        const TEST: &str = "os::tests::joining_the_parent_console_keeps_redirected_output";
+        const CHILD: &str = "YT_MUSIC_ATTACH_CONSOLE_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            // Leave cmd's console to start like the app, which has none of its own.
+            unsafe { FreeConsole() };
+            attach_parent_console();
+            io::stdout().write_all(b"redirected").unwrap();
+            std::process::exit(0);
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("version.txt");
+        let exe = std::env::current_exe().unwrap();
+        let status = Command::new("cmd")
+            .raw_arg(format!(
+                r#"/d /c ""{}" --exact --nocapture {TEST} > "{}"""#,
+                exe.display(),
+                file.display()
+            ))
+            .env(CHILD, "1")
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(
+            std::fs::read_to_string(&file)
+                .unwrap()
+                .ends_with("redirected")
         );
     }
 
