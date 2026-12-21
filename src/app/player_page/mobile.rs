@@ -69,20 +69,17 @@ impl Music {
         let theme = self.theme;
 
         // The art is a square as tall as the room allows; the video spans the width at
-        // that height. With the sheet up, either shrinks into the bar above it.
+        // that height. With the sheet up, either shrinks into the bar's 48px thumbnail slot,
+        // where the video keeps its shape as it does in the player bar.
         let room = (height - AROUND_MEDIA).max(0.);
         let edge = (width - 2. * CONTROLS_INSET).min(room);
         let top = MEDIA_TOP + (room - edge) / 2.;
-        let bar_left = 16. + self.window_buttons;
-        let (full, thumb) = if media.video {
-            let thumb = if edge > 0. { width * 48. / edge } else { 48. };
-            ((0., top, width, edge), (bar_left, 8., thumb, 48.))
+        let full = if media.video {
+            (0., top, width, edge)
         } else {
-            (
-                ((width - edge) / 2., top, edge, edge),
-                (bar_left, 8., 48., 48.),
-            )
+            ((width - edge) / 2., top, edge, edge)
         };
+        let thumb = (16. + self.window_buttons, 8., 48., 48.);
         let lerp = |from: f32, to: f32| from + (to - from) * open;
         let (x, y, w, h) = (
             lerp(full.0, thumb.0),
