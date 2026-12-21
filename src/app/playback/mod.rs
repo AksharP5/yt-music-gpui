@@ -744,14 +744,19 @@ impl Music {
         cx.notify();
     }
 
-    fn sync_high_res_position(&mut self) {
-        let high_res =
-            self.player_open && self.active_id.is_some() && self.playback != Playback::Stopped && {
-                let watch = self.current_watch();
-                self.player_page
-                    .lyrics_line_changed(watch, f64::NEG_INFINITY)
-                    || self.player_page.lyrics_line_changed(watch, f64::INFINITY)
-            };
+    /// Whether positions should arrive several times a second, so timed lyrics on screen move
+    /// to each line as it starts.
+    pub(in crate::app) fn wants_high_res_position(&self) -> bool {
+        self.player_open && self.active_id.is_some() && self.playback != Playback::Stopped && {
+            let watch = self.current_watch();
+            self.player_page
+                .lyrics_line_changed(watch, f64::NEG_INFINITY)
+                || self.player_page.lyrics_line_changed(watch, f64::INFINITY)
+        }
+    }
+
+    pub(in crate::app) fn sync_high_res_position(&mut self) {
+        let high_res = self.wants_high_res_position();
         self.player_command(|player| player.set_high_res_position(high_res));
     }
 

@@ -141,6 +141,8 @@ pub(in crate::app) struct PlayerPage {
     pub(in crate::app) video_clip: Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>,
     /// Whether the last frame stacked the media over the tabs, below 936 px.
     pub(in crate::app) stacked: bool,
+    /// Whether the last frame of the page drew timed lyrics.
+    lyrics_shown: bool,
     /// How far the stacked page has scrolled its media and tabs away.
     pub(in crate::app) page_scroll: ScrollHandle,
 }
@@ -209,6 +211,7 @@ impl PlayerPage {
             sheet_slide: None,
             video_clip: Rc::default(),
             stacked: false,
+            lyrics_shown: false,
             page_scroll: ScrollHandle::new(),
         }
     }
@@ -241,7 +244,11 @@ impl PlayerPage {
     }
 
     /// Whether playing at `seconds` would highlight another line of the timed lyrics on screen.
+    /// Lyrics the last frame left out, behind fullscreen video or a lowered sheet, never change.
     pub(in crate::app) fn lyrics_line_changed(&self, watch: Option<&Watch>, seconds: f64) -> bool {
+        if !self.lyrics_shown {
+            return false;
+        }
         let Some(Details {
             id,
             result: Some(Ok(SongText::Lyrics(lyrics))),
@@ -509,6 +516,22 @@ impl Music {
     }
 
     pub(in crate::app) fn player_page(
+        &mut self,
+        width: f32,
+        sidebar: f32,
+        height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // Positions redraw timed lyrics, several times a second, only while a frame shows them.
+        // Syncing after each frame starts that as soon as they appear and stops it once hidden.
+        self.player_page.lyrics_shown = false;
+        let page = self.player_page_layout(width, sidebar, height, window, cx);
+        self.sync_high_res_position();
+        page
+    }
+
+    fn player_page_layout(
         &mut self,
         width: f32,
         sidebar: f32,
@@ -1289,6 +1312,7 @@ impl Music {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme;
+        self.player_page.lyrics_shown = true;
         let follow = &mut self.player_page.lyrics_follow;
         let viewport = window.viewport_size();
         let resized = follow.viewport != viewport;
