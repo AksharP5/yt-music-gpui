@@ -3634,6 +3634,75 @@ fn enter_on_a_song_shelf_arrow_focuses_the_song_it_brings_in() -> anyhow::Result
     })
 }
 
+/// Explore's episode shelves scroll by columns of three rows. Enter on Next focuses the first
+/// episode of the column it brought in, as song and card shelves do.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn enter_on_an_episode_shelf_arrow_focuses_the_episode_it_brings_in() -> anyhow::Result<()> {
+    use crate::app::CatalogTarget;
+    use crate::app::sync::tests::page;
+    use crate::catalog::ShelfLayout;
+    use gpui::{px, size};
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            window.resize(size(px(1280.), px(800.)));
+            view.route = Route::Home;
+            view.page = page(30, false);
+            view.page.shelves[0].layout = ShelfLayout::Episodes;
+            view.player_open = false;
+            view.error = None;
+            view.shelf_scroll.clear();
+            view.catalog_requests.cancel(CatalogTarget::Page);
+            view.rebuild_rows();
+            cx.notify();
+        });
+        let mut column = None;
+        for _ in 0..10 {
+            ui.frame().await;
+            column = ui.update(|view, _, _| {
+                view.shelf_scroll
+                    .get(&0)
+                    .and_then(|shelf| shelf.bounds_for_item(0))
+            });
+            if column.is_some() {
+                break;
+            }
+        }
+        let column = column.expect("the shelf is drawn");
+        // Pressed on the first episode's artwork and released off it: its play button keeps
+        // focus without starting playback.
+        let artwork = point(column.left() + px(60.), column.top() + px(60.));
+        ui.press(artwork).await;
+        ui.release(point(px(2.), px(2.)));
+        ui.frame().await;
+        let first_episode = ui.update(|_, window, cx| window.focused(cx).unwrap());
+
+        ui.key("shift-tab").await;
+        let next = ui.update(|view, window, cx| {
+            assert_eq!(view.shelf_scroll[&0].offset().x, px(0.));
+            window.focused(cx).unwrap()
+        });
+        assert_ne!(
+            next, first_episode,
+            "Shift-Tab reaches the shelf's Next arrow"
+        );
+        ui.key("enter").await;
+        ui.frame().await;
+        ui.update(|view, window, cx| {
+            assert!(
+                view.shelf_scroll[&0].offset().x < px(0.),
+                "Next scrolls the shelf"
+            );
+            let focused = window.focused(cx).unwrap();
+            assert_ne!(focused, next, "focus leaves the arrow");
+            assert_ne!(focused, first_episode, "for an episode further along");
+            assert_ne!(focused, view.focus);
+            assert_eq!(view.card_focus, None);
+        });
+    })
+}
+
 /// As on the web, Enter on a page control past an open sign-in prompt works the control and
 /// closes the prompt, back on its opener, as a click there would. A prompt or menu the
 /// control opens stays.

@@ -1117,8 +1117,16 @@ impl Music {
             .thumbnail
             .as_deref()
             .and_then(|url| self.artwork.get(url, frame));
+        let focus = window
+            .use_keyed_state(("episode-row-focus", id), cx, |_, cx| {
+                cx.focus_handle().tab_index(0).tab_stop(true)
+            })
+            .read(cx)
+            .clone();
+        self.focus_brought_in(id, Some(&focus), window, cx);
         let play = div()
             .id(("episode-row-play", id))
+            .track_focus(&focus)
             .keyboard_control(self.theme)
             .role(Role::Button)
             .aria_label(format!("Play {}", track.title))

@@ -54,6 +54,23 @@ fn print_cli(output: std::fmt::Arguments<'_>) {
     }
 }
 
+/// Where sign-in is not yet supported, --guest changes nothing and --connect only says so,
+/// so the help offers neither.
+fn help(account_login: bool) -> String {
+    let shortcuts = format!(
+        "{} + K searches. Press ? in the app for all shortcuts.\n",
+        input::SHORTCUT_MODIFIER
+    );
+    if !account_login {
+        return format!(
+            "YouTube Music GPUI\n\nUsage: yt-music-gpui\n\nSign-in on this system is coming soon.\n{shortcuts}"
+        );
+    }
+    format!(
+        "YouTube Music GPUI\n\nUsage: yt-music-gpui [--guest | --connect]\n\n--guest          Start without reading the saved account\n--connect        Open your default browser and verify a YouTube account\n\nBrowser connection supports Zen, Firefox, Chromium, Google Chrome, Brave, Helium and Ardia. Cookie files are unsupported.\n{shortcuts}"
+    )
+}
+
 fn shutdown_on_signal(cx: &mut App) -> std::io::Result<()> {
     let signal = shutdown::listen()?;
     cx.spawn(async move |cx| {
@@ -118,10 +135,7 @@ fn main() {
                 std::process::exit(2);
             }
             "--help" | "-h" => {
-                print_cli(format_args!(
-                    "YouTube Music GPUI\n\nUsage: yt-music-gpui [--guest | --connect]\n\n--guest          Start without reading the saved account\n--connect        Open your default browser and verify a YouTube account\n\nBrowser connection supports Zen, Firefox, Chromium, Google Chrome, Brave, Helium and Ardia. Cookie files are unsupported.\n{} + K searches. Press ? in the app for all shortcuts.\n",
-                    input::SHORTCUT_MODIFIER,
-                ));
+                print_cli(format_args!("{}", help(auth::ACCOUNT_LOGIN_ENABLED)));
                 return;
             }
             "--version" | "-V" => {
@@ -231,8 +245,22 @@ fn main() {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
+    #[test]
+    fn help_offers_sign_in_only_where_it_is_supported() {
+        let signed_in = super::help(true);
+        assert!(signed_in.contains("--connect"));
+        assert!(signed_in.contains("Firefox"));
+        let coming_soon = super::help(false);
+        assert!(!coming_soon.contains("--connect"));
+        assert!(!coming_soon.contains("--guest"));
+        assert!(!coming_soon.contains("Firefox"));
+        assert!(coming_soon.contains("Sign-in on this system is coming soon."));
+        assert!(coming_soon.contains("Press ? in the app for all shortcuts."));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn path_lookups_ignore_the_launch_directory() {
         assert_eq!(
