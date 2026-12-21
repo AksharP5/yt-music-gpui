@@ -30,9 +30,19 @@ impl Music {
         };
         let transport = self.transport();
         let queue = &self.library.queue;
-        let waiting =
-            self.pending_advance.is_some_and(PendingAdvance::is_active) || self.waiting_for_watch();
-        let resumable = self.pending_advance.is_some() || self.waiting_for_watch();
+        // A play waiting on account recovery pauses and resumes through `toggle_play`.
+        let deferred = match &self.account_operation {
+            Some(
+                AccountOperation::Refreshing { resume, .. }
+                | AccountOperation::Activating { resume, .. }
+                | AccountOperation::RefreshFailed { resume },
+            ) => resume.is_some(),
+            _ => false,
+        };
+        let waiting = self.pending_advance.is_some_and(PendingAdvance::is_active)
+            || self.waiting_for_watch()
+            || deferred;
+        let resumable = self.pending_advance.is_some() || self.waiting_for_watch() || deferred;
         service.publish(media_controls::State {
             playback: transport.status,
             metadata: queue

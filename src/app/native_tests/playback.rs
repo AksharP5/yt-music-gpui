@@ -3162,5 +3162,37 @@ fn playback_state_machines_clear_empty_player_open_can_pause_chip_and_reload() -
             !mpris.get_property::<bool>("CanPause").unwrap(),
             "a failed stopped queue advance must not advertise CanPause: true"
         );
+
+        // 5. A play waiting on account recovery can be paused from the desktop, as in the app.
+        ui.update(|view, _, _| {
+            use crate::app::{AccountOperation, PlaybackIntent, PlaybackResume};
+            let track = view.library.queue.current().unwrap().clone();
+            view.pending_advance = None;
+            view.stop_stream();
+            view.playback = Playback::loading(false);
+            view.account_operation = Some(AccountOperation::RefreshFailed {
+                resume: Some(PlaybackIntent::Track(PlaybackResume {
+                    video_id: track.id,
+                    position: None,
+                    paused: false,
+                    mode: WatchMode::Details,
+                    watch: None,
+                    record_history: true,
+                    advance: None,
+                })),
+            });
+            view.publish_desktop();
+        });
+        assert_eq!(
+            mpris.get_property::<String>("PlaybackStatus").unwrap(),
+            "Playing"
+        );
+        assert!(
+            mpris.get_property::<bool>("CanPause").unwrap(),
+            "a play deferred by account recovery must accept the desktop's Pause"
+        );
+        ui.update(|view, _, _| {
+            view.account_operation = None;
+        });
     })
 }
