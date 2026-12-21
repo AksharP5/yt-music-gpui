@@ -1891,6 +1891,52 @@ fn mute_preserves_the_chosen_volume_and_slider_changes_unmute() -> anyhow::Resul
     })
 }
 
+/// Until the song's length is known, End has no end to jump to and leaves the song playing.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn end_on_the_seek_bar_waits_for_the_songs_length() -> anyhow::Result<()> {
+    use crate::app::{Playback, sync::tests::page};
+
+    check_cache_window(async |mut ui| {
+        let (player, commands) = crate::player::record_mpv_commands();
+        ui.update(|view, window, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.account_operation = None;
+            let mut tracks = page(1, false).tracks();
+            tracks[0].duration = None;
+            view.library.queue.replace(tracks, 0);
+            view.active_id = Some(1);
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            view.position = 30.;
+            view.player = Some(player);
+            window.focus(&view.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        let seek = ui.update(|view, _, _| {
+            assert_eq!(view.transport().duration, 0.);
+            let bounds = view.seek_bounds.get();
+            point(bounds.left() + bounds.size.width * 0.25, bounds.center().y)
+        });
+        ui.dispatch(super::left_click(seek));
+        ui.frame().await;
+        ui.key("end").await;
+        ui.update(|view, window, cx| {
+            commands();
+            assert!(view.player_bar.read(cx).seek.handle.is_focused(window));
+            assert_eq!(
+                view.playback_position(),
+                30.,
+                "End must not restart the song"
+            );
+        });
+    })
+}
+
 /// As on the web, the seek bar is a Tab stop before Previous and the volume slider one
 /// before Mute. Focused by click or by Tab, the arrows and Page keys step them by one,
 /// Home and End jump to either end, and Space still plays or pauses. Only keyboard focus
