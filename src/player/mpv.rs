@@ -340,7 +340,7 @@ impl MpvCore {
                 Ok(socket) => break socket,
                 Err(_) if Instant::now() < deadline => {
                     ensure!(!self.is_shutdown(), "mpv exited during startup");
-                    thread::sleep(Duration::from_millis(25));
+                    thread::sleep(Duration::from_millis(1));
                 }
                 Err(error) => return Err(error).context("mpv did not open its control socket"),
             }

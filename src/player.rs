@@ -316,6 +316,8 @@ pub enum PlayerEvent {
 }
 
 enum PlayerCommand {
+    /// Load libmpv now. Any command loads it; this one does nothing else.
+    Load,
     Prepare(Option<PreparedTarget>),
     Play {
         track_id: u64,
@@ -424,9 +426,11 @@ impl Player {
         })
     }
 
-    /// Fetch the fast lookup's visitor ID in the background, so the first
-    /// click on an unprepared song skips that page load.
+    /// Get ready for the first click once the app has started: load libmpv,
+    /// which the player defers past launch, and fetch the fast lookup's visitor
+    /// ID in the background, so the click skips that page load.
     pub fn warm_up(&self) {
+        let _ = self.commands.send(PlayerCommand::Load);
         if let Some(lookup) = self.lookup.clone() {
             let _ = thread::Builder::new()
                 .name("lookup-warm-up".into())
@@ -1690,6 +1694,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
         let directory = tempfile::tempdir().unwrap();
         let path = silent_audio(directory.path(), 120);
         let player = Player::new(silent_options()).unwrap();
+        player.commands.send(PlayerCommand::Load).unwrap();
         let wait_for = |predicate: &dyn Fn(&PlayerEvent) -> bool| {
             let deadline = Instant::now() + Duration::from_secs(10);
             assert!(
@@ -1929,6 +1934,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
         let directory = tempfile::tempdir().unwrap();
         let extractor = synthetic_full_extractor(directory.path(), false);
         let player = Player::with_extractor(silent_options(), extractor).unwrap();
+        player.commands.send(PlayerCommand::Load).unwrap();
         let pid_file = directory.path().join("warm.pid");
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut ipc_ready = false;
