@@ -101,6 +101,73 @@ pub fn show_startup_error(message: &str) {
     };
 }
 
+/// Windows names an unpackaged app in the media flyout from a Start menu shortcut to its
+/// exe; without one the flyout says "Unknown app". The portable archive has no installer
+/// to make it, so the app keeps one pointing at itself, and repoints it when the exe moves.
+pub fn keep_start_menu_shortcut() {
+    thread::spawn(|| {
+        if let Err(error) = start_menu_shortcut() {
+            eprintln!("Could not update the Start menu shortcut: {error:#}");
+        }
+    });
+}
+
+fn start_menu_shortcut() -> Result<()> {
+    use windows::Win32::{
+        System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
+        UI::Shell::{FOLDERID_Programs, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
+    };
+
+    let exe = std::env::current_exe().context("Could not find the app's executable")?;
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+        .ok()
+        .context("Could not initialize COM")?;
+    let result = (|| {
+        let programs = unsafe { SHGetKnownFolderPath(&FOLDERID_Programs, KF_FLAG_DEFAULT, None) }
+            .context("Could not find the Start menu")?;
+        let link = PathBuf::from(String::from_utf16_lossy(unsafe { programs.as_wide() }))
+            .join("YouTube Music.lnk");
+        unsafe { CoTaskMemFree(Some(programs.0.cast())) };
+        point_shortcut(&link, &exe)
+    })();
+    unsafe { CoUninitialize() };
+    result.map(|_| ())
+}
+
+/// Points the shortcut at `target`, creating it if needed, and returns whether it wrote
+/// the file. A shortcut of the same name to another program, such as a browser's YouTube
+/// Music web app, stays as it is.
+fn point_shortcut(link: &Path, target: &Path) -> Result<bool> {
+    use windows::{
+        Win32::{
+            System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ},
+            UI::Shell::{IShellLinkW, SLGP_RAWPATH, ShellLink},
+        },
+        core::{HSTRING, Interface},
+    };
+
+    let shortcut: IShellLinkW = unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }
+        .context("Could not create a shortcut")?;
+    let file: IPersistFile = shortcut.cast().context("Could not open a shortcut file")?;
+    let link = HSTRING::from(link);
+    if unsafe { file.Load(&link, STGM_READ) }.is_ok() {
+        let mut current = vec![0; 32_768];
+        unsafe { shortcut.GetPath(&mut current, null_mut(), SLGP_RAWPATH.0 as u32) }
+            .context("Could not read the shortcut's target")?;
+        let length = current
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(current.len());
+        let current = PathBuf::from(String::from_utf16_lossy(&current[..length]));
+        if current == target || current.file_name() != target.file_name() {
+            return Ok(false);
+        }
+    }
+    unsafe { shortcut.SetPath(&HSTRING::from(target)) }.context("Could not set the shortcut")?;
+    unsafe { file.Save(&link, true) }.context("Could not save the shortcut")?;
+    Ok(true)
+}
+
 /// Windows has no anonymous RAM files. This one lives in the per-user temp
 /// folder, which only the user and administrators can open. tempfile opens
 /// it unshared, marked temporary so it stays in the cache, and deleted when
@@ -983,5 +1050,30 @@ mod tests {
         assert_eq!(find(), None);
 
         unsafe { DestroyWindow(other) };
+    }
+
+    /// A Start menu shortcut to the exe is what gives the media flyout the app's name.
+    /// It must follow a portable copy that moved, not be rewritten on every launch, and
+    /// leave another program's shortcut alone.
+    #[test]
+    fn the_start_menu_shortcut_follows_the_exe() {
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let link = folder.path().join("YouTube Music.lnk");
+        let first = folder.path().join("é first").join("yt-music-gpui.exe");
+        let moved = folder.path().join("moved").join("yt-music-gpui.exe");
+
+        assert!(point_shortcut(&link, &first).unwrap());
+        assert!(!point_shortcut(&link, &first).unwrap());
+        assert!(point_shortcut(&link, &moved).unwrap());
+        assert!(!point_shortcut(&link, &moved).unwrap());
+
+        let web_app = folder.path().join("msedge_proxy.exe");
+        let theirs = folder.path().join("Their YouTube Music.lnk");
+        assert!(point_shortcut(&theirs, &web_app).unwrap());
+        assert!(!point_shortcut(&theirs, &first).unwrap());
+        assert!(!point_shortcut(&theirs, &web_app).unwrap());
     }
 }
