@@ -718,6 +718,54 @@ fn a_playlist_description_keeps_its_lines_through_an_edit() -> anyhow::Result<()
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn enter_on_save_saves_once_when_the_form_stays_open() -> anyhow::Result<()> {
+    use crate::app::{AccountOperation, Overlay};
+    use crate::catalog::BrowseLink;
+    use crate::playlist_form::PlaylistFormEvent;
+    use std::{cell::Cell, rc::Rc};
+
+    check_cache_window(async |mut ui| {
+        let saves = Rc::new(Cell::new(0));
+        let counted = saves.clone();
+        let _subscription = ui.update(|view, window, cx| {
+            let (sender, _commands) = async_channel::unbounded();
+            view.account_commands = sender;
+            // A failed reconnect keeps the form open after Save.
+            view.account_operation = Some(AccountOperation::RefreshFailed { resume: None });
+            view.route = Route::Browse(BrowseLink::new("VLonce", "Once"));
+            view.page = crate::app::sync::tests::page(0, false);
+            view.page.title = "Once".into();
+            view.page.editable = true;
+            view.page.privacy = Some("PRIVATE".into());
+            view.rebuild_rows();
+            view.playlist_form(true, Vec::new(), window, cx);
+            let Some(Overlay::PlaylistForm { form }) = view.overlay_kind() else {
+                panic!("The edit form must open");
+            };
+            cx.subscribe(form, move |_, _, event, _| {
+                if matches!(event, PlaylistFormEvent::Save { .. }) {
+                    counted.set(counted.get() + 1);
+                }
+            })
+        });
+        ui.frame().await;
+        // Title, description, three privacy choices and Cancel come before Save.
+        for _ in 0..6 {
+            ui.key("tab").await;
+        }
+        ui.key("enter").await;
+        ui.update(|view, _, _| {
+            assert!(matches!(
+                view.overlay_kind(),
+                Some(Overlay::PlaylistForm { .. })
+            ));
+        });
+        assert_eq!(saves.get(), 1, "Enter on Save must save exactly once");
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn a_playlist_rename_is_applied_after_the_form_closes() -> anyhow::Result<()> {
     use super::navigation::{confirm, deliver_page, reply, take_page_request};
     use crate::account::{Command, Mutation, Privacy};
