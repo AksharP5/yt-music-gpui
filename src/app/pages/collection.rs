@@ -1004,15 +1004,7 @@ impl Music {
                 )
                 .child(
                     filter_chip("delete-playlist", "Delete", false, self.theme).on_click(
-                        cx.listener(|view, _, window, cx| {
-                            if let Route::Browse(link) = &view.route {
-                                let delete = Overlay::DeletePlaylist {
-                                    id: link.id.clone(),
-                                    title: view.page.title.clone(),
-                                };
-                                view.open_overlay(delete, window, cx);
-                            }
-                        }),
+                        cx.listener(|view, _, window, cx| view.delete_playlist_prompt(window, cx)),
                     ),
                 );
         }
