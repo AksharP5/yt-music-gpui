@@ -151,6 +151,10 @@ pub struct Queue {
     pub playing_from: Option<String>,
     /// Local shuffle mixes continuation pages. Service ordering lives in `collection`.
     pub(crate) shuffled: bool,
+    /// Rows before this index stay where Play next, Add to queue or a drag put
+    /// them: a shuffled queue mixes later pages only into the rows after it.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub(crate) placed: usize,
     #[serde(skip)]
     pub(crate) radio_shuffle: Option<RadioShuffle>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -162,6 +166,10 @@ pub struct Queue {
     /// The mix's filters. Choosing one replaces the songs after the current one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) chips: Vec<crate::watch::QueueChip>,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 #[derive(Clone, Debug)]
@@ -180,6 +188,7 @@ impl Queue {
         self.incomplete = false;
         self.playing_from = None;
         self.shuffled = false;
+        self.placed = 0;
         self.radio_shuffle = None;
         self.collection = None;
         self.source_id = None;
@@ -191,6 +200,7 @@ impl Queue {
     /// a mix's filter does on the web.
     pub(crate) fn replace_upcoming(&mut self, upcoming: Vec<Track>) {
         let kept = self.index.map_or(0, |index| index + 1);
+        self.placed = self.placed.min(kept);
         let tracks = self.tracks_mut();
         tracks.truncate(kept);
         let mut seen: std::collections::HashSet<_> =
@@ -291,6 +301,9 @@ impl Queue {
         }
         let was_current = self.index == Some(index);
         self.tracks_mut().remove(index);
+        if index < self.placed {
+            self.placed -= 1;
+        }
         self.index = match self.index {
             Some(i) if i > index => Some(i - 1),
             Some(_) if self.tracks.is_empty() => None,
@@ -312,10 +325,24 @@ impl Queue {
             i if to <= i && i < from => i + 1,
             i => i,
         });
+        self.placed = (self.placed - usize::from(from < self.placed)).max(to) + 1;
         true
     }
+    /// Insert songs after the current one, as Play next does.
+    pub fn play_next(&mut self, tracks: Vec<Track>) {
+        let at = self.index.map_or(0, |i| i + 1);
+        let count = tracks.len();
+        self.tracks_mut().splice(at..at, tracks);
+        self.placed = self.placed.max(at) + count;
+    }
+    pub fn enqueue(&mut self, tracks: impl IntoIterator<Item = Track>) {
+        self.tracks_mut().extend(tracks);
+        self.placed = self.tracks.len();
+    }
+    /// Reshuffles every upcoming song, including the ones the user placed.
     pub fn shuffle_upcoming(&mut self) {
         self.shuffled = true;
+        self.placed = 0;
         self.shuffle_remaining();
     }
 
@@ -326,16 +353,18 @@ impl Queue {
         let first_new = self.tracks.len();
         self.tracks_mut().extend(tracks);
         if self.shuffled {
-            self.shuffle_from(first_new);
+            let start = self.index.map_or(0, |i| i + 1);
+            self.shuffle_from(start.max(self.placed.min(first_new)), first_new);
         }
     }
 
     fn shuffle_remaining(&mut self) {
-        self.shuffle_from(self.index.map_or(0, |i| i + 1));
+        let start = self.index.map_or(0, |i| i + 1);
+        self.shuffle_from(start, start);
     }
 
-    fn shuffle_from(&mut self, first: usize) {
-        let start = self.index.map_or(0, |i| i + 1);
+    /// Shuffle the rows from `first` into `start..`, leaving the rows before `start` alone.
+    fn shuffle_from(&mut self, start: usize, first: usize) {
         let first = first.max(start + 1);
         if first >= self.tracks.len() {
             return;
@@ -1715,6 +1744,63 @@ mod tests {
             .collect();
         ids.sort();
         assert_eq!(ids, (0..20).collect::<Vec<_>>());
+    }
+
+    fn ids(queue: &Queue) -> Vec<&str> {
+        queue.tracks.iter().map(|track| track.id.as_str()).collect()
+    }
+
+    fn shuffled_page_queue() -> Queue {
+        let mut queue = Queue::default();
+        queue.replace((0..10).map(|n| track(&format!("s{n}"))).collect(), 0);
+        queue.incomplete = true;
+        queue.shuffle_upcoming();
+        queue
+    }
+
+    fn page() -> Vec<Track> {
+        (0..80).map(|n| track(&format!("p{n}"))).collect()
+    }
+
+    #[test]
+    fn continuation_pages_keep_songs_the_user_placed_in_a_shuffled_queue() {
+        for _ in 0..50 {
+            let mut queue = shuffled_page_queue();
+            queue.play_next(vec![track("next-a"), track("next-b")]);
+            queue.append_source(page());
+            assert_eq!(&ids(&queue)[1..3], ["next-a", "next-b"]);
+
+            let mut queue = shuffled_page_queue();
+            queue.move_track(8, 3);
+            let placed = queue.tracks[..4].to_vec();
+            queue.append_source(page());
+            assert_eq!(queue.tracks[..4], placed);
+
+            let mut queue = shuffled_page_queue();
+            queue.enqueue(vec![track("queued")]);
+            let loaded = queue.tracks.to_vec();
+            queue.append_source(page());
+            assert_eq!(queue.tracks[..loaded.len()], loaded);
+
+            let saved = serde_json::to_string(&queue).unwrap();
+            let mut restored: Queue = serde_json::from_str(&saved).unwrap();
+            restored.append_source(vec![track("restored-page")]);
+            assert_eq!(restored.tracks[..loaded.len()], loaded);
+        }
+    }
+
+    #[test]
+    fn continuation_pages_still_shuffle_into_songs_after_the_placed_ones() {
+        let landed_early = (0..50).any(|_| {
+            let mut queue = shuffled_page_queue();
+            queue.play_next(vec![track("next")]);
+            let before = queue.tracks.len();
+            queue.append_source(page());
+            assert_eq!(ids(&queue)[1], "next");
+            assert_eq!(queue.tracks.len(), before + 80);
+            ids(&queue)[2..before].iter().any(|id| id.starts_with('p'))
+        });
+        assert!(landed_early, "New songs never mixed into the loaded ones");
     }
 
     #[test]
