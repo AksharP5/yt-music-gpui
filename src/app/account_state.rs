@@ -746,6 +746,7 @@ impl Music {
 
     pub(in crate::app) fn refresh_remote(&mut self, cx: &mut Context<Self>) {
         let watch = &mut self.watch_pending;
+        let mut dropped = false;
         self.sync.rating_edits.retain(|id, edit| {
             if matches!(edit, RatingEdit::Pending(_)) {
                 return true;
@@ -755,8 +756,13 @@ impl Music {
             if let Some(watch) = watch {
                 watch.protected_ratings.insert(id.clone());
             }
+            dropped = true;
             false
         });
+        // Saved pages showed those ratings only through the edits just dropped.
+        if dropped {
+            self.retire_disk_pages();
+        }
         self.sync.refreshed_at = Some(Instant::now());
         self.revalidate_page(cx);
         self.request(Query::Revalidate(Box::new(Query::SidebarPlaylists)), cx);
@@ -1053,7 +1059,18 @@ impl Music {
                                             {
                                                 view.disk_page_cache.wipe();
                                             }
+                                            // Renewal changes no saved page, unless an edit's outcome is now
+                                            // unknown or a rating overlay is about to be dropped.
+                                            let disk_usable = view.disk_cache_usable()
+                                                && previous_session
+                                                    .as_ref()
+                                                    .is_some_and(|prev| prev.resume_scope() == session.resume_scope())
+                                                && view.pending_mutations.is_empty()
+                                                && view.sync.rating_edits.is_empty();
                                             view.account_generation = view.account_generation.wrapping_add(1);
+                                            if disk_usable {
+                                                view.sync.disk_cache_session_generation = view.account_generation;
+                                            }
                                             // Read continuations belong to the exact session snapshot.
                                             view.page_cache.clear();
                                             view.forward_page = None;
@@ -1175,9 +1192,22 @@ impl Music {
                 if session_rejected {
                     self.refresh_session(true, cx);
                 }
+                let disk_usable = self.disk_cache_usable();
                 self.account_generation = self.account_generation.wrapping_add(1);
                 let mutation = *mutation;
                 let key = mutation.key();
+                // Saved pages stay true after a confirmed rating: `overlay_ratings` puts it on
+                // every song row they show until `refresh_remote` drops it, and
+                // `sync_disk_cache_after_mutation` drops the Library lists it changes. Other
+                // edits change cards on any page, so saved pages wait for the next session.
+                if disk_usable
+                    && result.is_ok()
+                    && !session_rejected
+                    && matches!(mutation, Mutation::RateSong { .. })
+                    && self.sync.rating_edits.contains_key(&key)
+                {
+                    self.sync.disk_cache_session_generation = self.account_generation;
+                }
                 let mut waiting = self.pending_mutations.remove(&key).unwrap_or_default();
                 if matches!(mutation, Mutation::RateSong { .. }) {
                     self.finish_rating(&key, result.is_err());

@@ -1476,6 +1476,9 @@ impl Music {
                 self.disk_page_cache.invalidate(key);
             }
         }
+        for section in targets.unpatched {
+            self.disk_page_cache.invalidate(CacheKey::Library(section));
+        }
         match targets.sidebar {
             SidebarCacheAction::Keep => {}
             SidebarCacheAction::Invalidate => {
@@ -1543,6 +1546,9 @@ enum SidebarCacheAction {
 #[derive(Debug, PartialEq, Eq)]
 struct MutationCacheTargets {
     sections: Vec<Section>,
+    /// Library lists the change reaches that no patch can show, so their entries
+    /// always go, even for the page on screen.
+    unpatched: Vec<Section>,
     /// Browse IDs whose default page shows the change.
     pages: Vec<String>,
     sidebar: SidebarCacheAction,
@@ -1554,11 +1560,19 @@ fn playlist_page_id(id: &str) -> String {
 
 fn mutation_cache_targets(mutation: &Mutation) -> MutationCacheTargets {
     let mut sections = Vec::new();
+    let mut unpatched = Vec::new();
     let mut pages = Vec::new();
     let mut sidebar = SidebarCacheAction::Keep;
     match mutation {
         Mutation::RateSong { .. } => {
             sections.push(Section::Liked);
+            // A like also adds the song, and with it its album and artist, to the Library.
+            unpatched.extend([
+                Section::Landing,
+                Section::Songs,
+                Section::Albums,
+                Section::Artists,
+            ]);
         }
         Mutation::SongLibrary { track, .. } => {
             if track.details.episode.is_some() {
@@ -1627,6 +1641,7 @@ fn mutation_cache_targets(mutation: &Mutation) -> MutationCacheTargets {
     }
     MutationCacheTargets {
         sections,
+        unpatched,
         pages,
         sidebar,
     }

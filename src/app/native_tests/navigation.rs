@@ -668,6 +668,56 @@ fn liking_a_song_refetches_cached_library_songs() -> Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn a_confirmed_like_keeps_other_saved_pages_opening_at_once() -> Result<()> {
+    check_cache(|view, window, cx| {
+        let album = Route::Browse(BrowseLink::new("MPREdisk", "Disk album"));
+        let songs = Route::Library(Section::Songs);
+        view.navigate(songs.clone(), cx);
+        reply(view, page("Library Songs", "songs-tail"), cx);
+        view.navigate(album.clone(), cx);
+        reply(view, page("Disk album", "album-tail"), cx);
+        let track = view.page.tracks()[0].clone();
+        assert_ne!(track.details.rating, Some(Rating::Like));
+        let (commands, sent) = async_channel::unbounded();
+        view.account_commands = commands;
+        view.toggle_like(&track, cx);
+        let account::Command::Apply { mutation, .. } = sent.try_recv().unwrap() else {
+            panic!("Expected the like to be sent");
+        };
+        view.navigate(Route::Explore, cx);
+        confirm(view, window, *mutation, cx);
+
+        view.navigate(album.clone(), cx);
+        assert!(view.route == album, "The album must open from disk at once");
+        assert!(view.sync.page_from_disk);
+        assert_eq!(
+            view.page.tracks()[0].details.rating,
+            Some(Rating::Like),
+            "The saved album must show the like made after it was saved"
+        );
+        reply(view, page("Disk album", "album-tail"), cx);
+
+        view.navigate(songs, cx);
+        assert!(
+            view.page_loading(),
+            "A like adds to Library Songs, so its saved copy must not open"
+        );
+        reply(view, page("Updated Library Songs", "fresh-tail"), cx);
+
+        // A refresh drops the rating the saved pages relied on, so they wait again.
+        view.refresh_remote(cx);
+        reply(view, page("Updated Library Songs", "fresh-tail"), cx);
+        view.page_cache.clear();
+        view.navigate(album.clone(), cx);
+        assert!(
+            matches!(&view.pending_navigation, Some(PendingNavigation::Opening(route)) if *route == album),
+            "The album must wait for its read once the like is no longer overlaid"
+        );
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn rejected_optimistic_like_does_not_survive_navigation() -> Result<()> {
     check_cache(|view, window, cx| {
         let (commands, pending) = async_channel::unbounded();

@@ -693,8 +693,13 @@ impl Music {
     }
 
     /// Disk entries belong to the session that opened this account generation.
-    fn disk_cache_usable(&self) -> bool {
+    pub(super) fn disk_cache_usable(&self) -> bool {
         self.account_generation == self.sync.disk_cache_session_generation
+    }
+
+    /// Saved pages stop opening until the next account session.
+    pub(super) fn retire_disk_pages(&mut self) {
+        self.sync.disk_cache_session_generation = self.account_generation.wrapping_sub(1);
     }
 
     fn can_persist_guest_cache(&self) -> bool {
