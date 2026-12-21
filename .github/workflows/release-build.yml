@@ -44,7 +44,7 @@ jobs:
       # Each package container runs this against its own libmpv.
       - name: Build the libmpv playback test
         run: |
-          test=$(cargo test --release --locked --no-run --bin yt-music-gpui --message-format=json |
+          test=$(cargo test --profile bench --locked --no-run --bin yt-music-gpui --message-format=json |
             jq -r 'select(.profile.test == true and .executable != null) | .executable')
           install -D -m755 "$test" player-test/yt-music-gpui-tests
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

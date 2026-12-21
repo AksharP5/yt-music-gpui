@@ -21,6 +21,15 @@ online=(
   app::player_page::comments::tests::native_comments_read_controls_and_playback_cost
 )
 
+# Heaviest tests in software rendering; placing them first ensures round-robin sharding puts
+# them on separate shards instead of stacking two 2-minute tests onto the same runner.
+heavy=(
+  app::native_tests::keyboard::tab_walks_library_cards_and_liked_songs_below_the_screen
+  app::native_tests::render::position_samples_only_render_the_player_bar
+  app::native_tests::keyboard::tab_walks_rows_below_and_above_the_screen
+  app::native_tests::layout::dialogs_keep_clear_of_the_macos_window_buttons_only_where_they_would_meet
+)
+
 skip=("${measurements[@]}")
 if [[ ${1:-} == --offline ]]; then
   skip+=("${online[@]}")
@@ -34,7 +43,26 @@ if [[ ${1:-} == --shard ]]; then
   shift 2
 fi
 
-mapfile -t native < <(bin/test -- --ignored --list | sed -n \
+# Compile once and invoke the test executable directly to avoid repeating cargo fingerprint
+# checks and tests/menu_bar.rs on every single native test process.
+test_bin=$(cargo test --locked --jobs "${CARGO_BUILD_JOBS:-2}" --no-run --bin yt-music-gpui --message-format=json |
+  python3 -c '
+import json, sys
+bins = [
+    m["executable"]
+    for line in sys.stdin if line.startswith("{")
+    for m in (json.loads(line),)
+    if m.get("reason") == "compiler-artifact"
+    and m.get("profile", {}).get("test")
+    and m.get("target", {}).get("name") == "yt-music-gpui"
+    and m.get("executable")
+]
+if not bins:
+    sys.exit("failed to locate yt-music-gpui test executable")
+print(bins[-1])
+')
+
+mapfile -t native < <("$test_bin" --ignored --list | sed -n \
   -e '/^app::native_tests::/s/: test$//p' \
   -e '/^app::player_page::comments::tests::native_/s/: test$//p')
 if (($#)); then
@@ -45,13 +73,17 @@ if (($#)); then
   done
 else
   tests=("${native[@]}")
-  for name in "${measurements[@]}" "${online[@]}"; do
+  for name in "${measurements[@]}" "${online[@]}" "${heavy[@]}"; do
     # grep -q would exit at the first match and fail printf with SIGPIPE under pipefail.
     printf '%s\n' "${tests[@]}" | grep -xF -- "$name" >/dev/null ||
       { echo "bin/test-native lists $name, which is not a native test" >&2; exit 1; }
   done
-  mapfile -t tests < <(printf '%s\n' "${tests[@]}" | grep -vxF -f <(printf '%s\n' "${skip[@]}") |
-    awk -v shard="$shard" 'BEGIN { split(shard, s, "/") } (NR - s[1]) % s[2] == 0')
+  mapfile -t tests < <(
+    {
+      printf '%s\n' "${heavy[@]}" | grep -vxF -f <(printf '%s\n' "${skip[@]}") || true
+      printf '%s\n' "${tests[@]}" | grep -vxF -f <(printf '%s\n' "${skip[@]}" "${heavy[@]}") || true
+    } | awk -v shard="$shard" 'BEGIN { split(shard, s, "/") } (NR - s[1]) % s[2] == 0'
+  )
 fi
 
 if [[ $(uname) == Linux ]]; then
@@ -73,7 +105,7 @@ for test in "${tests[@]}"; do
     YT_MUSIC_NATIVE_TESTS=1 \
     timeout --kill-after=30s 10m \
     dbus-run-session --config-file=bin/private-bus.conf -- \
-    bin/test -- --ignored --exact "$test" --nocapture; then
+    "$test_bin" --ignored --exact "$test" --nocapture; then
     result=passed
   else
     result=FAILED

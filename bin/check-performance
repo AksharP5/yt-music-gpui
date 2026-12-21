@@ -57,11 +57,34 @@ def build(root, target, revision, scratch, name):
 
     size = compile_target(["--bin", "yt-music-gpui", "--release"], test=False).stat().st_size
     tests = scratch / f"{name}-test"
-    # The app's own unit tests, built like --release; rustc flags reach only one target.
-    shutil.copy2(compile_target(["--bin", "yt-music-gpui", "--profile", "bench"], test=True), tests)
+    # The app's own unit tests, built optimized without fat LTO; rustc flags reach only one target.
+    shutil.copy2(
+        compile_target(
+            [
+                "--bin", "yt-music-gpui", "--profile", "bench",
+                "--config", "profile.bench.lto=false",
+                "--config", "profile.bench.codegen-units=16",
+            ],
+            test=True,
+        ),
+        tests,
+    )
     # A base from before the marks existed builds the same app and reports no startup times.
+    # Startup timings are reported-only and compared symmetrically between base and candidate, so
+    # skip cross-crate fat LTO and single-CGU serialization here.
     app = scratch / f"{name}-app"
-    shutil.copy2(compile_target(["--bin", "yt-music-gpui", "--release"], False, "--cfg", "ytm_perf"), app)
+    shutil.copy2(
+        compile_target(
+            [
+                "--bin", "yt-music-gpui", "--release",
+                "--config", "profile.release.lto=false",
+                "--config", "profile.release.codegen-units=16",
+            ],
+            False,
+            "--cfg", "ytm_perf",
+        ),
+        app,
+    )
     return size, tests, app
 
 

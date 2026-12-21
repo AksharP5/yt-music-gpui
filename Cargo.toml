@@ -111,11 +111,12 @@ debug = 0
 codegen-units = 1
 lto = "fat"
 
-# CI's performance check compiles the unit test harness with `--profile bench`;
-# it measures local mpv timings and request counts, not binary size, so skip
-# cross-crate fat LTO there to keep CI build times bounded.
+# CI's performance check and release container tests use `--profile bench`
+# (opt-level 3 without cross-crate fat LTO or single-CGU serialization) for
+# binaries that measure runtime behavior rather than stripped release size.
 [profile.bench]
 lto = false
+codegen-units = 16
 
 [lints.rust]
 # bin/check-performance builds with `--cfg ytm_perf` for startup timestamps.
