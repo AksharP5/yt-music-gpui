@@ -1,3 +1,35 @@
+#include <winver.h>
+// Written by build.rs from the package version.
+#include "version.h"
+
 // GPUI gives its windows the icon with ID 1, and Explorer shows the first icon.
 // yt-music-gpui.ico is yt-music-gpui.svg rendered as PNGs from 16 to 256 px.
 1 ICON "yt-music-gpui.ico"
+
+// Task Manager and Properties name the app from this.
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION VERSION_NUMBER
+PRODUCTVERSION VERSION_NUMBER
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "YouTube Music"
+            VALUE "FileVersion", VERSION_TEXT
+            VALUE "InternalName", "yt-music-gpui"
+            VALUE "OriginalFilename", "yt-music-gpui.exe"
+            VALUE "ProductName", "YouTube Music"
+            VALUE "ProductVersion", VERSION_TEXT
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
