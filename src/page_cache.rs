@@ -1,4 +1,5 @@
-//! Stale-while-revalidate disk cache for Home, sidebar playlists, Library, and Liked Music.
+//! Stale-while-revalidate disk cache for Home, Explore, sidebar playlists, Library, Liked
+//! Music, and the most recently visited browse pages (playlists, albums, artists and charts).
 //!
 //! Only public display fields are persisted. Session cookies, credentials, visitor IDs,
 //! continuations, and server mutation tokens are never written to disk.
@@ -9,11 +10,13 @@ use crate::{
     catalog::{
         BrowseChoice, BrowseLink, CardControls, ChartRank, Collection, CollectionDetails,
         CreditRun, DescriptionSection, HeaderArtist, Item, LibraryFilters, Page, PageHeader,
-        Rating, Shelf, ShelfLayout, ShelfMore, ShelfThumbnail, Track, WatchTarget,
+        PlaylistTarget, Rating, Shelf, ShelfLayout, ShelfMore, ShelfThumbnail, Track, WatchTarget,
     },
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet, VecDeque},
     ffi::OsStr,
     fs::{self, OpenOptions},
@@ -36,8 +39,13 @@ use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 
-const SCHEMA_VERSION: u32 = 2;
+const SCHEMA_VERSION: u32 = 3;
 const MAX_ENTRY_BYTES: usize = 4 * 1024 * 1024;
+/// Visited browse pages beyond these limits are evicted, least recently used first.
+const MAX_BROWSE_ENTRIES: usize = 32;
+const MAX_BROWSE_BYTES: u64 = 16 * 1024 * 1024;
+const BROWSE_PREFIX: &str = "browse-";
+const JSON_SUFFIX: &str = ".json";
 const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const MAX_FUTURE_SKEW_SECS: u64 = 5 * 60;
 const SCOPE_MARKER: &str = "scope";
@@ -59,21 +67,8 @@ impl CacheScope {
 
     /// Derive a non-reversible, domain-separated scope key from a stable account identifier.
     pub(crate) fn for_identity(identity: &str) -> Self {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let digest = {
-            let mut hasher = Sha256::new();
-            hasher.update(b"yt-music-gpui-page-cache-v1:");
-            hasher.update(identity.as_bytes());
-            format!("acct-{:x}", hasher.finalize())
-        };
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        let digest = {
-            let mut hasher = Sha1::new();
-            hasher.update(b"yt-music-gpui-page-cache-v1:");
-            hasher.update(identity.as_bytes());
-            format!("acct-{:x}", hasher.finalize())
-        };
-        Self(digest)
+        let digest = digest(&[b"yt-music-gpui-page-cache-v1:", identity.as_bytes()]);
+        Self(format!("acct-{}", hex(&digest)))
     }
 
     pub(crate) fn as_str(&self) -> &str {
@@ -85,24 +80,79 @@ impl CacheScope {
     }
 }
 
+fn digest(parts: &[&[u8]]) -> Vec<u8> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let mut hasher = Sha256::new();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let mut hasher = Sha1::new();
+    for part in parts {
+        hasher.update(part);
+    }
+    hasher.finalize().to_vec()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CacheKey {
     Home,
+    Explore,
     Sidebar,
     Library(Section),
+    /// A visited browse page, named by a digest of its ID, params and chart country.
+    Browse(u128),
 }
 
 impl std::hash::Hash for CacheKey {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.filename().hash(state);
+        match self {
+            Self::Browse(id) => id.hash(state),
+            // Every other key has a static file name, so hashing it never allocates.
+            key => key.filename().hash(state),
+        }
     }
 }
 
 impl CacheKey {
-    pub(crate) fn filename(self) -> &'static str {
-        match self {
+    pub(crate) fn browse(link: &BrowseLink) -> Self {
+        let field = |value: Option<&String>| {
+            value.map_or_else(
+                || u64::MAX.to_le_bytes().to_vec(),
+                |text| {
+                    let mut bytes = (text.len() as u64).to_le_bytes().to_vec();
+                    bytes.extend_from_slice(text.as_bytes());
+                    bytes
+                },
+            )
+        };
+        let digest = digest(&[
+            b"yt-music-gpui-browse-page-v1:",
+            &field(Some(&link.id)),
+            &field(link.params.as_ref()),
+            &field(link.chart_country.as_ref()),
+        ]);
+        let mut id = [0; 16];
+        for (slot, byte) in id.iter_mut().zip(digest) {
+            *slot = byte;
+        }
+        Self::Browse(u128::from_be_bytes(id))
+    }
+
+    /// The default view of the page at `id`, such as a playlist's `VL…` or an album's `MPRE…`.
+    pub(crate) fn browse_id(id: &str) -> Self {
+        Self::browse(&BrowseLink::new(id, ""))
+    }
+
+    pub(crate) fn filename(self) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
             Self::Home => "home.json",
+            Self::Explore => "explore.json",
             Self::Sidebar => "sidebar.json",
+            Self::Browse(id) => {
+                return Cow::Owned(format!("{BROWSE_PREFIX}{id:032x}{JSON_SUFFIX}"));
+            }
             Self::Library(section) => match section {
                 Section::Landing => "library-landing.json",
                 Section::Songs => "library-songs.json",
@@ -120,12 +170,24 @@ impl CacheKey {
                 Section::UploadAlbums => "library-upload-albums.json",
                 Section::UploadArtists => "library-upload-artists.json",
             },
-        }
+        })
     }
 
     fn from_filename(name: &str) -> Option<Self> {
+        if let Some(id) = name
+            .strip_prefix(BROWSE_PREFIX)
+            .and_then(|rest| rest.strip_suffix(JSON_SUFFIX))
+        {
+            return (id.len() == 32
+                && id
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+            .then(|| u128::from_str_radix(id, 16).ok().map(Self::Browse))
+            .flatten();
+        }
         Some(match name {
             "home.json" => Self::Home,
+            "explore.json" => Self::Explore,
             "sidebar.json" => Self::Sidebar,
             "library-landing.json" => Self::Library(Section::Landing),
             "library-songs.json" => Self::Library(Section::Songs),
@@ -269,7 +331,15 @@ struct CachedPageHeader(
     String,
     String,
     String,
+    Option<Value>,
+    Option<Value>,
 );
+
+/// Header Shuffle and Radio destinations are public watch endpoints, kept so a cached
+/// artist or playlist header shows the same buttons as the live one.
+fn playlist_target(saved: Option<Value>) -> Option<Arc<PlaylistTarget>> {
+    PlaylistTarget::from_navigation(&serde_json::json!({ "watchEndpoint": saved? })).map(Arc::new)
+}
 
 impl CachedPageHeader {
     fn from_header(header: &PageHeader) -> Self {
@@ -288,6 +358,8 @@ impl CachedPageHeader {
             header.subscription_label.clone(),
             header.subscriber_count.clone(),
             header.about_views.clone(),
+            header.shuffle.as_ref().map(|target| target.request()),
+            header.mix.as_ref().map(|target| target.request()),
         )
     }
 
@@ -303,8 +375,8 @@ impl CachedPageHeader {
             owner_thumbnail: self.6,
             subtitle: self.7,
             stats: self.8,
-            shuffle: None,
-            mix: None,
+            shuffle: playlist_target(self.13),
+            mix: playlist_target(self.14),
             suggestions: None,
             related_playlists: None,
             subscribed: self.9,
@@ -314,6 +386,18 @@ impl CachedPageHeader {
             description_links: Vec::new(),
         }
     }
+}
+
+/// Whether a browse page shows the same controls after a disk round trip. Sort menus and
+/// filter chips reload through session-bound continuations, which are never persisted,
+/// so a page that shows them would grow a row once it revalidates.
+pub(crate) fn keeps_controls(page: &Page) -> bool {
+    page.podcast.is_none()
+        && (page.editable || page.playlist_sort.is_empty())
+        && page
+            .library
+            .as_ref()
+            .is_none_or(|library| library.sort.is_empty() && library.reload_chips.is_empty())
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -661,11 +745,49 @@ struct WriterState {
     index_loaded: bool,
     index_scope: Option<String>,
     index_entries: HashSet<CacheKey>,
+    /// Browse entries on disk with their sizes, least recently used first.
+    browse_lru: VecDeque<(CacheKey, u64)>,
     busy: bool,
     closed: bool,
 }
 
 impl WriterState {
+    fn clear_index(&mut self) {
+        self.index_entries.clear();
+        self.browse_lru.clear();
+    }
+
+    fn index_insert(&mut self, key: CacheKey, bytes: u64) {
+        self.index_entries.insert(key);
+        if matches!(key, CacheKey::Browse(_)) {
+            self.browse_lru.retain(|(entry, _)| *entry != key);
+            self.browse_lru.push_back((key, bytes));
+        }
+    }
+
+    fn index_remove(&mut self, key: CacheKey) {
+        self.index_entries.remove(&key);
+        if matches!(key, CacheKey::Browse(_)) {
+            self.browse_lru.retain(|(entry, _)| *entry != key);
+        }
+    }
+
+    /// Drops the least recently used browse entries past the count and size budgets,
+    /// returning the keys whose files the caller deletes.
+    fn evict_browse(&mut self) -> Vec<CacheKey> {
+        let mut total: u64 = self.browse_lru.iter().map(|(_, bytes)| bytes).sum();
+        let mut evicted = Vec::new();
+        while self.browse_lru.len() > MAX_BROWSE_ENTRIES || total > MAX_BROWSE_BYTES {
+            let Some((key, bytes)) = self.browse_lru.pop_front() else {
+                break;
+            };
+            total = total.saturating_sub(bytes);
+            self.index_entries.remove(&key);
+            evicted.push(key);
+        }
+        evicted
+    }
+
     fn latest_op(&self, key: CacheKey) -> Option<&PendingOp> {
         self.pending.get(&key).or_else(|| {
             self.in_flight
@@ -817,7 +939,7 @@ impl PageCache {
         };
         record_read_outcome(shared, generation, scope, key, &outcome);
         match outcome {
-            ReadOutcome::Hit(data) => Some(data.into_page()),
+            ReadOutcome::Hit(data, _) => Some(data.into_page()),
             ReadOutcome::Miss | ReadOutcome::ScopeMismatch(_) => None,
         }
     }
@@ -841,7 +963,7 @@ impl PageCache {
         };
         record_read_outcome(shared, generation, scope, CacheKey::Sidebar, &outcome);
         match outcome {
-            ReadOutcome::Hit(data) => Some(data.into_sidebar()),
+            ReadOutcome::Hit(data, _) => Some(data.into_sidebar()),
             ReadOutcome::Miss | ReadOutcome::ScopeMismatch(_) => None,
         }
     }
@@ -926,7 +1048,7 @@ impl PageCache {
             state.in_flight = None;
             state.index_loaded = true;
             state.index_scope = None;
-            state.index_entries.clear();
+            state.clear_index();
             shared.changed.notify_all();
         }
         let trash = {
@@ -1023,14 +1145,14 @@ impl Drop for PageCache {
 
 fn load_startup_page_in(directory: &Path, scope: &CacheScope, key: CacheKey) -> Option<Page> {
     match read_entry::<CachedPageData>(directory, scope, key) {
-        ReadOutcome::Hit(data) => Some(data.into_page()),
+        ReadOutcome::Hit(data, _) => Some(data.into_page()),
         ReadOutcome::Miss | ReadOutcome::ScopeMismatch(_) => None,
     }
 }
 
 fn load_startup_sidebar_in(directory: &Path, scope: &CacheScope) -> Option<CachedSidebar> {
     match read_entry::<CachedSidebarData>(directory, scope, CacheKey::Sidebar) {
-        ReadOutcome::Hit(data) => Some(data.into_sidebar()),
+        ReadOutcome::Hit(data, _) => Some(data.into_sidebar()),
         ReadOutcome::Miss | ReadOutcome::ScopeMismatch(_) => None,
     }
 }
@@ -1087,33 +1209,35 @@ fn record_read_outcome<T>(
         return;
     }
     match outcome {
-        ReadOutcome::Hit(_) => {
+        ReadOutcome::Hit(_, bytes) => {
             if state.index_scope.as_deref() != Some(scope.as_str()) {
                 state.index_scope = Some(scope.as_str().to_owned());
-                state.index_entries.clear();
+                state.clear_index();
             }
-            state.index_entries.insert(key);
+            // A read counts as a use, so a page visited every day outlives one seen once.
+            state.index_insert(key, *bytes);
         }
         ReadOutcome::Miss => {
-            state.index_entries.remove(&key);
+            state.index_remove(key);
         }
         ReadOutcome::ScopeMismatch(actual) => {
             if let Some(actual) = actual
                 && state.index_scope.as_deref() != Some(actual.as_str())
             {
                 state.index_scope = Some(actual.clone());
-                state.index_entries.clear();
+                state.clear_index();
             }
         }
     }
 }
 
-fn scan_directory(directory: &Path) -> (Option<String>, HashSet<CacheKey>) {
+/// The entries on disk with their sizes, oldest write first.
+fn scan_directory(directory: &Path) -> (Option<String>, Vec<(CacheKey, u64)>) {
     if !validate_existing_dir(directory) {
-        return (None, HashSet::new());
+        return (None, Vec::new());
     }
     let scope = read_scope_marker(directory);
-    let mut entries = HashSet::new();
+    let mut entries = Vec::new();
     if let Ok(read_dir) = fs::read_dir(directory) {
         for entry in read_dir.flatten() {
             let Some(key) = entry.file_name().to_str().and_then(CacheKey::from_filename) else {
@@ -1123,11 +1247,22 @@ fn scan_directory(directory: &Path) -> (Option<String>, HashSet<CacheKey>) {
                 && meta.file_type().is_file()
                 && meta.len() as usize <= MAX_ENTRY_BYTES
             {
-                entries.insert(key);
+                entries.push((key, meta.len(), meta.modified().unwrap_or(UNIX_EPOCH)));
             }
         }
     }
+    entries.sort_by_key(|(_, _, modified)| *modified);
+    let entries = entries
+        .into_iter()
+        .map(|(key, bytes, _)| (key, bytes))
+        .collect();
     (scope, entries)
+}
+
+fn remove_entries(directory: &Path, keys: &[CacheKey]) {
+    for key in keys {
+        remove_regular_file(&directory.join(&*key.filename()));
+    }
 }
 
 fn run_writer(shared: &SharedCache) {
@@ -1145,8 +1280,13 @@ fn run_writer(shared: &SharedCache) {
             let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
             if state.generation == 0 && !state.index_loaded {
                 state.index_scope = scope;
-                state.index_entries = entries;
+                for (key, bytes) in entries {
+                    state.index_insert(key, bytes);
+                }
                 state.index_loaded = true;
+                let evicted = state.evict_browse();
+                drop(state);
+                remove_entries(&shared.directory, &evicted);
             }
         }
     }
@@ -1253,12 +1393,13 @@ fn run_writer(shared: &SharedCache) {
                                 )
                                 .is_ok();
                                 let wrote_entry =
-                                    write_private_file(&shared.directory, key.filename(), &bytes)
+                                    write_private_file(&shared.directory, &key.filename(), &bytes)
                                         .is_ok();
                                 if wrote_scope && wrote_entry {
                                     index_update = Some(IndexUpdate::Inserted {
                                         scope: scope.as_str().to_owned(),
                                         key,
+                                        bytes: bytes.len() as u64,
                                         reset: scope_conflict,
                                     });
                                 }
@@ -1266,7 +1407,7 @@ fn run_writer(shared: &SharedCache) {
                         }
                     }
                     PreparedWrite::Remove => {
-                        remove_regular_file(&shared.directory.join(key.filename()));
+                        remove_regular_file(&shared.directory.join(&*key.filename()));
                         index_update = Some(IndexUpdate::Removed(key));
                     }
                 }
@@ -1279,20 +1420,32 @@ fn run_writer(shared: &SharedCache) {
                     IndexUpdate::KeepScope(existing) => {
                         if state.index_scope.as_deref() != Some(existing.as_str()) {
                             state.index_scope = Some(existing);
-                            state.index_entries.clear();
+                            state.clear_index();
                         }
                         state.index_loaded = true;
                     }
-                    IndexUpdate::Inserted { scope, key, reset } => {
+                    IndexUpdate::Inserted {
+                        scope,
+                        key,
+                        bytes,
+                        reset,
+                    } => {
                         if reset || state.index_scope.as_deref() != Some(scope.as_str()) {
                             state.index_scope = Some(scope);
-                            state.index_entries.clear();
+                            state.clear_index();
                         }
-                        state.index_entries.insert(key);
+                        state.index_insert(key, bytes);
                         state.index_loaded = true;
+                        let evicted = state.evict_browse();
+                        if !evicted.is_empty() {
+                            // The io lock is still held, so no wipe can move the directory.
+                            drop(state);
+                            remove_entries(&shared.directory, &evicted);
+                            state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+                        }
                     }
                     IndexUpdate::Removed(key) => {
-                        state.index_entries.remove(&key);
+                        state.index_remove(key);
                     }
                 }
             }
@@ -1313,6 +1466,7 @@ enum IndexUpdate {
     Inserted {
         scope: String,
         key: CacheKey,
+        bytes: u64,
         reset: bool,
     },
     Removed(CacheKey),
@@ -1334,7 +1488,8 @@ impl PreparedWrite {
 }
 
 enum ReadOutcome<T> {
-    Hit(T),
+    /// The payload and the entry's size on disk.
+    Hit(T, u64),
     Miss,
     ScopeMismatch(Option<String>),
 }
@@ -1352,7 +1507,7 @@ fn read_entry<T: for<'de> Deserialize<'de>>(
     {
         return ReadOutcome::ScopeMismatch(Some(marker));
     }
-    let path = directory.join(key.filename());
+    let path = directory.join(&*key.filename());
     let Some(bytes) = read_private_file(&path, MAX_ENTRY_BYTES) else {
         return ReadOutcome::Miss;
     };
@@ -1374,7 +1529,7 @@ fn read_entry<T: for<'de> Deserialize<'de>>(
         remove_regular_file(&path);
         return ReadOutcome::Miss;
     }
-    ReadOutcome::Hit(envelope.payload)
+    ReadOutcome::Hit(envelope.payload, bytes.len() as u64)
 }
 
 fn read_scope_marker(directory: &Path) -> Option<String> {
@@ -1816,7 +1971,7 @@ mod tests {
         assert!(track.details.remove_library.is_none());
         assert!(track.details.remove_history.is_none());
         assert!(track.details.set_video_id.is_none());
-        let raw = fs::read_to_string(pages_dir.join(CacheKey::Home.filename())).unwrap();
+        let raw = fs::read_to_string(pages_dir.join(&*CacheKey::Home.filename())).unwrap();
         assert!(!raw.contains("secret-add-token"));
         assert!(!raw.contains("secret-remove-token"));
         assert!(!raw.contains("secret-history-token"));
@@ -1848,7 +2003,7 @@ mod tests {
         {
             let dir_mode = fs::symlink_metadata(&pages_dir).unwrap().mode() & 0o777;
             assert_eq!(dir_mode, 0o700);
-            let file_mode = fs::symlink_metadata(pages_dir.join(CacheKey::Home.filename()))
+            let file_mode = fs::symlink_metadata(pages_dir.join(&*CacheKey::Home.filename()))
                 .unwrap()
                 .mode()
                 & 0o777;
@@ -1875,8 +2030,8 @@ mod tests {
             true,
         );
         cache.flush();
-        assert!(pages_dir.join(CacheKey::Home.filename()).is_file());
-        assert!(pages_dir.join(CacheKey::Sidebar.filename()).is_file());
+        assert!(pages_dir.join(&*CacheKey::Home.filename()).is_file());
+        assert!(pages_dir.join(&*CacheKey::Sidebar.filename()).is_file());
 
         // Passive reads under another account or guest scope must miss without wiping.
         assert!(!cache.has_entry(&account_b, CacheKey::Home));
@@ -1885,8 +2040,8 @@ mod tests {
         assert!(cache.load_sidebar(&account_b).is_none());
         assert!(cache.load_page(&guest, CacheKey::Home).is_none());
         assert!(cache.load_sidebar(&guest).is_none());
-        assert!(pages_dir.join(CacheKey::Home.filename()).is_file());
-        assert!(pages_dir.join(CacheKey::Sidebar.filename()).is_file());
+        assert!(pages_dir.join(&*CacheKey::Home.filename()).is_file());
+        assert!(pages_dir.join(&*CacheKey::Sidebar.filename()).is_file());
 
         // Guest writes (e.g. offline RestoreFailed or --guest) must not wipe or overwrite
         // the saved account's cache.
@@ -1946,7 +2101,7 @@ mod tests {
         );
         cache.save_sidebar(scope.clone(), &[sample_collection("VL1", "Mine")], true);
         cache.flush();
-        assert!(pages_dir.join(CacheKey::Home.filename()).is_file());
+        assert!(pages_dir.join(&*CacheKey::Home.filename()).is_file());
 
         // Enqueue another write and immediately wipe before flush.
         cache.save_page(
@@ -1974,8 +2129,8 @@ mod tests {
         let cache = PageCache::open_in(pages_dir.clone());
 
         // 1. Corrupt JSON
-        let home_path = pages_dir.join(CacheKey::Home.filename());
-        write_private_file(&pages_dir, CacheKey::Home.filename(), b"{not valid json").unwrap();
+        let home_path = pages_dir.join(&*CacheKey::Home.filename());
+        write_private_file(&pages_dir, &CacheKey::Home.filename(), b"{not valid json").unwrap();
         assert!(cache.load_page(&scope, CacheKey::Home).is_none());
         assert!(!home_path.exists());
 
@@ -1987,7 +2142,7 @@ mod tests {
             payload: CachedPageData::from_page(&sample_home_page(), None),
         })
         .unwrap();
-        write_private_file(&pages_dir, CacheKey::Home.filename(), &bad_version).unwrap();
+        write_private_file(&pages_dir, &CacheKey::Home.filename(), &bad_version).unwrap();
         assert!(cache.load_page(&scope, CacheKey::Home).is_none());
         assert!(!home_path.exists());
 
@@ -1999,7 +2154,7 @@ mod tests {
             payload: CachedPageData::from_page(&sample_home_page(), None),
         })
         .unwrap();
-        write_private_file(&pages_dir, CacheKey::Home.filename(), &expired).unwrap();
+        write_private_file(&pages_dir, &CacheKey::Home.filename(), &expired).unwrap();
         assert!(cache.load_page(&scope, CacheKey::Home).is_none());
         assert!(!home_path.exists());
     }
@@ -2031,7 +2186,7 @@ mod tests {
         perf.flush();
         assert!(
             !pages_dir
-                .join(CacheKey::Library(Section::Landing).filename())
+                .join(&*CacheKey::Library(Section::Landing).filename())
                 .exists()
         );
     }
@@ -2065,7 +2220,7 @@ mod tests {
         cache.invalidate(CacheKey::Home);
         assert!(cache.load_page(&scope, CacheKey::Home).is_none());
         cache.flush();
-        assert!(!pages_dir.join(CacheKey::Home.filename()).exists());
+        assert!(!pages_dir.join(&*CacheKey::Home.filename()).exists());
     }
 
     #[cfg(unix)]
@@ -2091,7 +2246,7 @@ mod tests {
         ensure_cache_dir(&real_pages).unwrap();
         let target_file = dir.path().join("secret.txt");
         fs::write(&target_file, b"keep-me").unwrap();
-        symlink(&target_file, real_pages.join(CacheKey::Home.filename())).unwrap();
+        symlink(&target_file, real_pages.join(&*CacheKey::Home.filename())).unwrap();
 
         let cache2 = PageCache::open_in(real_pages.clone());
         cache2.save_page(scope.clone(), CacheKey::Home, &sample_home_page(), None);
@@ -2124,7 +2279,7 @@ mod tests {
         huge.description = "x".repeat(MAX_ENTRY_BYTES + 1024);
         cache.save_page(scope.clone(), CacheKey::Home, &huge, None);
         cache.flush();
-        assert!(!pages_dir.join(CacheKey::Home.filename()).exists());
+        assert!(!pages_dir.join(&*CacheKey::Home.filename()).exists());
         assert!(cache.load_page(&scope, CacheKey::Home).is_none());
     }
 
@@ -2168,8 +2323,8 @@ mod tests {
         // the directory outside PageCache::io_lock.
         assert!(load_startup_page_in(&pages_dir, &account_b, CacheKey::Home).is_none());
         assert!(load_startup_sidebar_in(&pages_dir, &account_b).is_none());
-        assert!(pages_dir.join(CacheKey::Home.filename()).is_file());
-        assert!(pages_dir.join(CacheKey::Sidebar.filename()).is_file());
+        assert!(pages_dir.join(&*CacheKey::Home.filename()).is_file());
+        assert!(pages_dir.join(&*CacheKey::Sidebar.filename()).is_file());
         assert!(load_startup_page_in(&pages_dir, &account_a, CacheKey::Home).is_some());
         assert!(load_startup_sidebar_in(&pages_dir, &account_a).is_some());
     }
@@ -2315,6 +2470,245 @@ mod tests {
         assert!(
             remaining.is_empty(),
             "expected no leftover wipe trash directories, found {remaining:?}"
+        );
+    }
+
+    fn playlist_page(title: &str) -> Page {
+        let mut page = sample_liked_page();
+        page.title = title.into();
+        page
+    }
+
+    fn browse_link(id: &str, params: Option<&str>, country: Option<&str>) -> BrowseLink {
+        BrowseLink {
+            params: params.map(Into::into),
+            chart_country: country.map(Into::into),
+            ..BrowseLink::new(id, "Ignored title")
+        }
+    }
+
+    #[test]
+    fn browse_keys_name_one_view_and_survive_a_directory_scan() {
+        let playlist = CacheKey::browse(&browse_link("VLPLone", None, None));
+        assert_eq!(playlist, CacheKey::browse_id("VLPLone"));
+        assert_eq!(
+            playlist,
+            CacheKey::browse(&BrowseLink::new("VLPLone", "Renamed")),
+            "the title is display text, not part of the page"
+        );
+        let views = [
+            CacheKey::browse(&browse_link("VLPLtwo", None, None)),
+            CacheKey::browse(&browse_link("FEmusic_charts", Some("sp"), None)),
+            CacheKey::browse(&browse_link("FEmusic_charts", None, Some("sp"))),
+            CacheKey::browse(&browse_link("FEmusic_charts", Some("sp"), Some("US"))),
+            CacheKey::browse(&browse_link("FEmusic_charts", Some("sp"), Some("ZZ"))),
+        ];
+        let distinct: HashSet<_> = views.iter().chain([&playlist]).collect();
+        assert_eq!(distinct.len(), views.len() + 1);
+        for key in views.into_iter().chain([playlist, CacheKey::Explore]) {
+            let name = key.filename();
+            assert!(
+                !name.contains(['/', '\\']),
+                "{name} must stay inside the cache directory"
+            );
+            assert_eq!(CacheKey::from_filename(&name), Some(key));
+        }
+        for stray in [
+            "browse-.json",
+            "browse-XYZ.json",
+            "browse-00.json",
+            "../browse-0.json",
+        ] {
+            assert_eq!(CacheKey::from_filename(stray), None, "{stray}");
+        }
+    }
+
+    #[test]
+    fn browse_pages_round_trip_header_buttons_and_respect_account_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let pages_dir = dir.path().join("pages");
+        let owner = CacheScope::for_identity("browse-owner");
+        let other = CacheScope::for_identity("browse-other");
+        let key = CacheKey::browse_id("UCartist");
+        let target = |playlist: &str| {
+            PlaylistTarget::from_navigation(&json!({"watchPlaylistEndpoint": {
+                "playlistId": playlist,
+                "params": "wAEB"
+            }}))
+            .map(Arc::new)
+        };
+        let mut artist = playlist_page("Artist");
+        let header = artist.header.as_mut().unwrap();
+        header.shuffle = target("RDAOartist");
+        header.mix = target("RDEMartist");
+        header.subscribed = Some(true);
+
+        let cache = PageCache::open_in(pages_dir.clone());
+        cache.save_page(owner.clone(), key, &artist, None);
+        cache.save_page(owner.clone(), CacheKey::Explore, &sample_home_page(), None);
+        cache.flush();
+
+        let reloaded = PageCache::open_in(pages_dir);
+        reloaded.flush();
+        assert!(reloaded.has_entry(&owner, key));
+        assert!(reloaded.has_entry(&owner, CacheKey::Explore));
+        let restored = reloaded.load_page(&owner, key).unwrap();
+        let header = restored.header.unwrap();
+        assert_eq!(header.shuffle, target("RDAOartist"));
+        assert_eq!(header.mix, target("RDEMartist"));
+        assert_eq!(header.subscribed, Some(true));
+        assert_eq!(
+            reloaded.load_page(&owner, CacheKey::Explore).unwrap().title,
+            "Home"
+        );
+
+        // Another account never sees the page, and taking over the cache wipes it.
+        assert!(reloaded.load_page(&other, key).is_none());
+        assert!(!reloaded.has_entry(&other, key));
+        reloaded.ensure_scope(&other);
+        assert!(reloaded.load_page(&owner, key).is_none());
+    }
+
+    #[test]
+    fn browse_entries_past_the_budget_evict_the_least_recently_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let pages_dir = dir.path().join("pages");
+        let scope = CacheScope::for_identity("lru-user");
+        let key = |index: usize| CacheKey::browse_id(&format!("VLPL{index}"));
+        let cache = PageCache::open_in(pages_dir.clone());
+        for index in 0..MAX_BROWSE_ENTRIES {
+            cache.save_page(scope.clone(), key(index), &playlist_page("Playlist"), None);
+            cache.flush();
+        }
+        // Reading the oldest entry makes the second oldest the next to go.
+        assert!(cache.load_page(&scope, key(0)).is_some());
+        cache.save_page(
+            scope.clone(),
+            key(MAX_BROWSE_ENTRIES),
+            &playlist_page("New"),
+            None,
+        );
+        cache.flush();
+        assert!(cache.has_entry(&scope, key(0)));
+        assert!(!cache.has_entry(&scope, key(1)));
+        assert!(!pages_dir.join(&*key(1).filename()).exists());
+        assert!(cache.has_entry(&scope, key(MAX_BROWSE_ENTRIES)));
+
+        // Home, Explore, Library and the sidebar never count against the browse budget.
+        cache.save_page(scope.clone(), CacheKey::Home, &sample_home_page(), None);
+        cache.save_page(scope.clone(), CacheKey::Explore, &sample_home_page(), None);
+        cache.flush();
+        assert!(cache.has_entry(&scope, key(2)));
+        drop(cache);
+
+        // After a restart the oldest write goes first. The read above left key 0 unwritten;
+        // the app rewrites every page it opens once the page revalidates.
+        let reloaded = PageCache::open_in(pages_dir.clone());
+        reloaded.flush();
+        reloaded.save_page(scope.clone(), key(100), &playlist_page("Newer"), None);
+        reloaded.flush();
+        assert!(!reloaded.has_entry(&scope, key(0)));
+        assert!(!pages_dir.join(&*key(0).filename()).exists());
+        assert!(reloaded.has_entry(&scope, key(2)));
+        let browse_files = fs::read_dir(&pages_dir)
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(BROWSE_PREFIX)
+            })
+            .count();
+        assert_eq!(browse_files, MAX_BROWSE_ENTRIES);
+        assert!(reloaded.has_entry(&scope, CacheKey::Home));
+        assert!(reloaded.has_entry(&scope, CacheKey::Explore));
+    }
+
+    #[test]
+    fn browse_eviction_keeps_total_size_under_budget() {
+        let mut state = WriterState::default();
+        let big = MAX_BROWSE_BYTES / 3 + 1;
+        for index in 0..3 {
+            state.index_insert(CacheKey::browse_id(&format!("MPRE{index}")), big);
+        }
+        state.index_insert(CacheKey::Home, MAX_BROWSE_BYTES);
+        assert_eq!(state.evict_browse(), [CacheKey::browse_id("MPRE0")]);
+        assert!(state.index_entries.contains(&CacheKey::Home));
+        assert!(state.evict_browse().is_empty());
+    }
+
+    #[test]
+    fn pages_whose_reload_controls_cannot_be_saved_are_not_cacheable() {
+        let reload =
+            crate::catalog::Continuation::from_response("sort", &Value::Null, None).unwrap();
+        let sort = vec![crate::catalog::SortChoice {
+            label: "Title".into(),
+            selected: false,
+            reload,
+        }];
+        let mut page = playlist_page("Public playlist");
+        assert!(keeps_controls(&page));
+        page.playlist_sort = sort.clone();
+        assert!(
+            !keeps_controls(&page),
+            "a public playlist shows its Sort button"
+        );
+        page.editable = true;
+        assert!(keeps_controls(&page), "an owned playlist leaves Sort out");
+        let mut discography = playlist_page("Albums");
+        discography.library = Some(LibraryFilters {
+            reload_chips: sort,
+            ..Default::default()
+        });
+        assert!(!keeps_controls(&discography));
+        let mut show = playlist_page("Show");
+        show.podcast = Some(crate::catalog::PodcastFilters {
+            chips: Vec::new(),
+            empty: None,
+            reload: None,
+        });
+        assert!(!keeps_controls(&show));
+    }
+
+    #[test]
+    #[ignore = "measures caller-thread cache cost for a 100-song playlist; run with --release"]
+    fn browse_page_cache_latency() {
+        let dir = tempfile::tempdir().unwrap();
+        let pages_dir = dir.path().join("pages");
+        let scope = CacheScope::for_identity("latency-user");
+        let key = CacheKey::browse_id("VLPLlatency");
+        let mut page = playlist_page("Latency");
+        page.shelves[0].items = (0..100)
+            .map(|index| Item::Track(sample_track(&format!("{index:011}"), "A song title")))
+            .collect();
+        let cache = PageCache::open_in(pages_dir.clone());
+        let start = std::time::Instant::now();
+        for _ in 0..20 {
+            cache.save_page(scope.clone(), key, &page, None);
+        }
+        let save = start.elapsed().as_secs_f64() * 1000. / 20.;
+        cache.flush();
+        let bytes = fs::metadata(pages_dir.join(&*key.filename()))
+            .unwrap()
+            .len();
+        let mut reads = Vec::new();
+        for _ in 0..20 {
+            let start = std::time::Instant::now();
+            assert!(cache.load_page(&scope, key).is_some());
+            reads.push(start.elapsed().as_secs_f64() * 1000.);
+        }
+        reads.sort_by(f64::total_cmp);
+        let start = std::time::Instant::now();
+        for _ in 0..1000 {
+            assert!(cache.has_entry(&scope, key));
+        }
+        let lookup = start.elapsed().as_secs_f64() * 1_000_000. / 1000.;
+        println!(
+            "100-song playlist entry: {bytes} bytes; save (caller thread) {save:.3} ms; \
+             load median {:.3} ms, worst {:.3} ms; has_entry {lookup:.2} us",
+            reads[reads.len() / 2],
+            reads[reads.len() - 1],
         );
     }
 }

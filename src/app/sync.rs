@@ -13,7 +13,6 @@ pub(in crate::app) struct SyncState {
     pub page_from_disk: bool,
     pub page_custom_reload: bool,
     pub disk_cache_session_generation: u64,
-    pub disk_cache_consumed: HashSet<crate::page_cache::CacheKey>,
     pub rating_edits: HashMap<String, RatingEdit>,
     pub page_changes: Vec<PageChange>,
     pub page_coverage: PageCoverage,
@@ -1445,43 +1444,37 @@ impl Music {
         if self.account.is_none() || !self.disk_page_cache.is_enabled() {
             return;
         }
-        let update_or_invalidate = |this: &mut Self, section: Section| {
-            let key = CacheKey::Library(section);
-            if this.route.library_section() == Some(section)
-                && !this.sync.page_custom_reload
-                && !this.page_blank()
-                && this.sync.page_error.is_none()
-                && !this.sync.page_from_disk
-                && !this.catalog_requests.is_loading(CatalogTarget::Page)
-                && this
-                    .page
-                    .podcast
-                    .as_ref()
-                    .and_then(|podcast| podcast.reload.as_ref())
-                    .is_none()
-                && this
-                    .page
-                    .library
-                    .as_ref()
-                    .and_then(|library| library.reload.as_ref())
-                    .is_none()
-            {
-                let first_page = this
-                    .sync
-                    .page_coverage
-                    .continued
-                    .then_some(this.sync.page_coverage.first_page_len);
-                this.disk_page_cache
-                    .save_page(this.cache_scope(), key, &this.page, first_page);
-                this.sync.disk_cache_consumed.insert(key);
-            } else {
-                this.disk_page_cache.invalidate(key);
-                this.sync.disk_cache_consumed.insert(key);
-            }
-        };
+        // The page on screen already shows the change, so it can replace its entry.
+        let shown = self.page_cache_key().filter(|_| {
+            !self.sync.page_custom_reload
+                && !self.page_blank()
+                && self.sync.page_error.is_none()
+                && !self.sync.page_from_disk
+                && !self.catalog_requests.is_loading(CatalogTarget::Page)
+        });
         let targets = mutation_cache_targets(mutation);
-        for section in targets.sections {
-            update_or_invalidate(self, section);
+        let mut keys: Vec<CacheKey> = targets
+            .sections
+            .into_iter()
+            .map(CacheKey::Library)
+            .collect();
+        keys.extend(targets.pages.iter().map(|id| CacheKey::browse_id(id)));
+        // Confirmed changes patch the browse page on screen, whatever it shows.
+        if let Some(key @ CacheKey::Browse(_)) = shown
+            && !keys.contains(&key)
+        {
+            keys.push(key);
+        }
+        let deleted = match mutation {
+            Mutation::DeletePlaylist { id } => Some(CacheKey::browse_id(&playlist_page_id(id))),
+            _ => None,
+        };
+        for key in keys {
+            if shown == Some(key) && deleted != Some(key) {
+                self.save_page_cache(key);
+            } else {
+                self.disk_page_cache.invalidate(key);
+            }
         }
         match targets.sidebar {
             SidebarCacheAction::Keep => {}
@@ -1550,11 +1543,18 @@ enum SidebarCacheAction {
 #[derive(Debug, PartialEq, Eq)]
 struct MutationCacheTargets {
     sections: Vec<Section>,
+    /// Browse IDs whose default page shows the change.
+    pages: Vec<String>,
     sidebar: SidebarCacheAction,
+}
+
+fn playlist_page_id(id: &str) -> String {
+    format!("VL{}", id.trim_start_matches("VL"))
 }
 
 fn mutation_cache_targets(mutation: &Mutation) -> MutationCacheTargets {
     let mut sections = Vec::new();
+    let mut pages = Vec::new();
     let mut sidebar = SidebarCacheAction::Keep;
     match mutation {
         Mutation::RateSong { .. } => {
@@ -1576,6 +1576,11 @@ fn mutation_cache_targets(mutation: &Mutation) -> MutationCacheTargets {
         }
         Mutation::CollectionLibrary { collection, .. } => {
             sections.push(Section::Landing);
+            pages.push(if is_playlist_collection_id(&collection.id) {
+                playlist_page_id(&collection.id)
+            } else {
+                collection.id.clone()
+            });
             if collection.id.starts_with("MPRE") {
                 sections.push(Section::Albums);
             } else if collection.id.starts_with("UC") {
@@ -1588,14 +1593,16 @@ fn mutation_cache_targets(mutation: &Mutation) -> MutationCacheTargets {
                 sidebar = SidebarCacheAction::Invalidate;
             }
         }
-        Mutation::DeletePlaylist { .. } => {
+        Mutation::DeletePlaylist { id } => {
             sections.push(Section::Landing);
             sections.push(Section::Playlists);
+            pages.push(playlist_page_id(id));
             sidebar = SidebarCacheAction::PersistOrInvalidate;
         }
-        Mutation::EditPlaylist { .. } => {
+        Mutation::EditPlaylist { id, .. } => {
             sections.push(Section::Landing);
             sections.push(Section::Playlists);
+            pages.push(playlist_page_id(id));
         }
         Mutation::RemoveFromPlaylist { id, .. }
         | Mutation::MoveInPlaylist { id, .. }
@@ -1610,7 +1617,7 @@ fn mutation_cache_targets(mutation: &Mutation) -> MutationCacheTargets {
                 "LM" => {
                     sections.push(Section::Liked);
                 }
-                _ => {}
+                _ => pages.push(playlist_page_id(id)),
             }
         }
         Mutation::RemoveHistory { .. } => {
@@ -1618,7 +1625,11 @@ fn mutation_cache_targets(mutation: &Mutation) -> MutationCacheTargets {
         }
         Mutation::CreatePlaylist { .. } | Mutation::RemoveSearchHistory { .. } => {}
     }
-    MutationCacheTargets { sections, sidebar }
+    MutationCacheTargets {
+        sections,
+        pages,
+        sidebar,
+    }
 }
 
 #[cfg(test)]
@@ -2390,6 +2401,64 @@ pub(super) mod tests {
             "all-next"
         );
         assert!(!chip_cov.continued);
+    }
+
+    #[test]
+    fn mutation_cache_targets_name_the_browse_pages_that_show_the_change() {
+        use super::mutation_cache_targets;
+        let song = page(1, false).tracks().remove(0);
+        let collection = |id: &str| Collection {
+            id: id.into(),
+            title: "Saved".into(),
+            subtitle: String::new(),
+            thumbnail: None,
+            details: Default::default(),
+        };
+        let pages = |mutation: Mutation| mutation_cache_targets(&mutation).pages;
+        for id in ["PLmine", "VLPLmine"] {
+            assert_eq!(
+                pages(Mutation::RemoveFromPlaylist {
+                    id: id.into(),
+                    video_id: song.id.clone(),
+                    set_video_id: "occ-1".into(),
+                }),
+                ["VLPLmine"]
+            );
+            assert_eq!(
+                pages(Mutation::DeletePlaylist { id: id.into() }),
+                ["VLPLmine"]
+            );
+        }
+        assert_eq!(
+            pages(Mutation::CollectionLibrary {
+                collection: collection("MPREalbum"),
+                save: true,
+            }),
+            ["MPREalbum"]
+        );
+        assert_eq!(
+            pages(Mutation::CollectionLibrary {
+                collection: collection("PLpublic"),
+                save: true,
+            }),
+            ["VLPLpublic"]
+        );
+        // Liked Music has its own Library entry.
+        assert!(
+            pages(Mutation::AddToPlaylist {
+                id: "LM".into(),
+                tracks: vec![song.clone()],
+                duplicates: false,
+            })
+            .is_empty()
+        );
+        assert!(
+            pages(Mutation::SongLibrary {
+                track: song,
+                save: true
+            })
+            .is_empty()
+        );
     }
 
     #[test]
