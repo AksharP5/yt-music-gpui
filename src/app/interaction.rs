@@ -202,9 +202,12 @@ impl Music {
     }
 
     pub(in crate::app) fn seek_by(&mut self, seconds: f64, cx: &mut Context<Self>) {
-        let target = (self.playback_position() + seconds)
-            .min(self.transport().duration)
-            .max(0.);
+        // Like a drag, a step needs the song's length, or every step would land on 0:00.
+        let duration = self.transport().duration;
+        if duration <= 0. {
+            return;
+        }
+        let target = (self.playback_position() + seconds).min(duration).max(0.);
         self.seek_current(target, cx);
     }
 
@@ -223,11 +226,14 @@ impl Music {
         cx: &mut Context<Self>,
     ) {
         self.keyboard_in_use = true;
-        match event.keystroke.key.as_str() {
-            "tab" => {
-                self.go_chord = GoChord::default();
-                self.quiet_menu_button = false;
-            }
+        let key = event.keystroke.key.as_str();
+        // Only a bare letter can finish a G chord. Space and Tab never reach it, and modified
+        // keys act on their own, so each of them ends the chord here.
+        if matches!(key, "tab" | "space") || event.keystroke.modifiers.modified() {
+            self.go_chord = GoChord::default();
+        }
+        match key {
+            "tab" => self.quiet_menu_button = false,
             // GPUI clicks a focused control only on a bare Enter, but the web takes Shift+Enter
             // as Enter, so it goes round again without Shift.
             "enter"
