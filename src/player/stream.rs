@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
     },
@@ -253,6 +253,9 @@ fn resolve_native_stream(lookup: &native::Lookup, key: StreamKey) -> Result<Reso
 
 struct NativeWorker {
     requests: Sender<(u64, StreamKey)>,
+    /// When the lookup this worker is running began. A request can wait behind a superseded
+    /// lookup, so its own timer says nothing about whether the network stalled.
+    busy_since: Arc<Mutex<Option<Instant>>>,
     #[cfg(test)]
     thread: thread::JoinHandle<()>,
 }
@@ -297,6 +300,8 @@ impl NativeResolver {
         let sender = self.sender.clone();
         let wake = self.wake.clone();
         let latest = self.generation.clone();
+        let busy_since = Arc::new(Mutex::new(None));
+        let busy = busy_since.clone();
         let name = if preparing {
             "stream-prepare"
         } else {
@@ -312,7 +317,9 @@ impl NativeResolver {
                 if generation != latest.load(Ordering::Acquire) {
                     continue;
                 }
+                *busy.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
                 let result = resolve_native_stream(&lookup, key);
+                *busy.lock().unwrap_or_else(PoisonError::into_inner) = None;
                 if generation == latest.load(Ordering::Acquire)
                     && sender.send((generation, result)).is_ok()
                 {
@@ -329,6 +336,7 @@ impl NativeResolver {
         };
         Ok(slot.insert(NativeWorker {
             requests,
+            busy_since,
             #[cfg(test)]
             thread,
         }))
@@ -380,7 +388,22 @@ impl NativeResolver {
             && let Some(target) = self.target.take()
         {
             self.generation.fetch_add(1, Ordering::AcqRel);
-            self.lookup.stalled();
+            let worker = if target.preparing {
+                &self.prepare_worker
+            } else {
+                &self.play_worker
+            };
+            // Pause native lookups only when one has run past its budget, not when this request
+            // spent its budget queued behind a slow lookup that was then superseded.
+            if worker.as_ref().is_some_and(|worker| {
+                worker
+                    .busy_since
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .is_some_and(|since| since.elapsed() >= native::BUDGET)
+            }) {
+                self.lookup.stalled();
+            }
             return Some((
                 target,
                 Err(anyhow::anyhow!("Native lookup timed out")),
@@ -1894,6 +1917,38 @@ YtMusicAccountIE._real_extract = extract
         let worker = native.play_worker.take().unwrap();
         drop(worker.requests);
         worker.thread.join().unwrap();
+    }
+
+    /// A click queued behind a slow lookup the user skipped falls back to yt-dlp at its budget,
+    /// but only a lookup that itself ran past the budget pauses native lookups for later clicks.
+    #[test]
+    fn native_timeout_pauses_lookups_only_after_a_lookup_ran_past_its_budget() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let lookup =
+            native::tests::lookup_at(&format!("http://{}", listener.local_addr().unwrap()));
+        drop(listener);
+        let paused = |lookup: &native::Lookup| {
+            lookup
+                .lookup("abcdefghijk", AudioQuality::Normal, None)
+                .is_err_and(|error| error.to_string().contains("paused"))
+        };
+        let (commands, _received) = command_channel().unwrap();
+        let mut native = NativeResolver::new(lookup.clone(), commands.wake);
+        let expired = Instant::now().checked_sub(native::BUDGET).unwrap();
+        // Queued with the worker idle, queued behind a fresh lookup, running past the budget.
+        for busy in [None, Some(Instant::now()), Some(expired)] {
+            let (requests, _jobs) = mpsc::channel();
+            native.play_worker = Some(NativeWorker {
+                requests,
+                busy_since: Arc::new(Mutex::new(busy)),
+                thread: thread::spawn(|| {}),
+            });
+            native.target = Some(resolver_target("abcdefghijk", 1));
+            native.started = expired;
+            let (_, result, _) = native.finish().unwrap();
+            assert!(result.is_err_and(|error| error.to_string().contains("timed out")));
+            assert_eq!(paused(&lookup), busy == Some(expired), "{busy:?}");
+        }
     }
 
     #[cfg(unix)]
