@@ -71,6 +71,14 @@ fn help(account_login: bool) -> String {
     )
 }
 
+fn cookies_unsupported(account_login: bool) -> &'static str {
+    if account_login {
+        "Cookie files are unsupported. Use --connect to verify your browser account."
+    } else {
+        "Cookie files are unsupported."
+    }
+}
+
 fn shutdown_on_signal(cx: &mut App) -> std::io::Result<()> {
     let signal = shutdown::listen()?;
     cx.spawn(async move |cx| {
@@ -129,9 +137,7 @@ fn main() {
                 std::process::exit(2);
             }
             "--cookies" => {
-                eprintln!(
-                    "Cookie files are unsupported. Use --connect to verify your browser account."
-                );
+                eprintln!("{}", cookies_unsupported(auth::ACCOUNT_LOGIN_ENABLED));
                 std::process::exit(2);
             }
             "--help" | "-h" => {
@@ -258,6 +264,12 @@ mod tests {
         assert!(!coming_soon.contains("Firefox"));
         assert!(coming_soon.contains("Sign-in on this system is coming soon."));
         assert!(coming_soon.contains("Press ? in the app for all shortcuts."));
+    }
+
+    #[test]
+    fn cookies_error_points_to_sign_in_only_where_it_is_supported() {
+        assert!(super::cookies_unsupported(true).contains("--connect"));
+        assert!(!super::cookies_unsupported(false).contains("--connect"));
     }
 
     #[cfg(unix)]
