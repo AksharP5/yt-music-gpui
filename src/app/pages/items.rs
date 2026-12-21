@@ -1004,7 +1004,7 @@ impl Music {
 
     /// A shelf arrow pressed from the keyboard focuses the item it brought in, once drawn.
     /// An item that takes no focus still ends the request, so it never fires later.
-    fn focus_brought_in(
+    pub(super) fn focus_brought_in(
         &mut self,
         id: usize,
         focus: Option<&FocusHandle>,
