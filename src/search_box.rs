@@ -199,9 +199,14 @@ impl SearchBox {
     }
 
     pub fn set_query(&mut self, query: String, cx: &mut Context<Self>) {
-        self.typed.clone_from(&query);
         self.invalidate(cx);
         self.open = false;
+        if self.input.read(cx).value() != query {
+            let shown = query.clone();
+            self.input
+                .update(cx, |input, cx| input.set_value(shown, cx));
+        }
+        self.typed = query;
     }
 
     /// Focus the field and show its suggestions, as the web's `/` shortcut does.
@@ -335,6 +340,15 @@ impl SearchBox {
         move || requests.try_recv().ok().map(|(_, input)| input)
     }
 
+    /// Compose `text` at the caret, as an IME does before the user commits it.
+    #[cfg(all(test, unix))]
+    pub(crate) fn compose(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui::EntityInputHandler;
+        self.input.update(cx, |input, cx| {
+            input.replace_and_mark_text_in_range(None, text, None, window, cx)
+        });
+    }
+
     #[cfg(all(test, unix))]
     pub(crate) fn repeat_suggestions(
         &mut self,
@@ -406,12 +420,17 @@ impl SearchBox {
 
     /// Mark a row and preview its query in the field, or restore the typed text.
     fn select(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        let previewing = self.selected.is_some();
         self.selected = index;
         let shown = match index.and_then(|index| self.suggestions.get(index)) {
-            Some(Suggestion::Query { query, .. }) => query,
-            _ => &self.typed,
+            Some(Suggestion::Query { query, .. }) => Some(query),
+            // With no preview to undo the field already shows what the user typed, including
+            // text an IME is still composing, which sends no change for `typed` to follow.
+            _ => previewing.then_some(&self.typed),
         };
-        if self.input.read(cx).value() != shown {
+        if let Some(shown) = shown
+            && self.input.read(cx).value() != shown
+        {
             let shown = shown.clone();
             self.input
                 .update(cx, |input, cx| input.set_value(shown, cx));

@@ -963,6 +963,48 @@ fn an_unchanged_reply_keeps_the_suggestion_selected_before_enter() -> anyhow::Re
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn a_reply_or_leaving_the_field_keeps_text_an_ime_is_composing() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let requests = ui.update(|music, window, cx| {
+            music.account = None;
+            music.clear_account_state(cx);
+            window.focus(&music.search.focus_handle(cx), cx);
+            music.search.update(cx, |search, cx| {
+                search.set_query("か".into(), cx);
+                search.show_suggestions(&["かき"], cx);
+                search.intercept_requests()
+            })
+        });
+        ui.frame().await;
+        ui.key("a").await;
+        let request = requests().unwrap();
+        ui.update(|music, window, cx| {
+            music.search.update(cx, |search, cx| {
+                search.compose("き", window, cx);
+                search.repeat_suggestions(request, window, cx);
+            });
+        });
+        ui.frame().await;
+        assert_eq!(
+            field(window, ui.cx),
+            "かaき",
+            "A suggestion reply must not erase the text being composed"
+        );
+
+        ui.update(|music, window, cx| {
+            music
+                .search
+                .update(cx, |search, cx| search.compose("く", window, cx));
+            window.focus(&music.focus, cx);
+        });
+        ui.frame().await;
+        assert_eq!(field(window, ui.cx), "かaく", "Leaving the field keeps it");
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn arrows_preview_suggestions_and_escape_closes_in_one_press() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         let window = ui.window;
