@@ -1659,7 +1659,7 @@ impl Music {
                                 view.play_next(tracks, cx);
                                 view.show_toast(format!("{kind} will play next"), cx);
                             } else {
-                                view.library.queue.tracks_mut().extend(tracks);
+                                view.library.queue.enqueue(tracks);
                                 view.queue_changed(cx);
                                 view.show_toast(format!("{kind} added to queue"), cx);
                             }

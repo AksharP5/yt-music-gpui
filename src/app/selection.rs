@@ -103,7 +103,7 @@ impl Music {
     fn queue_selection(&mut self, cx: &mut Context<Self>) {
         let tracks = self.take_selection();
         let toast = format!("{} added to queue", Self::songs(tracks.len()));
-        self.library.queue.tracks_mut().extend(tracks);
+        self.library.queue.enqueue(tracks);
         self.queue_changed(cx);
         self.show_toast(toast, cx);
     }

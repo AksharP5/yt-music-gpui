@@ -1124,16 +1124,14 @@ impl Music {
         } else {
             "Song"
         };
-        self.library.queue.tracks_mut().push(track);
+        self.library.queue.enqueue([track]);
         self.queue_changed(cx);
         self.show_toast(format!("{kind} added to queue"), cx);
     }
 
-    /// Insert songs after the current one, as Play next does.
     pub(in crate::app) fn play_next(&mut self, tracks: Vec<Track>, cx: &mut Context<Self>) {
         self.cancel_queue_drag();
-        let index = self.library.queue.index.map_or(0, |i| i + 1);
-        self.library.queue.tracks_mut().splice(index..index, tracks);
+        self.library.queue.play_next(tracks);
         self.queue_changed(cx);
     }
 
