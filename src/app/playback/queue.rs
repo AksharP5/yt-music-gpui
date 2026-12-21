@@ -474,6 +474,8 @@ impl Music {
                         self.error = Some(error);
                     }
                     Err(error) if update == QueueUpdate::Adopt => {
+                        // Apply a Song/Video switch made while the playlist loaded.
+                        self.set_video_preference(self.library.video, cx);
                         self.notice = Some(format!(
                             "Could not load the playlist. Playing the selected song: {error}"
                         ));
