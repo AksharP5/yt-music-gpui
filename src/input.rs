@@ -580,13 +580,7 @@ impl SearchInput {
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            let text = if self.multiline {
-                text.replace("\r\n", "\n")
-                    .replace(['\r'], "\n")
-                    .replace('\t', " ")
-            } else {
-                text.replace(['\n', '\r', '\t'], " ")
-            };
+            let text = pasted(&text, self.multiline);
             self.typing = false;
             self.replace_text_in_range(None, &text, window, cx);
             self.typing = false;
@@ -769,6 +763,9 @@ impl SearchInput {
     }
 
     fn edit(&mut self, range: Range<usize>, text: &str, insertion: bool, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         self.remember(insertion && self.selected_range.is_empty());
         let Some(inserted) = self.replace(range, text) else {
             return;
@@ -868,10 +865,18 @@ impl EntityInputHandler for SearchInput {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only {
+            return;
+        }
         self.remember(false);
         let Some(inserted) = self.replace(self.edit_range(range_utf16), new_text) else {
             return;
         };
+        // The composition replaces any selection, whichever end the caret was on.
+        self.selection_reversed = false;
+        self.typing = false;
+        self.goal_x = None;
+        self.follow_caret = true;
         self.selected_range = match new_selected_range_utf16 {
             Some(range) => {
                 let relative = byte_range(new_text, range);
@@ -1461,9 +1466,13 @@ impl Element for TextElement {
             )
         } else {
             let caret_x = rows.x(rows.row(caret_row), cursor);
-            let width = (bounds.size.width - px(2.)).max(px(0.));
             point(
-                input.scroll.x.max(caret_x - width).min(caret_x).max(px(0.)),
+                single_line_scroll(
+                    input.scroll.x,
+                    caret_x,
+                    rows.carets[0].width,
+                    bounds.size.width,
+                ),
                 px(0.),
             )
         };
@@ -1614,6 +1623,30 @@ impl Focusable for SearchInput {
     }
 }
 
+/// How far a single-line field scrolls its text left to keep the caret in view. As in a
+/// browser, it never scrolls past the end of the text, so deleting at the end or
+/// widening the field brings back text instead of leaving blank space after it.
+fn single_line_scroll(previous: Pixels, caret: Pixels, text: Pixels, field: Pixels) -> Pixels {
+    // Leave room for the 2 px caret at the end.
+    let width = (field - px(2.)).max(px(0.));
+    previous
+        .max(caret - width)
+        .min(caret)
+        .min(text - width)
+        .max(px(0.))
+}
+
+/// Clipboard text as a field accepts it. A Windows line break, CR LF, is one break, so a
+/// single-line field turns it into one space rather than two.
+fn pasted(text: &str, multiline: bool) -> String {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    if multiline {
+        text.replace('\t', " ")
+    } else {
+        text.replace(['\n', '\t'], " ")
+    }
+}
+
 /// Platform offsets inside a surrogate pair round up to the next scalar boundary.
 fn byte_range(text: &str, utf16: Range<usize>) -> Range<usize> {
     let byte_offset = |offset| {
@@ -1670,6 +1703,28 @@ pub(crate) fn check_composition(window: &mut Window, cx: &mut App) {
         input.replace_text_in_range(None, "ok", window, cx);
         assert_eq!(input.value(), "one ok end");
         assert_eq!(input.marked_text_range(window, cx), None);
+
+        // A selection made toward the start leaves the caret there; the composition that
+        // replaces it reports its own segment as a forward selection.
+        input.select_all_text(cx);
+        input.replace_and_mark_text_in_range(None, "東京", Some(0..1), window, cx);
+        let selection = input.selected_text_range(false, window, cx);
+        assert_eq!(
+            selection.map(|selection| (selection.range, selection.reversed)),
+            Some((0..1, false))
+        );
+    });
+    cx.new(SearchInput::new).update(cx, |input, cx| {
+        input.set_read_only();
+        input.set_value("https://music.youtube.com/watch?v=x".into(), cx);
+        input.replace_text_in_range(None, "typed", window, cx);
+        input.replace_and_mark_text_in_range(None, "東", None, window, cx);
+        assert_eq!(input.value(), "https://music.youtube.com/watch?v=x");
+        assert_eq!(input.marked_text_range(window, cx), None);
+        assert!(
+            input.undo.is_empty(),
+            "A read-only field has nothing to undo after a key that changed nothing"
+        );
     });
 }
 
@@ -1796,7 +1851,48 @@ pub(crate) fn check_multiline(window: &mut Window, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{next_word, previous_word, word_at};
+    use super::{next_word, pasted, previous_word, single_line_scroll, word_at};
+    use gpui::px;
+
+    #[test]
+    fn a_single_line_field_never_scrolls_past_the_end_of_its_text() {
+        // 300 px of text in a 102 px field, scrolled to show the caret at its end.
+        let end = single_line_scroll(px(0.), px(300.), px(300.), px(102.));
+        assert_eq!(end, px(200.));
+        assert_eq!(
+            single_line_scroll(end, px(290.), px(290.), px(102.)),
+            px(190.),
+            "Backspace at the end keeps the field full instead of leaving a gap after the text"
+        );
+        assert_eq!(
+            single_line_scroll(end, px(300.), px(300.), px(202.)),
+            px(100.),
+            "A wider field shows more of the start"
+        );
+        assert_eq!(
+            single_line_scroll(end, px(150.), px(300.), px(102.)),
+            px(150.),
+            "Moving left within the text scrolls only once the caret reaches the edge"
+        );
+        assert_eq!(single_line_scroll(end, px(250.), px(300.), px(102.)), end);
+        assert_eq!(
+            single_line_scroll(px(40.), px(30.), px(50.), px(102.)),
+            px(0.),
+            "Text that fits never scrolls"
+        );
+    }
+
+    #[test]
+    fn pasting_a_windows_line_break_inserts_one_space_or_one_newline() {
+        assert_eq!(
+            pasted("one\r\ntwo\rthree\nfour\tfive", false),
+            "one two three four five"
+        );
+        assert_eq!(
+            pasted("one\r\ntwo\rthree\tfour", true),
+            "one\ntwo\nthree four"
+        );
+    }
 
     #[test]
     fn enter_starts_a_line_only_in_a_multi_line_field() {
