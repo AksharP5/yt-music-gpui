@@ -642,10 +642,43 @@ impl Music {
         if route.same_page(&Route::Home) {
             return Some(CacheKey::Home);
         }
-        self.account
-            .is_some()
-            .then(|| route.library_section().map(CacheKey::Library))
-            .flatten()
+        if route.same_page(&Route::Explore) {
+            return Some(CacheKey::Explore);
+        }
+        if let Some(section) = route.library_section() {
+            return self.account.is_some().then_some(CacheKey::Library(section));
+        }
+        match route {
+            // Library pages reached through a browse link keep their own section entries.
+            Route::Browse(link)
+                if Section::from_browse_id(&link.id).is_none()
+                    && !route.is_liked()
+                    && !route.is_saved_episodes() =>
+            {
+                Some(CacheKey::browse(link))
+            }
+            _ => None,
+        }
+    }
+
+    /// The disk entry the page on screen can be saved as. A page opened by a sort, filter
+    /// or reload-only control has no entry: the disk keeps each route's default view.
+    pub(super) fn page_cache_key(&self) -> Option<CacheKey> {
+        let key = self.route_cache_key(&self.route)?;
+        let reloaded = self
+            .page
+            .podcast
+            .as_ref()
+            .is_some_and(|podcast| podcast.reload.is_some())
+            || self
+                .page
+                .library
+                .as_ref()
+                .is_some_and(|library| library.reload.is_some());
+        let lost_controls =
+            matches!(key, CacheKey::Browse(_)) && !page_cache::keeps_controls(&self.page);
+        let allowed = self.account.is_some() || self.can_persist_guest_cache();
+        (!reloaded && !lost_controls && allowed).then_some(key)
     }
 
     pub(super) fn persist_sidebar_cache(&self) {
@@ -659,9 +692,9 @@ impl Music {
         );
     }
 
-    fn disk_cache_usable(&self, key: CacheKey) -> bool {
+    /// Disk entries belong to the session that opened this account generation.
+    fn disk_cache_usable(&self) -> bool {
         self.account_generation == self.sync.disk_cache_session_generation
-            && !self.sync.disk_cache_consumed.contains(&key)
     }
 
     fn can_persist_guest_cache(&self) -> bool {
@@ -685,33 +718,22 @@ impl Music {
             Query::Revalidate(inner) => inner.as_ref(),
             other => other,
         };
-        let key = match inner {
-            Query::Home
-                if self.route.same_page(&Route::Home)
-                    && (self.account.is_some() || self.can_persist_guest_cache()) =>
-            {
-                CacheKey::Home
-            }
-            Query::Library(section)
-                if self.account.is_some()
-                    && self.route.library_section() == Some(*section)
-                    && self
-                        .page
-                        .podcast
-                        .as_ref()
-                        .and_then(|podcast| podcast.reload.as_ref())
-                        .is_none()
-                    && self
-                        .page
-                        .library
-                        .as_ref()
-                        .and_then(|library| library.reload.as_ref())
-                        .is_none() =>
-            {
-                CacheKey::Library(*section)
-            }
-            _ => return,
+        let Some(key) = self.page_cache_key() else {
+            return;
         };
+        // Only the read for the route's default view replaces its entry.
+        let default_view = match (inner, key) {
+            (Query::Home, CacheKey::Home) | (Query::Explore, CacheKey::Explore) => true,
+            (Query::Library(section), CacheKey::Library(current)) => *section == current,
+            (Query::Browse(link), CacheKey::Browse(_)) => CacheKey::browse(link) == key,
+            _ => false,
+        };
+        if default_view {
+            self.save_page_cache(key);
+        }
+    }
+
+    pub(super) fn save_page_cache(&self, key: CacheKey) {
         let first_page = self
             .sync
             .page_coverage
@@ -719,13 +741,10 @@ impl Music {
             .then_some(self.sync.page_coverage.first_page_len);
         self.disk_page_cache
             .save_page(self.cache_scope(), key, &self.page, first_page);
-        self.sync.disk_cache_consumed.insert(key);
     }
 
-    pub(super) fn hydrate_disk_page(&mut self, page: Page) {
-        if let Some(key) = self.route_cache_key(&self.route) {
-            self.sync.disk_cache_consumed.insert(key);
-        }
+    pub(super) fn hydrate_disk_page(&mut self, mut page: Page) {
+        self.sync.hide_deleted_playlists(&mut page);
         self.page = page;
         self.sync.page_from_disk = true;
         self.sync.page_fetched_at = None;
@@ -1045,15 +1064,23 @@ impl Music {
         }
         if cached.is_none()
             && !reopening
+            && self.disk_cache_usable()
             && let Some(key) = self.route_cache_key(&route)
-            && self.disk_cache_usable(key)
             && let Some(query) = route.first_query(self.account.is_some())
             && let Some(disk_page) = self.disk_page_cache.load_page(&self.cache_scope(), key)
         {
             self.show_route(route, cx);
             self.catalog_requests.cancel(CatalogTarget::Page);
             self.hydrate_disk_page(disk_page);
-            self.request(Query::Revalidate(Box::new(query)), cx);
+            // A History prefetch on its way refreshes the page in place, so a second
+            // read would only repeat it.
+            if !(self.route.is_history()
+                && self
+                    .catalog_requests
+                    .is_loading(CatalogTarget::HistoryPrefetch))
+            {
+                self.request(Query::Revalidate(Box::new(query)), cx);
+            }
             cx.notify();
             return;
         }
@@ -1104,10 +1131,10 @@ impl Music {
                     )
             });
         let disk_cached = !self.route.same_page(route)
-            && self.route_cache_key(route).is_some_and(|key| {
-                self.disk_cache_usable(key)
-                    && self.disk_page_cache.has_entry(&self.cache_scope(), key)
-            });
+            && self.disk_cache_usable()
+            && self
+                .route_cache_key(route)
+                .is_some_and(|key| self.disk_page_cache.has_entry(&self.cache_scope(), key));
         if cached || disk_cached || self.page_blank() || self.catalog_requests.restoring.is_some() {
             return None;
         }
@@ -1788,12 +1815,19 @@ impl Music {
             self.refresh_session(false, cx);
         }
         if target == CatalogTarget::HistoryPrefetch {
-            let Ok(mut page) = result.result else {
-                return;
-            };
             if result.job.account_generation != self.account_generation {
                 return;
             }
+            let Ok(mut page) = result.result else {
+                // Cached History that waited on this prefetch reads for itself instead.
+                if self.route.is_history()
+                    && self.sync.page_from_disk
+                    && !self.catalog_requests.is_loading(CatalogTarget::Page)
+                {
+                    self.revalidate_page(cx);
+                }
+                return;
+            };
             self.sync.hide_deleted_playlists(&mut page);
             self.remember_track_ratings(&page);
             let same_history_generation = result.job.history_generation == self.history_generation;
@@ -1801,10 +1835,12 @@ impl Music {
                 && self.disk_page_cache.is_enabled()
                 && same_history_generation
             {
-                let key = CacheKey::Library(Section::History);
-                self.disk_page_cache
-                    .save_page(self.cache_scope(), key, &page, None);
-                self.sync.disk_cache_consumed.insert(key);
+                self.disk_page_cache.save_page(
+                    self.cache_scope(),
+                    CacheKey::Library(Section::History),
+                    &page,
+                    None,
+                );
             }
             let fetched_at = Instant::now();
             let coverage = sync::PageCoverage {
@@ -2102,6 +2138,14 @@ impl Music {
                     )
                 {
                     self.persist_query_page_cache(&result.job.query);
+                } else if !append
+                    && self.route.is_history()
+                    && result.job.account_generation == self.account_generation
+                    && self.sync.page_reload.is_none()
+                {
+                    // A play was reported while this read was on its way, so read again
+                    // to show it.
+                    self.revalidate_page(cx);
                 }
                 if self.sync.page_reload.is_some() {
                     self.rebuild_rows();

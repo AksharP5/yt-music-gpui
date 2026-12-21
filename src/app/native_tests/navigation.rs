@@ -8,6 +8,7 @@ use crate::{
         Search, Startup,
     },
     catalog::{BrowseLink, Continuation, LibraryFilters, Page, Rating, SortChoice},
+    page_cache::CacheKey,
     search::{SearchFilter, SearchScope},
     track_state,
 };
@@ -973,6 +974,10 @@ fn playback_report_invalidates_cached_and_inflight_history_only() -> Result<()> 
                     );
                     if inflight {
                         reply(view, page("History issued before report", "old-tail"), cx);
+                        assert!(
+                            matches!(take_page_request(view).query, Query::Revalidate(_)),
+                            "History read before a report must read again to show the play"
+                        );
                         view.navigate(playlist.clone(), cx);
                     }
                     assert_eq!(view.page.title, "Playlist");
@@ -1045,9 +1050,44 @@ fn history_prefetch_warms_all_history_routes_and_short_circuits_open() -> Result
             view.navigate(playlist.clone(), cx);
         }
 
-        // 2. If History is opened while a prefetch is already in flight, the prefetch fulfills it
-        //    and cancels the duplicate foreground read.
+        // 2. Opened while a prefetch is in flight, History shows its disk copy at once and
+        //    leaves the refresh to the prefetch.
         view.page_cache.clear();
+        view.prefetch_history(cx);
+        let prefetch = view
+            .catalog_requests
+            .prefetch_queue
+            .as_ref()
+            .unwrap()
+            .1
+            .try_recv()
+            .expect("prefetch queued");
+        view.navigate(Route::Recent, cx);
+        assert!(view.route == Route::Recent);
+        assert!(!view.page_loading());
+        assert_eq!(view.page.title, "Prefetched History");
+        assert!(
+            view.catalog_requests.pending.is_empty(),
+            "The prefetch must be the only History read"
+        );
+        let list = view.list_id;
+        view.catalog_result(
+            CatalogResult::fixture(prefetch, Ok(page("Refreshed History", "history-2"))),
+            cx,
+        );
+        assert_eq!(view.page.title, "Refreshed History");
+        assert_eq!(
+            view.list_id, list,
+            "The refresh must merge into the open list"
+        );
+        assert!(!view.sync.page_from_disk);
+
+        // 3. Without a disk copy, the prefetch fulfills the open and cancels the duplicate
+        //    foreground read.
+        view.navigate(playlist.clone(), cx);
+        view.page_cache.clear();
+        view.disk_page_cache
+            .invalidate(CacheKey::Library(Section::History));
         view.prefetch_history(cx);
         let prefetch = view
             .catalog_requests
@@ -1077,6 +1117,108 @@ fn history_prefetch_warms_all_history_routes_and_short_circuits_open() -> Result
                 .is_current(CatalogTarget::Page, foreground.id),
             "Prefetch completion must cancel the duplicate foreground read"
         );
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn visited_browse_pages_and_explore_reopen_from_disk_and_refresh_in_place() -> Result<()> {
+    check_cache(|view, _, cx| {
+        let playlist = Route::Browse(BrowseLink::new("VLPLdisk", "Disk playlist"));
+        view.navigate(playlist.clone(), cx);
+        reply(view, page("Disk playlist", "disk-tail"), cx);
+        view.navigate(Route::Home, cx);
+        reply_if_loading(view, "Home", "home-tail", cx);
+        // Nothing is left in memory, as after a relaunch or once the visits fall out of it.
+        view.page_cache.clear();
+        for (route, title) in [(playlist, "Disk playlist"), (Route::Explore, "Explore")] {
+            view.navigate(route.clone(), cx);
+            assert!(view.route == route, "{title} must open without waiting");
+            assert_eq!(view.page.title, title);
+            assert!(!view.rows.is_empty());
+            assert!(!view.page_loading());
+            let job = take_page_request(view);
+            assert!(
+                matches!(&job.query, Query::Revalidate(inner)
+                    if matches!((inner.as_ref(), &route),
+                        (Query::Browse(read), Route::Browse(link)) if read.id == link.id)
+                    || matches!((inner.as_ref(), &route), (Query::Explore, Route::Explore))),
+                "{title} must refresh in the background"
+            );
+            let list = view.list_id;
+            let fresh = format!("{title} refreshed");
+            deliver_page(view, job, Ok(page(&fresh, "fresh-tail")), cx);
+            assert_eq!(view.page.title, fresh);
+            assert_eq!(view.list_id, list, "{title} must refresh in place");
+            assert!(!view.sync.page_from_disk);
+            view.navigate(Route::Home, cx);
+            reply_if_loading(view, "Home", "home-tail", cx);
+            view.page_cache.clear();
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn playlist_edits_and_account_switches_keep_stale_pages_off_disk() -> Result<()> {
+    check_cache(|view, window, cx| {
+        let edited = Route::Browse(BrowseLink::new("VLPLedited", "Edited"));
+        view.navigate(edited.clone(), cx);
+        reply(view, page("Edited", "edited-tail"), cx);
+        view.navigate(Route::Explore, cx);
+        let key = CacheKey::browse_id("VLPLedited");
+        assert!(view.disk_page_cache.has_entry(&view.cache_scope(), key));
+        let song = view.row_items().find_map(|item| match item {
+            crate::catalog::Item::Track(track) => Some(track.clone()),
+            _ => None,
+        });
+        confirm(
+            view,
+            window,
+            Mutation::RemoveFromPlaylist {
+                id: "PLedited".into(),
+                video_id: song.map_or_else(String::new, |song| song.id),
+                set_video_id: "occurrence".into(),
+            },
+            cx,
+        );
+        assert!(
+            !view.disk_page_cache.has_entry(&view.cache_scope(), key),
+            "An edit away from the playlist must drop its saved page"
+        );
+        view.page_cache.clear();
+        view.navigate(edited.clone(), cx);
+        assert!(
+            matches!(&view.pending_navigation, Some(PendingNavigation::Opening(route)) if *route == edited),
+            "The edited playlist must wait for its read"
+        );
+        reply(view, page("Edited after removal", "edited-tail"), cx);
+
+        // Another account never opens the first account's saved page.
+        let shared = Route::Browse(BrowseLink::new("MPREshared", "Shared album"));
+        view.navigate(shared.clone(), cx);
+        reply(view, page("First account's album", "album-tail"), cx);
+        view.account = Some(connection(super::account::session_for(
+            "second-account",
+            "second-user||",
+        )));
+        view.clear_account_state(cx);
+        view.open_account_home(cx);
+        reply_if_loading(view, "Second account's Home", "home-tail", cx);
+        // Account reads queued by the switch are not part of this check.
+        while view.catalog_requests.pending.try_recv().is_ok() {}
+        view.navigate(shared.clone(), cx);
+        assert!(view.route != shared || view.page.title != "First account's album");
+        let job = take_page_request(view);
+        assert!(matches!(&job.query, Query::Browse(link) if link.id == "MPREshared"));
+        assert_ne!(view.page.title, "First account's album");
+        deliver_page(
+            view,
+            job,
+            Ok(page("Second account's album", "album-tail")),
+            cx,
+        );
+        assert_eq!(view.page.title, "Second account's album");
     })
 }
 
@@ -1331,8 +1473,9 @@ fn continuation_errors_are_not_forward_cached() -> Result<()> {
         assert!(view.sync.page_error.is_some());
         view.navigate(Route::Explore, cx);
         view.navigate(route, cx);
+        // Its saved first page may show at once, but the visit still reads the page.
         assert!(
-            view.page_loading(),
+            view.catalog_requests.is_loading(CatalogTarget::Page),
             "A page with a continuation error must fetch on forward navigation"
         );
         assert!(view.sync.page_error.is_none());
@@ -1726,12 +1869,17 @@ fn refresh_after_back_supersedes_the_forward_cache_entry() -> Result<()> {
                     view.navigate(Route::Explore, cx);
                 }
                 view.navigate(route.clone(), cx);
-                assert!(
-                    view.page_loading(),
+                // The disk keeps the newest read, so only the forward entry is stale.
+                assert_ne!(
+                    view.page.title, "Original",
                     "A newer Back response supersedes the old forward entry"
                 );
-                assert!(matches!(reply(view, page("Current", "current-tail"), cx),
-                    Query::Browse(target) if target == link));
+                let read = reply(view, page("Current", "current-tail"), cx);
+                let read = match read {
+                    Query::Revalidate(inner) => *inner,
+                    read => read,
+                };
+                assert!(matches!(read, Query::Browse(target) if target == link));
 
                 view.navigate(Route::Home, cx);
                 reply_if_loading(view, "Home", "home-tail", cx);
