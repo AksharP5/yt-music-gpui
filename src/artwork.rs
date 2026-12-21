@@ -717,7 +717,7 @@ fn download(request: reqwest::blocking::RequestBuilder) -> anyhow::Result<Vec<u8
 
 /// The encoded art at `url`, sized to cover a `side` pixel square, for system
 /// surfaces that decode it themselves.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) fn download_square(
     client: &reqwest::blocking::Client,
     url: &str,

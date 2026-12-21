@@ -25,9 +25,10 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{
         ERROR_ALREADY_EXISTS, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED, FALSE,
-        GENERIC_READ, GENERIC_WRITE, HANDLE, HWND, INVALID_HANDLE_VALUE, TRUE, WAIT_FAILED,
+        GENERIC_READ, GENERIC_WRITE, HANDLE, HWND, INVALID_HANDLE_VALUE, RECT, TRUE, WAIT_FAILED,
         WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
+    Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute},
     Storage::FileSystem::{
         CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, ReadFile, SECURITY_IDENTIFICATION,
         SECURITY_SQOS_PRESENT, WriteFile,
@@ -46,9 +47,12 @@ use windows_sys::Win32::{
             WaitForMultipleObjects, WaitForSingleObject,
         },
     },
-    UI::WindowsAndMessaging::{
-        FindWindowExW, GetPropW, IsIconic, RemovePropW, SW_RESTORE, SetForegroundWindow, SetPropW,
-        ShowWindow,
+    UI::{
+        HiDpi::AdjustWindowRectExForDpi,
+        WindowsAndMessaging::{
+            FindWindowExW, GetPropW, IsIconic, RemovePropW, SW_RESTORE, SetForegroundWindow,
+            SetPropW, ShowWindow, WS_OVERLAPPEDWINDOW,
+        },
     },
 };
 
@@ -388,6 +392,32 @@ pub fn unmark_app_window(window: &impl HasWindowHandle) {
     if let Some(window) = hwnd(window) {
         unmark(window, APP_WINDOW);
     }
+}
+
+/// The app is always dark, but GPUI follows the system's app mode for the title bar,
+/// which in Light mode puts a white bar above the dark window. GPUI sets it again
+/// after the system's mode changes, so call this then too.
+pub fn dark_title_bar(window: &impl HasWindowHandle) {
+    let Some(window) = hwnd(window) else {
+        return;
+    };
+    let dark = TRUE;
+    unsafe {
+        DwmSetWindowAttribute(
+            window,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            (&raw const dark).cast(),
+            size_of_val(&dark) as u32,
+        )
+    };
+}
+
+/// The height, in logical pixels, of the title bar and borders Windows adds to a
+/// window's bounds.
+pub fn frame_height() -> f32 {
+    let mut frame = RECT::default();
+    unsafe { AdjustWindowRectExForDpi(&mut frame, WS_OVERLAPPEDWINDOW, FALSE, 0, 96) };
+    (frame.bottom - frame.top) as f32
 }
 
 fn hwnd(window: &impl HasWindowHandle) -> Option<HWND> {
