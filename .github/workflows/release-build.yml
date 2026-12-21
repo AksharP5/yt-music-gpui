@@ -252,11 +252,12 @@ jobs:
           $savedPath = $env:PATH
           try {
             $env:PATH = ''
-            $version = & (Join-Path $clean 'yt-music-gpui.exe') --version
-            if ($LASTEXITCODE -ne 0 -or $version[0] -notlike 'yt-music-gpui *') {
+            # PowerShell waits for a GUI program's output only in a pipeline.
+            $version = & (Join-Path $clean 'yt-music-gpui.exe') --version | Out-String
+            if ($LASTEXITCODE -ne 0 -or $version -notlike 'yt-music-gpui *') {
               throw "Expected --version to succeed from a clean extract. Got $LASTEXITCODE. $version"
             }
-            Write-Host ($version -join "`n")
+            Write-Host $version.Trim()
           } finally {
             $env:PATH = $savedPath
           }

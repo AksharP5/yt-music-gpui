@@ -97,6 +97,9 @@ harness = false
 [build-dependencies]
 cc = "1"
 
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
+
 [dev-dependencies]
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 

@@ -6946,6 +6946,7 @@ dependencies = [
  "cc",
  "chrono",
  "core-foundation 0.10.1",
+ "embed-resource",
  "flate2",
  "futures-lite",
  "getrandom 0.4.3",

@@ -121,8 +121,9 @@ jobs:
             throw "Expected the libmpv install message and exit code 1. Got $LASTEXITCODE. $message"
           }
           Write-Host $message.Trim()
-          $version = & .\yt-music-gpui.exe --version
-          if ($LASTEXITCODE -ne 0 -or $version[0] -notlike 'yt-music-gpui *') {
+          # PowerShell waits for a GUI program's output only in a pipeline.
+          $version = & .\yt-music-gpui.exe --version | Out-String
+          if ($LASTEXITCODE -ne 0 -or $version -notlike 'yt-music-gpui *') {
             throw "Expected --version to work without libmpv. Got $LASTEXITCODE. $version"
           }
       - name: Play through mpv's libmpv
