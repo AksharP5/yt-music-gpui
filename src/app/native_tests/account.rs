@@ -2004,3 +2004,122 @@ fn failed_refresh_and_disconnect_never_leave_stuck_loading_or_seek_state() -> Re
             .unwrap();
     })
 }
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn a_link_followed_during_session_renewal_still_opens() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        let next = session("renewed-link");
+        let (sender, commands) = async_channel::unbounded();
+        ui.update(|view, window, cx| {
+            view.account_commands = sender;
+            *view.session.write().unwrap() = Some(view.account.as_ref().unwrap().session.clone());
+            view.player = Some(muted_player());
+            renew(view, next.clone(), &commands, window, cx);
+            view.navigate(
+                Route::Browse(BrowseLink::new("VLfollowed", "Followed playlist")),
+                cx,
+            );
+            assert!(view.pending_navigation.is_some());
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while ui.update(|view, _, _| view.account_operation.is_some()) {
+            ui.frame().await;
+            assert!(
+                Instant::now() < deadline,
+                "Synthetic renewal was not acknowledged"
+            );
+        }
+        ui.update(|view, _, cx| {
+            assert!(
+                view.catalog_requests.is_loading(CatalogTarget::Page),
+                "Renewal cancelled the followed link's read, so it must ask again"
+            );
+            let job = super::navigation::take_page_request(view);
+            assert!(Arc::ptr_eq(job.session.as_ref().unwrap(), &next));
+            super::navigation::deliver_page(
+                view,
+                job,
+                Ok(crate::app::sync::tests::page(3, false)),
+                cx,
+            );
+            assert!(matches!(&view.route, Route::Browse(link) if link.id == "VLfollowed"));
+            assert!(view.pending_navigation.is_none());
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn an_edit_after_a_failed_reconnect_retries_it_and_closing_sign_in_keeps_it() -> Result<()> {
+    startup_window(Startup::Guest, async |window, commands, cx| {
+        window
+            .update(cx, |view, window, cx| {
+                prepare(view, session("failed-reconnect"));
+                view.account_operation = Some(AccountOperation::RefreshFailed { resume: None });
+                // A dialog left open by an earlier sign-in that failed.
+                view.overlay = Some(crate::app::OpenOverlay::new(Overlay::SignIn {
+                    error: Some("Synthetic sign-in failure".into()),
+                }));
+                view.toggle_like(&track("invalid-first"), cx);
+                let account::Command::Refresh { operation, .. } = commands.try_recv().unwrap()
+                else {
+                    panic!("An edit after a failed reconnect must reconnect");
+                };
+                assert!(commands.is_empty(), "The edit waits for the account");
+                assert!(matches!(
+                    view.account_operation,
+                    Some(AccountOperation::Refreshing { .. })
+                ));
+                view.close_overlay(window, cx);
+                assert!(
+                    !operation.is_cancelled(),
+                    "Closing the stale sign-in dialog must not cancel the reconnect"
+                );
+                assert!(matches!(
+                    view.account_operation,
+                    Some(AccountOperation::Refreshing { .. })
+                ));
+            })
+            .unwrap();
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn a_confirmed_delete_leaves_only_the_deleted_playlist_page() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            let session = view.account.as_ref().unwrap().session.clone();
+            let deleted = |id: &str| account::Event::Applied {
+                session: session.clone(),
+                mutation: Box::new(Mutation::DeletePlaylist { id: id.into() }),
+                result: Ok(account::Effect::Changed),
+                session_rejected: false,
+            };
+            assert!(matches!(view.route, Route::Explore));
+            view.account_event(deleted("VLelsewhere"), Some(window), cx);
+            assert!(
+                matches!(view.route, Route::Explore) && view.pending_navigation.is_none(),
+                "Deleting a playlist from another page must leave the page on screen"
+            );
+            view.navigate(
+                Route::Browse(BrowseLink::new("VLdeleted", "Deleted playlist")),
+                cx,
+            );
+            super::navigation::reply(view, crate::app::sync::tests::page(3, false), cx);
+            view.account_event(deleted("VLdeleted"), Some(window), cx);
+            assert!(
+                matches!(
+                    view.pending_navigation,
+                    Some(crate::app::PendingNavigation::Opening(Route::Library(
+                        crate::account::Section::Playlists
+                    )))
+                ) || matches!(
+                    view.route,
+                    Route::Library(crate::account::Section::Playlists)
+                )
+            );
+        });
+    })
+}

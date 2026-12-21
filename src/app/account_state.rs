@@ -569,6 +569,16 @@ impl Music {
     }
 
     pub(in crate::app) fn mutate(&mut self, mutation: Mutation, cx: &mut Context<Self>) -> bool {
+        // Nothing else retries a failed reconnect, so an edit asks for one, as Play does.
+        if matches!(
+            self.account_operation,
+            Some(AccountOperation::RefreshFailed { .. })
+        ) {
+            self.error = None;
+            self.next_session_refresh = None;
+            self.refresh_session(true, cx);
+            return false;
+        }
         if self.account_operation.is_some() {
             self.error = Some("Finish the account change before saving edits.".into());
             cx.notify();
@@ -1037,6 +1047,11 @@ impl Music {
                                             // Discard in-flight reads from the old session. Keep loaded
                                             // continuations only for this verified account.
                                             for target in CatalogTarget::ALL { view.catalog_requests.cancel(target); }
+                                            // A link followed meanwhile waited on the page read just cancelled.
+                                            let opening = match view.pending_navigation.take() {
+                                                Some(PendingNavigation::Opening(route)) => Some(route),
+                                                _ => None,
+                                            };
                                             view.sync.cancel_playlist_refreshes();
                                             if let Some(expected) = &previous_session {
                                                 view.renew_read_continuations(expected, &session);
@@ -1071,6 +1086,7 @@ impl Music {
                                                 _ => {}
                                             }
                                             view.search.update(cx, |search, cx| search.renew_session(previous_session.as_ref(), session.clone(), window, cx));
+                                            if let Some(route) = opening { view.navigate(route, cx); }
                                             view.error = retry_change.then(|| "Your account reconnected. Retry the failed change.".into());
                                             view.refresh_remote(cx);
                                         } else {
@@ -1155,7 +1171,6 @@ impl Music {
                 }
                 match result {
                     Ok(effect) => {
-                        let deleting = matches!(mutation, Mutation::DeletePlaylist { .. });
                         if let Mutation::SongLibrary { track, save } = &mutation {
                             if let Some(pending) = &mut self.watch_pending {
                                 pending.confirm_library_edit(track, *save);
@@ -1275,17 +1290,19 @@ impl Music {
                                     }
                                     _ => {}
                                 }
-                                if deleting {
-                                    if let Mutation::DeletePlaylist { id } = &mutation {
-                                        let id = id.trim_start_matches("VL");
-                                        self.recent_playlists.retain(|entry| entry != id);
-                                        self.recent_save_ids.retain(|entry| entry != id);
-                                    }
+                                if let Mutation::DeletePlaylist { id } = &mutation {
+                                    // Only the deleted playlist's own page gives way to Playlists.
+                                    let showing = sync::matches_playlist(&self.route, id);
+                                    let id = id.trim_start_matches("VL");
+                                    self.recent_playlists.retain(|entry| entry != id);
+                                    self.recent_save_ids.retain(|entry| entry != id);
                                     self.request(
                                         Query::Revalidate(Box::new(Query::SidebarPlaylists)),
                                         cx,
                                     );
-                                    self.navigate(Route::Library(Section::Playlists), cx);
+                                    if showing {
+                                        self.navigate(Route::Library(Section::Playlists), cx);
+                                    }
                                 }
                             }
                         }

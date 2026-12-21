@@ -790,3 +790,50 @@ fn duplicate_toast_offers_add_anyway_without_opening_a_blocking_dialog() -> Resu
         assert!(pending.is_empty());
     })
 }
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn a_rejected_suggestions_read_asks_again_after_the_reconnect() -> Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            let (commands, pending) = async_channel::unbounded();
+            view.account_commands = commands;
+            view.navigate(
+                Route::Browse(BrowseLink::new("VLsuggestions", "Suggestions fixture")),
+                cx,
+            );
+            reply(view, playlist(view, 0), cx);
+            let read = view.catalog_requests.pending.try_recv().unwrap();
+            let mut rejected = CatalogResult::fixture(read, Err("Synthetic rejection".into()));
+            rejected.session_rejected = true;
+            view.suggestions_result(rejected, Some(window), cx);
+            let account::Command::Refresh { operation, .. } = pending.try_recv().unwrap() else {
+                panic!("A rejected read must reconnect");
+            };
+            // YouTube accepts the same session again.
+            let session = view.account.as_ref().unwrap().session.clone();
+            view.account_event(
+                account::Event::Connected {
+                    operation,
+                    result: Ok(Some(super::account::connection(session))),
+                    save_session: false,
+                },
+                Some(window),
+                cx,
+            );
+            assert!(view.account_operation.is_none());
+            reply(view, playlist(view, 0), cx);
+            let retry = std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok())
+                .find(|job| job.query.target() == CatalogTarget::Suggestions)
+                .expect("The page read after the reconnect must ask for suggestions again");
+            deliver(
+                view,
+                retry,
+                Ok(batch(view, "Retried suggestion")),
+                window,
+                cx,
+            );
+            assert_eq!(view.suggestions.as_ref().unwrap().tracks.len(), 7);
+        });
+    })
+}

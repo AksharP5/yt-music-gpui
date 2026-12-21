@@ -199,7 +199,10 @@ impl Music {
             return;
         }
         if response.session_rejected {
+            // The page read after the refresh asks again, which it can't while these stay.
+            self.clear_suggestions();
             self.refresh_session(false, cx);
+            cx.notify();
             return;
         }
         if let Some(suggestions) = &mut self.suggestions {
