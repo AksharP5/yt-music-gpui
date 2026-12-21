@@ -23,6 +23,9 @@ const DISK_EVICT_TARGET_BYTES: u64 = 220 * 1024 * 1024;
 const DOWNLOAD_BYTES: u64 = 4 * 1024 * 1024;
 const DISK_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const DISK_MTIME_REFRESH: Duration = Duration::from_secs(60 * 60);
+/// Decoded artwork kept on a 1x display. Images decode to device pixels, so a display with
+/// `scale` device pixels per logical pixel keeps scale² as much. Less would evict art still on
+/// screen: Home on a 2560x1440 window at 2x shows about 46 MiB, and reloaded it in a loop.
 const CACHE_BYTES: usize = 40 * 1024 * 1024;
 const ANIMATION_BYTES: usize = 16 * 1024 * 1024;
 const ANIMATION_FRAMES: usize = 256;
@@ -476,7 +479,8 @@ impl Artwork {
             Some(CachedArtwork::Failed { .. }) => {}
             None => self.cache_entries += 1,
         }
-        while self.cache_entries > CACHE_ENTRIES || self.cache_bytes > CACHE_BYTES {
+        let budget = (CACHE_BYTES as f32 * self.scale.max(1.).powi(2)) as usize;
+        while self.cache_entries > CACHE_ENTRIES || self.cache_bytes > budget {
             let Some((oldest_url, oldest_resolution)) = self
                 .cache
                 .iter()
@@ -1645,6 +1649,28 @@ mod tests {
         assert_eq!(artwork.cache_bytes, 88 * 320 * 320 * 4 + 1600 * 900 * 4);
         assert!(artwork.cache_bytes <= CACHE_BYTES);
         assert!(artwork.cache_entries <= CACHE_ENTRIES);
+    }
+
+    #[test]
+    fn a_hidpi_home_keeps_all_of_its_artwork() {
+        let (mut artwork, _) = fixture();
+        artwork.set_scale(2.);
+        // Home at 2560x1440 and 2x: its background and thirty 512px cards.
+        let background = image(3640, 1152);
+        let cards = (0..30).map(|_| image(512, 512)).collect::<Vec<_>>();
+        let mut evicted = artwork.insert(LoadedArtwork {
+            request: request("background", HERO),
+            image: Some(background.clone()),
+        });
+        for (index, card) in cards.iter().enumerate() {
+            evicted.extend(artwork.insert(LoadedArtwork {
+                request: request(&index.to_string(), ROW),
+                image: Some(card.clone()),
+            }));
+        }
+        assert!(evicted.is_empty(), "art on screen must stay cached");
+        assert!(artwork.get_resolution("background", HERO).is_some());
+        assert!(artwork.get_resolution("0", ROW).is_some());
     }
 
     #[test]
