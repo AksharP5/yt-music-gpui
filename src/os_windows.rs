@@ -1015,6 +1015,38 @@ mod tests {
         child.wait().unwrap();
     }
 
+    /// Windows ships without the Visual C++ runtime, so importing VCRUNTIME140.dll stops
+    /// the app on PCs that never installed the redistributable.
+    #[test]
+    fn the_executable_needs_no_visual_cpp_runtime() {
+        use std::ffi::CStr;
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+
+        let base = unsafe { GetModuleHandleW(null()) }
+            .cast::<u8>()
+            .cast_const();
+        let read = |offset: usize| unsafe { base.add(offset).cast::<u32>().read_unaligned() };
+        let headers = read(0x3c) as usize;
+        // The import directory is the second entry of the PE32+ data directories,
+        // which start 112 bytes into the optional header after the 24-byte file header.
+        let imports = read(headers + 24 + 112 + 8) as usize;
+        let libraries: Vec<_> = (imports..)
+            .step_by(20)
+            .map(|descriptor| read(descriptor + 12) as usize)
+            .take_while(|&name| name != 0)
+            .map(|name| {
+                unsafe { CStr::from_ptr(base.add(name).cast()) }
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+            })
+            .collect();
+        assert!(libraries.contains(&"kernel32.dll".into()), "{libraries:?}");
+        assert!(
+            !libraries.iter().any(|name| name.starts_with("vcruntime")),
+            "{libraries:?}"
+        );
+    }
+
     #[test]
     fn only_one_holder_of_an_instance_mutex() {
         let name = format!("yt-music-gpui-test-{}", std::process::id());

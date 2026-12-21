@@ -3,7 +3,32 @@
     reason = "a build script reports failure by panicking"
 )]
 
+/// Windows ships the Universal CRT but not the Visual C++ runtime, so a dynamically
+/// linked VCRUNTIME140.dll stops the app from starting on a PC without the
+/// redistributable. Link that part statically and keep the system's UCRT.
+fn link_vcruntime_statically() {
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
+        return;
+    }
+    for library in [
+        "vcruntime.lib",
+        "vcruntimed.lib",
+        "libvcruntimed.lib",
+        "msvcrt.lib",
+        "msvcrtd.lib",
+        "libcmtd.lib",
+        "libucrt.lib",
+        "libucrtd.lib",
+    ] {
+        println!("cargo:rustc-link-arg=/NODEFAULTLIB:{library}");
+    }
+    for library in ["libcmt.lib", "libvcruntime.lib", "ucrt.lib"] {
+        println!("cargo:rustc-link-arg=/DEFAULTLIB:{library}");
+    }
+}
+
 fn main() {
+    link_vcruntime_statically();
     let source = std::fs::read_to_string("src/ytdlp_account.py").expect("read yt-dlp pin");
     let version = source
         .lines()
