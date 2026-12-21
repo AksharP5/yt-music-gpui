@@ -199,6 +199,8 @@ fn main() {
             exit_on_startup_error(&error);
         }
     };
+    #[cfg(windows)]
+    os::keep_start_menu_shortcut();
     let _library_lock = dirs::data().map(|directory| match library::lock_directory(&directory) {
         Ok(lock) => lock,
         Err(error) => exit_on_startup_error(&error),
