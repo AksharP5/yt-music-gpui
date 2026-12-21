@@ -389,7 +389,6 @@ impl SyncState {
         self.playlist_refreshes.clear();
         self.playlist_metadata_error = None;
         self.sidebar_changes.clear();
-        self.sidebar_loaded = true;
     }
 
     fn next_playlist_read(&self) -> Option<usize> {
@@ -1804,6 +1803,20 @@ pub(super) mod tests {
             })
             .collect();
         page
+    }
+
+    /// Edits persist the sidebar to disk only once it has loaded, so a renewal that cancels the
+    /// first sidebar read must not let the next edit overwrite the cache with an empty sidebar.
+    #[test]
+    fn cancelling_sidebar_work_keeps_an_unloaded_sidebar_unloaded() {
+        let mut sync = SyncState::default();
+        sync.cancel_playlist_refreshes();
+        assert!(!sync.sidebar_loaded);
+
+        let mut playlists = Vec::new();
+        sync.update_sidebar(&mut playlists, sidebar_page(&["VLa"], None), false, false);
+        sync.cancel_playlist_refreshes();
+        assert!(sync.sidebar_loaded);
     }
 
     #[test]

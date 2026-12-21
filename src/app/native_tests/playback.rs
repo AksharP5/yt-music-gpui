@@ -133,6 +133,53 @@ fn check_radio_tail(view: &mut Music, cx: &mut gpui::Context<Music>) {
     }
 }
 
+/// A recommendation page with no playable rows ends autoplay instead of requesting page after
+/// page while Next waits.
+#[test]
+#[ignore = "requires an isolated desktop; no player, synthetic radio"]
+fn radio_page_without_playable_rows_ends_autoplay() -> Result<()> {
+    use crate::{
+        app::{PlaybackQuery, PlaybackResult},
+        queue_source::tests::watch,
+        watch::WatchPage,
+    };
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            view.account = None;
+            view.account_operation = None;
+            view.startup_settled = false;
+            let (player, _requests) = crate::player::record_play_requests();
+            view.player = Some(player);
+            view.library.autoplay = true;
+            let (jobs, pending) = async_channel::bounded(1);
+            view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
+            let ids = ["aaaaaaaaaaa"];
+            view.library.queue.replace(watch(&ids, None, None).queue, 0);
+            view.now_playing = Some(watch(&ids, Some("page-1"), None));
+            view.extend_autoplay(cx);
+            view.skip_next(cx);
+
+            let job = view.playback_jobs.captured().try_recv().unwrap();
+            assert!(matches!(job.query, PlaybackQuery::More(c) if c.token() == "page-1"));
+            view.playback_result(
+                PlaybackResult::More {
+                    id: job.id,
+                    session_rejected: false,
+                    result: Ok(WatchPage {
+                        queue: Vec::new(),
+                        continuation: watch(&ids, Some("page-2"), None).continuation,
+                    }),
+                },
+                cx,
+            );
+            assert!(view.radio.is_none());
+            assert!(view.playback_jobs.captured().try_recv().is_err());
+            assert!(view.pending_advance.is_none());
+        });
+    })
+}
+
 #[test]
 #[ignore = "requires an isolated desktop; no player, synthetic queue and autoplay"]
 fn removing_the_playing_last_row_moves_on_like_next() -> Result<()> {

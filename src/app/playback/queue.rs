@@ -517,7 +517,9 @@ impl Music {
                 }
                 match result {
                     Ok(page) => {
-                        self.radio = page.continuation;
+                        // Recommendations that leave nothing to play end the radio, so a run of
+                        // unavailable rows cannot keep autoplay requesting more.
+                        self.radio = page.continuation.filter(|_| !page.queue.is_empty());
                         append_recommendations(
                             &self.library.queue,
                             &mut self.autoplay_tracks,
