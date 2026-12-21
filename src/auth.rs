@@ -1358,6 +1358,7 @@ fn browser_helper(
         command.arg(snapshot.path());
     }
     // Chromium-family reads may wait for the keyring to unlock their Safe Storage key.
+    // browser_session.py's KEYRING_SECONDS keeps those lookups inside this limit.
     let output = AccountProcess::output(&mut command, Some(operation), Duration::from_secs(30))?;
     ensure!(
         output.status.success(),

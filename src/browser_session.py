@@ -43,6 +43,11 @@ UNAMBIGUOUS = "The browser has no unambiguous default profile. Set its default p
 SECRET_TOOL = "/usr/bin/secret-tool"
 KWALLET_QUERY = "/usr/bin/kwallet-query"
 DBUS_SEND = "/usr/bin/dbus-send"
+# The app stops the whole browser read after 30 s, so all keyring lookups share
+# a shorter deadline. On KDE, Secret Service gets only part of it, so KWallet
+# still has time to answer when Secret Service hangs.
+KEYRING_SECONDS = 24
+KDE_SECRET_SERVICE_SECONDS = 10
 UNDECRYPTABLE = "Could not decrypt the browser's YouTube session. " + (
     "Allow access to the browser's Keychain item and retry." if sys.platform == "darwin"
     else "Unlock your desktop keyring and retry.")
@@ -390,7 +395,10 @@ def read_chromium_cookies(database, application, mode="ro"):
     # Chromium stores expiry in microseconds since 1601-01-01.
     epoch = 11644473600
     with read_transaction(database, mode) as connection:
-        version = int(connection.execute("SELECT value FROM meta WHERE key = 'version'").fetchone()[0])
+        try:
+            version = int(connection.execute("SELECT value FROM meta WHERE key = 'version'").fetchone()[0])
+        except (TypeError, ValueError):
+            raise ValueError("The browser's cookie database is in an unsupported format.") from None
         rows = youtube_rows(connection, """
             SELECT name, value, encrypted_value, host_key, path, is_secure, expires_utc FROM cookies
             WHERE host_key IN ({hosts}) AND top_frame_site_key = '' AND path = '/'
@@ -440,16 +448,22 @@ def safe_storage_password(application):
         if not password:
             raise ValueError(UNDECRYPTABLE)
         return password
-    password = key_lookup([SECRET_TOOL, "lookup", "application", application])
-    if not password and is_kde():
-        password = kwallet_password(application)
+    deadline = time.monotonic() + KEYRING_SECONDS
+    kde = is_kde()
+    secret_service = min(deadline, time.monotonic() + KDE_SECRET_SERVICE_SECONDS) if kde else deadline
+    password = key_lookup([SECRET_TOOL, "lookup", "application", application], secret_service)
+    if not password and kde:
+        password = kwallet_password(application, deadline)
     if not password:
         raise ValueError("Could not read the browser's Safe Storage key from your desktop keyring. "
                          "Unlock the keyring and retry.")
     return password
 
 
-def key_lookup(command, timeout=25):
+def key_lookup(command, deadline):
+    timeout = deadline - time.monotonic()
+    if timeout <= 0:
+        return None
     try:
         result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired):
@@ -461,21 +475,21 @@ def is_kde():
     return "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "").split(":")
 
 
-def kwallet_password(application):
+def kwallet_password(application, deadline):
     # On KDE, Chromium keeps the key in KWallet's "<Name> Keys" folder of the
     # network wallet, outside Secret Service. yt-dlp reads it the same way.
     name = application.capitalize()
     password = key_lookup([KWALLET_QUERY, "--read-password", f"{name} Safe Storage",
-                           "--folder", f"{name} Keys", network_wallet()])
+                           "--folder", f"{name} Keys", network_wallet(deadline)], deadline)
     if not password or password.lower().startswith(b"failed to read"):
         return None
     return password.rstrip(b"\n")
 
 
-def network_wallet():
+def network_wallet(deadline):
     for daemon in ("kwalletd6", "kwalletd5"):
         wallet = key_lookup([DBUS_SEND, "--session", "--print-reply=literal", f"--dest=org.kde.{daemon}",
-                             f"/modules/{daemon}", "org.kde.KWallet.networkWallet"], timeout=5)
+                             f"/modules/{daemon}", "org.kde.KWallet.networkWallet"], min(deadline, time.monotonic() + 5))
         if wallet and wallet.strip():
             return wallet.strip().decode()
     return "kdewallet"

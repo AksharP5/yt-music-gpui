@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -627,20 +628,22 @@ connection.close()
                 snapshot.mkdir()
                 self.assertEqual(helper["youtube_cookies"]("Google Chrome", profile, snapshot), cookies)
 
+    @staticmethod
+    def tool(directory, name, script):
+        path = Path(directory) / name
+        path.write_text("#!/bin/sh\n" + script)
+        path.chmod(0o700)
+        return str(path)
+
     @unittest.skipIf(sys.platform == "darwin", "Linux browser layout and keyring")
     def test_kde_chromium_key_comes_from_the_network_wallet_when_secret_service_has_none(self):
         keyring_value = b"v11" + bytes.fromhex(
             "17f911b7385fa70e4798db5cb6372e68ddbc329eed3cb9bd5f65b6e36d08947f8a1b6ce029fd87b07591b838f9cafe67")
         with tempfile.TemporaryDirectory() as profile, tempfile.TemporaryDirectory() as tools:
-            def tool(name, script):
-                path = Path(tools) / name
-                path.write_text("#!/bin/sh\n" + script)
-                path.chmod(0o700)
-                return str(path)
             # Chromium on KDE never writes to Secret Service, so secret-tool finds nothing.
-            secret_tool = tool("secret-tool", "exit 1\n")
-            dbus_send = tool("dbus-send", 'echo "   Music Wallet"\n')
-            kwallet_query = tool("kwallet-query", """
+            secret_tool = self.tool(tools, "secret-tool", "exit 1\n")
+            dbus_send = self.tool(tools, "dbus-send", 'echo "   Music Wallet"\n')
+            kwallet_query = self.tool(tools, "kwallet-query", """
                 [ "$*" = "--read-password Chrome Safe Storage --folder Chrome Keys Music Wallet" ] || exit 1
                 echo synthetic-safe-storage
             """)
@@ -652,6 +655,31 @@ connection.close()
                     unittest.mock.patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "KDE"}):
                 cookies = helper["youtube_cookies"]("Google Chrome", profile, Path(profile) / "snapshot")
             self.assertEqual([(cookie["name"], cookie["value"]) for cookie in cookies], [("SAPISID", "keyring-sapisid")])
+
+    @unittest.skipIf(sys.platform == "darwin", "Linux keyring")
+    def test_kde_lookups_finish_inside_the_app_limit_when_secret_service_hangs(self):
+        # Scaled down: the app's limit stands in for KEYRING_SECONDS.
+        limits = {"KEYRING_SECONDS": 1.5, "KDE_SECRET_SERVICE_SECONDS": 0.5}
+        for kwallet, answered in [("echo synthetic-safe-storage\n", True), ("exec sleep 30\n", False)]:
+            with self.subTest(answered=answered), tempfile.TemporaryDirectory() as tools:
+                paths = {"SECRET_TOOL": self.tool(tools, "secret-tool", "exec sleep 30\n"),
+                         "DBUS_SEND": self.tool(tools, "dbus-send", "echo kdewallet\n"),
+                         "KWALLET_QUERY": self.tool(tools, "kwallet-query", kwallet)}
+                with unittest.mock.patch.dict(helper, paths | limits), \
+                        unittest.mock.patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "KDE"}):
+                    start = time.monotonic()
+                    if answered:
+                        self.assertEqual(helper["safe_storage_password"]("chrome"), b"synthetic-safe-storage")
+                    else:
+                        with self.assertRaisesRegex(ValueError, "Unlock the keyring"):
+                            helper["safe_storage_password"]("chrome")
+                    self.assertLess(time.monotonic() - start, limits["KEYRING_SECONDS"] + 0.5)
+
+    def test_unreadable_chromium_cookie_database_version_is_reported_plainly(self):
+        with tempfile.TemporaryDirectory() as profile:
+            database = self.chromium_profile(profile, "unknown", [])
+            with self.assertRaisesRegex(ValueError, "^The browser's cookie database is in an unsupported format"):
+                helper["read_chromium_cookies"](database, "chrome")
 
     @unittest.skipIf(sys.platform == "darwin", "Linux browser layout and keyring")
     def test_chromium_values_bound_to_another_host_or_key_are_rejected(self):
