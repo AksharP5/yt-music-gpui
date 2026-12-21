@@ -3551,6 +3551,84 @@ fn up_next_centers_a_new_song_only_when_its_row_is_out_of_view() -> Result<()> {
 
 #[test]
 #[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
+fn a_scrolled_up_next_autoscrolls_only_at_its_visible_top_edge() -> Result<()> {
+    fn offset(music: &Music) -> gpui::Pixels {
+        music
+            .player_page
+            .queue_scroll
+            .0
+            .borrow()
+            .base_handle
+            .offset()
+            .y
+    }
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|music, _, cx| {
+            music
+                .library
+                .queue
+                .replace(crate::app::sync::tests::page(30, false).tracks(), 0);
+            music.toggle_player_page(cx);
+            music.select_player_tab(PlayerTab::UpNext, cx);
+        });
+        ui.frame().await;
+        // Scrolled past the header, so rows fill the list from its top.
+        let scrolled = px(400.);
+        ui.update(|music, _, cx| {
+            let scroll = music.player_page.queue_scroll.0.borrow();
+            scroll.base_handle.set_offset(point(px(0.), -scrolled));
+            drop(scroll);
+            cx.notify();
+        });
+        ui.frame().await;
+        let (bounds, header) = ui.update(|music, _, _| {
+            (
+                music.player_page.queue_bounds.get(),
+                music.player_page.queue_header.get(),
+            )
+        });
+        assert!(scrolled > header);
+        let at = |y: f32| point(bounds.left() + px(120.), bounds.top() - header + px(y));
+        ui.hover(at(300.)).await;
+        ui.press(at(300.)).await;
+        ui.drag_to(at(280.)).await;
+        // The second visible row, well clear of the list's top edge.
+        ui.drag_to(at(90.)).await;
+        ui.cx
+            .background_executor()
+            .timer(Duration::from_millis(200))
+            .await;
+        ui.frame().await;
+        ui.update(|music, _, _| {
+            assert!(
+                music.player_page.reorder.is_some(),
+                "The row must be dragging"
+            );
+            assert_eq!(
+                offset(music),
+                -scrolled,
+                "Hovering a visible row must not scroll the list"
+            );
+        });
+        ui.drag_to(at(8.)).await;
+        ui.cx
+            .background_executor()
+            .timer(Duration::from_millis(200))
+            .await;
+        ui.frame().await;
+        ui.update(|music, _, _| {
+            assert!(
+                offset(music) > -scrolled,
+                "The top edge must still scroll the list up"
+            );
+        });
+        ui.release(at(8.));
+    })
+}
+
+#[test]
+#[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
 fn song_and_video_select_the_requested_mode_and_escape_dismisses_help_first() -> Result<()> {
     use crate::app::{PlaybackJobs, PlaybackQuery};
     use crate::watch::{MediaPair, WatchMode};
