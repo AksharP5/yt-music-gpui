@@ -18,14 +18,61 @@ pub fn text(value: &Value) -> String {
         .collect()
 }
 
+/// The first value under `key`, depth first, where a key an object holds wins over a
+/// deeper one.
 pub fn find<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
-    match value {
-        Value::Object(map) => map
-            .get(key)
-            .or_else(|| map.values().find_map(|v| find(v, key))),
-        Value::Array(items) => items.iter().find_map(|v| find(v, key)),
-        _ => None,
+    let [found] = find_each(value, [key]);
+    found
+}
+
+/// `find` for several keys in one walk, each result the one `find` gives for its key.
+/// Most of a response's landmarks are absent, and each separate miss walks all of it.
+pub(super) fn find_each<'a, const N: usize>(
+    value: &'a Value,
+    keys: [&str; N],
+) -> [Option<&'a Value>; N] {
+    fn walk<'a, const N: usize>(
+        value: &'a Value,
+        keys: &[&str; N],
+        found: &mut [Option<&'a Value>; N],
+        missing: &mut usize,
+    ) {
+        match value {
+            Value::Object(map) => {
+                // Objects hold few keys, so comparing them beats hashing each wanted key.
+                for (name, hit) in map {
+                    if let Some(slot) = keys
+                        .iter()
+                        .position(|key| key == name)
+                        .and_then(|index| found.get_mut(index))
+                        && slot.is_none()
+                    {
+                        *slot = Some(hit);
+                        *missing -= 1;
+                    }
+                }
+                for child in map.values() {
+                    if *missing == 0 {
+                        return;
+                    }
+                    walk(child, keys, found, missing);
+                }
+            }
+            Value::Array(items) => {
+                for child in items {
+                    if *missing == 0 {
+                        return;
+                    }
+                    walk(child, keys, found, missing);
+                }
+            }
+            _ => {}
+        }
     }
+    let mut found = [None; N];
+    let mut missing = N;
+    walk(value, &keys, &mut found, &mut missing);
+    found
 }
 
 pub(crate) fn thumbnail(value: &Value) -> Option<String> {
