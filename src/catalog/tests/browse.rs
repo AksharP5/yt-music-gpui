@@ -734,3 +734,23 @@ fn related_page_keeps_about_the_artist_description_section() {
         })
     );
 }
+
+#[test]
+fn landmarks_found_in_one_walk_match_separate_searches() {
+    let response = json!({
+        "contents": [
+            {"deep": {"shelf": "nested in the first section"}},
+            {"shelf": "held by the second section"},
+        ],
+        "header": {"shelf": "after the contents", "title": "header title"},
+    });
+    let [shelf, title, absent] =
+        crate::catalog::json::find_each(&response, ["shelf", "title", "absent"]);
+    assert_eq!(shelf, Some(&json!("nested in the first section")));
+    assert_eq!(title, Some(&json!("header title")));
+    assert_eq!(absent, None);
+    assert_eq!(find(&response, "shelf"), shelf);
+    // A key an object holds wins over one deeper in an earlier value.
+    let shallow = json!({"a": {"key": "deep"}, "key": "shallow"});
+    assert_eq!(find(&shallow, "key"), Some(&json!("shallow")));
+}

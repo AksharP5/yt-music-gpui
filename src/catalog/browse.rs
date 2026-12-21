@@ -1,7 +1,7 @@
 use super::{
     credits::Credits,
     items::{collection_details, owned_continuation, parse_shelves, wide_thumbnail},
-    json::{description_links, entries, find, text, thumbnail},
+    json::{description_links, entries, find, find_each, text, thumbnail},
     playlist::{playlist_header_playback, playlist_sort},
     podcast::podcast_controls,
     types::{
@@ -20,16 +20,41 @@ pub fn parse_page(data: &Value, fallback_title: &str) -> Result<Page> {
 pub(super) fn parse_browse_page(data: &Value, fallback_title: &str, append: bool) -> Result<Page> {
     let mut shelves = Vec::new();
     parse_shelves(data, &mut shelves);
-    let editable_header = find(data, "musicEditablePlaylistDetailHeaderRenderer");
-    let edit_metadata = editable_header
-        .and_then(|header| header.pointer("/editHeader/musicPlaylistEditHeaderRenderer"));
-    let header = [
+    const HEADERS: [&str; 3] = [
         "musicResponsiveHeaderRenderer",
         "musicDetailHeaderRenderer",
         "musicImmersiveHeaderRenderer",
-    ]
-    .iter()
-    .find_map(|key| find(editable_header.unwrap_or(data), key));
+    ];
+    let [
+        editable_header,
+        responsive_header,
+        detail_header,
+        immersive_header,
+        playlist_shelf,
+        playlist_continuation,
+        next_continuation,
+        continuation_command,
+        description_shelf,
+    ] = find_each(
+        data,
+        [
+            "musicEditablePlaylistDetailHeaderRenderer",
+            HEADERS[0],
+            HEADERS[1],
+            HEADERS[2],
+            "musicPlaylistShelfRenderer",
+            "musicPlaylistShelfContinuation",
+            "nextContinuationData",
+            "continuationCommand",
+            "musicDescriptionShelfRenderer",
+        ],
+    );
+    let edit_metadata = editable_header
+        .and_then(|header| header.pointer("/editHeader/musicPlaylistEditHeaderRenderer"));
+    let header = match editable_header {
+        Some(editable) => HEADERS.iter().find_map(|key| find(editable, key)),
+        None => responsive_header.or(detail_header).or(immersive_header),
+    };
     // A user's channel names itself beside its photo, with Subscribe but no artist hero.
     let profile_header = data
         .pointer("/header/musicVisualHeaderRenderer")
@@ -64,17 +89,16 @@ pub(super) fn parse_browse_page(data: &Value, fallback_title: &str, append: bool
                 .or(Some(description))
         });
     let description = description_value.map(text).unwrap_or_default();
-    let playlist_shelf = find(data, "musicPlaylistShelfRenderer")
-        .or_else(|| find(data, "musicPlaylistShelfContinuation"));
+    let playlist_shelf = playlist_shelf.or(playlist_continuation);
     let continuation = match playlist_shelf
         .or_else(|| data.pointer("/continuationContents/sectionListContinuation"))
         .or_else(|| data.get("sectionListContinuation"))
     {
         Some(owner) => owned_continuation(owner),
         None if editable_header.is_some() => None,
-        None => find(data, "nextContinuationData")
+        None => next_continuation
             .and_then(|v| v["continuation"].as_str())
-            .or_else(|| find(data, "continuationCommand").and_then(|v| v["token"].as_str()))
+            .or_else(|| continuation_command.and_then(|v| v["token"].as_str()))
             .filter(|token| !token.is_empty())
             .map(Continuation::new),
     };
@@ -216,7 +240,7 @@ pub(super) fn parse_browse_page(data: &Value, fallback_title: &str, append: bool
                 })
                 .unwrap_or_default(),
             about_views: artist_header
-                .and_then(|_| find(data, "musicDescriptionShelfRenderer"))
+                .and(description_shelf)
                 .map(|shelf| text(&shelf["subheader"]))
                 .unwrap_or_default(),
             description_links: description_value.map(description_links).unwrap_or_default(),
