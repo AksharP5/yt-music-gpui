@@ -91,6 +91,15 @@ fn shutdown_on_signal(cx: &mut App) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Reports an error that stops the app before its window opens, and exits.
+fn exit_on_startup_error(error: &anyhow::Error) -> ! {
+    let message = format!("{error:#}");
+    eprintln!("{message}");
+    #[cfg(windows)]
+    os::show_startup_error(&message);
+    std::process::exit(1);
+}
+
 fn absolute_paths(path: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
     let path = std::env::join_paths(
         std::env::split_paths(path).filter(|directory| directory.is_absolute()),
@@ -168,12 +177,10 @@ fn main() {
     }
     #[cfg(windows)]
     if let Err(error) = player::check_libmpv() {
-        eprintln!("{error:#}");
-        std::process::exit(1);
+        exit_on_startup_error(&error);
     }
     if let Err(error) = video::initialize() {
-        eprintln!("{error:#}");
-        std::process::exit(1);
+        exit_on_startup_error(&error);
     }
     let _instance = match auth::lock_instance() {
         Ok(lock) => lock,
@@ -189,16 +196,12 @@ fn main() {
             {
                 return;
             }
-            eprintln!("{error:#}");
-            std::process::exit(1);
+            exit_on_startup_error(&error);
         }
     };
     let _library_lock = dirs::data().map(|directory| match library::lock_directory(&directory) {
         Ok(lock) => lock,
-        Err(error) => {
-            eprintln!("{error:#}");
-            std::process::exit(1);
-        }
+        Err(error) => exit_on_startup_error(&error),
     });
     // Overlap guest Home or signed-in keyring/Home/sidebar prefetch with GPUI window creation.
     let home = app::HomePrefetch::start(startup);

@@ -30,11 +30,13 @@ use windows_sys::Win32::{
     },
     Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute},
     Storage::FileSystem::{
-        CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, ReadFile, SECURITY_IDENTIFICATION,
-        SECURITY_SQOS_PRESENT, WriteFile,
+        CreateFileW, FILE_FLAG_OVERLAPPED, FILE_TYPE_UNKNOWN, GetFileType, OPEN_EXISTING, ReadFile,
+        SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
     },
     System::{
-        Console::{ATTACH_PARENT_PROCESS, AttachConsole},
+        Console::{
+            ATTACH_PARENT_PROCESS, AttachConsole, GetConsoleWindow, GetStdHandle, STD_ERROR_HANDLE,
+        },
         ErrorReporting::{WER_FAULT_REPORTING_FLAG_NOHEAP, WerSetFlags},
         IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
         JobObjects::{
@@ -50,8 +52,8 @@ use windows_sys::Win32::{
     UI::{
         HiDpi::AdjustWindowRectExForDpi,
         WindowsAndMessaging::{
-            FindWindowExW, GetPropW, IsIconic, RemovePropW, SW_RESTORE, SetForegroundWindow,
-            SetPropW, ShowWindow, WS_OVERLAPPEDWINDOW,
+            FindWindowExW, GetPropW, IsIconic, MB_ICONERROR, MB_OK, MessageBoxW, RemovePropW,
+            SW_RESTORE, SetForegroundWindow, SetPropW, ShowWindow, WS_OVERLAPPEDWINDOW,
         },
     },
 };
@@ -72,6 +74,31 @@ pub fn disable_core_dumps() -> io::Result<()> {
 /// console, so `--help`, `--version`, errors and Ctrl+C work as before.
 pub fn attach_parent_console() {
     unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+}
+
+/// Launched from Start or Explorer, the app has no console or redirected stderr, so
+/// an error that stops it before its window opens would leave nothing on screen.
+/// Show it in a dialog only then; terminal and piped runs already read stderr.
+pub fn show_startup_error(message: &str) {
+    if !unsafe { GetConsoleWindow() }.is_null() {
+        return;
+    }
+    let stderr = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
+    if !stderr.is_null()
+        && stderr != INVALID_HANDLE_VALUE
+        && unsafe { GetFileType(stderr) } != FILE_TYPE_UNKNOWN
+    {
+        return;
+    }
+    let message = wide(OsStr::new(message));
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            message.as_ptr(),
+            windows_sys::w!("YouTube Music"),
+            MB_OK | MB_ICONERROR,
+        )
+    };
 }
 
 /// Windows has no anonymous RAM files. This one lives in the per-user temp
