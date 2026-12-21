@@ -426,11 +426,16 @@ impl Player {
         })
     }
 
+    /// Load libmpv in the background once the window has painted its first frame.
+    pub fn load(&self) {
+        let _ = self.commands.send(PlayerCommand::Load);
+    }
+
     /// Get ready for the first click once the app has started: load libmpv,
     /// which the player defers past launch, and fetch the fast lookup's visitor
     /// ID in the background, so the click skips that page load.
     pub fn warm_up(&self) {
-        let _ = self.commands.send(PlayerCommand::Load);
+        self.load();
         if let Some(lookup) = self.lookup.clone() {
             let _ = thread::Builder::new()
                 .name("lookup-warm-up".into())
