@@ -884,7 +884,16 @@ impl Music {
             self.notify_playback(cx);
             return;
         }
-        if let Some(position) = self.switch_current_media_alternative(enabled) {
+        // Swapping now would cancel the lookup for the song's own playlist. Its reply
+        // switches to the counterpart once the playlist is adopted.
+        let loading_issued = matches!(
+            self.watch_pending.as_ref().map(|pending| &pending.request),
+            Some(PlaybackQuery::Watch {
+                mode: WatchMode::Issued,
+                ..
+            })
+        );
+        if !loading_issued && let Some(position) = self.switch_current_media_alternative(enabled) {
             if self.active_id.is_some() || pending_track {
                 self.play_current_at(Some(position), paused, WatchMode::Details, cx);
             } else {
