@@ -1025,8 +1025,19 @@ impl Music {
         const EDGE: f32 = 48.;
         const FASTEST: f32 = 12.;
         let bounds = self.player_page.queue_bounds.get();
+        // `bounds` starts below the header, which scrolls away with the rows, so once
+        // the list scrolls, rows show above it and the edge moves up with them.
+        let scrolled = -self
+            .player_page
+            .queue_scroll
+            .0
+            .borrow()
+            .base_handle
+            .offset()
+            .y;
+        let top = bounds.top() - scrolled.clamp(px(0.), self.player_page.queue_header.get());
         let y = self.player_page.drag_pointer.y;
-        let above = f32::from(y - bounds.top());
+        let above = f32::from(y - top);
         let below = f32::from(bounds.bottom() - y);
         if above < EDGE {
             -FASTEST * (1. - above.max(0.) / EDGE)
