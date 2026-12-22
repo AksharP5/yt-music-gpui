@@ -136,7 +136,7 @@ impl Music {
         });
         let position = restored.as_ref().map_or(0., |last| last.seconds);
         let store = store.map(|store| {
-            let (writer, errors) = LibraryWriter::new(store);
+            let (writer, errors) = LibraryWriter::with_initial(store, library.clone());
             cx.spawn(async move |view, cx| {
                 while let Ok(error) = errors.recv().await {
                     if view

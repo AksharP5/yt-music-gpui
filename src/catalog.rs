@@ -12,7 +12,7 @@ mod types;
 
 pub use browse::parse_page;
 pub use client::Catalog;
-pub(crate) use client::{ORIGIN, client_builder, reachable, read_response};
+pub(crate) use client::{ORIGIN, client_builder, reachable, read_response, shared_client};
 pub(crate) use credits::{CreditRun, Credits};
 #[cfg(test)]
 pub(crate) use home::parse_home;

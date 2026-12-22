@@ -18,7 +18,6 @@ use std::{
     os::unix::ffi::OsStrExt,
     path::Path,
     process::{Command, Stdio},
-    sync::OnceLock,
     time::{Duration, Instant},
 };
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -41,7 +40,6 @@ const ALLOWED_DOWNLOAD_HOSTS: &[&str] = &[
 
 const MAX_REDIRECTS: usize = 5;
 const MAX_TAG_PEELS: usize = 4;
-const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DOWNLOAD_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 /// Pauses before each retry of a download that failed on a network error,
 /// HTTP 408, 429 or 5xx. Each attempt keeps the request timeout and size cap.
@@ -172,20 +170,7 @@ pub(super) fn open_safe_dir(path: &Path, create: bool) -> Result<OwnedFd> {
 }
 
 pub(super) fn download_client() -> Result<&'static reqwest::blocking::Client> {
-    static CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            reqwest::blocking::Client::builder()
-                .https_only(true)
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(DOWNLOAD_CONNECT_TIMEOUT)
-                .timeout(DOWNLOAD_REQUEST_TIMEOUT)
-                .user_agent(format!("yt-music-gpui/{}", env!("CARGO_PKG_VERSION")))
-                .build()
-                .map_err(|error| format!("Could not initialize update download client: {error}"))
-        })
-        .as_ref()
-        .map_err(|message| anyhow!("{message}"))
+    super::client().map_err(|message| anyhow!("{message}"))
 }
 
 /// The timeout covers the whole body, so give a release asset time to arrive at 100 KB/s.

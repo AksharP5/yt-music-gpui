@@ -561,9 +561,34 @@ struct CachedTrack(
 
 impl CachedTrack {
     fn from_track(track: &Track) -> Self {
-        let mut clean = track.clone();
-        clean.details.clear_account_state();
         let d = &track.details;
+        let episode = d.episode.as_ref().map(|ep| {
+            let mut ep = (**ep).clone();
+            ep.watch_params = None;
+            ep.saved_for_later = None;
+            Box::new(ep)
+        });
+        // Build `clean` with only the serialized fields of Track/TrackDetails
+        // instead of cloning skipped fields twice.
+        let clean = Track {
+            id: track.id.clone(),
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            album: track.album.clone(),
+            duration: track.duration,
+            thumbnail: track.thumbnail.clone(),
+            details: crate::catalog::TrackDetails {
+                video: d.video,
+                artist_id: d.artist_id.clone(),
+                album_id: d.album_id.clone(),
+                credits_id: d.credits_id.clone(),
+                episode,
+                links: d.links.clone(),
+                credits: d.credits.clone(),
+                explicit: d.explicit,
+                ..Default::default()
+            },
+        };
         let flags = u8::from(d.wide_thumbnail) | (u8::from(d.unavailable) << 1);
         let (page_link, show_link) = d.episode.as_ref().map_or((None, None), |ep| {
             (ep.page_link.clone(), ep.show_link.clone())
@@ -930,13 +955,15 @@ impl PageCache {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .generation;
-        let outcome = {
+        let raw = {
             let _io = shared
                 .io_lock
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            read_entry::<CachedPageData>(&shared.directory, scope, key)
+            read_entry_bytes(&shared.directory, scope, key)
         };
+        let outcome =
+            decode_entry::<CachedPageData>(&shared.directory, &shared.io_lock, scope, key, raw);
         record_read_outcome(shared, generation, scope, key, &outcome);
         match outcome {
             ReadOutcome::Hit(data, _) => Some(data.into_page()),
@@ -954,13 +981,20 @@ impl PageCache {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .generation;
-        let outcome = {
+        let raw = {
             let _io = shared
                 .io_lock
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            read_entry::<CachedSidebarData>(&shared.directory, scope, CacheKey::Sidebar)
+            read_entry_bytes(&shared.directory, scope, CacheKey::Sidebar)
         };
+        let outcome = decode_entry::<CachedSidebarData>(
+            &shared.directory,
+            &shared.io_lock,
+            scope,
+            CacheKey::Sidebar,
+            raw,
+        );
         record_read_outcome(shared, generation, scope, CacheKey::Sidebar, &outcome);
         match outcome {
             ReadOutcome::Hit(data, _) => Some(data.into_sidebar()),
@@ -1386,12 +1420,13 @@ fn run_writer(shared: &SharedCache) {
                                     trash_to_remove = detach_directory_for_wipe(&shared.directory);
                                     let _ = ensure_cache_dir(&shared.directory);
                                 }
-                                let wrote_scope = write_private_file(
-                                    &shared.directory,
-                                    SCOPE_MARKER,
-                                    scope.as_str().as_bytes(),
-                                )
-                                .is_ok();
+                                let wrote_scope = existing.as_deref() == Some(scope.as_str())
+                                    || write_private_file(
+                                        &shared.directory,
+                                        SCOPE_MARKER,
+                                        scope.as_str().as_bytes(),
+                                    )
+                                    .is_ok();
                                 let wrote_entry =
                                     write_private_file(&shared.directory, &key.filename(), &bytes)
                                         .is_ok();
@@ -1494,29 +1529,50 @@ enum ReadOutcome<T> {
     ScopeMismatch(Option<String>),
 }
 
-fn read_entry<T: for<'de> Deserialize<'de>>(
-    directory: &Path,
-    expected_scope: &CacheScope,
-    key: CacheKey,
-) -> ReadOutcome<T> {
+enum RawEntry {
+    Bytes(Vec<u8>),
+    Miss,
+    ScopeMismatch(Option<String>),
+}
+
+fn read_entry_bytes(directory: &Path, expected_scope: &CacheScope, key: CacheKey) -> RawEntry {
     if !validate_existing_dir(directory) {
-        return ReadOutcome::Miss;
+        return RawEntry::Miss;
     }
     if let Some(marker) = read_scope_marker(directory)
         && marker != expected_scope.as_str()
     {
-        return ReadOutcome::ScopeMismatch(Some(marker));
+        return RawEntry::ScopeMismatch(Some(marker));
     }
     let path = directory.join(&*key.filename());
-    let Some(bytes) = read_private_file(&path, MAX_ENTRY_BYTES) else {
-        return ReadOutcome::Miss;
+    match read_private_file(&path, MAX_ENTRY_BYTES) {
+        Some(bytes) => RawEntry::Bytes(bytes),
+        None => RawEntry::Miss,
+    }
+}
+
+fn decode_entry<T: for<'de> Deserialize<'de>>(
+    directory: &Path,
+    io_lock: &Mutex<()>,
+    expected_scope: &CacheScope,
+    key: CacheKey,
+    raw: RawEntry,
+) -> ReadOutcome<T> {
+    let bytes = match raw {
+        RawEntry::Bytes(bytes) => bytes,
+        RawEntry::Miss => return ReadOutcome::Miss,
+        RawEntry::ScopeMismatch(marker) => return ReadOutcome::ScopeMismatch(marker),
+    };
+    let remove = || {
+        let _io = io_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        remove_regular_file(&directory.join(&*key.filename()));
     };
     let Ok(envelope) = serde_json::from_slice::<CacheEnvelope<T>>(&bytes) else {
-        remove_regular_file(&path);
+        remove();
         return ReadOutcome::Miss;
     };
     if envelope.schema_version != SCHEMA_VERSION {
-        remove_regular_file(&path);
+        remove();
         return ReadOutcome::Miss;
     }
     if envelope.scope != expected_scope.as_str() {
@@ -1526,10 +1582,20 @@ fn read_entry<T: for<'de> Deserialize<'de>>(
     if envelope.saved_at_secs > now.saturating_add(MAX_FUTURE_SKEW_SECS)
         || now.saturating_sub(envelope.saved_at_secs) > MAX_AGE.as_secs()
     {
-        remove_regular_file(&path);
+        remove();
         return ReadOutcome::Miss;
     }
     ReadOutcome::Hit(envelope.payload, bytes.len() as u64)
+}
+
+fn read_entry<T: for<'de> Deserialize<'de>>(
+    directory: &Path,
+    expected_scope: &CacheScope,
+    key: CacheKey,
+) -> ReadOutcome<T> {
+    let raw = read_entry_bytes(directory, expected_scope, key);
+    let dummy_lock = Mutex::new(());
+    decode_entry(directory, &dummy_lock, expected_scope, key, raw)
 }
 
 fn read_scope_marker(directory: &Path) -> Option<String> {

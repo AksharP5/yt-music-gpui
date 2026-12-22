@@ -420,7 +420,7 @@ fn parse_retry_after(value: &str) -> Option<Duration> {
     Some(Duration::from_secs(seconds.min(MAX_BACKOFF.as_secs())))
 }
 
-fn client() -> Result<&'static reqwest::blocking::Client, String> {
+pub(super) fn client() -> Result<&'static reqwest::blocking::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
     CLIENT
         .get_or_init(|| {
@@ -428,7 +428,7 @@ fn client() -> Result<&'static reqwest::blocking::Client, String> {
                 .https_only(true)
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(CONNECT_TIMEOUT)
-                .timeout(REQUEST_TIMEOUT)
+                .timeout(Duration::from_secs(120))
                 .user_agent(format!("yt-music-gpui/{}", env!("CARGO_PKG_VERSION")))
                 .build()
                 .map_err(|error| format!("Could not start the update client: {error}"))
@@ -475,6 +475,7 @@ fn check_latest_from_impl(
 ) -> CheckOutcome {
     let response = match client
         .get(url)
+        .timeout(REQUEST_TIMEOUT)
         .header(reqwest::header::ACCEPT, "text/html")
         .send()
     {

@@ -60,6 +60,11 @@ static CLIENT: LazyLock<Result<Client, String>> = LazyLock::new(|| {
         .map_err(|error| format!("{error:#}"))
 });
 
+/// Shared blocking HTTP client for YouTube Music hosts.
+pub(crate) fn shared_client() -> Result<&'static Client> {
+    CLIENT.as_ref().map_err(|error| anyhow::anyhow!("{error}"))
+}
+
 /// Whether YouTube Music answers at all. Its empty 204 page checks the connection
 /// without loading anything.
 pub(crate) fn reachable() -> bool {

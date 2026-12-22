@@ -10,7 +10,7 @@ use super::{
         ShelfMore, ShelfThumbnail, Track, TrackDetails, WatchTarget,
     },
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::sync::Arc;
 
 fn flex_columns(row: &Value) -> impl Iterator<Item = Option<&Value>> {
@@ -123,7 +123,8 @@ pub(crate) fn parse_item(value: &Value) -> Option<Item> {
         }
         details.episode = episode;
         details.explicit = explicit(row);
-        details.wide_thumbnail = wide_thumbnail(row);
+        let (thumb, wide) = thumbnail_info(row);
+        details.wide_thumbnail = wide;
         details.rank = ChartRank::from_row(row);
         details.unavailable =
             row["musicItemRendererDisplayPolicy"] == "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT";
@@ -133,7 +134,7 @@ pub(crate) fn parse_item(value: &Value) -> Option<Item> {
             artist,
             album: details.album_link().map(|link| link.title.clone()),
             duration,
-            thumbnail: thumbnail(row),
+            thumbnail: thumb,
             details,
         }));
     }
@@ -175,8 +176,10 @@ pub(crate) fn explicit(row: &Value) -> bool {
         .filter_map(|key| row[key].as_array())
         .flatten()
         .any(|badge| {
-            badge.pointer("/musicInlineBadgeRenderer/icon/iconType")
-                == Some(&json!("MUSIC_EXPLICIT_BADGE"))
+            badge
+                .pointer("/musicInlineBadgeRenderer/icon/iconType")
+                .and_then(Value::as_str)
+                == Some("MUSIC_EXPLICIT_BADGE")
         })
 }
 
@@ -198,6 +201,27 @@ fn pinned(row: &Value) -> bool {
             .any(|icon| matches!(icon["iconType"].as_str(), Some("KEEP" | "KEEP_FILLED")))
 }
 
+fn thumbnail_info(row: &Value) -> (Option<String>, bool) {
+    let Some(thumbnails) = find(row, "thumbnails").and_then(Value::as_array) else {
+        return (None, false);
+    };
+    let url = thumbnails
+        .iter()
+        .filter(|t| {
+            t["url"]
+                .as_str()
+                .is_some_and(|url| url.starts_with("https://"))
+        })
+        .min_by_key(|t| t["width"].as_u64().unwrap_or(0).abs_diff(360))
+        .and_then(|t| t["url"].as_str().map(str::to_owned));
+    let wide = thumbnails.last().is_some_and(|thumbnail| {
+        let width = thumbnail["width"].as_u64().unwrap_or(0);
+        let height = thumbnail["height"].as_u64().unwrap_or(0);
+        height > 0 && width * 10 > height * 13
+    });
+    (url, wide)
+}
+
 pub(crate) fn wide_thumbnail(row: &Value) -> bool {
     find(row, "thumbnails")
         .and_then(Value::as_array)
@@ -212,8 +236,17 @@ pub(crate) fn wide_thumbnail(row: &Value) -> bool {
 fn item_rating(row: &Value) -> Option<Rating> {
     let menu = row.pointer("/menu/menuRenderer")?;
     if let Some(rating) = entries(&menu["topLevelButtons"])
-        .find_map(|button| button.pointer("/likeButtonRenderer/likeStatus"))
-        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .find_map(|button| {
+            button
+                .pointer("/likeButtonRenderer/likeStatus")
+                .and_then(Value::as_str)
+        })
+        .and_then(|status| match status {
+            "LIKE" => Some(Rating::Like),
+            "DISLIKE" => Some(Rating::Dislike),
+            "INDIFFERENT" => Some(Rating::Indifferent),
+            _ => None,
+        })
     {
         return Some(rating);
     }
