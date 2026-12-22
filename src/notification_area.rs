@@ -126,19 +126,9 @@ impl NotificationIcon {
         for (tip, unit) in data.szTip.iter_mut().zip("YouTube Music".encode_utf16()) {
             *tip = unit;
         }
-        let mut icon = Self {
-            window: std::ptr::null_mut(),
-            state: Rc::new(State {
-                data,
-                taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
-                controls: Cell::new(controls),
-                menu_open: Cell::new(false),
-                requests,
-            }),
-        };
         // A hidden top-level window, not a message-only one: only top-level
         // windows hear the shell announce a restarted taskbar.
-        icon.window = unsafe {
+        let window = unsafe {
             CreateWindowExW(
                 WS_EX_TOOLWINDOW,
                 CLASS,
@@ -154,13 +144,22 @@ impl NotificationIcon {
                 null(),
             )
         };
-        if icon.window.is_null() {
-            return Err(io::Error::last_os_error());
+        if window.is_null() {
+            let error = io::Error::last_os_error();
+            unsafe { DestroyIcon(image) };
+            return Err(error);
         }
-        Rc::get_mut(&mut icon.state)
-            .expect("unique before registering window")
-            .data
-            .hWnd = icon.window;
+        data.hWnd = window;
+        let icon = Self {
+            window,
+            state: Rc::new(State {
+                data,
+                taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
+                controls: Cell::new(controls),
+                menu_open: Cell::new(false),
+                requests,
+            }),
+        };
         unsafe { SetWindowLongPtrW(icon.window, GWLP_USERDATA, Rc::as_ptr(&icon.state) as isize) };
         if !icon.state.register() {
             return Err(io::Error::other(
