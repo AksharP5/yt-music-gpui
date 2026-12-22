@@ -4,18 +4,80 @@ use async_channel::{Receiver, Sender};
 use std::{
     collections::VecDeque,
     sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, fence},
     },
     thread,
 };
 
-type PendingStarter = Box<dyn FnOnce() -> std::io::Result<()> + Send>;
+type PendingStarter<Input> = Box<dyn FnOnce(Arc<Pool<Input>>) -> std::io::Result<()> + Send>;
 
 pub struct Event<Output> {
     pub id: u64,
     pub result: Result<Output, String>,
     pub session_rejected: bool,
+}
+
+/// The workers behind a request slot, shared with the workers themselves.
+struct Pool<Input> {
+    pending: Receiver<(u64, Input)>,
+    starters: Mutex<VecDeque<PendingStarter<Input>>>,
+    needs_worker: AtomicBool,
+    spawned: AtomicUsize,
+    /// Workers free to take a request, counting one that is still starting.
+    idle: AtomicUsize,
+}
+
+impl<Input> Pool<Input> {
+    fn new(pending: Receiver<(u64, Input)>) -> Self {
+        Self {
+            pending,
+            starters: Mutex::new(VecDeque::new()),
+            needs_worker: AtomicBool::new(false),
+            spawned: AtomicUsize::new(0),
+            idle: AtomicUsize::new(0),
+        }
+    }
+
+    fn starters(&self) -> MutexGuard<'_, VecDeque<PendingStarter<Input>>> {
+        self.starters.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn ensure_worker(self: &Arc<Self>) -> bool {
+        if !self.needs_worker.load(Ordering::Acquire) {
+            return true;
+        }
+        // Held while spawning, so concurrent callers start one worker between them.
+        let mut starters = self.starters();
+        // An empty slot means a worker took the request before this check.
+        if self.idle.load(Ordering::SeqCst) > 0 || self.pending.is_empty() {
+            return true;
+        }
+        while let Some(starter) = starters.pop_front() {
+            self.idle.fetch_add(1, Ordering::SeqCst);
+            if starter(self.clone()).is_ok() {
+                self.spawned.fetch_add(1, Ordering::AcqRel);
+                return true;
+            }
+            self.idle.fetch_sub(1, Ordering::SeqCst);
+            if self.spawned.load(Ordering::Acquire) > 0 {
+                return true;
+            }
+        }
+        self.spawned.load(Ordering::Acquire) > 0
+    }
+
+    /// Wait for the next request. A caller that submitted while this worker still
+    /// looked idle started no other, so start one here if a request is now waiting.
+    fn take(self: &Arc<Self>) -> Option<(u64, Input)> {
+        let received = self.pending.recv_blocking();
+        self.idle.fetch_sub(1, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        if received.is_ok() && !self.pending.is_empty() {
+            self.ensure_worker();
+        }
+        received.ok()
+    }
 }
 
 /// Keep only the latest pending request for the worker threads to pick up.
@@ -24,12 +86,8 @@ pub struct Event<Output> {
 /// on the UI thread.
 pub struct LatestWorker<Input> {
     requests: Sender<(u64, Input)>,
-    pending: Receiver<(u64, Input)>,
     generation: Arc<AtomicU64>,
-    starters: Mutex<VecDeque<PendingStarter>>,
-    needs_worker: AtomicBool,
-    spawned: AtomicUsize,
-    idle: Arc<AtomicUsize>,
+    pool: Arc<Pool<Input>>,
 }
 
 impl<Input> LatestWorker<Input> {
@@ -37,12 +95,8 @@ impl<Input> LatestWorker<Input> {
         let (requests, pending) = async_channel::bounded(1);
         Self {
             requests,
-            pending,
             generation: Arc::new(AtomicU64::new(0)),
-            starters: Mutex::new(VecDeque::new()),
-            needs_worker: AtomicBool::new(false),
-            spawned: AtomicUsize::new(0),
-            idle: Arc::new(AtomicUsize::new(0)),
+            pool: Arc::new(Pool::new(pending)),
         }
     }
 
@@ -55,14 +109,10 @@ impl<Input> LatestWorker<Input> {
     #[cfg(all(test, unix))]
     pub(crate) fn intercept(&mut self) -> Receiver<(u64, Input)> {
         let (requests, pending) = async_channel::unbounded();
-        self.needs_worker.store(false, Ordering::Release);
-        self.starters
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+        self.pool.starters().clear();
         self.requests.close();
         self.requests = requests;
-        self.pending = pending.clone();
+        self.pool = Arc::new(Pool::new(pending.clone()));
         pending
     }
 
@@ -108,73 +158,39 @@ impl<Input> LatestWorker<Input> {
     {
         let name = name.to_owned();
         let current = self.generation.clone();
-        let jobs = self.pending.clone();
-        let idle = self.idle.clone();
-        let starter: PendingStarter = Box::new(move || {
+        let starter: PendingStarter<Input> = Box::new(move |pool| {
             thread::Builder::new()
                 .name(name)
                 .spawn(move || {
                     let mut load = initialize();
-                    loop {
-                        idle.fetch_add(1, Ordering::AcqRel);
-                        let received = jobs.recv_blocking();
-                        idle.fetch_sub(1, Ordering::AcqRel);
-                        let Ok((id, input)) = received else {
-                            break;
-                        };
-                        if id != current.load(Ordering::Acquire) {
-                            continue;
-                        }
-                        let event = load(id, input);
+                    while let Some((id, input)) = pool.take() {
+                        let event =
+                            (id == current.load(Ordering::Acquire)).then(|| load(id, input));
+                        // Free before delivery, so a request made on this event reuses this worker.
+                        pool.idle.fetch_add(1, Ordering::SeqCst);
                         // Callers also check the ID in case a newer request arrives during delivery.
-                        if id == current.load(Ordering::Acquire)
+                        if let Some(event) = event
+                            && id == current.load(Ordering::Acquire)
                             && events.force_send(event).is_err()
                         {
+                            pool.idle.fetch_sub(1, Ordering::SeqCst);
                             break;
                         }
                     }
                 })
                 .map(drop)
         });
-        self.starters
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push_back(starter);
-        self.needs_worker.store(true, Ordering::Release);
+        self.pool.starters().push_back(starter);
+        self.pool.needs_worker.store(true, Ordering::Release);
         Ok(())
-    }
-
-    fn ensure_worker(&self) -> bool {
-        if !self.needs_worker.load(Ordering::Acquire) {
-            return true;
-        }
-        if self.spawned.load(Ordering::Acquire) > 0 && self.idle.load(Ordering::Acquire) > 0 {
-            return true;
-        }
-        loop {
-            let starter = self
-                .starters
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .pop_front();
-            let Some(starter) = starter else {
-                return self.spawned.load(Ordering::Acquire) > 0;
-            };
-            if starter().is_ok() {
-                self.spawned.fetch_add(1, Ordering::AcqRel);
-                return true;
-            }
-            if self.spawned.load(Ordering::Acquire) > 0 {
-                return true;
-            }
-        }
     }
 
     pub fn submit(&self, input: Input) -> Option<u64> {
         let id = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.requests.force_send((id, input)).ok()?;
-        if !self.ensure_worker() {
-            let _ = self.pending.try_recv();
+        fence(Ordering::SeqCst);
+        if !self.pool.ensure_worker() {
+            let _ = self.pool.pending.try_recv();
             return None;
         }
         Some(id)
@@ -182,7 +198,7 @@ impl<Input> LatestWorker<Input> {
 
     pub fn cancel(&self) {
         self.invalidate();
-        let _ = self.pending.try_recv();
+        let _ = self.pool.pending.try_recv();
     }
 
     pub(crate) fn invalidate(&self) {
@@ -197,10 +213,7 @@ impl<Input> LatestWorker<Input> {
 impl<Input> Drop for LatestWorker<Input> {
     fn drop(&mut self) {
         self.cancel();
-        self.starters
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+        self.pool.starters().clear();
         self.requests.close();
     }
 }
@@ -226,14 +239,14 @@ mod tests {
             |value: usize| Ok(value * 2)
         });
         assert_eq!(inits.load(Ordering::SeqCst), 0);
-        assert_eq!(worker.spawned.load(Ordering::Acquire), 0);
+        assert_eq!(worker.pool.spawned.load(Ordering::Acquire), 0);
 
         let id = worker.submit(21).unwrap();
         let event = events.recv_blocking().unwrap();
         assert_eq!(event.id, id);
         assert_eq!(event.result.unwrap(), 42);
         assert_eq!(inits.load(Ordering::SeqCst), 1);
-        assert_eq!(worker.spawned.load(Ordering::Acquire), 1);
+        assert_eq!(worker.pool.spawned.load(Ordering::Acquire), 1);
     }
 
     #[test]
@@ -271,24 +284,19 @@ mod tests {
                 .unwrap();
         }
         drop(tx);
-        assert_eq!(worker.spawned.load(Ordering::Acquire), 0);
+        assert_eq!(worker.pool.spawned.load(Ordering::Acquire), 0);
 
         let first = worker.submit("fast").unwrap();
         assert_eq!(rx.recv_blocking().unwrap(), (first, "fast"));
-        // Wait briefly for the first worker to return to idle so a serial request reuses it.
-        let deadline = std::time::Instant::now() + Duration::from_secs(1);
-        while worker.idle.load(Ordering::Acquire) == 0 && std::time::Instant::now() < deadline {
-            std::thread::yield_now();
-        }
         let second = worker.submit("fast-2").unwrap();
         assert_eq!(rx.recv_blocking().unwrap(), (second, "fast-2"));
-        assert_eq!(worker.spawned.load(Ordering::Acquire), 1);
+        assert_eq!(worker.pool.spawned.load(Ordering::Acquire), 1);
 
         worker.submit("slow").unwrap();
         started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         let third = worker.submit("bypass").unwrap();
         assert_eq!(rx.recv_blocking().unwrap(), (third, "bypass"));
-        assert_eq!(worker.spawned.load(Ordering::Acquire), 2);
+        assert_eq!(worker.pool.spawned.load(Ordering::Acquire), 2);
         drop(release_tx);
     }
 
@@ -305,6 +313,6 @@ mod tests {
         let id = worker.submit("hello").unwrap();
         assert_eq!(intercepted.try_recv().unwrap(), (id, "hello"));
         assert_eq!(inits.load(Ordering::SeqCst), 0);
-        assert_eq!(worker.spawned.load(Ordering::Acquire), 0);
+        assert_eq!(worker.pool.spawned.load(Ordering::Acquire), 0);
     }
 }
