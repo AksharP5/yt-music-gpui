@@ -114,10 +114,30 @@ debug = 0
 [profile.release]
 strip = true
 debug = 0
+# Aborting on panic removes unwind tables (.gcc_except_table) and landing pads
+# from the release binary; production code never uses catch_unwind.
+panic = "abort"
 # One codegen unit per crate + fat LTO lets LLVM inline and drop cross-crate
 # dead code, reclaiming ~6% of the stripped binary under the 36 MiB cap.
 codegen-units = 1
 lto = "fat"
+
+# Optimize dependencies for size to keep cold code and page faults small while
+# keeping the app crate and hot image/JSON codecs at opt-level = 3.
+[profile.release.package."*"]
+opt-level = "s"
+
+[profile.release.package.image]
+opt-level = 3
+
+[profile.release.package.zune-jpeg]
+opt-level = 3
+
+[profile.release.package.image-webp]
+opt-level = 3
+
+[profile.release.package.serde_json]
+opt-level = 3
 
 # CI's performance check and release container tests use `--profile bench`
 # (opt-level 3 without cross-crate fat LTO or single-CGU serialization) for
