@@ -3,10 +3,8 @@ mod windows;
 
 #[cfg(unix)]
 use crate::os::exit_with_parent;
-#[cfg(any(target_os = "linux", all(test, unix)))]
-use crate::os::private_file;
 #[cfg(target_os = "linux")]
-use crate::os::sealed_file;
+use crate::os::{private_file, sealed_file};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::header::HeaderValue;
@@ -27,6 +25,10 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(target_os = "linux")]
+use std::io::Seek;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+use std::process::Output;
 #[cfg(unix)]
 use std::{
     fs::{File, OpenOptions},
@@ -37,8 +39,6 @@ use std::{
     },
     process::Child,
 };
-#[cfg(any(target_os = "linux", all(test, unix)))]
-use std::{io::Seek, process::Output};
 
 /// Sign-in copies a browser session into the Secret Service on Linux, the Keychain
 /// on macOS and a file encrypted for the user on Windows.
