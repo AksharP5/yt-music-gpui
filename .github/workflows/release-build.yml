@@ -209,7 +209,8 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-  # Portable Windows x86-64 archive with the pinned LGPL libmpv-2.dll bundled.
+  # Portable Windows x86-64 archive with the pinned LGPL libmpv-2.dll, yt-dlp,
+  # Python and Deno bundled.
   # The build job's tag checks gate publishing it.
   windows:
     runs-on: windows-2025
@@ -231,7 +232,7 @@ jobs:
       - run: cargo build --release --locked --bin yt-music-gpui
       - name: Build the Windows portable archive
         run: python packaging/windows-zip.py dist
-      - name: Verify checksum and packaged --version in a clean directory
+      - name: Verify the checksum and that a clean extract finds its own helpers
         shell: pwsh
         run: |
           $zip = Get-Item dist\yt-music-gpui-*-x86_64-windows.zip
@@ -244,7 +245,7 @@ jobs:
           $clean = Join-Path $env:RUNNER_TEMP "yt-music-gpui-windows-verify"
           if (Test-Path $clean) { Remove-Item -Recurse -Force $clean }
           Expand-Archive -Path $zip.FullName -DestinationPath $clean
-          foreach ($required in @('yt-music-gpui.exe', 'libmpv-2.dll', 'LICENSE', 'LICENSE-LIBMPV.LGPL', 'LIBRARIES.txt', 'NOTICE', 'OFL.txt')) {
+          foreach ($required in @('yt-music-gpui.exe', 'libmpv-2.dll', 'LICENSE', 'LICENSE-LIBMPV.LGPL', 'LICENSE-DENO', 'LICENSE-V8', 'LICENSE-YT-DLP', 'LICENSE-PYTHON', 'LIBRARIES.txt', 'NOTICE', 'NOTICE-DENO', 'OFL.txt', 'helpers\yt-dlp', 'helpers\deno.exe', 'helpers\cacert.pem', 'helpers\python\python.exe')) {
             if (-not (Test-Path (Join-Path $clean $required))) {
               throw "Missing required file in archive: $required"
             }
@@ -258,6 +259,16 @@ jobs:
               throw "Expected --version to succeed from a clean extract. Got $LASTEXITCODE. $version"
             }
             Write-Host $version.Trim()
+            $helpers = Join-Path $clean 'helpers'
+            foreach ($helper in @("yt-dlp: $helpers\yt-dlp", "deno: $helpers\deno.exe")) {
+              if (-not $version.Contains($helper)) { throw "Expected --version to report '$helper'." }
+            }
+            $python = Join-Path $helpers 'python\python.exe'
+            $ytdlp = & $python -I -B (Join-Path $helpers 'yt-dlp') --version
+            if ($LASTEXITCODE -ne 0) { throw "The bundled Python could not run yt-dlp." }
+            Write-Host "yt-dlp $ytdlp"
+            & (Join-Path $helpers 'deno.exe') --version
+            if ($LASTEXITCODE -ne 0) { throw "The bundled Deno does not start." }
           } finally {
             $env:PATH = $savedPath
           }

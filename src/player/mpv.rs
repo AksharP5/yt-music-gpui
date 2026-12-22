@@ -287,6 +287,14 @@ impl MpvCore {
         ] {
             core.set_optional(name, value)?;
         }
+        // Without this libmpv trusts only the roots already in the Windows store, and a new PC's
+        // store lacks the ones YouTube uses.
+        #[cfg(windows)]
+        if let Some(roots) = super::ytdlp::bundled_roots()
+            && let Some(roots) = roots.to_str()
+        {
+            core.set_option(c"tls-ca-file", roots)?;
+        }
         core.set_option(c"volume", &options.volume.clamp(0., 100.).to_string())?;
         core.set_option(c"speed", &f64::from(options.speed).to_string())?;
         core.set_option(
