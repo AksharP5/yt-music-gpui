@@ -2,7 +2,8 @@
 //! Its hidden window belongs to GPUI's thread, so GPUI's message loop delivers
 //! the icon's clicks and the shell's messages without another thread.
 
-use std::{io, ptr::null};
+use crate::media_controls::TrayControls;
+use std::{cell::Cell, io, ptr::null};
 use windows_sys::{
     Win32::{
         Foundation::{
@@ -19,10 +20,10 @@ use windows_sys::{
                 AllowSetForegroundWindow, AppendMenuW, CreateIcon, CreatePopupMenu,
                 CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow,
                 FindWindowW, GWLP_USERDATA, GetSystemMetrics, GetWindowLongPtrW,
-                GetWindowThreadProcessId, MF_STRING, PostMessageW, RegisterClassW,
-                RegisterWindowMessageW, SM_CXSMICON, SM_MENUDROPALIGNMENT, SetForegroundWindow,
-                SetMenuDefaultItem, SetWindowLongPtrW, TPM_LEFTALIGN, TPM_RETURNCMD,
-                TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP, WM_CLOSE,
+                GetWindowThreadProcessId, HMENU, MF_GRAYED, MF_SEPARATOR, MF_STRING, PostMessageW,
+                RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_MENUDROPALIGNMENT,
+                SetForegroundWindow, SetMenuDefaultItem, SetWindowLongPtrW, TPM_LEFTALIGN,
+                TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP, WM_CLOSE,
                 WM_CONTEXTMENU, WM_NULL, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
             },
         },
@@ -35,11 +36,17 @@ const CLASS: windows_sys::core::PCWSTR = w!("yt-music-gpui::NotificationIcon");
 const SHOW: u32 = WM_APP;
 const ICON_MESSAGE: u32 = WM_APP + 1;
 const KEY_SELECT: u32 = NIN_SELECT | NINF_KEY;
-const SHOW_ITEM: usize = 1;
-const QUIT_ITEM: usize = 2;
+const PLAY_PAUSE_ITEM: usize = 1;
+const NEXT_ITEM: usize = 2;
+const PREVIOUS_ITEM: usize = 3;
+const SHOW_ITEM: usize = 4;
+const QUIT_ITEM: usize = 5;
 
 #[derive(Debug, PartialEq)]
 pub enum Request {
+    PlayPause,
+    Next,
+    Previous,
     Show,
     Quit,
 }
@@ -62,6 +69,7 @@ pub struct NotificationIcon {
 struct State {
     data: NOTIFYICONDATAW,
     taskbar_created: u32,
+    controls: Cell<TrayControls>,
     requests: async_channel::Sender<Request>,
 }
 
@@ -71,6 +79,7 @@ impl NotificationIcon {
     pub fn add(
         size: u32,
         bgra: &[u8],
+        controls: TrayControls,
         requests: async_channel::Sender<Request>,
     ) -> io::Result<Self> {
         let module = unsafe { GetModuleHandleW(null()) };
@@ -112,6 +121,7 @@ impl NotificationIcon {
             state: Box::new(State {
                 data,
                 taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
+                controls: Cell::new(controls),
                 requests,
             }),
         };
@@ -151,6 +161,10 @@ impl NotificationIcon {
         }
         Ok(icon)
     }
+
+    pub fn set_controls(&self, controls: TrayControls) {
+        self.state.controls.set(controls);
+    }
 }
 
 impl Drop for NotificationIcon {
@@ -177,8 +191,48 @@ impl State {
         let _ = self.requests.try_send(request);
     }
 
-    fn menu(&self, window: HWND, x: i32, y: i32) {
+    fn build_menu(&self) -> HMENU {
         let menu = unsafe { CreatePopupMenu() };
+        if menu.is_null() {
+            return menu;
+        }
+        let controls = self.controls.get();
+        let flags = |enabled| {
+            if enabled {
+                MF_STRING
+            } else {
+                MF_STRING | MF_GRAYED
+            }
+        };
+        let play_pause = if controls.playing {
+            w!("Pause")
+        } else {
+            w!("Play")
+        };
+        unsafe {
+            AppendMenuW(
+                menu,
+                flags(controls.can_play_pause),
+                PLAY_PAUSE_ITEM,
+                play_pause,
+            );
+            AppendMenuW(menu, flags(controls.can_go_next), NEXT_ITEM, w!("Next"));
+            AppendMenuW(
+                menu,
+                flags(controls.can_go_previous),
+                PREVIOUS_ITEM,
+                w!("Previous"),
+            );
+            AppendMenuW(menu, MF_SEPARATOR, 0, null());
+            AppendMenuW(menu, MF_STRING, SHOW_ITEM, w!("Show"));
+            AppendMenuW(menu, MF_STRING, QUIT_ITEM, w!("Quit"));
+            SetMenuDefaultItem(menu, SHOW_ITEM as u32, FALSE as u32);
+        }
+        menu
+    }
+
+    fn menu(&self, window: HWND, x: i32, y: i32) {
+        let menu = self.build_menu();
         if menu.is_null() {
             return;
         }
@@ -188,9 +242,6 @@ impl State {
             TPM_LEFTALIGN
         };
         let item = unsafe {
-            AppendMenuW(menu, MF_STRING, SHOW_ITEM, w!("Show"));
-            AppendMenuW(menu, MF_STRING, QUIT_ITEM, w!("Quit"));
-            SetMenuDefaultItem(menu, SHOW_ITEM as u32, FALSE as u32);
             // Without the foreground, the menu stays open after a click elsewhere.
             SetForegroundWindow(window);
             let item = TrackPopupMenuEx(
@@ -206,6 +257,9 @@ impl State {
             item
         };
         match item as usize {
+            PLAY_PAUSE_ITEM => self.request(Request::PlayPause),
+            NEXT_ITEM => self.request(Request::Next),
+            PREVIOUS_ITEM => self.request(Request::Previous),
             SHOW_ITEM => self.request(Request::Show),
             QUIT_ITEM => self.request(Request::Quit),
             _ => {}
@@ -300,7 +354,7 @@ mod tests {
         } else {
             "taskbar present, so the icon must work with the shell"
         });
-        let icon = match NotificationIcon::add(size, &pixels, requests) {
+        let icon = match NotificationIcon::add(size, &pixels, TrayControls::default(), requests) {
             Ok(icon) => icon,
             Err(error) => {
                 assert!(
@@ -337,5 +391,84 @@ mod tests {
 
         drop(icon);
         assert!(!show_running());
+    }
+
+    #[test]
+    fn the_context_menu_reflects_playback_state() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetMenuDefaultItem, GetMenuItemCount, GetMenuState, GetMenuStringW, MF_BYPOSITION,
+        };
+
+        let (requests, _) = async_channel::unbounded();
+        let state = State {
+            data: NOTIFYICONDATAW::default(),
+            taskbar_created: 0,
+            controls: Cell::new(TrayControls {
+                playing: true,
+                can_play_pause: true,
+                can_go_next: true,
+                can_go_previous: false,
+            }),
+            requests,
+        };
+        let inspect = |state: &State| -> Vec<(String, bool, bool)> {
+            let menu = state.build_menu();
+            assert!(!menu.is_null());
+            assert_eq!(
+                unsafe { GetMenuDefaultItem(menu, FALSE as u32, 0) },
+                SHOW_ITEM as u32
+            );
+            let count = unsafe { GetMenuItemCount(menu) };
+            let mut items = Vec::new();
+            for index in 0..count {
+                let flags = unsafe { GetMenuState(menu, index as u32, MF_BYPOSITION) };
+                let separator = (flags & MF_SEPARATOR) != 0;
+                let enabled = !separator && (flags & MF_GRAYED) == 0;
+                let mut buffer = [0_u16; 64];
+                let length = unsafe {
+                    GetMenuStringW(
+                        menu,
+                        index as u32,
+                        buffer.as_mut_ptr(),
+                        buffer.len() as i32,
+                        MF_BYPOSITION,
+                    )
+                };
+                let label = String::from_utf16_lossy(&buffer[..length.max(0) as usize]);
+                items.push((label, enabled, separator));
+            }
+            unsafe { DestroyMenu(menu) };
+            items
+        };
+
+        assert_eq!(
+            inspect(&state),
+            [
+                ("Pause".into(), true, false),
+                ("Next".into(), true, false),
+                ("Previous".into(), false, false),
+                (String::new(), false, true),
+                ("Show".into(), true, false),
+                ("Quit".into(), true, false),
+            ]
+        );
+
+        state.controls.set(TrayControls {
+            playing: false,
+            can_play_pause: true,
+            can_go_next: false,
+            can_go_previous: true,
+        });
+        assert_eq!(
+            inspect(&state),
+            [
+                ("Play".into(), true, false),
+                ("Next".into(), false, false),
+                ("Previous".into(), true, false),
+                (String::new(), false, true),
+                ("Show".into(), true, false),
+                ("Quit".into(), true, false),
+            ]
+        );
     }
 }

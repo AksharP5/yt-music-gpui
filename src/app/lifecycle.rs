@@ -24,6 +24,18 @@ pub fn launch(startup: Startup, home: Option<HomePrefetch>, cx: &mut App) -> any
     open(cx, move |window, cx| Music::new(startup, home, window, cx)).map(drop)
 }
 
+#[cfg(target_os = "macos")]
+impl From<media_controls::TrayControls> for menu_bar::Controls {
+    fn from(controls: media_controls::TrayControls) -> Self {
+        Self {
+            playing: controls.playing,
+            can_play_pause: controls.can_play_pause,
+            can_go_next: controls.can_go_next,
+            can_go_previous: controls.can_go_previous,
+        }
+    }
+}
+
 /// The Dock icon was clicked with no window open.
 #[cfg(target_os = "macos")]
 pub fn reopen(cx: &mut App) {
@@ -343,7 +355,10 @@ pub(in crate::app) fn show_window(music: Entity<Music>, cx: &mut App) {
     match opened {
         Ok(_) => {
             #[cfg(target_os = "macos")]
-            menu_bar::hide(cx);
+            {
+                menu_bar::hide(cx);
+                music.update(cx, |music, _| music.menu_bar = None);
+            }
             cx.activate(true);
         }
         Err(error) => eprintln!("Could not open the window: {error:#}"),
@@ -404,7 +419,9 @@ impl Music {
             return;
         }
         #[cfg(target_os = "macos")]
-        menu_bar::show(cx);
+        {
+            self.menu_bar = menu_bar::show(self.tray_controls().into(), cx);
+        }
         if self.playlist_find.take().is_some() {
             self.rebuild_rows();
         }
@@ -456,9 +473,10 @@ impl Music {
                 renderer.render_parsed(&svg, SvgSize::ExactSize(size(pixels, pixels)))
             });
         let (requests, received) = async_channel::unbounded();
+        let controls = self.tray_controls();
         let icon = image.map_err(anyhow::Error::from).and_then(|image| {
             let pixels = image.as_bytes(0).unwrap_or_default();
-            Ok(NotificationIcon::add(side, pixels, requests)?)
+            Ok(NotificationIcon::add(side, pixels, controls, requests)?)
         });
         match icon {
             Ok(icon) => self.notification_icon = Some(icon),
@@ -471,6 +489,21 @@ impl Music {
         cx.spawn(async move |music, cx| {
             while let Ok(request) = received.recv().await {
                 match request {
+                    Request::PlayPause => {
+                        if music.update(cx, |music, cx| music.toggle_play(cx)).is_err() {
+                            break;
+                        }
+                    }
+                    Request::Next => {
+                        if music.update(cx, |music, cx| music.skip_next(cx)).is_err() {
+                            break;
+                        }
+                    }
+                    Request::Previous => {
+                        if music.update(cx, |music, cx| music.previous(cx)).is_err() {
+                            break;
+                        }
+                    }
                     Request::Show => {
                         let Some(music) = music.upgrade() else { break };
                         cx.update(|cx| {

@@ -23,11 +23,7 @@ impl Music {
         }
     }
 
-    pub(in crate::app) fn publish_desktop(&mut self) {
-        self.publish_discord();
-        let Some(service) = &self.media_controls else {
-            return;
-        };
+    fn desktop_state(&self) -> media_controls::State {
         let transport = self.transport();
         let queue = &self.library.queue;
         // A play waiting on account recovery pauses and resumes through `toggle_play`.
@@ -43,7 +39,7 @@ impl Music {
             || self.waiting_for_watch()
             || deferred;
         let resumable = self.pending_advance.is_some() || self.waiting_for_watch() || deferred;
-        service.publish(media_controls::State {
+        media_controls::State {
             playback: transport.status,
             metadata: queue
                 .current()
@@ -64,7 +60,31 @@ impl Music {
             can_seek: self.seekable
                 && self.active_id.is_some()
                 && !matches!(self.playback, Playback::Stopped | Playback::Loading { .. }),
-        });
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub(in crate::app) fn tray_controls(&self) -> media_controls::TrayControls {
+        media_controls::TrayControls::from_state(&self.desktop_state())
+    }
+
+    pub(in crate::app) fn publish_desktop(&mut self) {
+        self.publish_discord();
+        let state = self.desktop_state();
+        #[cfg(any(target_os = "macos", windows))]
+        let controls = media_controls::TrayControls::from_state(&state);
+        #[cfg(windows)]
+        if let Some(icon) = &self.notification_icon {
+            icon.set_controls(controls);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(bar) = &self.menu_bar {
+            bar.update(controls.into());
+        }
+        let Some(service) = &self.media_controls else {
+            return;
+        };
+        service.publish(state);
     }
 
     pub(in crate::app) fn desktop_event(

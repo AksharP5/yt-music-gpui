@@ -278,14 +278,24 @@ fn tray(name: &str, path: &'static str, interface: &'static str) -> zbus::blocki
         .unwrap()
 }
 
-fn click_tray_menu(name: &str, label: &str) {
+#[derive(Debug, PartialEq, Eq)]
+enum TrayEntry {
+    Action {
+        id: i32,
+        label: String,
+        enabled: bool,
+    },
+    Separator,
+}
+
+fn tray_menu_entries(name: &str) -> (u32, Vec<TrayEntry>) {
     use zbus::zvariant::{OwnedValue, Value};
     let menu = tray(name, "/MenuBar", "com.canonical.dbusmenu");
     type Layout = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
-    let (_, (_, _, children)): (u32, Layout) = menu
+    let (revision, (_, _, children)): (u32, Layout) = menu
         .call("GetLayout", &(0, -1, Vec::<&str>::new()))
         .unwrap();
-    let items: Vec<(i32, String)> = children
+    let entries = children
         .iter()
         .map(|child| {
             let Value::Structure(item) = &**child else {
@@ -295,20 +305,46 @@ fn click_tray_menu(name: &str, label: &str) {
             else {
                 panic!("Unexpected menu item {item:?}")
             };
-            (
-                *id,
-                properties.get::<&str, String>(&"label").unwrap().unwrap(),
-            )
+            if properties.get::<&str, String>(&"type").unwrap().as_deref() == Some("separator") {
+                return TrayEntry::Separator;
+            }
+            TrayEntry::Action {
+                id: *id,
+                label: properties.get::<&str, String>(&"label").unwrap().unwrap(),
+                enabled: properties
+                    .get::<&str, bool>(&"enabled")
+                    .unwrap()
+                    .unwrap_or(true),
+            }
         })
         .collect();
-    assert_eq!(
-        items
-            .iter()
-            .map(|(_, label)| label.as_str())
-            .collect::<Vec<_>>(),
-        ["Show", "Quit"]
-    );
-    let id = items.iter().find(|(_, item)| item == label).unwrap().0;
+    (revision, entries)
+}
+
+fn tray_labels(name: &str) -> Vec<(String, bool)> {
+    tray_menu_entries(name)
+        .1
+        .into_iter()
+        .map(|entry| match entry {
+            TrayEntry::Action { label, enabled, .. } => (label, enabled),
+            TrayEntry::Separator => ("---".into(), true),
+        })
+        .collect()
+}
+
+fn click_tray_menu(name: &str, label: &str) {
+    use zbus::zvariant::Value;
+    let menu = tray(name, "/MenuBar", "com.canonical.dbusmenu");
+    let (_, entries) = tray_menu_entries(name);
+    let id = entries
+        .iter()
+        .find_map(|entry| match entry {
+            TrayEntry::Action {
+                id, label: text, ..
+            } if text == label => Some(*id),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("Tray menu had no {label:?}: {entries:?}"));
     let _: () = menu
         .call("Event", &(id, "clicked", Value::from(""), 0_u32))
         .unwrap();
@@ -375,6 +411,64 @@ fn the_tray_icon_brings_back_the_window_and_quits() -> Result<()> {
             drop(host);
             let (_host, registrations) = start_tray_host();
             assert_eq!(registrations.recv().await.unwrap(), item);
+
+            // Playback controls appear in the menu and update live as playback changes.
+            assert_eq!(
+                tray_labels(&item),
+                [
+                    ("Pause".into(), true),
+                    ("Next".into(), true),
+                    ("Previous".into(), false),
+                    ("---".into(), true),
+                    ("Show".into(), true),
+                    ("Quit".into(), true),
+                ]
+            );
+            click_tray_menu(&item, "Pause");
+            until(cx, "paused from tray menu", |cx| {
+                music.read_with(cx, |view, _| view.playback.is_paused())
+            })
+            .await;
+            until(cx, "tray menu label flipped to Play", |_| {
+                tray_labels(&item)
+                    .first()
+                    .is_some_and(|(label, enabled)| label == "Play" && *enabled)
+            })
+            .await;
+
+            // Middle-clicking the tray icon (SecondaryActivate) resumes playback.
+            let _: () = tray(&item, "/StatusNotifierItem", "org.kde.StatusNotifierItem")
+                .call("SecondaryActivate", &(0_i32, 0_i32))
+                .unwrap();
+            until(cx, "resumed via tray middle-click", |cx| {
+                playing(&music, cx, SONGS[0])
+            })
+            .await;
+            until(cx, "tray menu label flipped back to Pause", |_| {
+                tray_labels(&item)
+                    .first()
+                    .is_some_and(|(label, enabled)| label == "Pause" && *enabled)
+            })
+            .await;
+
+            // Next and Previous navigate the queue without reopening the window.
+            click_tray_menu(&item, "Next");
+            until(cx, "tray Next advanced to song 2", |cx| {
+                playing(&music, cx, SONGS[1])
+            })
+            .await;
+            until(cx, "tray Previous enabled on song 2", |_| {
+                tray_labels(&item)
+                    .get(2)
+                    .is_some_and(|(label, enabled)| label == "Previous" && *enabled)
+            })
+            .await;
+            assert!(cx.update(|cx| cx.windows().is_empty()));
+            click_tray_menu(&item, "Previous");
+            until(cx, "tray Previous returned to song 1", |cx| {
+                playing(&music, cx, SONGS[0])
+            })
+            .await;
 
             click_tray_menu(&item, "Show");
             until(cx, "the window reopened from the tray", |cx| {

@@ -83,6 +83,36 @@ pub enum PlaybackStatus {
     Paused,
 }
 
+/// Playback actions shown in the tray or menu bar while the window is closed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TrayControls {
+    pub playing: bool,
+    pub can_play_pause: bool,
+    pub can_go_next: bool,
+    pub can_go_previous: bool,
+}
+
+impl TrayControls {
+    pub fn from_state(state: &State) -> Self {
+        let playing = state.playback == PlaybackStatus::Playing;
+        Self {
+            playing,
+            can_play_pause: if playing {
+                state.can_pause
+            } else {
+                state.can_play
+            },
+            can_go_next: state.can_go_next,
+            can_go_previous: state.can_go_previous,
+        }
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub fn play_pause_label(self) -> &'static str {
+        if self.playing { "Pause" } else { "Play" }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Metadata {
     id: String,
