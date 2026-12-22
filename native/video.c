@@ -20,7 +20,7 @@
 #include <string.h>
 #include "viewporter-client-protocol.h"
 
-#define VIDEO_CUTOUTS 4
+#define VIDEO_CUTOUTS 8
 
 int video_initialize(void) {
     return XInitThreads() != 0;
@@ -50,7 +50,7 @@ struct video {
     int started, stop, status, wake, geometry_dirty, x11, notify_fd;
     int hidden;
     int x, y, width, height, pixel_width, pixel_height;
-    /* X11 only: window rectangles of dialogs and menus drawn over the video. */
+    /* X11 only: window rectangles of what the app draws over the video. */
     XRectangle cutouts[VIDEO_CUTOUTS];
     int cutout_count;
     /* X11 only: a dialog's backdrop dims the window, so the video darkens with it. */

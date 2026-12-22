@@ -297,6 +297,11 @@ impl Waker {
         event().map(Self)
     }
 
+    /// Another handle to the same event, for a thread that can outlive a borrow.
+    pub fn try_clone(&self) -> io::Result<Self> {
+        self.0.try_clone().map(Self)
+    }
+
     #[expect(
         clippy::unreachable,
         reason = "setting an owned event cannot fail, and silently losing a wakeup would hang the player"

@@ -203,8 +203,7 @@ impl Music {
             credentials: None,
             check_account_at_startup,
             initial_quality: library.quality,
-            initial_video: (library.video && crate::video::SUPPORTED)
-                .then_some(library.video_quality),
+            initial_video: library.video.then_some(library.video_quality),
             volume: library.effective_volume(),
             speed: library.speed,
             equalizer: library.equalizer,
@@ -788,7 +787,6 @@ impl Music {
                 },
             );
         let activation = cx.observe_window_activation(window, Self::window_activated);
-        #[cfg(not(windows))]
         let visibility = cx.observe_window_visibility(window, |view, visibility, _, cx| {
             if let Some(video) = &view.video {
                 video.set_hidden(!visibility.is_visible());
@@ -822,7 +820,6 @@ impl Music {
         self._subscriptions = vec![
             subscription,
             activation,
-            #[cfg(not(windows))]
             visibility,
             focus_lost,
             rescale,

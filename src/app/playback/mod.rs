@@ -894,10 +894,6 @@ impl Music {
     /// Swap the current track to its Song/Video counterpart before `play_current_resuming`
     /// starts playback and fetches Watch details once.
     pub(super) fn swap_current_media_for_replace(&mut self) {
-        if self.library.video && !crate::video::SUPPORTED {
-            self.error = Some("Video on this system is coming soon.".into());
-            return;
-        }
         self.video_error = None;
         if let Some(position) = self.switch_current_media_alternative(self.library.video) {
             self.sync_stopped_position(position);
@@ -905,11 +901,6 @@ impl Music {
     }
 
     fn apply_video_mode(&mut self, enabled: bool, open_player: bool, cx: &mut Context<Self>) {
-        if enabled && !crate::video::SUPPORTED {
-            self.error = Some("Video on this system is coming soon.".into());
-            cx.notify();
-            return;
-        }
         if self.library.queue.current().is_some() {
             self.player_open |= open_player;
         }

@@ -490,6 +490,7 @@ impl Music {
     ) -> AnyElement {
         let width = f32::from(window.viewport_size().width);
         if width < MOBILE_BELOW {
+            self.player_page.seek_preview.take();
             return self.mobile_player_bar(false, cx);
         }
         let fullscreen = self.player_open && self.library.video && window.is_fullscreen();
@@ -524,7 +525,14 @@ impl Music {
         // As on the web, the time shows only while the pointer is on the bar, even mid-drag.
         let preview = seek_hover
             .filter(|_| transport.duration > 0.)
-            .map(|at| (at, seek_label(at, transport.duration)));
+            .map(|at| SeekPreview {
+                at,
+                label: seek_label(at, transport.duration),
+                bounds: self.player_page.seek_preview.clone(),
+            });
+        if preview.is_none() {
+            self.player_page.seek_preview.take();
+        }
         let playing = transport.status == media_controls::PlaybackStatus::Playing;
         let previous = transport_control(
             "previous",

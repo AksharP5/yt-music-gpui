@@ -20,6 +20,14 @@ struct Running(Entity<Music>);
 
 impl Global for Running {}
 
+/// Leaves a tooltip, which GPUI draws outside the window's own elements, out of the video.
+pub(in crate::app) fn cover_video(tooltip: Bounds<Pixels>, cx: &App) {
+    if let Some(Running(music)) = cx.try_global::<Running>() {
+        let covers = &music.read(cx).player_page.video_covers;
+        covers.borrow_mut().push(tooltip);
+    }
+}
+
 pub fn launch(startup: Startup, home: Option<HomePrefetch>, cx: &mut App) -> anyhow::Result<()> {
     open(cx, move |window, cx| Music::new(startup, home, window, cx)).map(drop)
 }

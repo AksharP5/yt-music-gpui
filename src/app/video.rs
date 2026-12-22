@@ -24,8 +24,7 @@ impl Music {
     }
 
     /// Collects the bounds of the children of the element it is attached to: a dialog or
-    /// menu that can sit over the video. X11 draws the video above the app, so the window
-    /// cuts these out of it.
+    /// menu that can sit over the video, for `cut_covers_from_video`.
     pub(in crate::app) fn covers_video(
         &self,
     ) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static {
@@ -33,7 +32,33 @@ impl Music {
         move |bounds, _, _| covers.borrow_mut().extend(bounds)
     }
 
-    /// The video surface. libmpv draws into its bounds through the transparent window.
+    /// X11 and Windows draw the video above the app, so once this frame has drawn, what it
+    /// drew over the video is cut out of it.
+    pub(in crate::app) fn cut_covers_from_video(&self, window: &Window, cx: &mut Context<Self>) {
+        cx.defer_in(window, |view, window, cx| {
+            let page = &mut view.player_page;
+            page.video_covered = (page.video_covers.take(), page.video_dimmed.take());
+            view.set_video_cutouts(window);
+            if let Some(video) = &view.video
+                && video.take_deferred_update()
+            {
+                cx.notify();
+            }
+        });
+    }
+
+    fn set_video_cutouts(&self, window: &Window) {
+        let Some(video) = &self.video else { return };
+        let page = &self.player_page;
+        let (mut cutouts, dimmed) = page.video_covered.clone();
+        // Cached parts of the window stay where their last frame drew them.
+        cutouts.extend(page.video_clip.borrow().iter().copied());
+        cutouts.extend(page.seek_preview.get());
+        video.set_cutouts(&cutouts, dimmed, window);
+    }
+
+    /// The video surface. libmpv draws into its bounds, through the transparent window or
+    /// over it.
     pub(in crate::app) fn video_viewport(
         &mut self,
         window: &mut Window,
@@ -59,17 +84,21 @@ impl Music {
         let view = cx.entity().downgrade();
         let paint_view = view.clone();
         let hole = self.player_page.video_bounds.clone();
+        let hovered = self.player_page.video_hovered && !thumb;
         let mut viewport = div()
             .id("video-viewport")
             .group("video-viewport")
             .relative()
-            .when(!ready, |viewport| viewport.bg(gpui::black()))
+            .when(!ready || !crate::video::SHOWS_THROUGH_WINDOW, |viewport| {
+                viewport.bg(gpui::black())
+            })
             .child(
                 canvas(
                     move |bounds, window, cx| {
                         hole.set(Some(bounds));
-                        // The parts the stacked page has scrolled under the header or the
-                        // player bar, which X11, drawing the video above the window, cuts out.
+                        // X11 and Windows draw the video above the window, so they cut these
+                        // out of it: what the stacked page has scrolled under the header or
+                        // the player bar, and the fullscreen button while it shows.
                         let shown = window.content_mask().bounds;
                         let clip = [
                             Bounds::from_corners(
@@ -82,6 +111,7 @@ impl Music {
                             ),
                         ]
                         .into_iter()
+                        .chain(hovered.then(|| fullscreen_button(bounds)))
                         .filter(|part| part.size.height > px(0.))
                         .collect();
                         let (ready, deferred) = view
@@ -98,13 +128,8 @@ impl Music {
                                     cx.notify();
                                     return (false, false);
                                 }
-                                if view.overlay.is_none() {
-                                    video.set_cutouts(
-                                        &view.player_page.video_clip.borrow(),
-                                        false,
-                                        window,
-                                    );
-                                }
+                                // Keeps what covered the video out of it as it moves.
+                                view.set_video_cutouts(window);
                                 (
                                     video.status() == VideoStatus::Ready,
                                     video.take_deferred_update(),
@@ -134,6 +159,10 @@ impl Music {
                 .absolute()
                 .size_full(),
             )
+            .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+                view.player_page.video_hovered = *hovered;
+                cx.notify();
+            }))
             .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
                 window.focus(&view.focus, cx);
                 view.video_click = None;
@@ -193,9 +222,9 @@ impl Music {
                             .id("video-fullscreen")
                             .keyboard_control(self.theme)
                             .absolute()
-                            .top(px(24.))
-                            .right(px(24.))
-                            .size(px(24.))
+                            .top(FULLSCREEN_INSET)
+                            .right(FULLSCREEN_INSET)
+                            .size(FULLSCREEN_SIZE)
                             .cursor_pointer()
                             .child(icon(
                                 if fullscreen {
@@ -265,6 +294,18 @@ impl Music {
         }
         viewport
     }
+}
+
+const FULLSCREEN_INSET: Pixels = px(24.);
+const FULLSCREEN_SIZE: Pixels = px(24.);
+
+/// The fullscreen button in the corner of the video, with some room around the icon.
+fn fullscreen_button(video: Bounds<Pixels>) -> Bounds<Pixels> {
+    let origin = point(
+        video.right() - FULLSCREEN_INSET - FULLSCREEN_SIZE,
+        video.top() + FULLSCREEN_INSET,
+    );
+    Bounds::new(origin, size(FULLSCREEN_SIZE, FULLSCREEN_SIZE)).dilate(px(8.))
 }
 
 /// How long a click on the video waits to see whether it starts a double-click.

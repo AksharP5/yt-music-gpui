@@ -440,7 +440,6 @@ impl Store {
             library.queue.index = (!library.queue.tracks.is_empty()).then_some(0);
         }
         library.recent.truncate(100);
-        library.video &= crate::video::SUPPORTED;
         Ok((store, library))
     }
 
