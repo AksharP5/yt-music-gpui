@@ -3,7 +3,7 @@ mod windows;
 
 #[cfg(unix)]
 use crate::os::exit_with_parent;
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 use crate::os::private_file;
 #[cfg(target_os = "linux")]
 use crate::os::sealed_file;
@@ -15,10 +15,10 @@ use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use std::{
     ffi::OsStr,
-    fs::{self, File},
+    fs,
     io::Read,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{
         Arc, RwLock,
         atomic::{AtomicBool, Ordering},
@@ -27,22 +27,23 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-#[cfg(any(not(target_os = "macos"), test))]
-use std::io::Seek;
-#[cfg(any(target_os = "linux", all(test, unix)))]
-use std::process::Output;
 #[cfg(unix)]
 use std::{
-    fs::OpenOptions,
+    fs::{File, OpenOptions},
     io::Write,
     os::{
         fd::AsRawFd,
         unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     },
+    process::Child,
 };
+#[cfg(any(target_os = "linux", all(test, unix)))]
+use std::{io::Seek, process::Output};
 
-/// Sign-in copies a browser session into the Secret Service on Linux and the Keychain on macOS.
-pub const ACCOUNT_LOGIN_ENABLED: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+/// Sign-in copies a browser session into the Secret Service on Linux, the Keychain
+/// on macOS and a file encrypted for the user on Windows.
+pub const ACCOUNT_LOGIN_ENABLED: bool =
+    cfg!(any(target_os = "linux", target_os = "macos", windows));
 pub const ORIGIN: &str = "https://music.youtube.com";
 pub type SharedSession = Arc<RwLock<Option<Arc<Session>>>>;
 
@@ -601,7 +602,11 @@ impl Session {
     }
 }
 
+#[cfg(unix)]
 struct AccountProcess(Child);
+/// On Windows, a job object takes the place of the process group.
+#[cfg(windows)]
+struct AccountProcess(crate::os::Group);
 
 /// An empty, non-secret file recording that the keyring holds an account.
 const MARKER: &str = "account-saved";
@@ -832,9 +837,9 @@ impl AccountProcess {
             !operation.is_some_and(Operation::is_cancelled),
             "Account connection cancelled"
         );
-        // macOS has no RAM-backed file, and the browser reader prints the
-        // decrypted session, so its output stays in pipes, drained by threads.
-        #[cfg(target_os = "macos")]
+        // macOS and Windows have no RAM-backed file, and the browser reader prints
+        // the decrypted session, so its output stays in pipes, drained by threads.
+        #[cfg(not(target_os = "linux"))]
         {
             fn drain(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Vec<u8>> {
                 thread::spawn(move || {
@@ -868,7 +873,7 @@ impl AccountProcess {
             })
         }
         // A keyring response can exceed pipe capacity while the user unlocks it.
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         {
             let stdout = private_file()?;
             let stderr = private_file()?;
@@ -895,19 +900,19 @@ impl AccountProcess {
         }
     }
     fn spawn(command: &mut Command) -> Result<Self> {
-        // Account helpers run only where sign-in is available.
         #[cfg(unix)]
-        {
+        let child = {
             // The browser reader starts secret-tool and kwallet-query, which
             // must stop with it when sign-in is cancelled or times out.
             std::os::unix::process::CommandExt::process_group(command, 0);
             exit_with_parent(command, libc::SIGTERM);
-        }
-        Ok(Self(
-            command
-                .spawn()
-                .context("Could not start the account helper")?,
-        ))
+            command.spawn()
+        };
+        #[cfg(windows)]
+        let child = crate::os::Group::spawn(command);
+        child
+            .map(Self)
+            .context("Could not start the account helper")
     }
     fn wait(
         &mut self,
@@ -941,8 +946,8 @@ impl Drop for AccountProcess {
         unsafe {
             libc::kill(-(self.0.id() as libc::pid_t), libc::SIGKILL)
         };
-        #[cfg(not(unix))]
-        let _ = self.0.kill();
+        #[cfg(windows)]
+        self.0.kill();
         let _ = self.0.wait();
     }
 }
@@ -994,8 +999,8 @@ pub(crate) fn validate_private_runtime(runtime: &Path) -> Result<()> {
 
 /// Credentials reach helpers over stdin. Only a cookie database the browser
 /// holds locked is copied to the runtime directory, owner-only, and deleted as
-/// soon as it is read, so on Linux sign-in keeps that copy in RAM. macOS has no
-/// tmpfs.
+/// soon as it is read, so on Linux sign-in keeps that copy in RAM. macOS and
+/// Windows have no tmpfs.
 fn require_ram_backed(runtime: &Path) -> Result<()> {
     #[cfg(target_os = "linux")]
     {
@@ -1138,13 +1143,81 @@ fn page_config(page: impl Read) -> Result<Value> {
     Ok(config)
 }
 
+/// Where an explicit sign-in request led.
+pub enum BrowserHandoff {
+    Opened(BrowserProfile),
+    /// Windows' default browser can't be read, but another installed one can.
+    #[cfg_attr(
+        not(windows),
+        expect(dead_code, reason = "only Windows offers another browser")
+    )]
+    Offer(BrowserOffer),
+}
+
+/// A readable browser to use instead of the default, once the user agrees.
+#[derive(Clone, Deserialize)]
+pub struct BrowserOffer {
+    pub browser: String,
+    pub reason: String,
+    /// The ProgID that opens links in this browser.
+    #[cfg_attr(
+        not(windows),
+        expect(dead_code, reason = "only Windows offers another browser")
+    )]
+    handler: String,
+}
+
 #[cfg(target_os = "linux")]
 const FIREFOX_DESKTOPS: [&str; 2] = ["firefox.desktop", "org.mozilla.firefox.desktop"];
 
 impl BrowserProfile {
     /// Opens the configured profile for an explicit sign-in request.
     /// That request authorizes reading its session when the user returns.
-    pub fn open(operation: &Operation) -> Result<Self> {
+    #[cfg(unix)]
+    pub fn open(operation: &Operation, _: Option<&BrowserOffer>) -> Result<BrowserHandoff> {
+        Self::open_default(operation).map(BrowserHandoff::Opened)
+    }
+
+    /// On Windows, `chosen` is the browser the user accepted instead of the default.
+    #[cfg(windows)]
+    pub fn open(operation: &Operation, chosen: Option<&BrowserOffer>) -> Result<BrowserHandoff> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Resolved {
+            Readable {
+                program: PathBuf,
+                profile: BrowserProfile,
+            },
+            Offer(BrowserOffer),
+        }
+        let chosen = chosen.map_or("", |offer| &offer.handler);
+        let resolved = serde_json::from_slice(&browser_helper(
+            "windows-browser",
+            &[chosen.as_ref()],
+            None,
+            operation,
+        )?)
+        .context("Could not identify the default browser profile")?;
+        ensure!(!operation.is_cancelled(), "Account connection cancelled");
+        match resolved {
+            Resolved::Readable { program, profile } => {
+                // The browser outlives the app, so it must not keep the app's folder in use.
+                Command::new(&program)
+                    .arg(ORIGIN)
+                    .current_dir(program.parent().unwrap_or(&program))
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .context("Could not open your browser")?;
+                Ok(BrowserHandoff::Opened(profile))
+            }
+            Resolved::Offer(offer) => Ok(BrowserHandoff::Offer(offer)),
+        }
+    }
+
+    #[cfg(unix)]
+    fn open_default(operation: &Operation) -> Result<Self> {
         ensure!(ACCOUNT_LOGIN_ENABLED, "Account connection is unavailable");
         #[cfg(target_os = "linux")]
         ensure!(
@@ -1307,7 +1380,7 @@ fn default_browser(_: &Operation) -> Result<String> {
         .context("Could not identify your default browser")
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn default_browser(operation: &Operation) -> Result<String> {
     let mut command = Command::new("/usr/bin/xdg-settings");
     command.args(["get", "default-web-browser"]);
@@ -1334,6 +1407,27 @@ fn default_browser(operation: &Operation) -> Result<String> {
     Ok(desktop)
 }
 
+const BROWSER_READER: &str = include_str!("browser_session.py");
+const SNAPSHOT_PREFIX: &str = "yt-music-session-";
+
+/// Every sign-in deletes its own copy of the cookie database. One interrupted by a
+/// crash or power loss leaves it on disk, because Windows has no RAM-backed folder
+/// to keep it in. Only the running instance may call this.
+#[cfg(windows)]
+pub fn remove_abandoned_snapshots() -> Result<()> {
+    for entry in fs::read_dir(private_runtime()?)? {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(SNAPSHOT_PREFIX)
+        {
+            fs::remove_dir_all(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 /// `secret` reaches the helper on its stdin.
 fn browser_helper(
     mode: &str,
@@ -1346,10 +1440,14 @@ fn browser_helper(
         .then(|| {
             let runtime = private_runtime()?;
             require_ram_backed(&runtime)?;
-            tempfile::Builder::new()
-                .prefix("yt-music-session-")
+            let snapshot = tempfile::Builder::new()
+                .prefix(SNAPSHOT_PREFIX)
                 .tempdir_in(runtime)
-                .context("Could not prepare the private browser session reader")
+                .context("Could not prepare the private browser session reader")?;
+            #[cfg(windows)]
+            windows::restrict_to_user(snapshot.path())
+                .context("Could not make the browser session reader private")?;
+            anyhow::Ok(snapshot)
         })
         .transpose()?;
     // The Safe Storage password unlocks every cookie and password the browser
@@ -1357,17 +1455,35 @@ fn browser_helper(
     // a copy in the home folder.
     #[cfg(target_os = "macos")]
     let python = crate::player::app_python().unwrap_or_else(|| "/usr/bin/python3".into());
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     let python = PathBuf::from("/usr/bin/python3");
+    #[cfg(windows)]
+    let python = crate::player::app_python().context(
+        "The Python that comes with the app is missing. Extract the app's whole folder again, then retry.",
+    )?;
     let mut command = Command::new(python);
-    command
-        .args(["-I", "-B", "-c", include_str!("browser_session.py"), mode])
-        .args(values);
+    command.args(["-I", "-B"]);
+    #[cfg(unix)]
+    command.args(["-c", BROWSER_READER]);
+    // The script is longer than a Windows command line may be.
+    #[cfg(windows)]
+    command.arg("-");
+    command.arg(mode).args(values);
+    // Only macOS passes a secret, so stdin is free for the script.
+    #[cfg(windows)]
+    let secret = {
+        debug_assert!(secret.is_none());
+        Some(BROWSER_READER.as_bytes())
+    };
     match secret {
         Some(secret) => {
-            // A few bytes fit in the pipe, so this never waits for the helper.
             let (input, mut writer) = std::io::pipe()?;
+            // A macOS secret fits in the pipe, so this never waits for the helper.
+            #[cfg(unix)]
             std::io::Write::write_all(&mut writer, secret)?;
+            // The script does not. The write ends when the helper reads it all or stops.
+            #[cfg(windows)]
+            thread::spawn(move || std::io::Write::write_all(&mut writer, secret));
             command.stdin(input);
         }
         None => {
@@ -1553,6 +1669,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     #[ignore = "requires the configured desktop browser and Omarchy resolver; reads profile metadata only"]
     fn live_default_browser_profile_resolves_omarchy_launcher() -> Result<()> {
@@ -1576,16 +1693,17 @@ mod tests {
         Ok(())
     }
     #[test]
-    #[cfg(unix)]
     fn browser_reader_uses_configured_profile_and_scoped_read_only_wal() {
-        let mut source = private_file().unwrap();
-        source
-            .write_all(include_bytes!("browser_session.py"))
-            .unwrap();
-        source.rewind().unwrap();
-        let output = Command::new("/usr/bin/python3")
-            .args(["-I", "-c", include_str!("browser_session_tests.py")])
-            .stdin(source)
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let python = if cfg!(windows) {
+            "python"
+        } else {
+            "/usr/bin/python3"
+        };
+        let output = Command::new(python)
+            .arg("-I")
+            .arg(source.join("browser_session_tests.py"))
+            .stdin(fs::File::open(source.join("browser_session.py")).unwrap())
             .output()
             .unwrap();
         assert!(

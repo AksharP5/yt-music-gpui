@@ -65,6 +65,9 @@ class YtMusicAccountIE(YoutubeIE):
         # exec resets Linux's dumpable flag, so set it before reading cookies here.
         if sys.platform == "linux" and ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) != 0:  # PR_SET_DUMPABLE
             raise DownloadError("Could not disable playback extractor crash dumps")
+        # Keep cookies in memory out of Windows error reports: WER_FAULT_REPORTING_FLAG_NOHEAP.
+        if sys.platform == "win32" and ctypes.WinDLL("kernel32").WerSetFlags(1) < 0:
+            raise DownloadError("Could not disable playback extractor crash dumps")
         try:
             line = sys.stdin.readline(_MAX_CREDENTIALS + 1)
             if not line.endswith("\n"):

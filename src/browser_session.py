@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import configparser
 from contextlib import closing, contextmanager
 import ctypes
@@ -38,6 +39,16 @@ MACOS = {
     "net.imput.helium": ("Helium", "net.imput.helium"),
     "com.ardia.browser": ("Ardia", "com.ardia.browser/Chromium"),
 }
+# ProgID that opens links, without its per-install suffix: (browser, user data directory under %LOCALAPPDATA%).
+WINDOWS_CHROMIUM = {
+    "ChromiumHTM": ("Chromium", "Chromium/User Data"),
+    "HeliumHTM": ("Helium", "imput/Helium/User Data"),
+    "ChromeHTML": ("Google Chrome", "Google/Chrome/User Data"),
+    "BraveHTML": ("Brave", "BraveSoftware/Brave-Browser/User Data"),
+    "MSEdgeHTM": ("Microsoft Edge", "Microsoft/Edge/User Data"),
+}
+# Zen registers Firefox's ProgIDs, so the program tells them apart: (browser, profile root under %APPDATA%).
+WINDOWS_FIREFOX = {"firefox.exe": ("Firefox", "Mozilla/Firefox"), "zen.exe": ("Zen", "zen")}
 UNAMBIGUOUS = "The browser has no unambiguous default profile. Set its default profile and retry."
 # Fixed paths, so a program earlier on PATH never receives the browser's key.
 SECRET_TOOL = "/usr/bin/secret-tool"
@@ -50,7 +61,15 @@ KEYRING_SECONDS = 24
 KDE_SECRET_SERVICE_SECONDS = 10
 UNDECRYPTABLE = "Could not decrypt the browser's YouTube session. " + (
     "Allow access to the browser's Keychain item and retry." if sys.platform == "darwin"
+    else "Sign in to YouTube Music in that browser again, then retry." if sys.platform == "win32"
     else "Unlock your desktop keyring and retry.")
+# Windows Chrome, Edge and Brave tie their cookies to the browser program itself.
+# That is a security boundary, so the app never tries to get around it.
+APP_BOUND = "{browser} doesn't let other apps read its sign-in on Windows."
+UNKNOWN_BROWSER = "Your default browser isn't supported for sign-in."
+OTHER_BROWSER = " Sign in to YouTube Music in Firefox or Zen, then try again."
+IN_USE = ("{browser} keeps its sign-in locked while it's open. "
+          "Close every {browser} window, then try again.")
 UNSUPPORTED = ("Your default browser is not supported for sign-in. Close this dialog to keep listening, "
                "or change your default browser before trying again.\n\n"
                "Supported browsers: Zen, Firefox, Chromium, Google Chrome, Brave, Helium and Ardia.")
@@ -313,15 +332,109 @@ def macos_profile(bundle, support):
     return chromium_profile(browser, support / directory)
 
 
+class Unreadable(ValueError):
+    """This browser can never be read here, so another one has to be used."""
+
+
+def windows_browser(chosen=""):
+    """Resolve the browser that opens links, or the one the user chose instead.
+
+    When the default can't be read, name an installed browser that can."""
+    handler = chosen or default_link_handler()
+    try:
+        return {"program": str(link_program(handler)), "profile": windows_profile(handler)}
+    except Unreadable as error:
+        for handler in () if chosen else installed_link_handlers():
+            try:
+                browser = windows_profile(handler)["browser"]
+            except (ValueError, OSError, AttributeError, TypeError, configparser.Error):
+                continue
+            return {"handler": handler, "browser": browser,
+                    "reason": f"{error} You can sign in with {browser} instead."}
+        raise ValueError(f"{error}{OTHER_BROWSER}") from None
+
+
+def windows_profile(handler):
+    program = link_program(handler)
+    if program.name.lower() in WINDOWS_FIREFOX:
+        browser, folder = WINDOWS_FIREFOX[program.name.lower()]
+        # FirefoxURL-<install>: every installation has its own default profile.
+        return firefox_profile(browser, (windows_folder("APPDATA") / folder,), handler.partition("-")[2])
+    if handler.partition(".")[0] not in WINDOWS_CHROMIUM:
+        raise Unreadable(UNKNOWN_BROWSER)
+    browser, folder = WINDOWS_CHROMIUM[handler.partition(".")[0]]
+    root = windows_folder("LOCALAPPDATA") / folder
+    profile = chromium_profile(browser, root)
+    # Only browsers that bind cookies to themselves keep this key.
+    if "app_bound_encrypted_key" in local_state(root).get("os_crypt", {}):
+        raise Unreadable(APP_BOUND.format(browser=browser))
+    return profile
+
+
+def windows_folder(variable):
+    folder = Path(os.environ.get(variable, ""))
+    if not folder.is_absolute():
+        raise ValueError("Windows did not say where your browser keeps its profile.")
+    return folder
+
+
+def default_link_handler():
+    """The ProgID Windows opens https links with: the user's choice, or the system's default."""
+    query = ctypes.WinDLL("shlwapi").AssocQueryStringW
+    query.argtypes = (ctypes.c_uint32, ctypes.c_int, ctypes.c_wchar_p, ctypes.c_wchar_p,
+                      ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_uint32))
+    handler = ctypes.create_unicode_buffer(1024)
+    size = ctypes.c_uint32(len(handler))
+    if query(0, 20, "https", None, handler, ctypes.byref(size)) != 0:  # ASSOCSTR_PROGID
+        raise Unreadable("Could not identify your default browser.")
+    return handler.value
+
+
+def installed_link_handlers():
+    """ProgIDs of the installed browsers. Chromium's come last: they lock their cookies while open."""
+    import winreg
+    handlers = []
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, r"Software\RegisteredApplications") as applications:
+                paths = [winreg.EnumValue(applications, index)[1]
+                         for index in range(winreg.QueryInfoKey(applications)[1])]
+        except OSError:
+            continue
+        for path in paths:
+            try:
+                with winreg.OpenKey(hive, f"{path}\\URLAssociations") as links:
+                    handlers.append(winreg.QueryValueEx(links, "https")[0])
+            except (OSError, TypeError):
+                continue
+    return sorted(handlers, key=lambda handler: handler.partition(".")[0] in WINDOWS_CHROMIUM)
+
+
+def link_program(handler):
+    import winreg
+    try:
+        command = winreg.QueryValue(winreg.HKEY_CLASSES_ROOT, rf"{handler}\shell\open\command")
+    except OSError:
+        raise Unreadable(UNKNOWN_BROWSER) from None
+    program = re.match(r'"([^"]+)"', command)
+    if not program:
+        raise Unreadable(UNKNOWN_BROWSER)
+    return Path(program[1])
+
+
+def local_state(root):
+    return json.loads((root / "Local State").read_text(encoding="utf-8"))
+
+
 def chromium_profile(browser, root):
     try:
-        state = json.loads((root / "Local State").read_text(encoding="utf-8"))
+        state = local_state(root)
     except FileNotFoundError:
         raise ValueError("Could not identify one browser profile directory. Open your browser once, then retry.") from None
     profiles = state.get("profile", {})
     # Links from other apps open in the profile that was used last.
     directory = profiles.get("last_used") or "Default"
-    if not isinstance(directory, str) or directory in (".", "..") or "/" in directory:
+    if not isinstance(directory, str) or directory == ".." or Path(directory).name != directory:
         raise ValueError(UNAMBIGUOUS)
     path = root / directory
     if not path.is_dir():
@@ -330,7 +443,7 @@ def chromium_profile(browser, root):
     return {"browser": browser, "name": str(name), "path": str(path.resolve())}
 
 
-def firefox_profile(browser, roots):
+def firefox_profile(browser, roots, install=""):
     roots = [root for root in roots if (root / "profiles.ini").is_file()]
     if len(roots) != 1:
         raise ValueError("Could not identify one browser profile directory. Open your browser once, then retry.")
@@ -342,6 +455,8 @@ def firefox_profile(browser, roots):
     defaults = {section["Default"] for section in installs.values() if "Default" in section}
     defaults.update(section["Default"] for key, section in profiles.items()
                     if key.startswith("Install") and "Default" in section)
+    if installs.has_option(install, "Default"):
+        defaults = {installs[install]["Default"]}
     if len(defaults) > 1:
         raise ValueError(UNAMBIGUOUS)
     candidates = [section for key, section in profiles.items()
@@ -415,9 +530,14 @@ def decrypt_chromium_value(application, version, domain, value, encrypted):
     if not encrypted:
         return value
     prefix, ciphertext = encrypted[:3], encrypted[3:]
+    if sys.platform == "win32" and prefix == b"v20":
+        raise ValueError(APP_BOUND.format(browser="This browser") + OTHER_BROWSER)
     if prefix not in (b"v10", b"v11"):
         raise ValueError("The browser encrypts cookies in an unsupported format.")
-    plaintext = aes_128_cbc_decrypt(chromium_key(application, prefix), ciphertext)
+    if sys.platform == "win32":
+        plaintext = aes_256_gcm_decrypt(windows_chromium_key(application), ciphertext)
+    else:
+        plaintext = aes_128_cbc_decrypt(chromium_key(application, prefix), ciphertext)
     # Cookie database version 24 binds each value to its host with a SHA-256 prefix.
     if version >= 24:
         if plaintext[:32] != hashlib.sha256(domain.encode()).digest():
@@ -439,6 +559,33 @@ def chromium_key(application, prefix):
     # v10 uses Chromium's fixed fallback password; v11 uses the Secret Service "Safe Storage" item.
     password = b"peanuts" if prefix == b"v10" else safe_storage_password(application)
     return hashlib.pbkdf2_hmac("sha1", password, b"saltysalt", 1, 16)
+
+
+@functools.cache
+def windows_chromium_key(user_data):
+    """Decrypt the key a Chromium browser saved for this Windows user."""
+    key = local_state(user_data).get("os_crypt", {}).get("encrypted_key", "")
+    key = base64.b64decode(key)
+    if not key.startswith(b"DPAPI"):
+        raise ValueError(UNDECRYPTABLE)
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("size", ctypes.c_uint32), ("data", ctypes.c_void_p)]
+
+    unprotect = ctypes.WinDLL("crypt32").CryptUnprotectData
+    unprotect.argtypes = (ctypes.POINTER(Blob), ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                          ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(Blob))
+    free = ctypes.WinDLL("kernel32").LocalFree
+    free.argtypes, free.restype = (ctypes.c_void_p,), ctypes.c_void_p
+    protected = ctypes.create_string_buffer(key[5:], len(key) - 5)
+    source, output = Blob(len(protected), ctypes.addressof(protected)), Blob()
+    # CRYPTPROTECT_UI_FORBIDDEN: fail instead of showing a prompt.
+    if not unprotect(ctypes.byref(source), None, None, None, None, 1, ctypes.byref(output)):
+        raise ValueError(UNDECRYPTABLE)
+    key = ctypes.string_at(output.data, output.size)
+    ctypes.memset(output.data, 0, output.size)
+    free(output.data)
+    return key
 
 
 def safe_storage_password(application):
@@ -555,6 +702,61 @@ def aes_128_cbc_decrypt(key, ciphertext):
     return plaintext[:-padding]
 
 
+def aes_256_gcm_decrypt(key, ciphertext):
+    # The standard library has no AES, so use Windows' own. The nonce is 12 bytes and the tag 16.
+    if len(key) != 32 or len(ciphertext) < 28:
+        raise ValueError(UNDECRYPTABLE)
+    nonce, body, tag = ciphertext[:12], ciphertext[12:-16], ciphertext[-16:]
+
+    class CipherMode(ctypes.Structure):  # BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO
+        _fields_ = [("size", ctypes.c_uint32), ("version", ctypes.c_uint32),
+                    ("nonce", ctypes.c_char_p), ("nonce_size", ctypes.c_uint32),
+                    ("header", ctypes.c_char_p), ("header_size", ctypes.c_uint32),
+                    ("tag", ctypes.c_char_p), ("tag_size", ctypes.c_uint32),
+                    ("mac", ctypes.c_char_p), ("mac_size", ctypes.c_uint32),
+                    ("header_total", ctypes.c_uint32), ("body_total", ctypes.c_uint64),
+                    ("flags", ctypes.c_uint32)]
+
+    crypto = ctypes.WinDLL("bcrypt")
+    crypto.BCryptGenerateSymmetricKey.argtypes = (
+        ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_uint32,
+        ctypes.c_char_p, ctypes.c_uint32, ctypes.c_uint32)
+    crypto.BCryptDecrypt.argtypes = (
+        ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32, ctypes.POINTER(CipherMode), ctypes.c_void_p,
+        ctypes.c_uint32, ctypes.c_char_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32)
+    crypto.BCryptDestroyKey.argtypes = (ctypes.c_void_p,)
+    handle, written = ctypes.c_void_p(), ctypes.c_uint32()
+    # BCRYPT_AES_GCM_ALG_HANDLE
+    if crypto.BCryptGenerateSymmetricKey(0x1E1, ctypes.byref(handle), None, 0, key, len(key), 0) != 0:
+        raise ValueError(UNDECRYPTABLE)
+    mode = CipherMode(size=ctypes.sizeof(CipherMode), version=1, nonce=nonce, nonce_size=12, tag=tag, tag_size=16)
+    output = ctypes.create_string_buffer(len(body) + 1)
+    try:
+        status = crypto.BCryptDecrypt(handle, body, len(body), ctypes.byref(mode), None, 0,
+                                      output, len(body), ctypes.byref(written), 0)
+    finally:
+        crypto.BCryptDestroyKey(handle)
+    if status != 0:
+        raise ValueError(UNDECRYPTABLE)
+    return output.raw[:written.value]
+
+
+def open_shared(path):
+    if sys.platform != "win32":
+        return path.open("rb")
+    # Python's own open would stop the browser from deleting or replacing the file meanwhile.
+    import msvcrt
+    create = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
+    create.restype = ctypes.c_void_p
+    create.argtypes = (ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+                       ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p)
+    # GENERIC_READ, all sharing, OPEN_EXISTING.
+    handle = create(str(path), 0x80000000, 7, None, 3, 0, None)
+    if handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return os.fdopen(msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY), "rb")
+
+
 def snapshot_database(database, destination):
     paths = [Path(str(database) + suffix) for suffix in ("", "-wal", "-journal")]
     limit = 64 * 1024 * 1024
@@ -576,7 +778,7 @@ def snapshot_database(database, destination):
             if info is None:
                 files.append(None)
                 continue
-            with path.open("rb") as source:
+            with open_shared(path) as source:
                 content = source.read(remaining + 1)
             remaining -= len(content)
             if remaining < 0:
@@ -608,14 +810,23 @@ def youtube_cookies(browser, profile, snapshot):
     profile = Path(profile)
     if browser in ("Zen", "Firefox"):
         database, read = profile / "cookies.sqlite", read_firefox_cookies
-    elif browser in CHROMIUM:
+    elif browser in CHROMIUM or (sys.platform == "win32" and browser == "Microsoft Edge"):
         # Chromium 96 moved the database into Network/; some builds still use the profile root.
         database = profile / "Network/Cookies"
         if not database.exists():
             database = profile / "Cookies"
-        read = functools.partial(read_chromium_cookies, application=CHROMIUM[browser][2])
+        # The key is in the desktop keyring under an application name, or on Windows in the user data directory.
+        application = profile.parent if sys.platform == "win32" else CHROMIUM[browser][2]
+        read = functools.partial(read_chromium_cookies, application=application)
     else:
         raise ValueError("Unknown browser.")
+    if sys.platform == "win32":
+        try:
+            open_shared(database).close()
+        except PermissionError as error:
+            if error.winerror != 32:  # ERROR_SHARING_VIOLATION
+                raise
+            raise ValueError(IN_USE.format(browser=browser)) from None
     try:
         return read(database)
     except sqlite3.OperationalError as error:
@@ -643,7 +854,9 @@ def config_home(home):
 def main():
     try:
         mode, *arguments = sys.argv[1:]
-        if mode == "profile":
+        if mode == "windows-browser" and sys.platform == "win32":
+            result = windows_browser(*arguments)
+        elif mode == "profile":
             home = Path.home()
             result = default_profile(*arguments, home, config_home(home))
         elif mode == "open-firefox" and sys.platform == "linux":
@@ -652,6 +865,9 @@ def main():
         elif mode == "cookies":
             # exec resets Linux's dumpable flag, so set it before reading cookies here.
             if sys.platform == "linux" and ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) != 0:  # PR_SET_DUMPABLE
+                raise ValueError("Could not disable browser reader crash dumps.")
+            # Keep cookies in memory out of Windows error reports: WER_FAULT_REPORTING_FLAG_NOHEAP.
+            if sys.platform == "win32" and ctypes.WinDLL("kernel32").WerSetFlags(1) < 0:
                 raise ValueError("Could not disable browser reader crash dumps.")
             result = youtube_cookies(*arguments)
         else:

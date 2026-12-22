@@ -33,7 +33,11 @@ impl AccountOperation {
     }
 }
 pub(in crate::app) enum BrowserConnection {
-    Opening { left_app: bool },
+    Opening {
+        left_app: bool,
+    },
+    /// Waiting for the user to accept another browser, or dismiss the dialog.
+    Offered(auth::BrowserOffer),
     Ready(auth::BrowserProfile),
     Reading(auth::BrowserProfile),
 }
@@ -451,19 +455,27 @@ impl Music {
             }
             self.account_operation = None;
         }
-        if self.account_operation.is_some() {
-            return;
-        }
+        let offer = match &self.account_operation {
+            Some(AccountOperation::Connecting(_, BrowserConnection::Offered(offer))) => {
+                Some(offer.clone())
+            }
+            Some(_) => return,
+            None => None,
+        };
         // Signing in by hand replaces any pending retry of the saved account.
         self.restore_retries = 0;
         if !matches!(self.overlay_kind(), Some(Overlay::SignIn { .. })) {
             self.open_overlay(Overlay::SignIn { error: None }, window, cx);
         }
         let operation = Operation::default();
-        match self
-            .account_commands
-            .try_send(account::Command::Connect(operation.clone()))
-        {
+        let command = match offer {
+            Some(offer) => account::Command::ConnectOffered {
+                operation: operation.clone(),
+                offer,
+            },
+            None => account::Command::Connect(operation.clone()),
+        };
+        match self.account_commands.try_send(command) {
             Ok(()) => {
                 self.account_operation = Some(AccountOperation::Connecting(
                     operation,
@@ -848,6 +860,16 @@ impl Music {
                         self.set_sign_in_error(Some(error));
                     }
                 }
+            }
+            account::Event::BrowserOffered { operation, offer } => {
+                if !matches!(&self.account_operation, Some(AccountOperation::Connecting(active, BrowserConnection::Opening { .. })) if active.matches(&operation))
+                {
+                    return;
+                }
+                self.account_operation = Some(AccountOperation::Connecting(
+                    operation,
+                    BrowserConnection::Offered(offer),
+                ));
             }
             account::Event::AccountPreview { operation, result } => {
                 let Some(AccountOperation::Connecting(active, BrowserConnection::Reading(profile))) =

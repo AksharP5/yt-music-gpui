@@ -91,7 +91,7 @@ jobs:
           mkdir -p -m 700 "$TMPDIR"
           bin/test -- --ignored --exact player::tests::idle_player_plays_the_restored_song_from_its_preparation
 
-  # Builds and plays audio on Windows. Sign-in and video are not supported there yet.
+  # Builds and plays audio on Windows. Video is not supported there yet.
   windows:
     runs-on: windows-2025
     defaults:

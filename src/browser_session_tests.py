@@ -1,5 +1,7 @@
+import base64
 from collections.abc import Callable
 from contextlib import closing
+import ctypes
 import json
 import os
 import sqlite3
@@ -16,6 +18,7 @@ helper = {"__name__": "browser_session"}
 exec(compile(sys.stdin.read(), "browser_session.py", "exec"), helper)
 
 
+@unittest.skipIf(sys.platform == "win32", "Linux launchers")
 class LinuxLauncherTests(unittest.TestCase):
     desktop = "org.mozilla.firefox.desktop"
     uri = "https://example.invalid/sign-in"
@@ -459,6 +462,7 @@ class LinuxLauncherTests(unittest.TestCase):
 
 
 class BrowserSessionTests(unittest.TestCase):
+    @unittest.skipIf(sys.platform == "win32", "XDG folders")
     def test_empty_or_relative_config_home_falls_back_to_home(self):
         home = Path("/home/listener")
         for value in ("", "relative"):
@@ -498,7 +502,7 @@ class BrowserSessionTests(unittest.TestCase):
 
     def test_absent_database_is_not_created(self):
         with tempfile.TemporaryDirectory() as temporary:
-            with self.assertRaises(sqlite3.OperationalError):
+            with self.assertRaises((sqlite3.OperationalError, FileNotFoundError)):
                 helper["youtube_cookies"]("Zen", temporary, Path(temporary) / "snapshot")
             self.assertFalse((Path(temporary) / "cookies.sqlite").exists())
 
@@ -538,11 +542,12 @@ connection.close()
                     self.assertEqual([(cookie["name"], cookie["value"], cookie["expires"]) for cookie in cookies],
                                      [("SAPISID", "latest-login", 4102444800), ("SESSION", "session", 0)])
                     self.assertEqual([Path(str(database) + suffix).read_bytes() for suffix in ("", "-wal")], before)
-                    self.assertTrue(all(path.stat().st_mode & 0o077 == 0 for path in Path(snapshot).iterdir()))
+                    if sys.platform != "win32":  # There, the folder's own access rules keep the copy private.
+                        self.assertTrue(all(path.stat().st_mode & 0o077 == 0 for path in Path(snapshot).iterdir()))
                 finally:
                     writer.communicate("q", timeout=5)
 
-    @unittest.skipIf(sys.platform == "darwin", "Linux browser layout and keyring")
+    @unittest.skipUnless(sys.platform == "linux", "Linux browser layout and keyring")
     def test_chromium_default_profile_is_the_last_used_profile(self):
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
@@ -586,7 +591,7 @@ connection.close()
         helper["safe_storage_password"] = lambda application: lookups.append(application) or password
         return lookups
 
-    @unittest.skipIf(sys.platform == "darwin", "Linux browser layout and keyring")
+    @unittest.skipUnless(sys.platform == "linux", "Linux browser layout and keyring")
     def test_chromium_cookies_decrypt_v11_keyring_and_v10_fallback_values(self):
         # Encrypted with `openssl enc -aes-128-cbc` using Chromium's key derivation and IV.
         # v11: keyring password "synthetic-safe-storage"; v10: Chromium's fixed password.
@@ -635,7 +640,7 @@ connection.close()
         path.chmod(0o700)
         return str(path)
 
-    @unittest.skipIf(sys.platform == "darwin", "Linux browser layout and keyring")
+    @unittest.skipUnless(sys.platform == "linux", "Linux browser layout and keyring")
     def test_kde_chromium_key_comes_from_the_network_wallet_when_secret_service_has_none(self):
         keyring_value = b"v11" + bytes.fromhex(
             "17f911b7385fa70e4798db5cb6372e68ddbc329eed3cb9bd5f65b6e36d08947f8a1b6ce029fd87b07591b838f9cafe67")
@@ -656,7 +661,7 @@ connection.close()
                 cookies = helper["youtube_cookies"]("Google Chrome", profile, Path(profile) / "snapshot")
             self.assertEqual([(cookie["name"], cookie["value"]) for cookie in cookies], [("SAPISID", "keyring-sapisid")])
 
-    @unittest.skipIf(sys.platform == "darwin", "Linux keyring")
+    @unittest.skipUnless(sys.platform == "linux", "Linux keyring")
     def test_kde_lookups_finish_inside_the_app_limit_when_secret_service_hangs(self):
         # Scaled down: the app's limit stands in for KEYRING_SECONDS.
         limits = {"KEYRING_SECONDS": 1.5, "KDE_SECRET_SERVICE_SECONDS": 0.5}
@@ -681,7 +686,7 @@ connection.close()
             with self.assertRaisesRegex(ValueError, "^The browser's cookie database is in an unsupported format"):
                 helper["read_chromium_cookies"](database, "chrome")
 
-    @unittest.skipIf(sys.platform == "darwin", "Linux browser layout and keyring")
+    @unittest.skipUnless(sys.platform == "linux", "Linux browser layout and keyring")
     def test_chromium_values_bound_to_another_host_or_key_are_rejected(self):
         keyring_value = b"v11" + bytes.fromhex(
             "17f911b7385fa70e4798db5cb6372e68ddbc329eed3cb9bd5f65b6e36d08947f8a1b6ce029fd87b07591b838f9cafe67")
@@ -692,7 +697,7 @@ connection.close()
                 with self.assertRaisesRegex(ValueError, "decrypt"):
                     helper["youtube_cookies"]("Chromium", profile, Path(profile) / "snapshot")
 
-    @unittest.skipIf(sys.platform == "darwin", "Linux browser layout and keyring")
+    @unittest.skipUnless(sys.platform == "linux", "Linux browser layout and keyring")
     def test_chromium_cookies_before_version_24_have_no_host_prefix(self):
         legacy_value = b"v11" + bytes.fromhex("e4b28f92b6254c10848c12f6856fd5fa")
         with tempfile.TemporaryDirectory() as profile:
@@ -702,7 +707,7 @@ connection.close()
             self.assertEqual([(cookie["name"], cookie["value"]) for cookie in cookies], [("SAPISID", "legacy-sapisid")])
             self.assertEqual(lookups, ["brave"])
 
-    @unittest.skipIf(sys.platform == "darwin", "Linux browser layout and keyring")
+    @unittest.skipUnless(sys.platform == "linux", "Linux browser layout and keyring")
     def test_helium_reads_its_profile_with_the_chromium_safe_storage_key(self):
         keyring_value = b"v11" + bytes.fromhex(
             "17f911b7385fa70e4798db5cb6372e68ddbc329eed3cb9bd5f65b6e36d08947f8a1b6ce029fd87b07591b838f9cafe67")
@@ -772,6 +777,96 @@ connection.close()
             self.keyring(b"synthetic-ardia-storage")
             cookies = helper["youtube_cookies"](profile["browser"], profile["path"], home / "snapshot")
             self.assertEqual([(cookie["name"], cookie["value"]) for cookie in cookies], [("SAPISID", "ardia-sapisid")])
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows browser registrations")
+    def test_windows_offers_a_readable_browser_only_when_the_default_is_not(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary).resolve()
+            edge, helium, firefox, zen = "MSEdgeHTM", "HeliumHTM.AB12", "FirefoxURL-AAAA", "FirefoxURL-BBBB"
+            programs = {edge: "msedge.exe", helium: "chrome.exe", firefox: "firefox.exe", zen: "zen.exe",
+                        "OperaStable": "opera.exe"}
+            for handler, crypt in ((edge, {"app_bound_encrypted_key": "synthetic"}), (helium, {})):
+                root = folder / helper["WINDOWS_CHROMIUM"][handler.partition(".")[0]][1]
+                (root / "Default").mkdir(parents=True)
+                (root / "Local State").write_text(json.dumps({"os_crypt": crypt}))
+            for name, install in (("Mozilla/Firefox", "AAAA"), ("zen", "BBBB")):
+                (folder / name / "music").mkdir(parents=True)
+                (folder / name / "profiles.ini").write_text(
+                    "[Profile0]\nName=Music\nPath=music\nIsRelative=1\n[Profile1]\nName=Other\nPath=other\nIsRelative=1\n")
+                # Another installation has its own default, which must not be picked or block this one.
+                (folder / name / "installs.ini").write_text(f"[{install}]\nDefault=music\n[CCCC]\nDefault=other\n")
+
+            def resolve(default, installed, chosen=""):
+                registry = {"default_link_handler": lambda: default, "installed_link_handlers": lambda: installed,
+                            "link_program": lambda handler: folder / programs[handler]}
+                with unittest.mock.patch.dict(helper, registry), unittest.mock.patch.dict(
+                        os.environ, {"APPDATA": str(folder), "LOCALAPPDATA": str(folder)}):
+                    return helper["windows_browser"](chosen)
+
+            for handler, browser, path in ((firefox, "Firefox", "Mozilla/Firefox/music"), (zen, "Zen", "zen/music"),
+                                           (helium, "Helium", "imput/Helium/User Data/Default")):
+                for chosen in ("", handler):
+                    found = resolve(edge if chosen else handler, [], chosen)
+                    self.assertEqual(found["program"], str(folder / programs[handler]))
+                    self.assertEqual((found["profile"]["browser"], found["profile"]["path"]), (browser, str(folder / path)))
+            offer = resolve(edge, [edge, firefox])
+            self.assertEqual((offer["handler"], offer["browser"]), (firefox, "Firefox"))
+            self.assertIn("Microsoft Edge doesn't let other apps read", offer["reason"])
+            self.assertEqual(resolve("OperaStable", [zen])["browser"], "Zen")
+            with self.assertRaisesRegex(ValueError, "Firefox or Zen"):
+                resolve(edge, [edge])
+
+    def windows_chromium_profile(self, folder, value):
+        """A profile whose key is protected for this Windows user, as Chromium does."""
+        class Blob(ctypes.Structure):
+            _fields_ = [("size", ctypes.c_uint32), ("data", ctypes.c_char_p)]
+        output = Blob()
+        self.assertTrue(ctypes.windll.crypt32.CryptProtectData(
+            ctypes.byref(Blob(32, bytes(range(32)))), None, None, None, None, 1, ctypes.byref(output)))
+        # c_char_p would stop at the first zero byte, so read the blob by its size.
+        key = ctypes.string_at(ctypes.cast(ctypes.byref(output, Blob.data.offset),
+                                           ctypes.POINTER(ctypes.c_void_p))[0], output.size)
+        (folder / "Local State").write_text(json.dumps(
+            {"os_crypt": {"encrypted_key": base64.b64encode(b"DPAPI" + key).decode()}}))
+        profile = folder / "Default"
+        profile.mkdir()
+        database = self.chromium_profile(profile, 24, [(".youtube.com", "", "SAPISID", value, "/", 0)])
+        return profile, database
+
+    # AES-256-GCM of the host's SHA-256 and "windows-sapisid" with key 00..1f and nonce 00..0b,
+    # made with the cryptography package.
+    windows_value = bytes.fromhex(
+        "000102030405060708090a0b7bb0b7456ccd5aad2224450824c85317781f9c1e0d7d51fd5bb6cdca9e03effb7679c098"
+        "c0b661b507c50f84fbee4c34e24551467c387ca1397bd0df30c5ec")
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows DPAPI and CNG")
+    def test_windows_chromium_cookies_decrypt_for_this_user_and_app_bound_ones_are_refused(self):
+        tampered = self.windows_value[:-1] + bytes([self.windows_value[-1] ^ 1])
+        for value, error in ((b"v10" + self.windows_value, None), (b"v10" + tampered, "Could not decrypt"),
+                             (b"v20" + self.windows_value, "doesn't let other apps read")):
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as temporary:
+                profile, _ = self.windows_chromium_profile(Path(temporary), value)
+                read = lambda: helper["youtube_cookies"]("Helium", profile, Path(temporary) / "snapshot")
+                if error:
+                    with self.assertRaisesRegex(ValueError, error):
+                        read()
+                else:
+                    self.assertEqual([(cookie["name"], cookie["value"]) for cookie in read()],
+                                     [("SAPISID", "windows-sapisid")])
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows file sharing")
+    def test_an_open_windows_chromium_browser_asks_to_be_closed(self):
+        create = ctypes.WinDLL("kernel32").CreateFileW
+        create.restype = ctypes.c_void_p
+        with tempfile.TemporaryDirectory() as temporary:
+            profile, database = self.windows_chromium_profile(Path(temporary), b"v10" + self.windows_value)
+            # GENERIC_READ, no sharing, OPEN_EXISTING: how a running Chromium holds its cookies.
+            handle = ctypes.c_void_p(create(str(database), 0x80000000, 0, None, 3, 0, None))
+            try:
+                with self.assertRaisesRegex(ValueError, "Close every Helium window"):
+                    helper["youtube_cookies"]("Helium", profile, Path(temporary) / "snapshot")
+            finally:
+                ctypes.windll.kernel32.CloseHandle(handle)
 
     def test_snapshot_rejects_oversized_database(self):
         with tempfile.TemporaryDirectory() as profile, tempfile.TemporaryDirectory() as snapshot:

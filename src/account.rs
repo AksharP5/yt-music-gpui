@@ -310,8 +310,24 @@ fn refresh_connection(
     Ok((connection, renewed))
 }
 
+fn browser_event(operation: Operation, opened: Result<auth::BrowserHandoff>) -> Event {
+    let result = match opened {
+        Ok(auth::BrowserHandoff::Offer(offer)) => {
+            return Event::BrowserOffered { operation, offer };
+        }
+        Ok(auth::BrowserHandoff::Opened(profile)) => Ok(profile),
+        Err(error) => Err(format!("{error:#}")),
+    };
+    Event::BrowserReady { operation, result }
+}
+
 pub enum Command {
     Connect(Operation),
+    /// Connect with the browser the user accepted instead of the default.
+    ConnectOffered {
+        operation: Operation,
+        offer: auth::BrowserOffer,
+    },
     ReadBrowser {
         operation: Operation,
         profile: auth::BrowserProfile,
@@ -352,6 +368,11 @@ pub enum Event {
     BrowserReady {
         operation: Operation,
         result: Result<auth::BrowserProfile, String>,
+    },
+    /// The default browser can't be read, but this one can.
+    BrowserOffered {
+        operation: Operation,
+        offer: auth::BrowserOffer,
     },
     AccountPreview {
         operation: Operation,
@@ -787,8 +808,12 @@ fn start_with_backend(
             while let Ok(command) = commands.recv_blocking() {
                 let event = match command {
                     Command::Connect(operation) => {
-                        let result = auth::BrowserProfile::open(&operation).map_err(|error| format!("{error:#}"));
-                        Event::BrowserReady { operation, result }
+                        let opened = auth::BrowserProfile::open(&operation, None);
+                        browser_event(operation, opened)
+                    }
+                    Command::ConnectOffered { operation, offer } => {
+                        let opened = auth::BrowserProfile::open(&operation, Some(&offer));
+                        browser_event(operation, opened)
                     }
                     Command::ReadBrowser { operation, profile } => {
                         let result = (|| {

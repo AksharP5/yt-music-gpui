@@ -1771,6 +1771,65 @@ fn browser_open_failure_stays_in_its_sign_in_dialog() -> Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn an_offered_browser_opens_only_after_the_user_accepts_it() -> Result<()> {
+    use super::render::{key, wait_for_presented_frame};
+
+    startup_window(Startup::Guest, async |window, commands, cx| {
+        for dismiss in [true, false] {
+            window
+                .update(cx, |view, window, cx| view.connect_account(window, cx))
+                .unwrap();
+            let account::Command::Connect(operation) = commands.try_recv().unwrap() else {
+                panic!("Expected to start a browser handoff");
+            };
+            window
+                .update(cx, |view, window, cx| {
+                    let offer = serde_json::from_value(json!({
+                        "handler":"SyntheticURL", "browser":"Synthetic browser", "reason":"Synthetic reason"
+                    }))
+                    .unwrap();
+                    view.account_event(
+                        account::Event::BrowserOffered { operation: operation.clone(), offer },
+                        Some(window),
+                        cx,
+                    );
+                })
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+            assert!(
+                commands.is_empty(),
+                "The offered browser opened without consent"
+            );
+            if dismiss {
+                key(window, cx, "escape").await;
+                assert!(operation.is_cancelled());
+                assert!(commands.is_empty());
+                continue;
+            }
+            for press in ["tab", "tab", "enter"] {
+                key(window, cx, press).await;
+            }
+            assert!(matches!(
+                commands.try_recv().unwrap(),
+                account::Command::ConnectOffered { offer, .. } if offer.browser == "Synthetic browser"
+            ));
+        }
+        window
+            .update(cx, |view, _, _| {
+                assert!(matches!(
+                    view.account_operation,
+                    Some(AccountOperation::Connecting(
+                        _,
+                        BrowserConnection::Opening { .. }
+                    ))
+                ));
+            })
+            .unwrap();
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn browser_sign_in_can_be_checked_without_refocusing_the_app() -> Result<()> {
     use super::render::key;
     use super::render::wait_for_presented_frame;
