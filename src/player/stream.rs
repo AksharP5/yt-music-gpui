@@ -268,6 +268,7 @@ pub(super) struct NativeResolver {
     sender: Sender<(u64, Result<ResolvedStream>)>,
     receiver: Receiver<(u64, Result<ResolvedStream>)>,
     target: Option<PreparedTarget>,
+    dispatched_to_prepare: bool,
     generation: Arc<AtomicU64>,
     started: Instant,
 }
@@ -283,6 +284,7 @@ impl NativeResolver {
             sender,
             receiver,
             target: None,
+            dispatched_to_prepare: false,
             generation: Arc::new(AtomicU64::new(0)),
             started: Instant::now(),
         }
@@ -371,6 +373,7 @@ impl NativeResolver {
                 .map_err(|_| anyhow::anyhow!("Native lookup worker stopped"))?;
         }
         self.started = Instant::now();
+        self.dispatched_to_prepare = preparing;
         self.target = Some(target);
         Ok(())
     }
@@ -388,7 +391,7 @@ impl NativeResolver {
             && let Some(target) = self.target.take()
         {
             self.generation.fetch_add(1, Ordering::AcqRel);
-            let worker = if target.preparing {
+            let worker = if self.dispatched_to_prepare {
                 &self.prepare_worker
             } else {
                 &self.play_worker
@@ -2129,5 +2132,50 @@ YtMusicAccountIE._real_extract = extract
             worker.thread.join().unwrap();
         }
         server.join().unwrap();
+    }
+
+    #[test]
+    fn promoted_prepare_timeout_marks_lookup_stalled_using_prepare_worker() {
+        let (commands, _received) = command_channel().unwrap();
+        let lookup = native::Lookup::new().unwrap();
+        let mut native = NativeResolver::new(lookup, commands.wake);
+
+        // Simulate a running prepare_worker that has exceeded BUDGET, with no play_worker.
+        let (requests, _jobs) = mpsc::channel();
+        let busy_since = Arc::new(Mutex::new(Some(
+            Instant::now()
+                .checked_sub(native::BUDGET + Duration::from_secs(1))
+                .unwrap_or_else(Instant::now),
+        )));
+        let thread = thread::spawn(|| {});
+        native.prepare_worker = Some(NativeWorker {
+            requests,
+            busy_since,
+            thread,
+        });
+
+        let mut prep = resolver_target("stalled0002", 1);
+        prep.lane = ResolverLane::Fast;
+        prep.preparing = true;
+        native.start(prep).unwrap();
+        assert!(native.dispatched_to_prepare);
+
+        // Promote the same key to an interactive play; it still runs on prepare_worker.
+        let mut play = resolver_target("stalled0002", 2);
+        play.lane = ResolverLane::Fast;
+        play.preparing = false;
+        native.start(play).unwrap();
+        assert!(native.dispatched_to_prepare);
+
+        native.started = Instant::now()
+            .checked_sub(native::BUDGET + Duration::from_secs(1))
+            .unwrap_or_else(Instant::now);
+        let (target, result, _) = native.finish().expect("promoted lookup must time out");
+        assert_eq!(target.track_id, 2);
+        assert!(result.is_err());
+        assert!(
+            native.lookup.is_paused(),
+            "stalled promoted prepare must trigger lookup cooldown"
+        );
     }
 }

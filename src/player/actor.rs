@@ -351,9 +351,9 @@ pub(super) fn run(
         actor.enable_video(check_video_status);
         check_video_status = false;
         actor.deliver_account_notice();
-        actor.state.write_seek(&mut actor.connection)?;
         ensure!(!core.is_shutdown(), "mpv stopped unexpectedly");
         actor.watch_paused_stream();
+        actor.state.write_seek(&mut actor.connection)?;
         actor.stop_after_failure()?;
         actor.state.sync_loaded_file(&mut actor.connection)?;
         let deadline = actor
@@ -486,6 +486,16 @@ impl Actor<'_> {
             quality: options.quality,
             video: options.video,
         };
+        let pending_play = self.pending_play.take();
+        let same_url = pending_play
+            .as_ref()
+            .is_some_and(|play| play.target.key.url == key.url)
+            || self
+                .current_stream
+                .as_ref()
+                .is_some_and(|stream| stream.key.url == key.url);
+        let pending_stream = pending_play.and_then(|play| play.stream);
+        let current_stream = self.current_stream.take();
         // A reload that skips the fast lookup must not get its stream back.
         // Any other play of the prepared song, such as resuming the restored
         // song partway in, loads the prepared stream under its own ID.
@@ -502,6 +512,17 @@ impl Actor<'_> {
             {
                 (Some((target, stream)), true)
             }
+            NextTrack::Resolved { target, stream } | NextTrack::Appended { target, stream }
+                if same_url
+                    && target.key.quality == options.quality
+                    && target.key.video == options.video =>
+            {
+                // Reloading the current song (e.g. seek during loading or paused expiry
+                // refresh) keeps the already-resolved next song so it does not re-extract.
+                // Demote Appended -> Resolved because loadfile replace clears mpv's playlist.
+                self.next = NextTrack::Resolved { target, stream };
+                (None, false)
+            }
             _ => (None, false),
         };
         // mpv moves to an appended entry only from a file it is playing.
@@ -512,8 +533,6 @@ impl Actor<'_> {
             })
             && state.file_active
             && state.entries.values().any(|entry| *entry == track_id);
-        let pending_stream = self.pending_play.take().and_then(|play| play.stream);
-        let current_stream = self.current_stream.take();
         let already_restarted = prefetched && state.restarted && state.current == Some(track_id);
         state.invalidate_seeks();
         state.restarted = already_restarted;
@@ -553,7 +572,6 @@ impl Actor<'_> {
                 Some(json!(track_id)),
             );
         }
-        self.connection.command(json!(["stop"]), None)?;
         let target = PreparedTarget {
             lane: if options.full_lookup {
                 ResolverLane::Full
@@ -577,6 +595,14 @@ impl Actor<'_> {
                 })
                 .flatten()
         });
+        // Skip ["stop"] when loadfile replace will run immediately so mpv does not
+        // tear down and reopen the audio output between tracks.
+        if !reusable
+            .as_ref()
+            .is_some_and(|stream| stream.opens_at().is_none())
+        {
+            self.connection.command(json!(["stop"]), None)?;
+        }
         if let Some(stream) = reusable {
             self.resolver.cancel();
             self.pending_play = Some(PendingPlay {
@@ -835,6 +861,12 @@ impl Actor<'_> {
             },
         );
         command["flags"] = json!("append");
+        if let Some(options) = command["options"].as_object_mut() {
+            // An appended entry inherits mpv's current pause state and avoids
+            // overwriting media-title with an empty string before Play sets it.
+            options.remove("pause");
+            options.remove("force-media-title");
+        }
         let track_id = target.track_id;
         #[cfg(test)]
         let video_id = stream.key.url.rsplit_once("v=").unwrap().1.to_owned();
@@ -945,16 +977,20 @@ impl Actor<'_> {
             .filter(|_| state.paused && self.pending_play.is_none());
         if paused_track != self.paused_stream.map(|(id, _)| id) {
             self.paused_stream = paused_track.map(|id| {
-                let path = self
-                    .connection
-                    .request(json!(["get_property", "path"]), |value| {
-                        self.state.message(value, self.events)
-                    });
-                let refresh = path
-                    .ok()
+                let refresh = self
+                    .current_stream
                     .as_ref()
-                    .and_then(Value::as_str)
-                    .and_then(stream_refresh_time);
+                    .map(|stream| stream_refresh_time(&stream.url))
+                    .unwrap_or_else(|| {
+                        self.connection
+                            .request(json!(["get_property", "path"]), |value| {
+                                self.state.message(value, self.events)
+                            })
+                            .ok()
+                            .as_ref()
+                            .and_then(Value::as_str)
+                            .and_then(stream_refresh_time)
+                    });
                 (id, refresh)
             });
         }
@@ -1897,10 +1933,20 @@ pub(super) mod tests {
         assert_eq!(commands_sent.len(), 1);
         assert_eq!(commands_sent[0]["command"]["flags"], "append");
         assert_eq!(commands_sent[0]["command"]["options"]["start"], "42.5");
+        assert!(
+            commands_sent[0]["command"]["options"]
+                .get("pause")
+                .is_none()
+        );
+        assert!(
+            commands_sent[0]["command"]["options"]
+                .get("force-media-title")
+                .is_none()
+        );
         assert_eq!(actor.state.upcoming_start, 42.5);
 
         // Acknowledge entry 11 and verify mismatched start reloads the resolved stream
-        // at 0 instead of adopting the 42.5s appended entry.
+        // at 0 directly via loadfile replace without a redundant stop command.
         actor.state.message(
             json!({"request_id": "prepare:2", "error": "success", "data": {"playlist_entry_id": 11}}),
             &events,
@@ -1917,13 +1963,14 @@ pub(super) mod tests {
             )
             .unwrap();
         let reload = drain_socket_commands(&mut mpv);
-        assert_eq!(reload[0]["command"], json!(["stop"]));
-        assert_eq!(reload[1]["command"]["name"], "loadfile");
+        assert_eq!(reload.len(), 1);
+        assert_eq!(reload[0]["command"]["name"], "loadfile");
+        assert_eq!(reload[0]["command"]["flags"], "replace");
         assert_eq!(
-            reload[1]["command"]["url"],
+            reload[0]["command"]["url"],
             "https://rr1.googlevideo.com/audio"
         );
-        assert_eq!(reload[1]["command"]["options"]["start"], "0");
+        assert_eq!(reload[0]["command"]["options"]["start"], "0");
     }
 
     #[test]
@@ -1969,7 +2016,30 @@ pub(super) mod tests {
         let resolved_url = first_load[0]["command"]["url"].as_str().unwrap().to_owned();
         assert!(actor.current_stream.is_some());
 
-        // Seek while still in Playback::Loading (before file-loaded): reuses current_stream.
+        // Seek while still in Playback::Loading (before file-loaded): reuses current_stream
+        // directly via loadfile replace and preserves an already-prepared next track.
+        let next_key = StreamKey {
+            url: "https://music.youtube.com/watch?v=12345678901".into(),
+            quality: AudioQuality::Normal,
+            video: None,
+        };
+        actor.next = NextTrack::Appended {
+            target: PreparedTarget {
+                lane: ResolverLane::Fast,
+                key: next_key.clone(),
+                track_id: 99,
+                start: 0.,
+                preparing: true,
+            },
+            stream: ResolvedStream {
+                key: next_key.clone(),
+                url: "https://rr1.googlevideo.com/next-audio".into(),
+                gain_db: 0.,
+                expires: SystemTime::now() + Duration::from_secs(600),
+                available: None,
+                captions: None,
+            },
+        };
         actor
             .play(
                 2,
@@ -1982,12 +2052,31 @@ pub(super) mod tests {
             )
             .unwrap();
         assert!(actor.pending_play.is_none());
+        assert!(matches!(
+            &actor.next,
+            NextTrack::Resolved { target, stream }
+                if target.key == next_key && stream.url == "https://rr1.googlevideo.com/next-audio"
+        ));
         let seek_load = drain_socket_commands(&mut mpv);
-        assert_eq!(seek_load[0]["command"], json!(["stop"]));
-        assert_eq!(seek_load[1]["command"]["name"], "loadfile");
-        assert_eq!(seek_load[1]["command"]["url"], resolved_url);
-        assert_eq!(seek_load[1]["command"]["options"]["start"], "33.5");
+        assert_eq!(seek_load.len(), 1);
+        assert_eq!(seek_load[0]["command"]["name"], "loadfile");
+        assert_eq!(seek_load[0]["command"]["flags"], "replace");
+        assert_eq!(seek_load[0]["command"]["url"], resolved_url);
+        assert_eq!(seek_load[0]["command"]["options"]["start"], "33.5");
         assert_eq!(actor.state.start, 33.5);
+
+        // Pausing a loaded current_stream reads expiry directly without an IPC round-trip.
+        actor.state.current = Some(2);
+        actor.state.loaded = true;
+        actor.state.file_active = true;
+        actor.state.paused = true;
+        actor.watch_paused_stream();
+        assert_eq!(
+            drain_socket_commands(&mut mpv).len(),
+            0,
+            "watch_paused_stream must not send get_property path when current_stream is known"
+        );
+        assert_eq!(actor.paused_stream.map(|(id, _)| id), Some(2));
 
         // Also reuse pending_play.stream when waiting for available_at.
         let delayed_key = StreamKey {
