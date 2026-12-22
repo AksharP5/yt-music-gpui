@@ -810,6 +810,20 @@ fn opening_playlist_find_reveals_and_focuses_the_field() -> anyhow::Result<()> {
             key(ui.window, ui.cx, "2").await;
             ui.update(|view, _, cx| {
                 assert_eq!(view.playlist_find.as_ref().unwrap().text(cx), "2");
+                view.detail_list.state.scroll_to(gpui::ListOffset {
+                    item_ix: 10,
+                    offset_in_item: px(12.),
+                });
+                cx.notify();
+            });
+            ui.frame().await;
+            // Narrowing the query while scrolled down brings row 0 and the find bar back.
+            key(ui.window, ui.cx, "0").await;
+            ui.update(|view, _, cx| {
+                assert_eq!(view.playlist_find.as_ref().unwrap().text(cx), "20");
+                let top = view.detail_list.state.logical_scroll_top();
+                assert_eq!(top.item_ix, 0, "narrowing while scrolled at {width} px");
+                assert_eq!(top.offset_in_item, px(0.), "narrowing at {width} px");
             });
             key(ui.window, ui.cx, "escape").await;
         }

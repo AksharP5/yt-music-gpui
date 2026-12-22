@@ -3,7 +3,7 @@
 //! the icon's clicks and the shell's messages without another thread.
 
 use crate::media_controls::TrayControls;
-use std::{cell::Cell, io, ptr::null};
+use std::{cell::Cell, io, ptr::null, rc::Rc};
 use windows_sys::{
     Win32::{
         Foundation::{
@@ -18,13 +18,14 @@ use windows_sys::{
             },
             WindowsAndMessaging::{
                 AllowSetForegroundWindow, AppendMenuW, CreateIcon, CreatePopupMenu,
-                CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow,
+                CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, EndMenu,
                 FindWindowW, GWLP_USERDATA, GetSystemMetrics, GetWindowLongPtrW,
-                GetWindowThreadProcessId, HMENU, MF_GRAYED, MF_SEPARATOR, MF_STRING, PostMessageW,
-                RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_MENUDROPALIGNMENT,
-                SetForegroundWindow, SetMenuDefaultItem, SetWindowLongPtrW, TPM_LEFTALIGN,
-                TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP, WM_CLOSE,
-                WM_CONTEXTMENU, WM_NULL, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+                GetWindowThreadProcessId, HMENU, IsWindow, MF_GRAYED, MF_SEPARATOR, MF_STRING,
+                PostMessageW, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON,
+                SM_MENUDROPALIGNMENT, SetForegroundWindow, SetMenuDefaultItem, SetWindowLongPtrW,
+                TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TrackPopupMenuEx,
+                WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_NULL, WNDCLASSW, WS_EX_TOOLWINDOW,
+                WS_OVERLAPPED,
             },
         },
     },
@@ -63,14 +64,23 @@ pub fn size() -> u32 {
 /// Removed from the notification area when dropped.
 pub struct NotificationIcon {
     window: HWND,
-    state: Box<State>,
+    state: Rc<State>,
 }
 
 struct State {
     data: NOTIFYICONDATAW,
     taskbar_created: u32,
     controls: Cell<TrayControls>,
+    menu_open: Cell<bool>,
     requests: async_channel::Sender<Request>,
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        if !self.data.hIcon.is_null() {
+            unsafe { DestroyIcon(self.data.hIcon) };
+        }
+    }
 }
 
 impl NotificationIcon {
@@ -118,10 +128,11 @@ impl NotificationIcon {
         }
         let mut icon = Self {
             window: std::ptr::null_mut(),
-            state: Box::new(State {
+            state: Rc::new(State {
                 data,
                 taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
                 controls: Cell::new(controls),
+                menu_open: Cell::new(false),
                 requests,
             }),
         };
@@ -146,14 +157,11 @@ impl NotificationIcon {
         if icon.window.is_null() {
             return Err(io::Error::last_os_error());
         }
-        icon.state.data.hWnd = icon.window;
-        unsafe {
-            SetWindowLongPtrW(
-                icon.window,
-                GWLP_USERDATA,
-                (&raw const *icon.state) as isize,
-            )
-        };
+        Rc::get_mut(&mut icon.state)
+            .expect("unique before registering window")
+            .data
+            .hWnd = icon.window;
+        unsafe { SetWindowLongPtrW(icon.window, GWLP_USERDATA, Rc::as_ptr(&icon.state) as isize) };
         if !icon.state.register() {
             return Err(io::Error::other(
                 "Windows has no notification area to show the icon in",
@@ -171,10 +179,14 @@ impl Drop for NotificationIcon {
     fn drop(&mut self) {
         unsafe {
             if !self.window.is_null() {
+                // Detach state and end any modal TrackPopupMenuEx loop before destroying the window.
+                SetWindowLongPtrW(self.window, GWLP_USERDATA, 0);
+                if self.state.menu_open.get() {
+                    EndMenu();
+                }
                 Shell_NotifyIconW(NIM_DELETE, &self.state.data);
                 DestroyWindow(self.window);
             }
-            DestroyIcon(self.state.data.hIcon);
         }
     }
 }
@@ -232,8 +244,12 @@ impl State {
     }
 
     fn menu(&self, window: HWND, x: i32, y: i32) {
+        if self.menu_open.replace(true) {
+            return;
+        }
         let menu = self.build_menu();
         if menu.is_null() {
+            self.menu_open.set(false);
             return;
         }
         let align = if unsafe { GetSystemMetrics(SM_MENUDROPALIGNMENT) } != 0 {
@@ -252,10 +268,13 @@ impl State {
                 window,
                 null(),
             );
-            PostMessageW(window, WM_NULL, 0, 0);
+            if IsWindow(window) != FALSE {
+                PostMessageW(window, WM_NULL, 0, 0);
+            }
             DestroyMenu(menu);
             item
         };
+        self.menu_open.set(false);
         match item as usize {
             PLAY_PAUSE_ITEM => self.request(Request::PlayPause),
             NEXT_ITEM => self.request(Request::Next),
@@ -273,10 +292,14 @@ unsafe extern "system" fn procedure(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let state = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *const State;
-    // Set right after the window is created; the state outlives the window.
-    let Some(state) = (unsafe { state.as_ref() }) else {
+    let raw = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *const State;
+    if raw.is_null() {
         return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+    }
+    // Keep State alive across TrackPopupMenuEx's nested modal loop even if NotificationIcon drops.
+    let state = unsafe {
+        Rc::increment_strong_count(raw);
+        Rc::from_raw(raw)
     };
     match message {
         ICON_MESSAGE => match (lparam & 0xffff) as u32 {
@@ -409,6 +432,7 @@ mod tests {
                 can_go_next: true,
                 can_go_previous: false,
             }),
+            menu_open: Cell::new(false),
             requests,
         };
         let inspect = |state: &State| -> Vec<(String, bool, bool)> {

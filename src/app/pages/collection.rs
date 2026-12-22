@@ -221,9 +221,15 @@ impl Music {
                             });
                             if let Some(rows) = next_rows {
                                 view.list_rows = rows;
-                                view.detail_list.reset_rows(view.list_rows.len());
+                                view.detail_list.reset(
+                                    view.list_rows.len()
+                                        + usize::from(view.detail_list.inline_header),
+                                );
                             } else {
                                 view.rebuild_rows();
+                                view.detail_list
+                                    .state
+                                    .scroll_to(gpui::ListOffset::default());
                             }
                         }
                         cx.notify();
