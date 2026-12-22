@@ -828,6 +828,38 @@ impl Music {
         self.notify_playback(cx);
     }
 
+    pub(in crate::app) fn set_audio_device(
+        &mut self,
+        device: Option<AudioDevice>,
+        cx: &mut Context<Self>,
+    ) {
+        self.library.audio_device = device;
+        self.sync_audio_device();
+        self.save_preferences();
+        cx.notify();
+    }
+
+    pub(in crate::app) fn audio_device_connected(&self, device: &AudioDevice) -> bool {
+        self.audio_devices
+            .iter()
+            .any(|found| found.name == device.name)
+    }
+
+    /// Follow the chosen output, falling back to the default while it is disconnected:
+    /// mpv would play nothing to an output that is gone.
+    fn sync_audio_device(&mut self) {
+        let wanted = self
+            .library
+            .audio_device
+            .as_ref()
+            .filter(|device| self.audio_device_connected(device))
+            .map(|device| device.name.clone());
+        if wanted != self.active_audio_device {
+            self.player_command(|player| player.set_audio_device(wanted.as_deref()));
+            self.active_audio_device = wanted;
+        }
+    }
+
     pub(in crate::app) fn set_video_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.apply_video_mode(enabled, enabled, cx);
     }
@@ -1164,6 +1196,10 @@ impl Music {
                 if changed {
                     self.save_preferences();
                 }
+            }
+            PlayerEvent::AudioDevices(devices) => {
+                self.audio_devices = devices;
+                self.sync_audio_device();
             }
             PlayerEvent::Error {
                 track_id,

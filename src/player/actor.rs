@@ -276,10 +276,10 @@ pub(super) fn run(
     #[cfg(test)]
     let connection = match test_socket {
         Some(socket) => MpvConnection::new(socket),
-        None => core.connect(&socket_path)?,
+        None => core.connect(&socket_path, options.audio_device.is_some())?,
     };
     #[cfg(not(test))]
-    let connection = core.connect(&socket_path)?;
+    let connection = core.connect(&socket_path, options.audio_device.is_some())?;
     let mut actor = Actor {
         state: PlaybackState {
             captions_enabled: options.captions,

@@ -14,7 +14,7 @@ use crate::{
     media_controls,
     page_cache::{self, CacheKey, CacheScope, CachedSidebar, PageCache},
     player::{
-        AudioQuality, PlayOptions, PlaybackSpeed, Player, PlayerEvent, PlayerOptions,
+        AudioDevice, AudioQuality, PlayOptions, PlaybackSpeed, Player, PlayerEvent, PlayerOptions,
         VideoAttachment, VideoQuality, VideoStatus,
     },
     playlist_form::{PlaylistForm, PlaylistFormEvent},
@@ -274,6 +274,10 @@ pub struct Music {
     interruption_retry: Option<(u64, f64)>,
     /// The stream reopened because mpv lost the audio output.
     audio_output_reopen: Option<u64>,
+    /// The sound outputs connected now, once mpv has listed them.
+    audio_devices: Vec<AudioDevice>,
+    /// The output mpv was last told to use, or its default.
+    active_audio_device: Option<String>,
     sleep_timer: Option<playback::sleep::SleepTimer>,
     /// The first page has loaded, so playback lookups no longer compete with startup.
     startup_settled: bool,

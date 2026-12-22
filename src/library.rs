@@ -1,5 +1,5 @@
 use crate::catalog::{Collection, Track};
-use crate::player::{AudioQuality, PlaybackSpeed, VideoQuality};
+use crate::player::{AudioDevice, AudioQuality, PlaybackSpeed, VideoQuality};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -48,6 +48,9 @@ pub struct Library {
     pub volume: f64,
     pub muted: bool,
     pub speed: PlaybackSpeed,
+    /// The sound output to play to while it is connected, instead of the system's default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_device: Option<AudioDevice>,
     pub quality: AudioQuality,
     pub video: bool,
     pub video_quality: VideoQuality,
@@ -81,6 +84,7 @@ impl Default for Library {
             volume: 0.,
             muted: false,
             speed: PlaybackSpeed::default(),
+            audio_device: None,
             quality: AudioQuality::default(),
             video: false,
             video_quality: VideoQuality::default(),
@@ -509,7 +513,7 @@ struct SaveRequest {
     not_before: Option<Instant>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Preferences {
     repeat: Repeat,
     autoplay: bool,
@@ -517,6 +521,7 @@ struct Preferences {
     volume: f64,
     muted: bool,
     speed: PlaybackSpeed,
+    audio_device: Option<AudioDevice>,
     quality: AudioQuality,
     video: bool,
     video_quality: VideoQuality,
@@ -537,6 +542,7 @@ impl From<&Library> for Preferences {
             volume: library.volume,
             muted: library.muted,
             speed: library.speed,
+            audio_device: library.audio_device.clone(),
             quality: library.quality,
             video: library.video,
             video_quality: library.video_quality,
@@ -558,6 +564,7 @@ impl Preferences {
         library.volume = self.volume;
         library.muted = self.muted;
         library.speed = self.speed;
+        library.audio_device = self.audio_device;
         library.quality = self.quality;
         library.video = self.video;
         library.video_quality = self.video_quality;

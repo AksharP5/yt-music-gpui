@@ -1,5 +1,5 @@
 use super::stream::ResolvedStream;
-use super::{PlayOptions, PlaybackSpeed, PlayerEvent, PlayerOptions};
+use super::{AudioDevice, PlayOptions, PlaybackSpeed, PlayerEvent, PlayerOptions};
 use crate::os::{AsWaitable, IpcStream, Waitable, Waker};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -303,6 +303,9 @@ impl MpvCore {
                 .to_str()
                 .context("Invalid private playback directory")?,
         )?;
+        if let Some(device) = &options.audio_device {
+            core.set_option(c"audio-device", device)?;
+        }
         if let Some(ao) = &options.audio_output {
             core.set_option(c"ao", ao)?;
         }
@@ -341,7 +344,11 @@ impl MpvCore {
     }
 
     /// Open mpv's control socket and observe the properties the player reports.
-    pub(super) fn connect(&self, socket_path: &Path) -> Result<MpvConnection> {
+    pub(super) fn connect(
+        &self,
+        socket_path: &Path,
+        watch_audio_devices: bool,
+    ) -> Result<MpvConnection> {
         let deadline = Instant::now() + Duration::from_secs(5);
         let socket = loop {
             match IpcStream::connect(socket_path) {
@@ -374,6 +381,9 @@ impl MpvCore {
         }
         // Position observers use 1 + 6n; reserve zero for seekability.
         connection.command(json!(["observe_property", 0, "seekable"]), None)?;
+        if watch_audio_devices {
+            connection.command(observe_audio_devices(), None)?;
+        }
         #[cfg(target_os = "macos")]
         connection.command(json!(["observe_property", 8, "video-params"]), None)?;
         Ok(connection)
@@ -406,6 +416,33 @@ impl Drop for MpvCore {
             (self.api.terminate_destroy)(self.handle.as_ptr());
         }
     }
+}
+
+pub(super) fn observe_audio_devices() -> Value {
+    json!(["observe_property", 9, "audio-device-list"])
+}
+
+/// The outputs of the first audio system mpv would use. It lists each output again
+/// under every other system it supports, and ALSA's many aliases.
+fn audio_devices(list: &Value) -> Vec<AudioDevice> {
+    let devices = || {
+        list.as_array().into_iter().flatten().filter_map(|device| {
+            let name = device["name"].as_str()?;
+            let (system, _) = name.split_once('/')?;
+            let description = device["description"]
+                .as_str()
+                .filter(|text| !text.is_empty());
+            Some((system, name, description.unwrap_or(name)))
+        })
+    };
+    let preferred = devices().next().map(|(system, ..)| system);
+    devices()
+        .filter(|(system, ..)| Some(*system) == preferred)
+        .map(|(_, name, description)| AudioDevice {
+            name: name.to_owned(),
+            description: description.to_owned(),
+        })
+        .collect()
 }
 
 pub(super) fn load_command(url: &str, title: &str, gain_db: f64, options: PlayOptions) -> Value {
@@ -1322,6 +1359,10 @@ impl PlaybackState {
             {
                 let _ = events.send_blocking(PlayerEvent::Speed(speed));
             }
+            return;
+        }
+        if value["name"] == "audio-device-list" {
+            let _ = events.send_blocking(PlayerEvent::AudioDevices(audio_devices(&value["data"])));
             return;
         }
         #[cfg(target_os = "macos")]

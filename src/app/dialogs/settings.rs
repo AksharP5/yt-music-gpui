@@ -12,9 +12,20 @@ pub(in crate::app) enum SettingsSection {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum SettingMenu {
     Speed,
+    AudioDevice,
     AudioQuality,
     VideoQuality,
     SleepTimer,
+}
+
+#[derive(Clone, PartialEq)]
+enum SettingChoice {
+    Speed(PlaybackSpeed),
+    /// `None` follows the system's default output.
+    AudioDevice(Option<AudioDevice>),
+    AudioQuality(AudioQuality),
+    VideoQuality(VideoQuality),
+    SleepTimer(SleepChoice),
 }
 
 const DIALOG_SURFACE: u32 = 0x333333;
@@ -105,27 +116,81 @@ fn toggle_switch(id: &'static str, checked: bool, theme: Theme) -> Stateful<Div>
         )
 }
 
-impl SettingMenu {
-    fn selected_index(self, view: &Music) -> Option<usize> {
-        let library = &view.library;
-        match self {
-            Self::Speed => PlaybackSpeed::ALL
-                .iter()
-                .position(|speed| *speed == library.speed),
-            Self::AudioQuality => AudioQuality::ALL
-                .iter()
-                .position(|quality| *quality == library.quality),
-            Self::VideoQuality => VideoQuality::ALL
-                .iter()
-                .position(|quality| *quality == library.video_quality),
-            Self::SleepTimer => SleepChoice::ALL
-                .iter()
-                .position(|choice| *choice == view.sleep_choice()),
+impl Music {
+    fn setting_choices(&self, menu: SettingMenu) -> Vec<SettingChoice> {
+        match menu {
+            SettingMenu::Speed => PlaybackSpeed::ALL.map(SettingChoice::Speed).to_vec(),
+            SettingMenu::AudioDevice => {
+                // A chosen output that is disconnected stays on the list, as it is used again
+                // once it is back.
+                let chosen = self
+                    .library
+                    .audio_device
+                    .iter()
+                    .filter(|device| !self.audio_device_connected(device));
+                std::iter::once(None)
+                    .chain(self.audio_devices.iter().chain(chosen).cloned().map(Some))
+                    .map(SettingChoice::AudioDevice)
+                    .collect()
+            }
+            SettingMenu::AudioQuality => {
+                AudioQuality::ALL.map(SettingChoice::AudioQuality).to_vec()
+            }
+            SettingMenu::VideoQuality => {
+                VideoQuality::ALL.map(SettingChoice::VideoQuality).to_vec()
+            }
+            SettingMenu::SleepTimer => SleepChoice::ALL.map(SettingChoice::SleepTimer).to_vec(),
         }
     }
-}
 
-impl Music {
+    fn current_setting(&self, menu: SettingMenu) -> SettingChoice {
+        match menu {
+            SettingMenu::Speed => SettingChoice::Speed(self.library.speed),
+            SettingMenu::AudioDevice => {
+                SettingChoice::AudioDevice(self.library.audio_device.clone())
+            }
+            SettingMenu::AudioQuality => SettingChoice::AudioQuality(self.library.quality),
+            SettingMenu::VideoQuality => SettingChoice::VideoQuality(self.library.video_quality),
+            SettingMenu::SleepTimer => SettingChoice::SleepTimer(self.sleep_choice()),
+        }
+    }
+
+    fn setting_label(&self, choice: &SettingChoice) -> String {
+        match choice {
+            SettingChoice::Speed(speed) => format!("{}×", f64::from(*speed)),
+            SettingChoice::AudioDevice(None) => "System default".into(),
+            SettingChoice::AudioDevice(Some(device))
+                if self.audio_devices.is_empty() || self.audio_device_connected(device) =>
+            {
+                device.description.clone()
+            }
+            SettingChoice::AudioDevice(Some(device)) => {
+                format!("{} (disconnected)", device.description)
+            }
+            SettingChoice::AudioQuality(quality) => quality.label().into(),
+            SettingChoice::VideoQuality(quality) => quality.label().into(),
+            SettingChoice::SleepTimer(choice) => choice.label(),
+        }
+    }
+
+    fn choose_setting(&mut self, choice: SettingChoice, cx: &mut Context<Self>) {
+        match choice {
+            SettingChoice::Speed(speed) => self.set_playback_speed(speed, cx),
+            SettingChoice::AudioDevice(device) => self.set_audio_device(device, cx),
+            SettingChoice::AudioQuality(quality) => self.set_audio_quality(quality, cx),
+            SettingChoice::VideoQuality(quality) => self.set_video_quality(quality, cx),
+            SettingChoice::SleepTimer(choice) => self.set_sleep_timer(choice, cx),
+        }
+    }
+
+    /// Where the current choice sits in its menu. A speed set over MPRIS may not be listed.
+    fn setting_index(&self, menu: SettingMenu) -> Option<usize> {
+        let current = self.current_setting(menu);
+        self.setting_choices(menu)
+            .iter()
+            .position(|choice| *choice == current)
+    }
+
     pub(in crate::app) fn schedule_update_check(
         &mut self,
         delay: Duration,
@@ -441,10 +506,8 @@ impl Music {
         };
         let measured_bounds = field_bounds.clone();
         let value = match kind {
-            SettingMenu::Speed => format!("{}×", f64::from(self.library.speed)),
-            SettingMenu::AudioQuality => self.library.quality.label().to_owned(),
-            SettingMenu::VideoQuality => self.library.video_quality.label().to_owned(),
             SettingMenu::SleepTimer => self.sleep_label(),
+            _ => self.setting_label(&self.current_setting(kind)),
         };
         settings_row()
             .flex()
@@ -492,7 +555,7 @@ impl Music {
                         .absolute()
                         .inset_0(),
                     )
-                    .child(value)
+                    .child(div().flex_1().min_w_0().truncate().child(value))
                     .child(icon("back", 18., self.theme.muted).with_transformation(
                         Transformation::rotate(Radians(-std::f32::consts::FRAC_PI_2)),
                     ))
@@ -505,7 +568,10 @@ impl Music {
                             );
                         }
                         view.menu_scroll = ScrollHandle::new();
-                        if let Some(index) = kind.selected_index(view) {
+                        if kind == SettingMenu::AudioDevice {
+                            view.player_command(Player::watch_audio_devices);
+                        }
+                        if let Some(index) = view.setting_index(kind) {
                             view.menu_scroll.scroll_to_item(index);
                             window.focus(&view.settings_selection_focus, cx);
                         } else {
@@ -611,6 +677,7 @@ impl Music {
             }
             SettingsSection::Playback => {
                 content = content
+                    .child(self.setting_row("Audio output", SettingMenu::AudioDevice, cx))
                     .child(self.setting_row("Audio quality", SettingMenu::AudioQuality, cx))
                     .child(self.setting_row("Video quality", SettingMenu::VideoQuality, cx))
                     .child(self.setting_row("Playback speed", SettingMenu::Speed, cx))
@@ -901,19 +968,8 @@ impl Music {
         if let Some(Overlay::SettingChoices(kind, _, field)) = self.overlay_kind() {
             let kind = *kind;
             let field = field.get();
-            let selected = kind.selected_index(self);
-            let choices = match kind {
-                SettingMenu::Speed => PlaybackSpeed::ALL
-                    .map(|speed| format!("{}×", f64::from(speed)))
-                    .to_vec(),
-                SettingMenu::AudioQuality => AudioQuality::ALL
-                    .map(|quality| quality.label().to_owned())
-                    .to_vec(),
-                SettingMenu::VideoQuality => VideoQuality::ALL
-                    .map(|quality| quality.label().to_owned())
-                    .to_vec(),
-                SettingMenu::SleepTimer => SleepChoice::ALL.map(SleepChoice::label).to_vec(),
-            };
+            let selected = self.setting_index(kind);
+            let choices = self.setting_choices(kind);
             let margin = px(24.);
             let menu = div()
                 .id("settings-options")
@@ -936,7 +992,8 @@ impl Music {
                         .spread_radius(px(-2.)),
                 ])
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .children(choices.into_iter().enumerate().map(|(index, label)| {
+                .children(choices.into_iter().enumerate().map(|(index, choice)| {
+                    let label = self.setting_label(&choice);
                     div()
                         .id(("setting-option", index))
                         .tab_index(0)
@@ -944,7 +1001,9 @@ impl Music {
                         // opens by mouse or key, and leaves a hovered one clear.
                         .focus(|row| row.bg(rgb(0x636363)))
                         .px(px(16.))
-                        .h(px(48.))
+                        // An output's long name takes the lines it needs.
+                        .min_h(px(48.))
+                        .py(px(8.))
                         .flex()
                         .items_center()
                         .text_size(px(16.))
@@ -953,23 +1012,10 @@ impl Music {
                             row.track_focus(&self.settings_selection_focus)
                                 .font_weight(FontWeight::BOLD)
                         })
-                        .child(label)
+                        .child(div().flex_1().min_w_0().child(label))
                         .on_click(cx.listener(move |view, _, window, cx| {
                             view.close_settings_menu(window, cx);
-                            match kind {
-                                SettingMenu::Speed => {
-                                    view.set_playback_speed(PlaybackSpeed::ALL[index], cx)
-                                }
-                                SettingMenu::AudioQuality => {
-                                    view.set_audio_quality(AudioQuality::ALL[index], cx)
-                                }
-                                SettingMenu::VideoQuality => {
-                                    view.set_video_quality(VideoQuality::ALL[index], cx)
-                                }
-                                SettingMenu::SleepTimer => {
-                                    view.set_sleep_timer(SleepChoice::ALL[index], cx)
-                                }
-                            }
+                            view.choose_setting(choice.clone(), cx);
                         }))
                 }));
             overlay = overlay.child(self.anchored_menu(
