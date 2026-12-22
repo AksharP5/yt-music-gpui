@@ -25,6 +25,7 @@ pub(in crate::app) enum SongAction {
     Artist,
     Credits,
     Share,
+    SleepTimer,
 }
 
 /// Where the menu opened, beyond the song itself.
@@ -39,6 +40,8 @@ pub(in crate::app) struct MenuPlace<'a> {
     pub card: bool,
     /// The song is this entry of the queue: Up next, or the player bar.
     pub queued: bool,
+    /// The song is the queue's current one, so its menu also controls playback.
+    pub current: bool,
     /// A row of a playlist the account can edit, and which ways it can move.
     pub editable: bool,
     pub move_up: bool,
@@ -114,6 +117,7 @@ pub(in crate::app) fn song_actions(track: &Track, place: MenuPlace<'_>) -> Vec<S
         playable(artist, Artist),
         (!details.unavailable && track.credits_id().is_some()).then_some(Credits),
         playable(true, Share),
+        place.current.then_some(SleepTimer),
     ]
     .into_iter()
     .flatten()
@@ -146,6 +150,7 @@ impl SongAction {
             Self::Artist => ("menu-artist", "Go to artist"),
             Self::Credits => ("menu-credits", "View song credits"),
             Self::Share => ("menu-share", "Share"),
+            Self::SleepTimer => ("menu-sleep", "Sleep timer"),
         }
     }
 }
@@ -284,6 +289,11 @@ impl SongMenu {
                 cx,
             ),
             Share => view.share_track(track, window, cx),
+            SleepTimer => {
+                view.open_overlay(Overlay::Settings, window, cx);
+                view.settings_section = SettingsSection::Playback;
+                view.settings_listed = false;
+            }
         }
     }
 }
@@ -355,6 +365,9 @@ impl Music {
                 signed_in,
                 page_row: index.is_some(),
                 card,
+                current: queued
+                    .as_ref()
+                    .is_some_and(|entry| Some(entry.index) == self.library.queue.index),
                 queued: queued.is_some(),
                 editable: playlist.is_some(),
                 move_up: playlist.as_ref().is_some_and(|row| row.moves[0].is_some()),
@@ -425,6 +438,16 @@ mod tests {
                 Share
             ]
         );
+        // The web has no sleep timer; the YouTube Music app keeps it in the player's menu.
+        let playing = song_actions(
+            &levitating,
+            MenuPlace {
+                current: true,
+                queued: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(playing.last(), Some(&SleepTimer));
         // A Future Nostalgia track on its album page offers its library toggle instead of Like.
         // Played from there, the bar still offers Like.
         let mut track = levitating.clone();

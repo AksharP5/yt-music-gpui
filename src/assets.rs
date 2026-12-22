@@ -193,6 +193,9 @@ impl AssetSource for Assets {
             "menu-share" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/menu-share.svg"
             ))),
+            "menu-sleep" => Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/menu-sleep.svg"
+            ))),
             "menu-delete" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/menu-delete.svg"
             ))),

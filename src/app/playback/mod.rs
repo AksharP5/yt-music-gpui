@@ -3,6 +3,7 @@
 pub(in crate::app) mod desktop;
 pub(in crate::app) mod listening;
 pub(in crate::app) mod queue;
+pub(in crate::app) mod sleep;
 pub(in crate::app) mod transport;
 
 use super::*;
@@ -779,7 +780,11 @@ impl Music {
             &self.ratings,
             &self.listening,
             &scope,
-        );
+        )
+        .filter(|_| {
+            state != PreparationState::Playing
+                || self.sleep_choice() != sleep::SleepChoice::EndOfTrack
+        });
         if let Some(player) = &self.player
             && let Err(error) = player.prepare_next(
                 prepared.map(|(track, _)| track.id.as_str()),
@@ -1392,7 +1397,9 @@ impl Music {
                 }
             }
             PlayerEvent::Ended { track_id } if Some(track_id) == self.active_id => {
-                self.next(true, cx);
+                if !self.sleep_at_track_end(cx) {
+                    self.next(true, cx);
+                }
                 return;
             }
             _ => changed = false,
