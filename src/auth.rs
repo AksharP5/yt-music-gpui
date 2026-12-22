@@ -1184,16 +1184,10 @@ impl BrowserProfile {
         let mut header = HeaderValue::from_str(&cookie).context("Invalid YouTube cookies")?;
         header.set_sensitive(true);
         ensure!(!operation.is_cancelled(), "Account connection cancelled");
-        let client = reqwest::blocking::Client::builder()
-            .user_agent(
-                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36",
-            )
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(15))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+        let client = crate::catalog::shared_client()?;
         let page = client
             .get(ORIGIN)
+            .timeout(Duration::from_secs(15))
             .header("Cookie", header)
             .header("Cache-Control", "no-cache")
             .send()

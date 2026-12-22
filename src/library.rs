@@ -589,16 +589,30 @@ pub struct LibraryWriter {
 }
 
 impl LibraryWriter {
+    #[cfg(test)]
     pub fn new(store: Store) -> (Self, async_channel::Receiver<String>) {
-        Self::with_save(store, Store::save_with_durability)
+        Self::with_save_and_initial(store, None, Store::save_with_durability)
+    }
+
+    pub fn with_initial(store: Store, initial: Library) -> (Self, async_channel::Receiver<String>) {
+        Self::with_save_and_initial(store, Some(initial), Store::save_with_durability)
+    }
+
+    #[cfg(test)]
+    fn with_save(
+        store: Store,
+        save: impl FnMut(&Store, &Library, bool) -> Result<()> + Send + 'static,
+    ) -> (Self, async_channel::Receiver<String>) {
+        Self::with_save_and_initial(store, None, save)
     }
 
     #[expect(
         clippy::expect_used,
         reason = "the app cannot run without this worker, and spawning one fails only when the OS is out of threads"
     )]
-    fn with_save(
+    fn with_save_and_initial(
         store: Store,
+        initial: Option<Library>,
         mut save: impl FnMut(&Store, &Library, bool) -> Result<()> + Send + 'static,
     ) -> (Self, async_channel::Receiver<String>) {
         let queue = Arc::new(SaveQueue::default());
@@ -607,7 +621,7 @@ impl LibraryWriter {
         let worker = std::thread::Builder::new()
             .name("library-writer".into())
             .spawn(move || {
-                let mut current = None;
+                let mut current = initial;
                 let mut needs_sync = false;
                 loop {
                     let (request, closing) = {

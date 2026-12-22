@@ -49,20 +49,31 @@ impl ResumePositions {
         duration: f64,
         completed: bool,
     ) -> bool {
-        if (!resumable(track) && !self.0.contains_key(&format!("{scope}:{}", track.id)))
-            || !seconds.is_finite()
+        let key = format!("{scope}:{}", track.id);
+        if (!resumable(track) && !self.0.contains_key(&key)) || !seconds.is_finite() {
+            return false;
+        }
+        let now = now();
+        let next = if completed {
+            0.
+        } else {
+            normalize(seconds, (duration > 0.).then_some(duration))
+        };
+        // Prune expired completion tombstones so completed episodes do not grow library.json forever.
+        self.0.retain(|existing_key, entry| {
+            existing_key == &key || entry.seconds > 0. || now.saturating_sub(entry.updated_at) < 180
+        });
+        if let Some(existing) = self.0.get(&key)
+            && (existing.seconds - next).abs() < 0.01
+            && now.saturating_sub(existing.updated_at) < 30
         {
             return false;
         }
         self.0.insert(
-            format!("{scope}:{}", track.id),
+            key,
             SavedPosition {
-                seconds: if completed {
-                    0.
-                } else {
-                    normalize(seconds, (duration > 0.).then_some(duration))
-                },
-                updated_at: now(),
+                seconds: next,
+                updated_at: now,
             },
         );
         true
@@ -304,5 +315,30 @@ mod tests {
             );
             assert!(seconds.is_none_or(|seconds| seconds == 0.));
         }
+    }
+
+    #[test]
+    fn resume_positions_skip_unchanged_writes_and_prune_expired_tombstones() {
+        let track: Track = serde_json::from_value(
+            json!({"id":"abcdefghijk","title":"Episode","artist":"Show","details":{"episode":{}}}),
+        )
+        .unwrap();
+        let mut positions = ResumePositions::default();
+        positions.0.insert(
+            "guest:expired0001".into(),
+            SavedPosition {
+                seconds: 0.,
+                updated_at: 1,
+            },
+        );
+        assert!(positions.set("guest", &track, 120., 600., false));
+        assert!(
+            !positions.0.contains_key("guest:expired0001"),
+            "expired zero-second tombstones must be pruned"
+        );
+        assert!(
+            !positions.set("guest", &track, 120., 600., false),
+            "repeating an unchanged position within 30s must not trigger a disk rewrite"
+        );
     }
 }
