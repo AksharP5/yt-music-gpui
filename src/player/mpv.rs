@@ -2422,6 +2422,35 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn outputs_are_listed_once_from_the_audio_system_mpv_prefers() {
+        let mut playback = Playback::new(PlaybackState::default());
+        playback.message(
+            json!({"event":"property-change","name":"audio-device-list","data":[
+                {"name":"auto","description":"Autoselect device"},
+                {"name":"pipewire","description":"Default (pipewire)"},
+                {"name":"pipewire/usb","description":"Headset"},
+                {"name":"pipewire/hdmi","description":""},
+                {"name":"pulse/usb","description":"Headset"},
+                {"name":"alsa/sysdefault:CARD=PCH","description":"HDA Intel PCH"},
+            ]}),
+        );
+        let Ok(PlayerEvent::AudioDevices(devices)) = playback.received.try_recv() else {
+            panic!("missing outputs")
+        };
+        let devices: Vec<_> = devices
+            .iter()
+            .map(|device| (&*device.name, &*device.description))
+            .collect();
+        assert_eq!(
+            devices,
+            [
+                ("pipewire/usb", "Headset"),
+                ("pipewire/hdmi", "pipewire/hdmi")
+            ]
+        );
+    }
+
+    #[test]
     fn subprocess_diagnostics_cannot_enter_playback_errors() {
         let mut playback = Playback::new(PlaybackState {
             desired: Some(1),
