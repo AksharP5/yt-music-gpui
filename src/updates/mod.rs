@@ -11,15 +11,21 @@ mod macos;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use macos::finish_staged_update;
 #[cfg(any(
+    windows,
     all(target_os = "linux", target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod release;
 #[cfg(any(
+    windows,
     all(target_os = "linux", target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod sigstore;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::{finish_staged_update, resume_staged_update};
 
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
@@ -102,6 +108,8 @@ pub enum InstallKind {
     LinuxHome,
     Package,
     MacApp,
+    #[cfg(windows)]
+    WindowsFolder,
     Development,
     Other,
 }
@@ -111,6 +119,10 @@ impl InstallKind {
         let Ok(exe) = std::env::current_exe() else {
             return Self::Other;
         };
+        #[cfg(windows)]
+        if !is_dev_build_path(&exe) && windows::release_folder(&exe).is_some() {
+            return Self::WindowsFolder;
+        }
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
         let has_manifest = home.as_deref().is_some_and(has_safe_home_manifest);
         classify_exe(
@@ -130,6 +142,8 @@ impl InstallKind {
         match self {
             Self::LinuxHome => cfg!(all(target_os = "linux", target_arch = "x86_64")),
             Self::MacApp => cfg!(all(target_os = "macos", target_arch = "aarch64")),
+            #[cfg(windows)]
+            Self::WindowsFolder => true,
             Self::Package | Self::Development | Self::Other => false,
         }
     }
@@ -270,7 +284,8 @@ impl fmt::Display for InstallFailure {
 
 impl std::error::Error for InstallFailure {}
 
-/// Installs an authenticated update for Linux home-folder installs and the macOS app.
+/// Installs an authenticated update for Linux home-folder installs, the macOS app and the
+/// Windows release folder.
 /// Returns `Err` when the installation was left untouched and manual update is needed.
 pub fn install_update(version: Version) -> Result<(), InstallFailure> {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -281,14 +296,19 @@ pub fn install_update(version: Version) -> Result<(), InstallFailure> {
     {
         macos::install_release(version)
     }
+    #[cfg(windows)]
+    {
+        windows::install_release(version)
+    }
     #[cfg(not(any(
+        windows,
         all(target_os = "linux", target_arch = "x86_64"),
         all(target_os = "macos", target_arch = "aarch64")
     )))]
     {
         let _ = version;
         Err(InstallFailure::Other(
-            "Automatic installation is only supported for x86_64 Linux home-folder installs and the Apple silicon Mac app."
+            "Automatic installation is only supported for x86_64 Linux home-folder installs, the Apple silicon Mac app and the x86_64 Windows release folder."
                 .into(),
         ))
     }
@@ -301,58 +321,64 @@ pub fn install_blocker() -> Option<String> {
     {
         macos::install_blocker()
     }
-    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    #[cfg(windows)]
+    {
+        windows::install_blocker()
+    }
+    #[cfg(not(any(windows, all(target_os = "macos", target_arch = "aarch64"))))]
     {
         None
     }
 }
 
-/// Cleans up what earlier updates left beside the app and returns a release whose staged copy
-/// never replaced it.
+/// Returns a release whose staged copy never replaced the app. On macOS, also cleans up what
+/// earlier updates left beside it; Windows does that as it starts.
 pub fn unfinished_update() -> Option<Version> {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
         macos::remove_leftover_updates()
     }
-    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    #[cfg(windows)]
+    {
+        windows::unfinished_update()
+    }
+    #[cfg(not(any(windows, all(target_os = "macos", target_arch = "aarch64"))))]
     {
         None
     }
 }
 
+/// The executable to start again after an update.
 #[cfg(not(target_os = "macos"))]
-pub fn home_install_binary() -> Option<PathBuf> {
+pub fn restart_binary() -> Option<PathBuf> {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
         let home = std::env::var_os("HOME").map(PathBuf::from)?;
         let bin = home.join(".local/bin/yt-music-gpui");
         bin.is_absolute().then_some(bin)
     }
-    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    #[cfg(windows)]
+    {
+        std::env::current_exe().ok()
+    }
+    #[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
     {
         None
     }
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(not(target_os = "macos"))]
 static RELAUNCH_PATH: OnceLock<std::sync::Mutex<Option<PathBuf>>> = OnceLock::new();
 
 #[cfg(not(target_os = "macos"))]
 pub fn request_relaunch(path: PathBuf) {
-    #[cfg(unix)]
-    {
-        let lock = RELAUNCH_PATH.get_or_init(|| std::sync::Mutex::new(None));
-        if let Ok(mut guard) = lock.lock() {
-            *guard = Some(path);
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
+    let lock = RELAUNCH_PATH.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(mut guard) = lock.lock() {
+        *guard = Some(path);
     }
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(not(target_os = "macos"))]
 pub fn take_relaunch() -> Option<PathBuf> {
     RELAUNCH_PATH
         .get()?

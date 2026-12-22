@@ -175,10 +175,6 @@ fn main() {
         eprintln!("Sign-in on this system is coming soon.");
         std::process::exit(1);
     }
-    #[cfg(windows)]
-    if let Err(error) = player::check_libmpv() {
-        exit_on_startup_error(&error);
-    }
     if let Err(error) = video::initialize() {
         exit_on_startup_error(&error);
     }
@@ -200,7 +196,17 @@ fn main() {
         }
     };
     #[cfg(windows)]
-    os::keep_start_menu_shortcut();
+    {
+        // An interrupted update may have moved libmpv, so this comes first.
+        if let Some(exe) = updates::resume_staged_update() {
+            drop(_instance);
+            relaunch(&exe, startup);
+        }
+        if let Err(error) = player::check_libmpv() {
+            exit_on_startup_error(&error);
+        }
+        os::keep_start_menu_shortcut();
+    }
     let _library_lock = dirs::data().map(|directory| match library::lock_directory(&directory) {
         Ok(lock) => lock,
         Err(error) => exit_on_startup_error(&error),
@@ -238,22 +244,34 @@ fn main() {
             cx.quit();
         }
     });
+    #[cfg(windows)]
+    updates::finish_staged_update();
     drop(_library_lock);
     drop(_instance);
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(not(target_os = "macos"))]
     if let Some(exe) = updates::take_relaunch() {
-        use std::os::unix::process::CommandExt;
-        let mut command = std::process::Command::new(&exe);
-        if startup == app::Startup::Guest {
-            command.arg("--guest");
-        }
-        let error = command.exec();
-        eprintln!(
-            "Could not restart into updated binary {}: {error}",
-            exe.display()
-        );
-        std::process::exit(1);
+        relaunch(&exe, startup);
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn relaunch(exe: &std::path::Path, startup: app::Startup) -> ! {
+    let mut command = std::process::Command::new(exe);
+    if startup == app::Startup::Guest {
+        command.arg("--guest");
+    }
+    #[cfg(unix)]
+    let error = std::os::unix::process::CommandExt::exec(&mut command);
+    #[cfg(windows)]
+    let error = match command.spawn() {
+        Ok(_) => std::process::exit(0),
+        Err(error) => error,
+    };
+    eprintln!(
+        "Could not restart into updated binary {}: {error}",
+        exe.display()
+    );
+    std::process::exit(1);
 }
 
 #[cfg(test)]
