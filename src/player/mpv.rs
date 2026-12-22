@@ -297,6 +297,7 @@ impl MpvCore {
         }
         core.set_option(c"volume", &options.volume.clamp(0., 100.).to_string())?;
         core.set_option(c"speed", &f64::from(options.speed).to_string())?;
+        core.set_option(c"af", &options.equalizer.filter())?;
         core.set_option(
             c"input-ipc-server",
             socket

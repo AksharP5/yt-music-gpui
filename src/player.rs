@@ -18,6 +18,7 @@ use std::{
 };
 
 mod actor;
+mod equalizer;
 mod mpv;
 #[cfg(windows)]
 pub(crate) use mpv::check_libmpv;
@@ -30,6 +31,7 @@ mod ytdlp;
 use actor::run;
 #[cfg(all(test, unix))]
 pub(crate) use actor::tests::check_restored_video_seek;
+pub use equalizer::Equalizer;
 use mpv::SeekRequest;
 pub(crate) use stream::CONNECTION_FAILED;
 use stream::{PreparedTarget, ResolverLane, StreamKey};
@@ -226,6 +228,7 @@ pub struct PlayerOptions {
     pub initial_video: Option<VideoQuality>,
     pub volume: f64,
     pub speed: PlaybackSpeed,
+    pub equalizer: Equalizer,
     pub audio_output: Option<String>,
     pub audio_device: Option<String>,
     pub captions: bool,
@@ -240,6 +243,7 @@ impl Default for PlayerOptions {
             initial_video: None,
             volume: 60.,
             speed: PlaybackSpeed::default(),
+            equalizer: Equalizer::default(),
             audio_output: None,
             audio_device: None,
             captions: false,
@@ -642,6 +646,9 @@ impl Player {
     }
     pub fn set_speed(&self, speed: PlaybackSpeed) -> Result<()> {
         self.command(json!(["set_property", "speed", f64::from(speed)]))
+    }
+    pub fn set_equalizer(&self, equalizer: Equalizer) -> Result<()> {
+        self.command(json!(["af", "set", equalizer.filter()]))
     }
     /// Report the sound outputs, now and on every change. A player that starts with a
     /// chosen output already does.
@@ -2318,6 +2325,10 @@ os.kill(os.getpid(), signal.SIGSTOP)
             true,
             "{version}"
         );
+        for equalizer in Equalizer::ALL {
+            let reply = request(json!(["af", "set", equalizer.filter()]));
+            assert_eq!(reply["error"], "success", "{version}: {equalizer:?}");
+        }
         assert_eq!(
             request(json!(["get_property", "media-title"]))["data"],
             "Synthetic silence",
