@@ -383,8 +383,8 @@ exec(sys.argv.pop(1))
              'captions': {'captionTracks': [{'baseUrl': 'https://www.youtube.com/api/timedtext?lang=en',
                                              'languageCode': 'en', 'kind': None}],
                           'audioTracks': [{'defaultCaptionTrackIndex': 0}]}},
-            {'urls': None}, {'urls': None},
-            {'urls': None, 'connection_failed': True},
+            {'urls': None, 'failure': None}, {'urls': None, 'failure': None},
+            {'urls': None, 'failure': 'connection'},
             {'urls': ['https://rr1.googlevideo.com/video', 'https://rr1.googlevideo.com/audio?itag=251&call=5'],
              'loudness': None, 'captions': None},
         ])

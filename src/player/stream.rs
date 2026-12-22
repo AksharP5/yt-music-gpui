@@ -41,6 +41,20 @@ impl std::fmt::Display for AgeRestricted {
 
 impl std::error::Error for AgeRestricted {}
 
+/// YouTube serves this network, often a VPN, only to signed-in people.
+#[derive(Debug)]
+pub(super) struct BotCheck;
+
+impl std::fmt::Display for BotCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "YouTube won't play music for guests on this network. Sign in, or turn off your VPN if you use one.",
+        )
+    }
+}
+
+impl std::error::Error for BotCheck {}
+
 /// YouTube Music's loudness normalization, as its web player computes it
 /// (base.js for youtube.player.web_20261110): a track louder than the target
 /// is turned down to it, a quieter one is never boosted. The selected format's
