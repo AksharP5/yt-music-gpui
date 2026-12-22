@@ -31,6 +31,8 @@ const ANIMATION_BYTES: usize = 16 * 1024 * 1024;
 const ANIMATION_FRAMES: usize = 256;
 const WORKERS: usize = 16;
 const REPLAY_TIMEOUT: Duration = Duration::from_secs(3);
+#[cfg(any(target_os = "macos", windows))]
+const SQUARE_TIMEOUT: Duration = Duration::from_secs(6);
 // The workers share one client, and so one HTTP/2 connection and TLS handshake
 // per image host. Streams are cheap on that connection, so 16 workers load a page
 // of artwork faster than 8 without opening more sockets; 24 and 32 were no faster.
@@ -722,11 +724,10 @@ fn download(request: reqwest::blocking::RequestBuilder) -> anyhow::Result<Vec<u8
 /// The encoded art at `url`, sized to cover a `side` pixel square, for system
 /// surfaces that decode it themselves.
 #[cfg(any(target_os = "macos", windows))]
-pub(crate) fn download_square(
-    client: &reqwest::blocking::Client,
-    url: &str,
-    side: u32,
-) -> anyhow::Result<Vec<u8>> {
+pub(crate) fn download_square(url: &str, side: u32) -> anyhow::Result<Vec<u8>> {
+    let client = CLIENT
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("Artwork HTTP client unavailable"))?;
     let mut failure = anyhow::anyhow!("Artwork has no source");
     for source in sources(
         url,
@@ -735,7 +736,8 @@ pub(crate) fn download_square(
             height: side,
         },
     ) {
-        match artwork_url(&source).and_then(|url| download(client.get(url))) {
+        match artwork_url(&source).and_then(|url| download(client.get(url).timeout(SQUARE_TIMEOUT)))
+        {
             Ok(bytes) => return Ok(bytes),
             Err(error) => failure = error,
         }

@@ -21,7 +21,7 @@ use std::{
     ptr::NonNull,
     sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
     thread,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 #[derive(PartialEq, Eq)]
@@ -187,18 +187,10 @@ pub(super) fn serve(
             let _ = thread::Builder::new()
                 .name("media-artwork".into())
                 .spawn(move || {
-                    let client = reqwest::blocking::Client::builder()
-                        .redirect(reqwest::redirect::Policy::none())
-                        .connect_timeout(Duration::from_secs(3))
-                        .timeout(Duration::from_secs(6))
-                        .build()
-                        .ok();
-                    let Some(client) = client else { return };
                     // SAFETY: process-wide singleton documented for use from any thread.
                     let center = unsafe { MPNowPlayingInfoCenter::defaultCenter() };
                     while let Some(next_url) = next_artwork_url(&rx, &worker_slot) {
-                        let Ok(bytes) =
-                            crate::artwork::download_square(&client, &next_url, ARTWORK_SIDE)
+                        let Ok(bytes) = crate::artwork::download_square(&next_url, ARTWORK_SIDE)
                         else {
                             let mut guard =
                                 worker_slot.lock().unwrap_or_else(PoisonError::into_inner);
