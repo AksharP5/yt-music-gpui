@@ -984,6 +984,7 @@ impl Music {
                 "menu-artist" | "menu-show" => Some("menu-artist"),
                 "menu-credits" => Some("menu-credits"),
                 "menu-share" => Some("menu-share"),
+                "menu-sleep" => Some("menu-sleep"),
                 "menu-episode" | "menu-chapters" => Some("description"),
                 _ => None,
             },

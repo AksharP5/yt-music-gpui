@@ -274,6 +274,7 @@ pub struct Music {
     interruption_retry: Option<(u64, f64)>,
     /// The stream reopened because mpv lost the audio output.
     audio_output_reopen: Option<u64>,
+    sleep_timer: Option<playback::sleep::SleepTimer>,
     /// The first page has loaded, so playback lookups no longer compete with startup.
     startup_settled: bool,
     history_track: Option<u64>,

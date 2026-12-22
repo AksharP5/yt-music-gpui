@@ -1,6 +1,8 @@
 //! Settings sections, controls, and selection menus.
 
 use super::{super::*, overlay_surface};
+use crate::app::playback::sleep::SleepChoice;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum SettingsSection {
     General,
@@ -12,6 +14,7 @@ pub(in crate::app) enum SettingMenu {
     Speed,
     AudioQuality,
     VideoQuality,
+    SleepTimer,
 }
 
 const DIALOG_SURFACE: u32 = 0x333333;
@@ -103,7 +106,8 @@ fn toggle_switch(id: &'static str, checked: bool, theme: Theme) -> Stateful<Div>
 }
 
 impl SettingMenu {
-    fn selected_index(self, library: &Library) -> Option<usize> {
+    fn selected_index(self, view: &Music) -> Option<usize> {
+        let library = &view.library;
         match self {
             Self::Speed => PlaybackSpeed::ALL
                 .iter()
@@ -114,6 +118,9 @@ impl SettingMenu {
             Self::VideoQuality => VideoQuality::ALL
                 .iter()
                 .position(|quality| *quality == library.video_quality),
+            Self::SleepTimer => SleepChoice::ALL
+                .iter()
+                .position(|choice| *choice == view.sleep_choice()),
         }
     }
 }
@@ -437,6 +444,7 @@ impl Music {
             SettingMenu::Speed => format!("{}×", f64::from(self.library.speed)),
             SettingMenu::AudioQuality => self.library.quality.label().to_owned(),
             SettingMenu::VideoQuality => self.library.video_quality.label().to_owned(),
+            SettingMenu::SleepTimer => self.sleep_label(),
         };
         settings_row()
             .flex()
@@ -497,7 +505,7 @@ impl Music {
                             );
                         }
                         view.menu_scroll = ScrollHandle::new();
-                        if let Some(index) = kind.selected_index(&view.library) {
+                        if let Some(index) = kind.selected_index(view) {
                             view.menu_scroll.scroll_to_item(index);
                             window.focus(&view.settings_selection_focus, cx);
                         } else {
@@ -605,7 +613,8 @@ impl Music {
                 content = content
                     .child(self.setting_row("Audio quality", SettingMenu::AudioQuality, cx))
                     .child(self.setting_row("Video quality", SettingMenu::VideoQuality, cx))
-                    .child(self.setting_row("Playback speed", SettingMenu::Speed, cx));
+                    .child(self.setting_row("Playback speed", SettingMenu::Speed, cx))
+                    .child(self.setting_row("Sleep timer", SettingMenu::SleepTimer, cx));
             }
             SettingsSection::About => {
                 enum AboutUpdateAction {
@@ -892,7 +901,7 @@ impl Music {
         if let Some(Overlay::SettingChoices(kind, _, field)) = self.overlay_kind() {
             let kind = *kind;
             let field = field.get();
-            let selected = kind.selected_index(&self.library);
+            let selected = kind.selected_index(self);
             let choices = match kind {
                 SettingMenu::Speed => PlaybackSpeed::ALL
                     .map(|speed| format!("{}×", f64::from(speed)))
@@ -903,6 +912,7 @@ impl Music {
                 SettingMenu::VideoQuality => VideoQuality::ALL
                     .map(|quality| quality.label().to_owned())
                     .to_vec(),
+                SettingMenu::SleepTimer => SleepChoice::ALL.map(SleepChoice::label).to_vec(),
             };
             let margin = px(24.);
             let menu = div()
@@ -955,6 +965,9 @@ impl Music {
                                 }
                                 SettingMenu::VideoQuality => {
                                     view.set_video_quality(VideoQuality::ALL[index], cx)
+                                }
+                                SettingMenu::SleepTimer => {
+                                    view.set_sleep_timer(SleepChoice::ALL[index], cx)
                                 }
                             }
                         }))

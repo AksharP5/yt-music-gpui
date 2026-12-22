@@ -556,6 +556,7 @@ impl Music {
             active_id: None,
             interruption_retry: None,
             audio_output_reopen: None,
+            sleep_timer: None,
             startup_settled: false,
             history_track: None,
             listening: playback::listening::ListeningState::default(),

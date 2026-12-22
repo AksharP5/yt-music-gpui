@@ -329,12 +329,12 @@ fn typing_in_playlist_find_leaves_playback_and_navigation_alone() -> anyhow::Res
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn settings_dropdown_arrows_start_at_the_selected_option() -> anyhow::Result<()> {
-    use crate::app::{Music, SettingsSection};
+    use crate::app::{Music, SettingsSection, playback::sleep::SleepChoice};
     use crate::player::{AudioQuality, PlaybackSpeed, VideoQuality};
 
     type SelectedIndex = fn(&Music) -> usize;
     check_cache_window(async |mut ui| {
-        let choices: [(_, _, _, _, SelectedIndex); 3] = [
+        let choices: [(_, _, _, _, SelectedIndex); 4] = [
             ("Audio quality", 3, 1, 2, |view| {
                 AudioQuality::ALL
                     .iter()
@@ -351,6 +351,12 @@ fn settings_dropdown_arrows_start_at_the_selected_option() -> anyhow::Result<()>
                 PlaybackSpeed::ALL
                     .iter()
                     .position(|choice| *choice == view.library.speed)
+                    .unwrap()
+            }),
+            ("Sleep timer", 6, 0, 7, |view| {
+                SleepChoice::ALL
+                    .iter()
+                    .position(|choice| *choice == view.sleep_choice())
                     .unwrap()
             }),
         ];

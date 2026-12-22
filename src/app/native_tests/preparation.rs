@@ -425,3 +425,56 @@ async fn until(cx: &mut AsyncApp, stage: &str, mut reached: impl FnMut(&mut Asyn
             .await;
     }
 }
+
+#[test]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn the_sleep_timer_stops_at_the_end_of_the_track_and_pauses_when_time_is_up() -> Result<()> {
+    use crate::app::playback::sleep::SleepChoice;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            let (player, stopped) = crate::player::tests::record_stops();
+            super::isolate_playback(view);
+            view.account = None;
+            view.player = Some(player);
+            let songs = watch(&["aaaaaaaaaaa", "bbbbbbbbbbb"], None, None).queue;
+            view.library.queue.replace(songs, 0);
+            view.play_current(cx);
+            view.watch_pending = None;
+            let track_id = view.active_id.unwrap();
+            view.player_event(
+                PlayerEvent::Started {
+                    track_id,
+                    paused: false,
+                    captions: false,
+                },
+                cx,
+            );
+            let upcoming = |view: &crate::app::Music| {
+                view.player.as_ref().unwrap().next_preparation().is_some()
+            };
+            assert!(upcoming(view));
+
+            view.set_sleep_timer(SleepChoice::EndOfTrack, cx);
+            assert!(!upcoming(view), "mpv would play on into the next song");
+            view.set_sleep_timer(SleepChoice::Off, cx);
+            assert!(upcoming(view));
+
+            view.set_sleep_timer(SleepChoice::Minutes(5), cx);
+            view.sleep_minute(1, cx);
+            assert!(!view.playback.is_paused());
+            assert_eq!(view.sleep_label(), "1 min left");
+            view.sleep_minute(0, cx);
+            assert!(view.playback.is_paused());
+            assert_eq!(view.sleep_choice(), SleepChoice::Off);
+
+            view.toggle_play(cx);
+            view.set_sleep_timer(SleepChoice::EndOfTrack, cx);
+            view.player_event(PlayerEvent::Ended { track_id }, cx);
+            assert!(stopped());
+            assert_eq!(view.playback, Playback::Stopped);
+            assert_eq!(view.library.queue.index, Some(0));
+            assert_eq!(view.sleep_choice(), SleepChoice::Off);
+        });
+    })
+}
