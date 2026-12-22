@@ -1,6 +1,6 @@
 //! MPRIS over the D-Bus session bus.
 
-use super::{Event, PlaybackStatus, Published, State, tray::Tray};
+use super::{Event, PlaybackStatus, Published, State, TrayControls, tray::Tray};
 use crate::{library::Repeat, player::PlaybackSpeed};
 use anyhow::Result;
 use std::{
@@ -123,14 +123,17 @@ pub(super) fn serve(
                 published.in_tray,
             )
         };
+        let tray_controls = TrayControls::from_state(&state);
         if in_tray != tray.is_some() {
             tray = in_tray
-                .then(|| Tray::show(tray_events.clone()))
+                .then(|| Tray::show(tray_events.clone(), tray_controls))
                 .transpose()
                 .unwrap_or_else(|error| {
                     eprintln!("Could not show the tray icon: {error}");
                     None
                 });
+        } else if let Some(tray) = &mut tray {
+            tray.update(tray_controls);
         }
         let properties = properties(&state);
         let changed: HashMap<_, _> = properties

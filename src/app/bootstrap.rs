@@ -595,6 +595,8 @@ impl Music {
             idle_quit: None,
             #[cfg(windows)]
             notification_icon: None,
+            #[cfg(target_os = "macos")]
+            menu_bar: None,
             update_install_kind: InstallKind::detect(),
             update_status: UpdateStatus::Idle,
             update_dismissed: None,
