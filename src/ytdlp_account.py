@@ -26,6 +26,8 @@ DENO_SHA256 = "e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609"
 DENO_SIZE = 41963064
 # deno-aarch64-apple-darwin.zip, bundled in the macOS app.
 DENO_MACOS_SHA256 = "9f0bf660393da2eaff044cdc7444cb08c73f235849b61d224d825a194ce7c98e"
+# deno-x86_64-pc-windows-msvc.zip, bundled in the Windows archive.
+DENO_WINDOWS_SHA256 = "cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf"
 
 # The cookie jar is capped at 128 KiB when the app reads it from the browser.
 _MAX_CREDENTIALS = 256 * 1024

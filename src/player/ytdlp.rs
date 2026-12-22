@@ -145,11 +145,10 @@ fn deno_arguments(command: &mut Command, path: Option<&OsStr>) {
     // Only Deno: yt-dlp runs it without file, process or network permissions.
     // Bun and QuickJS get full access, and Node's permission model can still
     // be escaped by player code, so YouTube's player JavaScript never runs there.
-    let deno = if cfg!(windows) {
-        deno_on_path(path)
-    } else {
-        private_tool("deno")
-    };
+    let mut deno = private_tool("deno");
+    if cfg!(windows) {
+        deno = deno.or_else(|| deno_on_path(path));
+    }
     match deno {
         Some(deno) => {
             let mut runtime = OsString::from("deno:");
@@ -185,8 +184,8 @@ fn send_credentials(input: Arc<ChildStdin>, credentials: &ExtractorCredentials) 
 }
 
 fn python_interpreter(ytdlp: &Path) -> Result<Command> {
-    if let Some(python) = bundled_python(ytdlp) {
-        return Ok(Command::new(python));
+    if let Some(command) = bundled_python_command(ytdlp) {
+        return Ok(command);
     }
     let mut header = [0; 1024];
     let count = File::open(ytdlp)?.read(&mut header)?;
@@ -525,6 +524,11 @@ fn trusted_tool(path: &Path, top: &Path, owner: u32) -> bool {
 #[cfg(unix)]
 const PACKAGE_HELPERS: &str = "/usr/lib/yt-music-gpui";
 
+#[cfg(unix)]
+const PYTHON: &str = "python/bin/python3";
+#[cfg(windows)]
+const PYTHON: &str = "python/python.exe";
+
 // Each install prefers the helpers it shipped, whose versions it pins: the
 // release installer's copies in HOME, or the copies bundled with the running
 // executable. Builds without bundled helpers fall back to the package's.
@@ -558,11 +562,47 @@ pub(crate) fn private_tool(name: &str) -> Option<PathBuf> {
         .map(|(path, ..)| path)
 }
 
+/// The helpers the Windows archive ships in `helpers` beside the executable.
+/// Whoever can change that folder can change the app, so only links are refused.
+#[cfg(windows)]
+pub(crate) fn private_tool(name: &str) -> Option<PathBuf> {
+    bundled_tool(&std::env::current_exe().ok()?, name)
+}
+
+#[cfg(windows)]
+fn bundled_tool(exe: &Path, name: &str) -> Option<PathBuf> {
+    let helpers = exe
+        .parent()
+        .filter(|directory| directory.is_absolute())?
+        .join("helpers");
+    // Only yt-dlp is not an executable: the bundled Python runs its zipapp.
+    let path = match name {
+        "deno" => helpers.join("deno.exe"),
+        _ => helpers.join(name),
+    };
+    let is_real = |entry: &Path, kind: fn(&fs::Metadata) -> bool| {
+        fs::symlink_metadata(entry).is_ok_and(|metadata| kind(&metadata))
+    };
+    (is_real(&path, fs::Metadata::is_file)
+        && path
+            .ancestors()
+            .skip(1)
+            .take_while(|directory| directory.starts_with(&helpers))
+            .all(|directory| is_real(directory, fs::Metadata::is_dir)))
+    .then_some(path)
+}
+
 /// The Python inside the running macOS app, never a copy in the home folder.
 #[cfg(target_os = "macos")]
 pub(crate) fn app_python() -> Option<PathBuf> {
     let (resources, _) = bundled_helpers(&std::env::current_exe().ok()?)?;
-    private_tool("python/bin/python3").filter(|python| python.starts_with(&resources))
+    private_tool(PYTHON).filter(|python| python.starts_with(&resources))
+}
+
+/// The Python in the running Windows app's folder.
+#[cfg(windows)]
+pub(crate) fn app_python() -> Option<PathBuf> {
+    private_tool(PYTHON)
 }
 
 // Where the running executable's own helpers live, by platform layout, and the
@@ -587,17 +627,40 @@ fn bundled_helpers(exe: &Path) -> Option<(PathBuf, PathBuf)> {
     (exe == b"/usr/bin/yt-music-gpui").then(|| (PACKAGE_HELPERS.into(), "/".into()))
 }
 
-// macOS has no Python new enough for yt-dlp, so the app bundles one beside its
-// zipapp. Any other yt-dlp runs with the interpreter its shebang names.
+// macOS has no Python new enough for yt-dlp and Windows has none, so their apps
+// bundle one beside the zipapp. Any other yt-dlp runs with the interpreter its
+// shebang names.
 fn bundled_python(ytdlp: &Path) -> Option<PathBuf> {
-    let python = private_tool("python/bin/python3")?;
-    (python.ancestors().nth(3) == ytdlp.parent()).then_some(python)
+    #[cfg(windows)]
+    let python = app_python()?;
+    #[cfg(unix)]
+    let python = private_tool(PYTHON)?;
+    (python == ytdlp.parent()?.join(PYTHON)).then_some(python)
+}
+
+/// The root certificates in the Windows app's folder. Windows downloads most public roots,
+/// YouTube's included, only when its own TLS code first needs them. Python and libmpv read
+/// its store as it is, so on a new PC they trust no YouTube certificate.
+#[cfg(windows)]
+pub(super) fn bundled_roots() -> Option<PathBuf> {
+    private_tool("cacert.pem")
+}
+
+fn bundled_python_command(ytdlp: &Path) -> Option<Command> {
+    #[cfg_attr(unix, expect(unused_mut, reason = "only Windows adds roots"))]
+    let mut command = Command::new(bundled_python(ytdlp)?);
+    #[cfg(windows)]
+    if std::env::var_os("SSL_CERT_FILE").is_none()
+        && let Some(roots) = bundled_roots()
+    {
+        command.env("SSL_CERT_FILE", roots);
+    }
+    Some(command)
 }
 
 fn ytdlp_command(ytdlp: &Path) -> Command {
-    let mut command = match bundled_python(ytdlp) {
-        Some(python) => {
-            let mut command = Command::new(python);
+    let mut command = match bundled_python_command(ytdlp) {
+        Some(mut command) => {
             command.args(["-I", "-B"]).arg(ytdlp);
             command
         }
@@ -611,12 +674,6 @@ fn ytdlp_command(ytdlp: &Path) -> Command {
         .env_remove("PYTHONPATH")
         .env_remove("PYTHONUSERBASE");
     command
-}
-
-/// Windows builds bundle no helpers yet, so yt-dlp and Deno come from PATH.
-#[cfg(windows)]
-pub(crate) fn private_tool(_: &str) -> Option<PathBuf> {
-    None
 }
 
 fn deno_on_path(path: Option<&OsStr>) -> Option<PathBuf> {
@@ -642,6 +699,8 @@ pub(crate) fn find_ytdlp() -> Result<PathBuf> {
         return Ok(path.clone());
     }
     private_tool("yt-dlp")
+        // Windows can't run the zipapp without the bundled Python.
+        .filter(|path| cfg!(unix) || bundled_python(path).is_some())
         .into_iter()
         .chain(
             std::env::var_os("PATH")
@@ -774,6 +833,41 @@ pub(super) mod tests {
                 .all(|runtime| runtime == "deno" || runtime.starts_with("deno:")),
             "{runtimes:?}"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_helpers_come_from_the_folder_beside_the_executable_and_never_a_link() {
+        let app = tempfile::Builder::new()
+            .prefix("Music de Sofia é-")
+            .tempdir()
+            .unwrap();
+        let exe = app.path().join("yt-music-gpui.exe");
+        let helpers = app.path().join("helpers");
+        fs::create_dir_all(helpers.join("python")).unwrap();
+        for file in ["yt-dlp", "deno.exe", "python/python.exe"] {
+            assert_eq!(bundled_tool(&exe, file.trim_end_matches(".exe")), None);
+            fs::write(helpers.join(file), []).unwrap();
+        }
+        assert_eq!(bundled_tool(&exe, "yt-dlp"), Some(helpers.join("yt-dlp")));
+        assert_eq!(bundled_tool(&exe, "deno"), Some(helpers.join("deno.exe")));
+        assert_eq!(
+            bundled_tool(&exe, PYTHON),
+            Some(helpers.join("python/python.exe"))
+        );
+        // A relative executable would look in the working directory.
+        assert_eq!(bundled_tool(Path::new("yt-music-gpui.exe"), "yt-dlp"), None);
+
+        let elsewhere = app.path().join("elsewhere");
+        fs::rename(&helpers, &elsewhere).unwrap();
+        let junction = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&helpers, &elsewhere])
+            .output()
+            .unwrap();
+        assert!(junction.status.success());
+        assert!(helpers.join("yt-dlp").is_file());
+        assert_eq!(bundled_tool(&exe, "yt-dlp"), None);
     }
 
     #[cfg(windows)]

@@ -6,11 +6,14 @@
 
 Bundles yt-music-gpui.exe next to the exact pinned LGPL libmpv-2.dll from
 .github/actions/setup/action.yml, along with the project and third-party
-licenses. Fails if the libmpv archive checksum does not match or if
-libmpv-2.dll was not built as LGPL.
+licenses. `helpers` holds the reviewed yt-dlp zipapp, Deno, a Python to run
+yt-dlp with and the root certificates Python and libmpv need. Fails if a download
+does not match its pinned SHA-256 or if libmpv-2.dll was not built as LGPL.
+Downloads are kept in target/windows-downloads.
 """
 
 import argparse
+import ast
 import hashlib
 import os
 import re
@@ -28,6 +31,15 @@ LIBMPV_URL_TEMPLATE = (
 LIBMPV_SOURCE_TEMPLATE = (
     "https://github.com/mpv-player/mpv/archive/refs/tags/{version}.tar.gz"
 )
+# python.org's embeddable CPython for x86-64.
+PYTHON_VERSION = "3.14.11"
+PYTHON_URL = (
+    f"https://www.python.org/ftp/python/{PYTHON_VERSION}/python-{PYTHON_VERSION}-embed-amd64.zip"
+)
+PYTHON_SHA256 = "52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964"
+# Mozilla's root certificates as a PEM file. A new PC's certificate store lacks YouTube's.
+CACERT_URL = "https://curl.se/ca/cacert-2026-12-03.pem"
+CACERT_SHA256 = "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12"
 
 
 def sha256_file(path: Path) -> str:
@@ -51,6 +63,30 @@ def pinned_libmpv(root: Path) -> tuple[str, str]:
     return match.group(1), match.group(2)
 
 
+def helper_pins(root: Path) -> dict[str, str]:
+    """The yt-dlp and Deno pins every platform shares."""
+    source = ast.parse((root / "src/ytdlp_account.py").read_text(encoding="utf-8"))
+    return {
+        node.targets[0].id: ast.literal_eval(node.value)
+        for node in source.body
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+    }
+
+
+def download(root: Path, url: str, expected_sha256: str) -> Path:
+    cached = root / "target/windows-downloads" / expected_sha256
+    if cached.is_file() and sha256_file(cached) == expected_sha256:
+        return cached
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    with urllib.request.urlopen(url) as response:
+        data = response.read()
+    actual = hashlib.sha256(data).hexdigest()
+    if actual != expected_sha256:
+        sys.exit(f"{url} has SHA-256 {actual}, expected {expected_sha256}")
+    cached.write_bytes(data)
+    return cached
+
+
 def resolve_libmpv_zip(
     root: Path, version: str, expected_sha256: str, explicit: Path | None
 ) -> Path:
@@ -62,26 +98,49 @@ def resolve_libmpv_zip(
             sys.exit(f"{explicit} has SHA-256 {actual}, expected {expected_sha256}")
         return explicit
 
-    archive_name = f"libmpv-{version}-x86_64-w64-mingw32-lgpl.zip"
-    candidates = []
     if runner_temp := os.environ.get("RUNNER_TEMP"):
-        candidates.append(Path(runner_temp) / archive_name)
-    cached = root / "target/windows-downloads" / expected_sha256
-    candidates.append(cached)
-
-    for candidate in candidates:
+        candidate = Path(runner_temp) / f"libmpv-{version}-x86_64-w64-mingw32-lgpl.zip"
         if candidate.is_file() and sha256_file(candidate) == expected_sha256:
             return candidate
+    return download(root, LIBMPV_URL_TEMPLATE.format(version=version), expected_sha256)
 
-    url = LIBMPV_URL_TEMPLATE.format(version=version)
-    cached.parent.mkdir(parents=True, exist_ok=True)
-    with urllib.request.urlopen(url) as response:
-        data = response.read()
-    actual = hashlib.sha256(data).hexdigest()
-    if actual != expected_sha256:
-        sys.exit(f"{url} has SHA-256 {actual}, expected {expected_sha256}")
-    cached.write_bytes(data)
-    return cached
+
+def stage_helpers(root: Path, helpers: Path) -> str:
+    """Fills `helpers` and returns its part of LIBRARIES.txt."""
+    pins = helper_pins(root)
+    ytdlp_url = (
+        f"https://github.com/yt-dlp/yt-dlp/releases/download/{pins['REVIEWED_VERSION']}/yt-dlp"
+    )
+    deno_url = (
+        f"https://github.com/denoland/deno/releases/download/v{pins['DENO_VERSION']}/"
+        "deno-x86_64-pc-windows-msvc.zip"
+    )
+    helpers.mkdir()
+    shutil.copyfile(download(root, ytdlp_url, pins["REVIEWED_SHA256"]), helpers / "yt-dlp")
+    with zipfile.ZipFile(download(root, deno_url, pins["DENO_WINDOWS_SHA256"])) as archive:
+        if archive.namelist() != ["deno.exe"]:
+            sys.exit("The Deno archive must hold only deno.exe")
+        archive.extract("deno.exe", helpers)
+    with zipfile.ZipFile(download(root, PYTHON_URL, PYTHON_SHA256)) as archive:
+        archive.extractall(helpers / "python")
+    shutil.copyfile(download(root, CACERT_URL, CACERT_SHA256), helpers / "cacert.pem")
+    return (
+        "\n"
+        "The helpers folder holds these programs and certificates, unmodified:\n"
+        "\n"
+        f"yt-dlp {pins['REVIEWED_VERSION']}: LICENSE-YT-DLP\n"
+        f"  {ytdlp_url}\n"
+        f"  SHA-256: {pins['REVIEWED_SHA256']}\n"
+        f"Deno {pins['DENO_VERSION']}: LICENSE-DENO, LICENSE-V8 and NOTICE-DENO\n"
+        f"  {deno_url}\n"
+        f"  SHA-256: {pins['DENO_WINDOWS_SHA256']}\n"
+        f"Python {PYTHON_VERSION}: LICENSE-PYTHON\n"
+        f"  {PYTHON_URL}\n"
+        f"  SHA-256: {PYTHON_SHA256}\n"
+        "Mozilla's root certificates: MPL-2.0, https://mozilla.org/MPL/2.0/\n"
+        f"  {CACERT_URL}\n"
+        f"  SHA-256: {CACERT_SHA256}\n"
+    )
 
 
 def verify_lgpl(dll_bytes: bytes) -> None:
@@ -161,19 +220,29 @@ def main() -> None:
     shutil.copy2(exe, stage / "yt-music-gpui.exe")
     (stage / "libmpv-2.dll").write_bytes(dll_bytes)
     (stage / "LICENSE-LIBMPV.LGPL").write_bytes(lgpl_bytes)
+    helpers_notice = stage_helpers(root, stage / "helpers")
     (stage / "LIBRARIES.txt").write_text(
-        libraries_notice(mpv_version, mpv_sha256, dll_sha256),
+        libraries_notice(mpv_version, mpv_sha256, dll_sha256) + helpers_notice,
         encoding="utf-8",
     )
     for notice in [*sorted(root.glob("LICENSE*")), root / "NOTICE", root / "assets/fonts/OFL.txt"]:
         shutil.copy2(notice, stage / notice.name)
+    for notice in ["LICENSE-DENO", "LICENSE-V8", "NOTICE-DENO", "LICENSE-YT-DLP"]:
+        shutil.copy2(root / "packaging" / notice, stage / notice)
+    shutil.copy2(stage / "helpers/python/LICENSE.txt", stage / "LICENSE-PYTHON")
 
     zip_name = f"yt-music-gpui-{version}-x86_64-windows.zip"
     zip_path = dist / zip_name
     zip_path.unlink(missing_ok=True)
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as out:
-        for entry in sorted(stage.iterdir(), key=lambda path: path.name):
-            out.write(entry, arcname=entry.name)
+    with zipfile.ZipFile(zip_path, "w") as out:
+        files = {
+            path.relative_to(stage).as_posix(): path for path in stage.rglob("*") if path.is_file()
+        }
+        for name, path in sorted(files.items()):
+            # A fixed date and origin, so the same inputs give the same archive.
+            entry = zipfile.ZipInfo(name)
+            entry.create_system = 0
+            out.writestr(entry, path.read_bytes(), zipfile.ZIP_DEFLATED, compresslevel=9)
 
     digest = sha256_file(zip_path)
     (dist / f"{zip_name}.sha256").write_text(f"{digest}  {zip_name}\n", encoding="utf-8")
