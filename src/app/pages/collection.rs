@@ -663,7 +663,7 @@ impl Music {
             heading = heading.child(
                 div()
                     .w(relative(
-                        1. + 0.08 * roboto_share(&title, title_size, window),
+                        1. + 0.08 * self.roboto_share(&title, title_size, window),
                     ))
                     .text_size(px(title_size))
                     .line_height(relative(1.2))
@@ -1453,9 +1453,28 @@ impl Music {
     }
 }
 
-/// How much of a bold `title`'s width Roboto draws, rather than the system
-/// fonts it falls back to for scripts it doesn't cover.
-fn roboto_share(title: &str, size: f32, window: &Window) -> f32 {
+impl Music {
+    /// How much of a bold `title`'s width Roboto draws, rather than the system
+    /// fonts it falls back to for scripts it doesn't cover.
+    fn roboto_share(&self, title: &str, size: f32, window: &Window) -> f32 {
+        if title.is_ascii() {
+            return 1.;
+        }
+        let bits = size.to_bits();
+        if let Some((cached_title, cached_bits, share)) =
+            self.detail_list.roboto_share_cache.borrow().as_ref()
+            && *cached_bits == bits
+            && cached_title == title
+        {
+            return *share;
+        }
+        let share = compute_roboto_share(title, size, window);
+        *self.detail_list.roboto_share_cache.borrow_mut() = Some((title.to_owned(), bits, share));
+        share
+    }
+}
+
+fn compute_roboto_share(title: &str, size: f32, window: &Window) -> f32 {
     let font = Font {
         weight: FontWeight::BOLD,
         ..roboto()

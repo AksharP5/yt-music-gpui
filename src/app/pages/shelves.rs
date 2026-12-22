@@ -139,6 +139,12 @@ fn measure_shelf_height(
         size,
         widths,
         |text, weight| {
+            // Every ASCII glyph in Roboto is <= 1 em wide, so short ASCII strings
+            // are guaranteed to fit on one line without calling the text shaper.
+            let max_ascii_width = text.len() as f32 * size.text_size;
+            if text.is_ascii() && max_ascii_width <= (size.width - 38.).max(0.) {
+                return max_ascii_width;
+            }
             let run = TextRun {
                 len: text.len(),
                 font: Font { weight, ..roboto() },
@@ -863,7 +869,7 @@ impl Music {
                     }
                 }
             }
-        } else {
+        } else if self.detail_list.has_grid_shelf {
             let header = usize::from(self.detail_list.inline_header);
             for (row_index, row) in self.list_rows.iter().enumerate() {
                 let shelf_index = match *row {

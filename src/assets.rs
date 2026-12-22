@@ -230,18 +230,31 @@ impl Asset for HeaderLogo {
 }
 
 /// Roboto's weights as separate faces: GPUI draws a variable font only at its
-/// default weight. These are the weights the interface asks for, plus the bold
-/// Roboto Mono the keyboard shortcut sheet draws its keys in.
-pub const FONTS: [&[u8]; 4] = [
+/// default weight. Roboto Mono is loaded lazily when the keyboard shortcut sheet opens.
+pub const FONTS: [&[u8]; 3] = [
     include_bytes!("../assets/fonts/Roboto-Regular.ttf"),
     include_bytes!("../assets/fonts/Roboto-Medium.ttf"),
     include_bytes!("../assets/fonts/Roboto-Bold.ttf"),
-    include_bytes!("../assets/fonts/RobotoMono-Bold.ttf"),
 ];
+
+const ROBOTO_MONO_BOLD: &[u8] = include_bytes!("../assets/fonts/RobotoMono-Bold.ttf");
 
 pub fn load_fonts(cx: &App) -> anyhow::Result<()> {
     cx.text_system()
         .add_fonts(FONTS.iter().map(|font| Cow::Borrowed(*font)).collect())
+}
+
+pub fn ensure_mono_font(cx: &App) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static LOADED: AtomicBool = AtomicBool::new(false);
+    if !LOADED.swap(true, Ordering::AcqRel)
+        && let Err(error) = cx
+            .text_system()
+            .add_fonts(vec![Cow::Borrowed(ROBOTO_MONO_BOLD)])
+    {
+        LOADED.store(false, Ordering::Release);
+        eprintln!("Could not load Roboto Mono font: {error:#}");
+    }
 }
 
 /// Roboto, falling back to the Noto Sans CJK face Chrome on Linux picks for the

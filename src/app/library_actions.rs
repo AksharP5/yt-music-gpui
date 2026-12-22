@@ -24,6 +24,27 @@ impl Music {
         }
     }
 
+    pub(super) fn overlay_ratings_from(&mut self, first_shelf: usize) {
+        if self.sync.rating_edits.is_empty() {
+            return;
+        }
+        let sync = &self.sync;
+        let ratings = &self.ratings;
+        for track in self
+            .page
+            .shelves
+            .iter_mut()
+            .skip(first_shelf)
+            .flat_map(|shelf| &mut shelf.items)
+            .filter_map(|item| match item {
+                Item::Track(track) if sync.rating_edits.contains_key(&track.id) => Some(track),
+                _ => None,
+            })
+        {
+            track.details.rating = ratings.get(&track.id).copied();
+        }
+    }
+
     fn apply_ratings(&mut self, matches: impl Fn(&str, &sync::SyncState) -> bool) {
         let sync = &self.sync;
         let ratings = &self.ratings;

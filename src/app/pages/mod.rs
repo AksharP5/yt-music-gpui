@@ -279,6 +279,8 @@ pub(in crate::app) struct ListViewportSnapshot {
 pub(in crate::app) struct DetailList {
     pub(in crate::app) state: ListState,
     pub(in crate::app) inline_header: bool,
+    pub(in crate::app) has_grid_shelf: bool,
+    pub(in crate::app) roboto_share_cache: std::cell::RefCell<Option<(String, u32, f32)>>,
     pub(in crate::app) episode_focus: VirtualListFocus,
     pub(in crate::app) viewport_snapshot: ListViewportSnapshot,
     artist_about: Option<artist::ArtistAbout>,
@@ -295,6 +297,8 @@ impl DetailList {
         Self {
             state: ListState::new(0, ListAlignment::Top, px(DETAIL_OVERDRAW)),
             inline_header: false,
+            has_grid_shelf: false,
+            roboto_share_cache: std::cell::RefCell::new(None),
             episode_focus: VirtualListFocus::default(),
             viewport_snapshot: ListViewportSnapshot::default(),
             artist_about: None,
