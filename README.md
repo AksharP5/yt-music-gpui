@@ -11,6 +11,7 @@ A fast, native YouTube Music client for Linux, macOS and Windows, built with Rus
 - Keeps playing after you close the window (on macOS, click the Dock icon or use the menu bar icon for Play/Pause, Next, Previous, Show and Quit; on Linux with MPRIS, launch again, middle-click the tray icon to play/pause, or use its menu; on Windows, click the notification area icon or use its menu) and picks up where you left off after a restart, including window position and size.
 - Responsive down to a 360x480 window (432x480 on macOS, where the window buttons sit in the header), with keyboard shortcuts and system media controls (MPRIS on Linux, Now Playing in Control Center on macOS, System Media Transport Controls on Windows).
 - Volume levelled between songs like the YouTube Music website (needs mpv 0.38 or newer).
+- Sleep timer, equalizer presets and a choice of audio output in **Settings > Playback**.
 
 Measured on real hardware, an Arch Linux desktop (Intel Core i5-14400F, NVIDIA RTX 5060, Hyprland on Wayland), with a release build of [commit `f641e57`](https://github.com/AksharP5/yt-music-gpui/commit/f641e579b5d69843dc18e30f82f4c0c30c053acf) in guest mode with a fresh profile:
 
