@@ -1170,7 +1170,7 @@ fn a_quick_click_on_repeat_shows_its_new_label() -> anyhow::Result<()> {
         });
         ui.frame().await;
         let (repeat, away) = (
-            point(px(1280. - 127.), px(800. - 37.)),
+            point(px(1280. - 171.), px(800. - 37.)),
             point(px(640.), px(300.)),
         );
         let shown = async |ui: &mut NativeWindow<'_>| {
@@ -1402,8 +1402,8 @@ fn the_narrow_player_bars_controls_button_names_itself() -> anyhow::Result<()> {
             cx.notify();
         });
         ui.frame().await;
-        // Right of it: the bar's 16px edge, the player page toggle and the group's gap.
-        ui.hover(point(px(1000. - 78.), px(700. - 36.))).await;
+        // Right of it: the bar's 16px edge, the player page toggle, the mini player's button and the gaps.
+        ui.hover(point(px(1000. - 122.), px(700. - 36.))).await;
         ui.cx
             .background_executor()
             .timer(std::time::Duration::from_millis(800))
@@ -1431,7 +1431,7 @@ fn a_quick_click_on_more_player_controls_shows_no_late_tooltip() -> anyhow::Resu
             cx.notify();
         });
         ui.frame().await;
-        let more = point(px(1000. - 78.), px(700. - 36.));
+        let more = point(px(1000. - 122.), px(700. - 36.));
         ui.hover(more).await;
         ui.click(more, MouseButton::Left);
         ui.frame().await;
@@ -1452,9 +1452,9 @@ fn captions_toggle_directly_from_compact_and_full_player_bars() -> anyhow::Resul
     check_cache_window(async |mut ui| {
         for (width, right, bottom) in [
             (935., 126., 32.),
-            (936., 130., 36.),
-            (1149., 130., 36.),
-            (1150., 174., 36.),
+            (936., 174., 36.),
+            (1149., 174., 36.),
+            (1150., 218., 36.),
         ] {
             ui.update(|view, win, cx| {
                 win.resize(size(px(width), px(700.)));
@@ -2398,7 +2398,7 @@ fn captions_tooltip_describes_the_toggle_action() -> anyhow::Result<()> {
             cx.notify();
         });
         ui.frame().await;
-        let captions = point(px(1150. - 174.), px(700. - 36.));
+        let captions = point(px(1150. - 218.), px(700. - 36.));
         for (expected_hint, expected_after) in [("Show captions", true), ("Hide captions", false)] {
             ui.cx.update(|cx| cx.global_mut::<ShownHint>().0 = None);
             ui.hover(point(px(10.), px(10.))).await;

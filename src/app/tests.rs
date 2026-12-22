@@ -793,21 +793,21 @@ fn the_window_reopens_on_its_display_sized_to_fit_or_centered_without_it() {
 
 #[test]
 fn the_saved_window_survives_a_restart_and_a_missing_or_damaged_record_is_ignored() {
-    use super::lifecycle::{SavedWindow, read_saved_window, write_saved_window};
+    use super::lifecycle::{SavedWindow, WINDOW_FILE, read_saved_window, write_saved_window};
     use gpui::{Bounds, point, size};
 
     let directory = tempfile::tempdir().unwrap();
     let directory = directory.path().join("new");
-    assert_eq!(read_saved_window(&directory), None);
+    assert_eq!(read_saved_window(&directory, WINDOW_FILE), None);
 
     let saved = SavedWindow {
         display: Some("monitor".into()),
         bounds: Bounds::new(point(px(140.), px(90.)), size(px(1100.), px(720.))),
         maximized: true,
     };
-    write_saved_window(&directory, &saved).unwrap();
-    assert_eq!(read_saved_window(&directory), Some(saved));
+    write_saved_window(&directory, WINDOW_FILE, &saved).unwrap();
+    assert_eq!(read_saved_window(&directory, WINDOW_FILE), Some(saved));
 
-    std::fs::write(directory.join("window.json"), "{").unwrap();
-    assert_eq!(read_saved_window(&directory), None);
+    std::fs::write(directory.join(WINDOW_FILE), "{").unwrap();
+    assert_eq!(read_saved_window(&directory, WINDOW_FILE), None);
 }

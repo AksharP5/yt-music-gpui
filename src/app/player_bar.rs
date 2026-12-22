@@ -230,7 +230,7 @@ fn thumb_control(
         }))
 }
 
-fn transport_control(
+pub(super) fn transport_control(
     name: &'static str,
     label: &'static str,
     available: bool,
@@ -272,7 +272,8 @@ fn side_width(width: f32, captions_width: f32) -> f32 {
     } else if width < COMPACT_BELOW {
         241.
     } else {
-        280. + captions_width
+        // The web's 280, and room for the mini player's button.
+        328. + captions_width
     }
 }
 
@@ -932,6 +933,16 @@ impl Music {
                                         })),
                                 )
                             })
+                            .when(!narrow, |group| {
+                                group.child(control(
+                                    "mini-player",
+                                    "mini-player",
+                                    "Mini player",
+                                    theme,
+                                    cx,
+                                    |_, _, cx| mini_player::toggle(cx.entity(), cx),
+                                ))
+                            })
                             .child(
                                 icon_button(
                                     "player-page-toggle",
@@ -974,6 +985,50 @@ impl Music {
             .into_any_element()
     }
 
+    /// The current song's art, filling a square.
+    pub(super) fn square_art(&mut self, edge: f32) -> AnyElement {
+        let song = self.player_bar_song();
+        let wide = song.is_none()
+            && (self
+                .library
+                .queue
+                .current()
+                .is_some_and(|track| track.details.wide_thumbnail)
+                || self
+                    .current_watch()
+                    .and_then(|watch| watch.current.as_ref())
+                    .is_some_and(|issued| issued.details.wide_thumbnail));
+        match self
+            .player_bar_thumbnail(song)
+            .and_then(|url| self.artwork.get(&url, size(px(edge), px(edge))))
+        {
+            // A video's frame keeps its shape inside the square, as the web's video does.
+            Some(image) => img(image)
+                .size_full()
+                .object_fit(if wide {
+                    ObjectFit::Contain
+                } else {
+                    ObjectFit::Cover
+                })
+                .into_any_element(),
+            None => div().into_any_element(),
+        }
+    }
+
+    /// The second line where there is no room for a full byline.
+    pub(super) fn status_or_artists(&self) -> String {
+        match self.playback {
+            Playback::Loading { .. } => "Loading track…".to_owned(),
+            Playback::Loaded {
+                paused: false,
+                buffering: true,
+            } => "Buffering…".to_owned(),
+            _ => self
+                .player_bar_song()
+                .map_or_else(|| self.current_artists(), |song| song.artist.clone()),
+        }
+    }
+
     /// The web's bar below 616px: the art, the title over the artist, Play and Next, and a
     /// 1px progress line along the top. The whole bar opens the player page.
     ///
@@ -1002,41 +1057,8 @@ impl Music {
                 .map_or(0., |(_, seconds)| seconds),
         );
         let track = self.library.queue.current().cloned();
-        let song = self.player_bar_song();
-        let wide = song.is_none()
-            && (track
-                .as_ref()
-                .is_some_and(|track| track.details.wide_thumbnail)
-                || self
-                    .current_watch()
-                    .and_then(|watch| watch.current.as_ref())
-                    .is_some_and(|issued| issued.details.wide_thumbnail));
-        let edge = size(px(48.), px(48.));
-        let art = match self
-            .player_bar_thumbnail(song)
-            .and_then(|url| self.artwork.get(&url, edge))
-        {
-            // A video's frame keeps its shape inside the square, as the web's video does.
-            Some(image) => img(image)
-                .size_full()
-                .object_fit(if wide {
-                    ObjectFit::Contain
-                } else {
-                    ObjectFit::Cover
-                })
-                .into_any_element(),
-            None => div().into_any_element(),
-        };
-        let byline = match self.playback {
-            Playback::Loading { .. } => "Loading track…".to_owned(),
-            Playback::Loaded {
-                paused: false,
-                buffering: true,
-            } => "Buffering…".to_owned(),
-            _ => self
-                .player_bar_song()
-                .map_or_else(|| self.current_artists(), |song| song.artist.clone()),
-        };
+        let art = self.square_art(48.);
+        let byline = self.status_or_artists();
         let title = track.map(|track| track.title).unwrap_or_default();
         let line = |fill: Hsla, width: f32| {
             div()
@@ -1478,8 +1500,8 @@ mod tests {
         assert_eq!(super::side_width(935., 48.), 148.);
         assert_eq!(super::side_width(936., 0.), 241.);
         assert_eq!(super::side_width(1149., 48.), 241.);
-        assert_eq!(super::side_width(1150., 0.), 280.);
-        assert_eq!(super::side_width(1150., 48.), 328.);
+        assert_eq!(super::side_width(1150., 0.), 328.);
+        assert_eq!(super::side_width(1150., 48.), 376.);
     }
 
     #[test]

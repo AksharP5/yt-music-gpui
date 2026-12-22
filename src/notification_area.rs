@@ -302,7 +302,11 @@ unsafe extern "system" fn procedure(
     };
     match message {
         ICON_MESSAGE => match (lparam & 0xffff) as u32 {
-            NIN_SELECT | KEY_SELECT => state.request(Request::Show),
+            NIN_SELECT | KEY_SELECT => {
+                // The mini player would otherwise keep the window that opens next from taking the focus.
+                unsafe { SetForegroundWindow(window) };
+                state.request(Request::Show);
+            }
             WM_CONTEXTMENU => {
                 // Version 4 puts the anchor's screen coordinates in wparam.
                 let x = (wparam & 0xffff) as u16 as i16;

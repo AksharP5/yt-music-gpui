@@ -26,6 +26,7 @@ actions!(
         Repeat,
         Minimize,
         Zoom,
+        MiniPlayer,
         ToggleFullScreen,
         CloseWindow,
         OpenReadme,
@@ -49,9 +50,10 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &Shuffle, cx| menu_command(MenuCommand::Shuffle, cx));
     cx.on_action(|_: &Repeat, cx| menu_command(MenuCommand::Repeat, cx));
     cx.on_action(|_: &Minimize, cx| with_window(cx, |window, _| window.minimize_window()));
-    cx.on_action(|_: &Zoom, cx| with_window(cx, |window, _| window.zoom_window()));
+    cx.on_action(|_: &Zoom, cx| with_main_window(cx, |window, _| window.zoom_window()));
+    cx.on_action(|_: &MiniPlayer, cx| menu_command(MenuCommand::MiniPlayer, cx));
     cx.on_action(|_: &ToggleFullScreen, cx| {
-        with_window(cx, |window, _| window.toggle_fullscreen())
+        with_main_window(cx, |window, _| window.toggle_fullscreen())
     });
     // As its close button does: the app keeps playing, and the Dock opens it again.
     cx.on_action(|_: &CloseWindow, cx| with_window(cx, crate::app::close_window));
@@ -95,6 +97,8 @@ pub fn init(cx: &mut App) {
             MenuItem::action("Minimize", Minimize),
             MenuItem::action("Zoom", Zoom),
             MenuItem::separator(),
+            MenuItem::action("Mini Player", MiniPlayer),
+            MenuItem::separator(),
             MenuItem::action("Close", CloseWindow),
         ]),
         Menu::new("Help").items([
@@ -124,9 +128,19 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-up", VolumeUp, Some("Music")),
         KeyBinding::new("cmd-down", VolumeDown, Some("Music")),
         KeyBinding::new("cmd-m", Minimize, None),
+        KeyBinding::new("cmd-shift-m", MiniPlayer, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
         KeyBinding::new("cmd-w", CloseWindow, None),
     ]
+}
+
+/// The mini player keeps its size.
+fn with_main_window(cx: &mut App, action: impl FnOnce(&mut gpui::Window, &mut App) + 'static) {
+    with_window(cx, |window, cx| {
+        if window.root::<crate::app::Music>().flatten().is_some() {
+            action(window, cx);
+        }
+    });
 }
 
 /// The app has one window; it is the one to act on even before the app becomes active.
@@ -168,6 +182,7 @@ mod tests {
             ("cmd-up", "app_menu::VolumeUp"),
             ("cmd-down", "app_menu::VolumeDown"),
             ("cmd-m", "app_menu::Minimize"),
+            ("cmd-shift-m", "app_menu::MiniPlayer"),
             ("ctrl-cmd-f", "app_menu::ToggleFullScreen"),
             ("cmd-w", "app_menu::CloseWindow"),
         ] {

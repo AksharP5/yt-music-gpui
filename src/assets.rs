@@ -115,6 +115,9 @@ impl AssetSource for Assets {
             "fullscreen" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/fullscreen.svg"
             ))),
+            "mini-player" => Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/mini-player.svg"
+            ))),
             "exit-fullscreen" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/exit-fullscreen.svg"
             ))),

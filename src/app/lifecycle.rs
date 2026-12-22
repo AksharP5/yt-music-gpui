@@ -62,6 +62,7 @@ pub enum MenuCommand {
     About,
     CheckForUpdates,
     Settings,
+    MiniPlayer,
     PlayPause,
     Next,
     Previous,
@@ -81,6 +82,7 @@ pub fn menu_command(command: MenuCommand, cx: &mut App) {
         MenuCommand::About => open_settings(music, SettingsSection::About, false, cx),
         MenuCommand::CheckForUpdates => open_settings(music, SettingsSection::About, true, cx),
         MenuCommand::Settings => open_settings(music, SettingsSection::General, false, cx),
+        MenuCommand::MiniPlayer => mini_player::toggle(music, cx),
         MenuCommand::PlayPause => music.update(cx, |music, cx| music.toggle_play(cx)),
         MenuCommand::Next => music.update(cx, |music, cx| music.skip_next(cx)),
         MenuCommand::Previous => music.update(cx, |music, cx| music.previous(cx)),
@@ -129,10 +131,14 @@ pub(in crate::app) fn open(
         if let Some(Running(music)) = cx.try_global::<Running>() {
             let music = music.clone();
             music.update(cx, |music, _| music.finish_listening(false));
+            if let Some(mini_player) = &music.read(cx).mini_player {
+                mini_player.save();
+            }
             if let Some(window) = music.read(cx).window_handle {
                 let bounds = music.read(cx).window_bounds;
                 let _ = window.update(cx, |_, window, cx| {
-                    save_window(window, restorable_bounds(window, bounds), cx)
+                    SavedWindow::new(window, restorable_bounds(window, bounds), cx)
+                        .save(WINDOW_FILE)
                 });
             }
             cx.remove_global::<Running>();
@@ -162,6 +168,12 @@ pub(in crate::app) fn open(
                 .is_some_and(|window| window.window_id() == id)
             {
                 music.window_closed(cx);
+            } else if music
+                .mini_player
+                .as_ref()
+                .is_some_and(|mini_player| mini_player.window.window_id() == id)
+            {
+                music.mini_player_closed(cx);
             }
         });
     })
@@ -170,7 +182,7 @@ pub(in crate::app) fn open(
     Ok(window)
 }
 
-const WINDOW_FILE: &str = "window.json";
+pub(in crate::app) const WINDOW_FILE: &str = "window.json";
 
 /// The phone layout below 616 px is checked against the web down to 360 px. On macOS the
 /// window buttons in the header need room beside it.
@@ -188,6 +200,26 @@ pub(in crate::app) struct SavedWindow {
 }
 
 impl SavedWindow {
+    pub(in crate::app) fn new(window: &Window, bounds: WindowBounds, cx: &App) -> Self {
+        Self {
+            display: window
+                .display(cx)
+                .and_then(|display| display.uuid().ok())
+                .map(|uuid| uuid.to_string()),
+            bounds: bounds.get_bounds(),
+            maximized: matches!(bounds, WindowBounds::Maximized(_)),
+        }
+    }
+
+    pub(in crate::app) fn save(&self, file: &str) {
+        let written = crate::dirs::data()
+            .context("Could not find your user data directory")
+            .and_then(|directory| write_saved_window(&directory, file, self));
+        if let Err(error) = written {
+            eprintln!("Could not remember where the window was: {error:#}");
+        }
+    }
+
     fn window_bounds(&self, bounds: Bounds<Pixels>) -> WindowBounds {
         if self.maximized {
             WindowBounds::Maximized(bounds)
@@ -232,14 +264,17 @@ fn placement(cx: &App) -> (Option<DisplayId>, WindowBounds) {
 }
 
 fn saved_window(cx: &App) -> Option<(Option<DisplayId>, WindowBounds)> {
-    let saved = read_saved_window(&crate::dirs::data()?)?;
+    let saved = read_saved_window(&crate::dirs::data()?, WINDOW_FILE)?;
     // Wayland ignores a window's position, and X11 reports it inconsistently.
     if cfg!(target_os = "linux") {
         let bounds = Bounds::centered(None, saved.bounds.size.max(&WINDOW_MIN_SIZE), cx);
         return Some((None, saved.window_bounds(bounds)));
     }
-    let screens: Vec<Screen> = cx
-        .displays()
+    reopened_window(&saved, &screens(cx)).map(|(id, bounds)| (Some(id), bounds))
+}
+
+pub(in crate::app) fn screens(cx: &App) -> Vec<Screen> {
+    cx.displays()
         .iter()
         .filter_map(|display| {
             Some(Screen {
@@ -249,29 +284,11 @@ fn saved_window(cx: &App) -> Option<(Option<DisplayId>, WindowBounds)> {
                 visible_bounds: display.visible_bounds(),
             })
         })
-        .collect();
-    reopened_window(&saved, &screens).map(|(id, bounds)| (Some(id), bounds))
+        .collect()
 }
 
-fn save_window(window: &Window, bounds: WindowBounds, cx: &App) {
-    let saved = SavedWindow {
-        display: window
-            .display(cx)
-            .and_then(|display| display.uuid().ok())
-            .map(|uuid| uuid.to_string()),
-        bounds: bounds.get_bounds(),
-        maximized: matches!(bounds, WindowBounds::Maximized(_)),
-    };
-    let written = crate::dirs::data()
-        .context("Could not find your user data directory")
-        .and_then(|directory| write_saved_window(&directory, &saved));
-    if let Err(error) = written {
-        eprintln!("Could not remember where the window was: {error:#}");
-    }
-}
-
-pub(in crate::app) fn read_saved_window(directory: &Path) -> Option<SavedWindow> {
-    let bytes = fs::read(directory.join(WINDOW_FILE)).ok()?;
+pub(in crate::app) fn read_saved_window(directory: &Path, file: &str) -> Option<SavedWindow> {
+    let bytes = fs::read(directory.join(file)).ok()?;
     serde_json::from_slice(&bytes)
         .inspect_err(|error| eprintln!("Could not read where the window was: {error}"))
         .ok()
@@ -279,6 +296,7 @@ pub(in crate::app) fn read_saved_window(directory: &Path) -> Option<SavedWindow>
 
 pub(in crate::app) fn write_saved_window(
     directory: &Path,
+    file: &str,
     saved: &SavedWindow,
 ) -> anyhow::Result<()> {
     fs::create_dir_all(directory)?;
@@ -286,9 +304,9 @@ pub(in crate::app) fn write_saved_window(
     // the file, so use the extended-length paths on Windows.
     #[cfg(windows)]
     let directory = &directory.canonicalize()?;
-    let mut file = tempfile::NamedTempFile::new_in(directory)?;
-    serde_json::to_writer(&mut file, saved)?;
-    file.persist(directory.join(WINDOW_FILE))?;
+    let mut written = tempfile::NamedTempFile::new_in(directory)?;
+    serde_json::to_writer(&mut written, saved)?;
+    written.persist(directory.join(file))?;
     Ok(())
 }
 
@@ -374,7 +392,8 @@ fn keep_saved_size(window: &Window, saved: WindowBounds, cx: &App) {
     .detach();
 }
 
-/// Raises the window, or opens a new one where the last one closed.
+/// Raises the window, or opens a new one where the last one closed. It replaces the mini
+/// player.
 pub(in crate::app) fn show_window(music: Entity<Music>, cx: &mut App) {
     if let Some(window) = music.read(cx).window_handle {
         let _ = window.update(cx, |_, window, _| window.activate_window());
@@ -393,15 +412,30 @@ pub(in crate::app) fn show_window(music: Entity<Music>, cx: &mut App) {
     });
     match opened {
         Ok(_) => {
-            #[cfg(target_os = "macos")]
-            {
-                menu_bar::hide(cx);
-                music.update(cx, |music, _| music.menu_bar = None);
+            leave_background(&music, cx);
+            if let Some(mini_player) = music.update(cx, |music, _| music.mini_player.take()) {
+                mini_player.save();
+                let _ = mini_player
+                    .window
+                    .update(cx, |_, window, _| window.remove_window());
             }
             cx.activate(true);
         }
         Err(error) => eprintln!("Could not open the window: {error:#}"),
     }
+}
+
+/// Removes the icon that stood in for a window.
+pub(in crate::app) fn leave_background(music: &Entity<Music>, cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    {
+        menu_bar::hide(cx);
+        music.update(cx, |music, _| music.menu_bar = None);
+    }
+    #[cfg(windows)]
+    music.update(cx, |music, _| music.notification_icon = None);
+    #[cfg(target_os = "linux")]
+    let _ = (music, cx);
 }
 
 /// Every close, from the title bar, the compositor or Cmd+W, detaches video first.
@@ -412,7 +446,7 @@ pub(in crate::app) fn window_should_close(window: &mut Window, cx: &mut App) -> 
     let close = music.update(cx, |music, cx| {
         let bounds = restorable_bounds(window, music.window_bounds);
         music.window_bounds = Some(bounds);
-        save_window(window, bounds, cx);
+        SavedWindow::new(window, bounds, cx).save(WINDOW_FILE);
         music
             .video
             .as_ref()
@@ -425,8 +459,7 @@ pub(in crate::app) fn window_should_close(window: &mut Window, cx: &mut App) -> 
     close
 }
 
-/// Cmd+W, which skips the window's close handler.
-#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+/// A close from the app itself, as Cmd+W is, which skips the window's close handler.
 pub(crate) fn close_window(window: &mut Window, cx: &mut App) {
     if window_should_close(window, cx) {
         window.remove_window();
@@ -459,21 +492,43 @@ impl Music {
         self.player_page.autoscrolling = false;
         self.video_click = None;
         self.video_fullscreen = VideoFullscreen::Off;
+        if self.playlist_find.take().is_some() {
+            self.rebuild_rows();
+        }
+        if self.mini_player.is_none() {
+            self.enter_background(cx);
+        } else {
+            // A second launch opens the window through the icon.
+            #[cfg(windows)]
+            self.add_notification_icon(cx);
+        }
+    }
+
+    fn mini_player_closed(&mut self, cx: &mut Context<Self>) {
+        if let Some(mini_player) = self.mini_player.take() {
+            mini_player.save();
+        }
+        if self.window_handle.is_none() {
+            self.enter_background(cx);
+        }
+    }
+
+    /// The last window closed: quits, or keeps playing without one.
+    fn enter_background(&mut self, cx: &mut Context<Self>) {
         if cfg!(target_os = "linux") && !self.is_playing() {
             cx.quit();
             return;
         }
         #[cfg(windows)]
-        if !self.is_playing() || !self.add_notification_icon(cx) {
+        if !self.is_playing()
+            || (self.notification_icon.is_none() && !self.add_notification_icon(cx))
+        {
             cx.quit();
             return;
         }
         #[cfg(target_os = "macos")]
         {
             self.menu_bar = menu_bar::show(self.tray_controls().into(), cx);
-        }
-        if self.playlist_find.take().is_some() {
-            self.rebuild_rows();
         }
         self.update_background_lifetime(cx);
     }
@@ -485,7 +540,10 @@ impl Music {
     /// A windowless Linux player needs MPRIS to reopen; a windowless Windows player has
     /// its notification area icon. Each playback change restarts the idle wait.
     pub(in crate::app) fn update_background_lifetime(&mut self, cx: &mut Context<Self>) {
-        if !cfg!(any(target_os = "linux", windows)) || self.window_handle.is_some() {
+        if !cfg!(any(target_os = "linux", windows))
+            || self.window_handle.is_some()
+            || self.mini_player.is_some()
+        {
             return;
         }
         #[cfg(target_os = "linux")]
@@ -556,14 +614,7 @@ impl Music {
                     }
                     Request::Show => {
                         let Some(music) = music.upgrade() else { break };
-                        cx.update(|cx| {
-                            show_window(music.clone(), cx);
-                            music.update(cx, |music, _| {
-                                if music.window_handle.is_some() {
-                                    music.notification_icon = None;
-                                }
-                            });
-                        });
+                        cx.update(|cx| show_window(music, cx));
                     }
                     Request::Quit => cx.update(|cx| cx.quit()),
                 }

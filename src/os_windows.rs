@@ -53,9 +53,10 @@ use windows_sys::Win32::{
     UI::{
         HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow},
         WindowsAndMessaging::{
-            FindWindowExW, GetPropW, GetWindowPlacement, IsIconic, MB_ICONERROR, MB_OK,
-            MessageBoxW, RemovePropW, SW_RESTORE, SetForegroundWindow, SetPropW,
-            SetWindowPlacement, ShowWindow, WINDOWPLACEMENT, WS_OVERLAPPEDWINDOW,
+            FindWindowExW, GetPropW, GetWindowPlacement, HWND_TOPMOST, IsIconic, MB_ICONERROR,
+            MB_OK, MessageBoxW, RemovePropW, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            SetForegroundWindow, SetPropW, SetWindowPlacement, SetWindowPos, ShowWindow,
+            WINDOWPLACEMENT, WS_OVERLAPPEDWINDOW,
         },
     },
 };
@@ -503,6 +504,24 @@ pub fn unmark_app_window(window: &impl HasWindowHandle) {
     if let Some(window) = hwnd(window) {
         unmark(window, APP_WINDOW);
     }
+}
+
+/// Keeps a window above the ones that take focus after it.
+pub fn keep_on_top(window: &impl HasWindowHandle) {
+    let Some(window) = hwnd(window) else {
+        return;
+    };
+    unsafe {
+        SetWindowPos(
+            window,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+    };
 }
 
 /// The app is always dark, but GPUI follows the system's app mode for the title bar,

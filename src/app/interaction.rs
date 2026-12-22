@@ -41,6 +41,7 @@ pub(in crate::app) const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Toggle queue/expanded player", "q"),
             ("Close the top dialog or panel", "ESC"),
             ("Toggle full screen", "f"),
+            ("Toggle mini player", "CTRL/CMD + SHIFT + m"),
             ("Like current song", "+"),
             ("Dislike current song", "_"),
             ("Keyboard shortcuts", "?"),
@@ -321,6 +322,10 @@ impl Music {
         let secondary = modifiers == Modifiers::secondary_key(cx);
         if secondary && key == "q" {
             cx.quit();
+            return;
+        }
+        if mini_player::is_shortcut(event, cx) {
+            mini_player::toggle(cx.entity(), cx);
             return;
         }
         let tab = key == "tab" && !modifiers.control && !modifiers.alt && !modifiers.platform;
