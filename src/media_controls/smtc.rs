@@ -153,7 +153,7 @@ mod platform {
             mpsc::{self, TryRecvError},
         },
         thread,
-        time::{Duration, Instant},
+        time::Instant,
     };
     use windows::{
         Foundation::{TimeSpan, TypedEventHandler},
@@ -307,7 +307,6 @@ mod platform {
         last_status: Option<PlaybackStatus>,
         last_display: Option<Option<DisplayInfo>>,
         last_rate: Option<f64>,
-        client: Option<reqwest::blocking::Client>,
         artwork: mpsc::Sender<Artwork>,
         waker: Arc<Waker>,
     }
@@ -396,12 +395,6 @@ mod platform {
                 last_status: None,
                 last_display: None,
                 last_rate: None,
-                client: reqwest::blocking::Client::builder()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .connect_timeout(Duration::from_secs(3))
-                    .timeout(Duration::from_secs(6))
-                    .build()
-                    .ok(),
                 artwork,
                 waker,
             })
@@ -503,15 +496,11 @@ mod platform {
         /// Windows shows no cover from a web address, so it is downloaded and
         /// handed over as bytes once it arrives.
         fn download_artwork(&self, url: String) {
-            let Some(client) = self.client.clone() else {
-                return;
-            };
             let (artwork, waker) = (self.artwork.clone(), self.waker.clone());
             let _ = thread::Builder::new()
                 .name("media-artwork".into())
                 .spawn(move || {
-                    if let Ok(bytes) = crate::artwork::download_square(&client, &url, ARTWORK_SIDE)
-                    {
+                    if let Ok(bytes) = crate::artwork::download_square(&url, ARTWORK_SIDE) {
                         let _ = artwork.send((url, bytes));
                         waker.wake();
                     }
