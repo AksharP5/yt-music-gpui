@@ -1,3 +1,6 @@
+#[cfg(windows)]
+mod windows;
+
 #[cfg(unix)]
 use crate::os::exit_with_parent;
 #[cfg(any(not(target_os = "macos"), test))]
@@ -24,6 +27,10 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(any(not(target_os = "macos"), test))]
+use std::io::Seek;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+use std::process::Output;
 #[cfg(unix)]
 use std::{
     fs::OpenOptions,
@@ -33,8 +40,6 @@ use std::{
         unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     },
 };
-#[cfg(any(not(target_os = "macos"), test))]
-use std::{io::Seek, process::Output};
 
 /// Sign-in copies a browser session into the Secret Service on Linux and the Keychain on macOS.
 pub const ACCOUNT_LOGIN_ENABLED: bool = cfg!(any(target_os = "linux", target_os = "macos"));
@@ -54,7 +59,7 @@ impl Operation {
         !self.is_cancelled() && Arc::ptr_eq(&self.0, &other.0)
     }
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 const KEYRING_ATTRIBUTES: [&str; 4] = [
     "application",
     "yt-music-gpui",
@@ -71,6 +76,7 @@ const KEYCHAIN_SERVICE: &str = "yt-music-gpui";
 const KEYCHAIN_ACCOUNT: &str = "youtube-session";
 
 /// What the keyring returned for the saved account.
+#[cfg(unix)]
 enum KeyringLookup {
     Found(Vec<u8>),
     Absent,
@@ -78,8 +84,9 @@ enum KeyringLookup {
     Failed,
 }
 
+#[cfg(unix)]
 impl KeyringLookup {
-    #[cfg(any(not(target_os = "macos"), test))]
+    #[cfg(any(target_os = "linux", test))]
     fn from_secret_tool(output: &Output) -> Self {
         // A silent status 1 means the keyring has no account.
         if output.status.code() == Some(1) && output.stdout.is_empty() && output.stderr.is_empty() {
@@ -116,7 +123,7 @@ impl std::fmt::Display for KeyringUnavailable {
 impl std::error::Error for KeyringUnavailable {}
 
 /// secret-tool names the Secret Service bus name only when it cannot reach that service.
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn secret_service_missing(output: &Output) -> bool {
     !output.status.success()
         && String::from_utf8_lossy(&output.stderr).contains("org.freedesktop.secrets")
@@ -215,9 +222,8 @@ impl Session {
     }
 
     /// Called on the account worker. The OS keyring may ask the user to unlock it.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     pub fn load(operation: &Operation) -> Result<Option<Self>> {
-        #[cfg(target_os = "linux")]
         crate::os::protect_account_memory().context("Could not disable account crash dumps")?;
         let mut command = Command::new("/usr/bin/secret-tool");
         command
@@ -242,7 +248,15 @@ impl Session {
         };
         Self::from_storage(lookup, crate::dirs::data().as_deref())
     }
+    /// Windows keeps the account in the session file, encrypted, and never asks anything.
+    #[cfg(windows)]
+    pub fn load(_: &Operation) -> Result<Option<Self>> {
+        crate::dirs::data().map_or(Ok(None), |directory| {
+            read_session_file(&directory.join(SESSION_FILE))
+        })
+    }
     /// The keyring wins; the session file is read only when the keyring has no account.
+    #[cfg(unix)]
     fn from_storage(lookup: KeyringLookup, directory: Option<&Path>) -> Result<Option<Self>> {
         let Some(directory) = directory else {
             return Self::from_lookup(lookup, None);
@@ -254,6 +268,7 @@ impl Session {
     }
     /// Without a keyring service, a lookup fails even for people who never signed in.
     /// The marker tells a failure that may hide a saved account apart from that.
+    #[cfg(unix)]
     fn from_lookup(lookup: KeyringLookup, marker: Option<&Path>) -> Result<Option<Self>> {
         let value = match lookup {
             KeyringLookup::Found(value) => value,
@@ -294,9 +309,15 @@ impl Session {
         Ok(value)
     }
     /// Saves to the keyring. Without one, it updates a session file the user already chose.
+    #[cfg(unix)]
     pub(crate) fn save(&self) -> Result<()> {
         self.save_to(crate::dirs::data().as_deref(), store_in_keyring)
     }
+    #[cfg(windows)]
+    pub(crate) fn save(&self) -> Result<()> {
+        self.save_without_keyring()
+    }
+    #[cfg(unix)]
     fn save_to(
         &self,
         directory: Option<&Path>,
@@ -326,13 +347,13 @@ impl Session {
             Err(error) => Err(error),
         }
     }
-    /// Only after the user explicitly chose a file over the missing keyring.
+    /// On Linux, only after the user explicitly chose a file over the missing keyring.
     pub(crate) fn save_without_keyring(&self) -> Result<()> {
         let directory = crate::dirs::data().context("Could not find your user data directory")?;
         write_fallback_session(&directory, &self.saved_value()?)
     }
     pub fn disconnect() -> Result<()> {
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         clear_keyring(&KEYRING_ATTRIBUTES)?;
         #[cfg(target_os = "macos")]
         delete_from_keychain()?;
@@ -571,7 +592,8 @@ struct AccountProcess(Child);
 
 /// An empty, non-secret file recording that the keyring holds an account.
 const MARKER: &str = "account-saved";
-/// The session, only when the user chose to save it without a keyring.
+/// The session: encrypted on Windows; on Linux, only when the user chose to
+/// save it without a keyring.
 const SESSION_FILE: &str = "account-session";
 
 fn write_fallback_session(directory: &Path, value: &[u8]) -> Result<()> {
@@ -676,11 +698,6 @@ fn delete_from_keychain() -> Result<()> {
     }
 }
 
-#[cfg(windows)]
-fn store_in_keyring(_: &[u8]) -> Result<()> {
-    bail!("Sign-in isn't available on this system yet")
-}
-
 /// Replaces the file atomically, so it is never readable by others or half written.
 #[cfg(unix)]
 fn write_session_file(path: &Path, value: &[u8]) -> Result<()> {
@@ -733,21 +750,16 @@ fn read_session_file(path: &Path) -> Result<Option<Session>> {
     Session::from_saved(&value).map(Some)
 }
 
-/// Sign-in is Linux-only so far, so nothing else has a session file to read or write.
 #[cfg(windows)]
-fn write_session_file(_: &Path, _: &[u8]) -> Result<()> {
-    bail!("Sign-in isn't available on this system yet")
-}
-
-#[cfg(windows)]
-fn read_session_file(_: &Path) -> Result<Option<Session>> {
-    Ok(None)
-}
+use windows::{read_session_file, write_session_file};
 
 /// Removes everything the app saved about the account outside the keyring.
 fn forget_saved(directory: &Path) -> Result<()> {
-    remove_if_present(&directory.join(SESSION_FILE))
-        .context("Could not remove the saved account file")?;
+    #[cfg(unix)]
+    let removed = remove_if_present(&directory.join(SESSION_FILE));
+    #[cfg(windows)]
+    let removed = windows::remove_session_files(directory);
+    removed.context("Could not remove the saved account file")?;
     remove_if_present(&directory.join(MARKER)).context("Could not forget the saved account")
 }
 
@@ -759,6 +771,7 @@ fn remove_if_present(path: &Path) -> std::io::Result<()> {
 }
 
 /// Best effort: a missing marker only hides a later keyring error, so it never fails sign-in.
+#[cfg(unix)]
 fn record_saved_account(marker: Option<&Path>) {
     let Some(marker) = marker else {
         return;
@@ -776,7 +789,7 @@ fn record_saved_account(marker: Option<&Path>) {
         });
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn clear_keyring(attributes: &[&str]) -> Result<()> {
     let mut command = Command::new("/usr/bin/secret-tool");
     command.arg("clear").args(attributes).stdin(Stdio::null());
@@ -1655,7 +1668,7 @@ mod tests {
         std::os::unix::fs::symlink(&path, &link).unwrap();
         assert!(lock_file(&link).is_err());
     }
-    fn session(cookie: &str) -> Session {
+    pub(super) fn session(cookie: &str) -> Session {
         Session {
             cookie: cookie.into(),
             playback_cookie: "# Netscape HTTP Cookie File\n".into(),
