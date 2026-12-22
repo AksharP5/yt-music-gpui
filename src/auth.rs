@@ -80,12 +80,27 @@ const KEYCHAIN_ACCOUNT: &str = "youtube-session";
 enum KeyringLookup {
     Found(Vec<u8>),
     Absent,
-    /// The keyring could not be read: it is locked, refused access or is not running.
+    /// The keyring could not be read: it is locked, refused access or is not running,
+    /// or its tool is not installed.
     Failed,
 }
 
 #[cfg(unix)]
 impl KeyringLookup {
+    #[cfg(target_os = "linux")]
+    fn run(command: &mut Command, operation: &Operation) -> Result<Self> {
+        match AccountProcess::output(command, Some(operation), Duration::from_secs(30)) {
+            Ok(output) => Ok(Self::from_secret_tool(&output)),
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                Ok(Self::Failed)
+            }
+            Err(error) => Err(error),
+        }
+    }
     #[cfg(any(target_os = "linux", test))]
     fn from_secret_tool(output: &Output) -> Self {
         // A silent status 1 means the keyring has no account.
@@ -230,10 +245,8 @@ impl Session {
             .arg("lookup")
             .args(KEYRING_ATTRIBUTES)
             .stdin(Stdio::null());
-        let output =
-            AccountProcess::output(&mut command, Some(operation), Duration::from_secs(30))?;
         Self::from_storage(
-            KeyringLookup::from_secret_tool(&output),
+            KeyringLookup::run(&mut command, operation)?,
             crate::dirs::data().as_deref(),
         )
     }
@@ -2042,6 +2055,21 @@ mod tests {
             )
             .unwrap()
             .is_none()
+        );
+
+        #[cfg(target_os = "linux")]
+        assert!(
+            Session::from_lookup(
+                KeyringLookup::run(
+                    &mut Command::new("/nonexistent/secret-tool"),
+                    &Operation::default()
+                )
+                .unwrap(),
+                Some(&marker)
+            )
+            .unwrap()
+            .is_none(),
+            "A missing secret-tool says nothing to someone who never signed in"
         );
 
         let saved = session("SAPISID=synthetic").saved_value().unwrap();
