@@ -447,7 +447,12 @@ pub fn check_latest() -> CheckOutcome {
             });
         }
     };
-    check_latest_from(client, LATEST_URL, Version::current())
+    check_latest_from_impl(
+        client,
+        LATEST_URL,
+        Version::current(),
+        Some(REQUEST_TIMEOUT),
+    )
 }
 
 #[cfg(test)]
@@ -456,29 +461,20 @@ pub(crate) fn check_latest_from(
     url: &str,
     current: Version,
 ) -> CheckOutcome {
-    check_latest_from_impl(client, url, current)
-}
-
-#[cfg(not(test))]
-fn check_latest_from(
-    client: &reqwest::blocking::Client,
-    url: &str,
-    current: Version,
-) -> CheckOutcome {
-    check_latest_from_impl(client, url, current)
+    check_latest_from_impl(client, url, current, None)
 }
 
 fn check_latest_from_impl(
     client: &reqwest::blocking::Client,
     url: &str,
     current: Version,
+    timeout: Option<Duration>,
 ) -> CheckOutcome {
-    let response = match client
-        .get(url)
-        .timeout(REQUEST_TIMEOUT)
-        .header(reqwest::header::ACCEPT, "text/html")
-        .send()
-    {
+    let mut request = client.get(url).header(reqwest::header::ACCEPT, "text/html");
+    if let Some(timeout) = timeout {
+        request = request.timeout(timeout);
+    }
+    let response = match request.send() {
         Ok(response) => response,
         Err(error) => {
             let message = if error.is_timeout() {
