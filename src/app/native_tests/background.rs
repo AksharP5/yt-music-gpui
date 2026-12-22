@@ -240,6 +240,44 @@ fn reopening_a_playlist_after_find_shows_all_songs() -> Result<()> {
     )
 }
 
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "requires an isolated native desktop, private D-Bus and libmpv; local streams and null audio"]
+fn closing_window_during_sign_in_cancels_connecting_operation() -> Result<()> {
+    use crate::app::{AccountOperation, BrowserConnection, OpenOverlay, Overlay};
+
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().to_owned();
+    super::run_window_test(
+        "Closing window cancels sign-in",
+        Some(Duration::from_secs(60)),
+        move |cx| {
+            let window = open(cx, &path);
+            cx.spawn(async move |cx| {
+                let music = window.entity(cx).unwrap();
+                let operation = music.update(cx, |view, cx| {
+                    let op = crate::auth::Operation::default();
+                    view.overlay = Some(OpenOverlay::new(Overlay::SignIn { error: None }));
+                    view.account_operation = Some(AccountOperation::Connecting(
+                        op.clone(),
+                        BrowserConnection::Opening { left_app: false },
+                    ));
+                    cx.notify();
+                    op
+                });
+                let music = close_while_playing(window, cx).await;
+                music.read_with(cx, |view, _| {
+                    assert!(
+                        view.account_operation.is_none(),
+                        "closing the window must not leave SignIn Connecting orphaned"
+                    );
+                    assert!(operation.is_cancelled());
+                });
+            })
+        },
+    )
+}
+
 /// The desktop's tray host, which hears every item that registers.
 struct TrayHost(async_channel::Sender<String>);
 

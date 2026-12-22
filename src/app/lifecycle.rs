@@ -400,6 +400,17 @@ impl Music {
         self.video = None;
         self._subscriptions.clear();
         // What belonged to the closed window: its dialogs, drags and fullscreen.
+        if matches!(self.overlay_kind(), Some(Overlay::SignIn { .. }))
+            && matches!(
+                self.account_operation,
+                Some(AccountOperation::Connecting(..))
+            )
+        {
+            self.cancel_connection(cx);
+        }
+        if matches!(self.overlay_kind(), Some(Overlay::PlaylistPicker { .. })) {
+            self.catalog_requests.cancel(CatalogTarget::PlaylistChoices);
+        }
         self.drop_overlay(cx);
         self.drag = None;
         self.player_page.reorder = None;

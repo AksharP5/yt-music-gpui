@@ -779,7 +779,11 @@ impl Render for Music {
         let (banner, banner_moving) = if self.network == Network::Online {
             (0., false)
         } else {
-            self.network.shown(Instant::now())
+            let (shown, moving) = self.network.shown(Instant::now());
+            if shown == 0. && !moving && matches!(self.network, Network::BackOnline(_)) {
+                self.network = Network::Online;
+            }
+            (shown, moving)
         };
         let banner_height = Network::HEIGHT * banner;
         let reserved_player_height = if fullscreen {
@@ -1286,6 +1290,13 @@ impl Render for NetworkBanner {
             self.wake = None;
         }
         if shown == 0. {
+            if !moving && matches!(network, Network::BackOnline(_)) {
+                music.update(cx, |music, _| {
+                    if matches!(music.network, Network::BackOnline(_)) {
+                        music.network = Network::Online;
+                    }
+                });
+            }
             return div();
         }
         let (label, background) = match network {
@@ -1457,6 +1468,9 @@ impl Render for PageProgress {
         // The web draws the bar under its header, which hides it once the header
         // turns solid, and over an expanded guide, where the header has its own background.
         if music.header_solid() {
+            if run.done.is_some() {
+                self.run = None;
+            }
             return div();
         }
         let width = run.width(now);

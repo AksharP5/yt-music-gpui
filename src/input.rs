@@ -452,12 +452,32 @@ impl SearchInput {
     }
 
     fn row_end(&self) -> usize {
-        match &self.rows {
-            Some(rows) if self.multiline => {
-                rows.row_end(&self.content, rows.row(rows.row_of(self.cursor_offset())))
-            }
-            _ => self.content.len(),
+        if !self.multiline {
+            return self.content.len();
         }
+        let caret = self.content.floor_char_boundary(self.cursor_offset());
+        // The last paint may predate edits or a line break the user just inserted.
+        let line_end = self
+            .content
+            .get(caret..)
+            .and_then(|after_caret| after_caret.find('\n'))
+            .map_or(self.content.len(), |offset| {
+                let newline = caret + offset;
+                if newline > caret && self.content.as_bytes().get(newline - 1) == Some(&b'\r') {
+                    newline - 1
+                } else {
+                    newline
+                }
+            });
+        self.rows.as_ref().map_or(line_end, |rows| {
+            let row = rows.row(rows.row_of(caret));
+            if row.wrapped {
+                let wrapped_end = rows.row_end(&self.content, row);
+                line_end.min(wrapped_end).max(caret)
+            } else {
+                line_end
+            }
+        })
     }
 
     fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
@@ -1081,18 +1101,20 @@ impl Rows {
 
     /// The last caret offset on this row, before a wrap or a line break.
     fn row_end(&self, content: &str, row: Row) -> usize {
+        let start = content.floor_char_boundary(row.start);
+        let end = content.floor_char_boundary(row.end);
         if row.wrapped {
             content
-                .floor_char_boundary(row.end.saturating_sub(1))
-                .max(row.start)
+                .floor_char_boundary(end.saturating_sub(1))
+                .max(start)
         } else if content
             .as_bytes()
-            .get(..=row.end)
+            .get(..=end)
             .is_some_and(|prefix| prefix.ends_with(b"\r\n"))
         {
-            (row.end - 1).max(row.start)
+            (end - 1).max(start)
         } else {
-            row.end
+            end
         }
     }
 
@@ -2056,5 +2078,40 @@ mod tests {
         // An unhandled key reaches the page, where Option and an arrow go back or forward.
         assert_eq!(action("alt-left", &page), None);
         assert_eq!(action("alt-right", &page), None);
+    }
+
+    #[test]
+    fn row_end_clamps_stale_rows_to_utf8_boundaries() {
+        let rows = super::Rows {
+            text: super::Lines::Single(gpui::ShapedLine::default()),
+            carets: Vec::new(),
+            line_height: gpui::px(20.),
+        };
+        let stale_wrapped = super::Row {
+            line: 0,
+            line_start: 0,
+            start: 10,
+            end: 20,
+            start_x: gpui::px(0.),
+            wrapped: true,
+        };
+        // Content shrank below stale row.start / row.end and ends on a multibyte char.
+        let content = "aé";
+        let end = rows.row_end(content, stale_wrapped);
+        assert!(end <= content.len());
+        assert!(content.is_char_boundary(end));
+
+        // Stale unwrapped row pointing into the middle of a multibyte char clamps cleanly.
+        let stale_unwrapped = super::Row {
+            line: 0,
+            line_start: 0,
+            start: 0,
+            end: 2,
+            start_x: gpui::px(0.),
+            wrapped: false,
+        };
+        let end = rows.row_end(content, stale_unwrapped);
+        assert_eq!(end, 1);
+        assert!(content.is_char_boundary(end));
     }
 }

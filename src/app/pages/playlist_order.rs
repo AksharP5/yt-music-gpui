@@ -51,7 +51,9 @@ impl DraggedSong {
 
 impl Render for DraggedSong {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.edge_speed(window) != 0. {
+        if self.edge_speed(window) == 0. {
+            self.scrolled_at = Instant::now();
+        } else {
             let preview = cx.weak_entity();
             window.on_next_frame(move |window, cx| {
                 let _ = preview.update(cx, |drag, cx| {

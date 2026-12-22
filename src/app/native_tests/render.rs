@@ -6363,3 +6363,70 @@ fn virtualized_lyrics_and_grid_shelf_isolate_repaints_to_content_view() -> Resul
         );
     })
 }
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn hidden_network_banner_and_page_progress_settle_cleanly() -> anyhow::Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        // An expired BackOnline banner must reset network state back to Online.
+        ui.update(|music, _, cx| {
+            music.network = crate::app::window::Network::BackOnline(
+                Instant::now()
+                    .checked_sub(Duration::from_secs(10))
+                    .unwrap_or_else(Instant::now),
+            );
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.frame().await;
+        ui.update(|music, _, _| {
+            assert!(
+                music.network == crate::app::window::Network::Online,
+                "finished BackOnline banner must settle back to Network::Online"
+            );
+        });
+
+        // A PageProgress bar whose load finishes behind a solid header must clear itself.
+        ui.update(|music, _, cx| {
+            music.pending_navigation = None;
+            music.route = Route::Browse(crate::catalog::BrowseLink::new("VLsolid", "Solid"));
+            music.page = super::sync::playlist(60, false, "60 songs");
+            music.rebuild_rows();
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|music, _, cx| {
+            music.detail_list.state.scroll_to(gpui::ListOffset {
+                item_ix: 12,
+                offset_in_item: px(10.),
+            });
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|music, _, cx| {
+            assert!(music.header_solid(), "scrolled page must have solid header");
+            music.navigate(
+                Route::Browse(crate::catalog::BrowseLink::new("VLother", "Other")),
+                cx,
+            );
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|music, _, cx| {
+            assert!(music.header_solid(), "scrolled page keeps solid header");
+            assert!(music.page_progress.read(cx).is_active());
+            music
+                .catalog_requests
+                .cancel(crate::app::CatalogTarget::Page);
+            music.pending_navigation = None;
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|music, _, cx| {
+            assert!(
+                !music.page_progress.read(cx).is_active(),
+                "PageProgress must not remain active after loading finishes behind a solid header"
+            );
+        });
+    })
+}
