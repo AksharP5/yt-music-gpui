@@ -52,6 +52,13 @@ impl Music {
                     .extend((0..suggestions.tracks.len()).map(ListRow::Suggestion));
                 self.list_rows.push(ListRow::SuggestionsFooter);
             }
+            if suggestions
+                .related
+                .iter()
+                .any(|shelf| shelf.layout == ShelfLayout::Grid)
+            {
+                self.detail_list.has_grid_shelf = true;
+            }
             self.list_rows
                 .extend((0..suggestions.related.len()).map(ListRow::Related));
         }

@@ -4,7 +4,7 @@ use super::*;
 use crate::catalog::{BrowseChoice, LibraryFilters, PlaylistSuggestions};
 use crate::playlist_choices::{ChoiceList, Choices, LIKED_MUSIC_ART};
 use crate::search::SearchChips;
-use std::sync::{Mutex, PoisonError, mpsc};
+use std::sync::{Mutex, PoisonError, atomic::AtomicUsize, mpsc};
 
 #[derive(Clone, PartialEq)]
 pub(in crate::app) enum Route {
@@ -325,6 +325,12 @@ pub(in crate::app) struct CatalogRequests {
     suggestions_queue: Option<(async_channel::Sender<Job>, async_channel::Receiver<Job>)>,
     pub(in crate::app) prefetch_queue:
         Option<(async_channel::Sender<Job>, async_channel::Receiver<Job>)>,
+    main_idle: Arc<AtomicUsize>,
+    main_starters: VecDeque<Box<dyn FnOnce() + Send>>,
+    metadata_starter: Option<Box<dyn FnOnce() + Send>>,
+    suggestions_starter: Option<Box<dyn FnOnce() + Send>>,
+    prefetch_starter: Option<Box<dyn FnOnce() + Send>>,
+    prefetch: Arc<Mutex<Option<CatalogPrefetch>>>,
     pub(in crate::app) playlist_choices: Option<Choices>,
     pub(in crate::app) playlist_choices_error: Option<String>,
     restoring: Option<RestoringCatalog>,
@@ -341,10 +347,34 @@ impl CatalogRequests {
             metadata_queue: None,
             suggestions_queue: None,
             prefetch_queue: None,
+            main_idle: Arc::new(AtomicUsize::new(0)),
+            main_starters: VecDeque::new(),
+            metadata_starter: None,
+            suggestions_starter: None,
+            prefetch_starter: None,
+            prefetch: Arc::new(Mutex::new(None)),
             playlist_choices: None,
             playlist_choices_error: None,
             restoring: None,
             search_chips: None,
+        }
+    }
+
+    pub(super) fn try_take_ready_guest_home(&self) -> Option<anyhow::Result<Page>> {
+        let mut guard = self.prefetch.lock().unwrap_or_else(PoisonError::into_inner);
+        let CatalogPrefetch::Guest(receiver) = guard.as_ref()? else {
+            return None;
+        };
+        match receiver.try_recv() {
+            Ok(result) => {
+                *guard = None;
+                Some(result)
+            }
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                *guard = None;
+                None
+            }
         }
     }
 
@@ -550,6 +580,31 @@ impl CatalogRequests {
         self.loading[target as usize] = true;
         if target == CatalogTarget::Page {
             self.search_chips = search_chips;
+        }
+        match target {
+            CatalogTarget::PlaylistMetadata => {
+                if let Some(start) = self.metadata_starter.take() {
+                    start();
+                }
+            }
+            CatalogTarget::Suggestions => {
+                if let Some(start) = self.suggestions_starter.take() {
+                    start();
+                }
+            }
+            CatalogTarget::HistoryPrefetch => {
+                if let Some(start) = self.prefetch_starter.take() {
+                    start();
+                }
+            }
+            _ => {
+                let queued = self.pending.len().max(1);
+                if self.main_idle.load(Ordering::Acquire) < queued
+                    && let Some(start) = self.main_starters.pop_front()
+                {
+                    start();
+                }
+            }
         }
         Ok(())
     }
@@ -812,7 +867,34 @@ impl Music {
         }
     }
 
+    fn hydrate_live_page(&mut self, mut page: Page) {
+        self.sync.hide_deleted_playlists(&mut page);
+        let fetched_at = Instant::now();
+        self.page = page;
+        self.sync.page_from_disk = false;
+        self.sync.page_fetched_at = Some(fetched_at);
+        self.sync.page_coverage = sync::PageCoverage {
+            first_page_len: self.page.shelves.len(),
+            continued: false,
+        };
+        let mut forward = ForwardPage::new(
+            self.list_id,
+            self.account_generation,
+            self.history_generation,
+        );
+        forward.fetched_at = Some(fetched_at);
+        self.forward_page = Some(forward);
+        self.rebuild_rows();
+        self.overlay_ratings();
+    }
+
     pub(super) fn open_startup_guest_home(&mut self, cx: &mut Context<Self>) {
+        if let Some(Ok(page)) = self.catalog_requests.try_take_ready_guest_home() {
+            self.startup_cache = None;
+            self.hydrate_live_page(page);
+            self.save_page_cache(CacheKey::Home);
+            return;
+        }
         if let Some(cached) = self.take_startup_guest_home(true) {
             self.hydrate_disk_page(cached);
             self.request(Query::Revalidate(Box::new(Query::Home)), cx);
@@ -1409,6 +1491,7 @@ impl Music {
         }
         self.rows.clear();
         self.list_rows.clear();
+        self.detail_list.has_grid_shelf = false;
         self.append_rows(0);
         if let Some(overlay) = &mut self.overlay
             && let Overlay::Track { track, index, .. } = &mut overlay.kind
@@ -1486,6 +1569,9 @@ impl Music {
                     first,
                 });
             } else if carousel {
+                if shelf.layout == ShelfLayout::Grid {
+                    self.detail_list.has_grid_shelf = true;
+                }
                 self.list_rows.push(ListRow::Shelf(index));
             } else if !shelf.title.is_empty() {
                 self.list_rows.push(ListRow::Heading(index));
@@ -1997,6 +2083,7 @@ impl Music {
             self.prefetch_history(cx);
             self.notify_playback(cx);
         }
+        let mut append_first_shelf = None;
         match result.result {
             Ok(mut page) => {
                 let revalidate = explicit_revalidate || (!append && self.sync.page_from_disk);
@@ -2081,6 +2168,7 @@ impl Music {
                 } else if append {
                     self.sync.page_coverage.continued = true;
                     let first_shelf = self.page.shelves.len();
+                    append_first_shelf = Some(first_shelf);
                     let was_grouped = self.grouped_rows();
                     self.page.continuation = page.continuation;
                     self.page.shelves.extend(page.shelves);
@@ -2171,7 +2259,11 @@ impl Music {
                 self.error = Some(error);
             }
         }
-        self.overlay_ratings();
+        if let Some(first_shelf) = append_first_shelf {
+            self.overlay_ratings_from(first_shelf);
+        } else {
+            self.overlay_ratings();
+        }
         cx.notify();
     }
 }
@@ -2512,7 +2604,18 @@ impl HomePrefetch {
                     &CacheScope::guest(),
                     CacheKey::Home,
                 ));
-                let _ = sender.send(Catalog::new().and_then(|catalog| catalog.home()));
+                let home = {
+                    #[cfg(ytm_perf)]
+                    {
+                        Catalog::home_from_perf_fixture()
+                            .unwrap_or_else(|| Catalog::new().and_then(|catalog| catalog.home()))
+                    }
+                    #[cfg(not(ytm_perf))]
+                    {
+                        Catalog::new().and_then(|catalog| catalog.home())
+                    }
+                };
+                let _ = sender.send(home);
             })
             .ok()?;
         Some(Self::Guest {
@@ -2556,30 +2659,54 @@ impl CatalogRequests {
         clippy::expect_used,
         reason = "the app cannot run without this worker, and spawning one fails only when the OS is out of threads"
     )]
-    fn start_workers(
-        mut self,
-        run_worker: impl Fn(async_channel::Receiver<Job>) + Clone + Send + 'static,
-    ) -> Self {
+    fn start_workers<F>(mut self, run_worker: F) -> Self
+    where
+        F: Fn(async_channel::Receiver<Job>, Option<Arc<AtomicUsize>>) + Clone + Send + 'static,
+    {
         let (jobs, pending) = async_channel::bounded(1);
         let (suggestion_jobs, suggestion_pending) = async_channel::bounded(1);
         let (prefetch_jobs, prefetch_pending) = async_channel::bounded(1);
-        // Startup sends Home and the sidebar before verification. A third
-        // foreground worker can load a replacement even when both are blocked.
-        // Metadata readback can poll for an edit, so it has its own worker.
-        let workers = (0..3)
-            .map(|worker| (format!("catalog-{worker}"), self.pending.clone()))
-            .chain([
-                ("catalog-metadata".to_owned(), pending.clone()),
-                ("catalog-suggestions".to_owned(), suggestion_pending.clone()),
-                ("catalog-prefetch".to_owned(), prefetch_pending.clone()),
-            ]);
-        for (name, receiver) in workers {
-            let run_worker = run_worker.clone();
-            thread::Builder::new()
-                .name(name)
-                .spawn(move || run_worker(receiver))
-                .expect("start catalog worker");
+        // Startup sends Home and the sidebar before verification. Up to three
+        // foreground workers spawn lazily as concurrent requests arrive, and
+        // metadata/suggestions/prefetch each spawn on first use.
+        let make_starter = |name: String,
+                            receiver: async_channel::Receiver<Job>,
+                            idle: Option<Arc<AtomicUsize>>,
+                            run: F|
+         -> Box<dyn FnOnce() + Send> {
+            Box::new(move || {
+                thread::Builder::new()
+                    .name(name)
+                    .spawn(move || run(receiver, idle))
+                    .expect("start catalog worker");
+            })
+        };
+        for worker in 0..3 {
+            self.main_starters.push_back(make_starter(
+                format!("catalog-{worker}"),
+                self.pending.clone(),
+                Some(self.main_idle.clone()),
+                run_worker.clone(),
+            ));
         }
+        self.metadata_starter = Some(make_starter(
+            "catalog-metadata".to_owned(),
+            pending.clone(),
+            None,
+            run_worker.clone(),
+        ));
+        self.suggestions_starter = Some(make_starter(
+            "catalog-suggestions".to_owned(),
+            suggestion_pending.clone(),
+            None,
+            run_worker.clone(),
+        ));
+        self.prefetch_starter = Some(make_starter(
+            "catalog-prefetch".to_owned(),
+            prefetch_pending.clone(),
+            None,
+            run_worker,
+        ));
         self.metadata_queue = Some((jobs, pending));
         self.suggestions_queue = Some((suggestion_jobs, suggestion_pending));
         self.prefetch_queue = Some((prefetch_jobs, prefetch_pending));
@@ -2587,13 +2714,24 @@ impl CatalogRequests {
     }
 
     pub(super) fn start(cx: &mut Context<Music>, home: Option<CatalogPrefetch>) -> Self {
-        let catalog_requests = CatalogRequests::new();
+        let mut catalog_requests = CatalogRequests::new();
         let (results, completed) = async_channel::unbounded::<CatalogEvent>();
         let generations = catalog_requests.generations.clone();
         let prefetch = Arc::new(Mutex::new(home));
-        let catalog_requests = catalog_requests.start_workers(move |receiver| {
+        catalog_requests.prefetch = prefetch.clone();
+        let catalog_requests = catalog_requests.start_workers(move |receiver, idle| {
             let mut catalog = None;
-            while let Ok(job) = receiver.recv_blocking() {
+            loop {
+                if let Some(idle) = &idle {
+                    idle.fetch_add(1, Ordering::AcqRel);
+                }
+                let received = receiver.recv_blocking();
+                if let Some(idle) = &idle {
+                    idle.fetch_sub(1, Ordering::AcqRel);
+                }
+                let Ok(job) = received else {
+                    break;
+                };
                 let target = job.query.target();
                 let id = job.id;
                 let current = || generations[target as usize].load(Ordering::Relaxed) == id;
@@ -2910,7 +3048,7 @@ mod tests {
         let (started, observed) = mpsc::channel();
         let (release, blocked) = async_channel::bounded::<()>(1);
         let playlist = BrowseLink::new("VLplaylist", "Playlist");
-        let mut requests = CatalogRequests::new().start_workers(move |receiver| {
+        let mut requests = CatalogRequests::new().start_workers(move |receiver, _| {
             while let Ok(job) = receiver.recv_blocking() {
                 let replacement = matches!(job.query, Query::Revalidate(_));
                 if started.send(job).is_err() {

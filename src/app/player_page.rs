@@ -143,6 +143,8 @@ pub(in crate::app) struct PlayerPage {
     pub(in crate::app) stacked: bool,
     /// Whether the last frame of the page drew timed lyrics.
     lyrics_shown: bool,
+    /// Cached minimum widths for desktop [0] and mobile [1] player tab strips.
+    tabs_min_width: [Option<Pixels>; 2],
     /// How far the stacked page has scrolled its media and tabs away.
     pub(in crate::app) page_scroll: ScrollHandle,
 }
@@ -192,6 +194,7 @@ impl PlayerPage {
             comments: comments::State::new(),
             related_list: ListState::new(0, ListAlignment::Top, px(400.)),
             tabs_scroll: ScrollHandle::new(),
+            tabs_min_width: [None; 2],
             tab_focus: None,
             tab_stop: None,
             related_controls: Vec::new(),
@@ -1081,25 +1084,28 @@ impl Music {
                         }
                     }))
             }));
-        let minimum = PlayerTab::ALL
-            .into_iter()
-            .map(|tab| {
-                let label: SharedString = label(tab).into();
-                let run = TextRun {
-                    len: label.len(),
-                    font: Font {
-                        weight: FontWeight::MEDIUM,
-                        ..roboto()
-                    },
-                    ..Default::default()
-                };
-                window
-                    .text_system()
-                    .shape_line(label, px(14.), &[run], None)
-                    .width
-                    + px(24.)
-            })
-            .sum::<Pixels>();
+        let cache_slot = usize::from(sheet.is_some());
+        let minimum = *self.player_page.tabs_min_width[cache_slot].get_or_insert_with(|| {
+            PlayerTab::ALL
+                .into_iter()
+                .map(|tab| {
+                    let text = label(tab);
+                    let run = TextRun {
+                        len: text.len(),
+                        font: Font {
+                            weight: FontWeight::MEDIUM,
+                            ..roboto()
+                        },
+                        ..Default::default()
+                    };
+                    window
+                        .text_system()
+                        .layout_line(text, px(14.), &[run], None)
+                        .width
+                        + px(24.)
+                })
+                .sum::<Pixels>()
+        });
         let overflow = minimum > px(width);
         let back = scroll.offset().x < px(0.);
         let mut control = overflow.then(|| {
