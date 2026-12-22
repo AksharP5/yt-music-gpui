@@ -70,10 +70,11 @@ impl Lookup {
         self.client
             .get_or_init(|| {
                 // No cookie store, account headers, extractor options or browser state.
-                Client::builder()
+                crate::catalog::client_builder()
                     .gzip(true)
                     .connect_timeout(TIMEOUT)
                     .timeout(TIMEOUT)
+                    .pool_idle_timeout(Duration::from_secs(30))
                     .user_agent(USER_AGENT)
                     .build()
                     .map_err(|error| format!("{error:#}"))
@@ -163,6 +164,15 @@ impl Lookup {
             .unwrap_or_else(PoisonError::into_inner)
             .epoch;
         self.pause(STALL_COOLDOWN, epoch);
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_paused(&self) -> bool {
+        self.visitor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .paused_until
+            .is_some_and(|until| Instant::now() < until)
     }
 
     /// Forget the guest visitor ID and any pause, so a new account session
