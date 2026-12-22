@@ -1,6 +1,6 @@
 use super::native;
 use super::stream::{
-    AVAILABLE_AT_PRINT, AgeRestricted, ConnectionFailed, PreparedTarget, ResolvedStream,
+    AVAILABLE_AT_PRINT, AgeRestricted, BotCheck, ConnectionFailed, PreparedTarget, ResolvedStream,
     normalization_gain,
 };
 use crate::auth::PlaybackCredentials;
@@ -226,6 +226,15 @@ fn python_interpreter(ytdlp: &Path) -> Result<Command> {
     Ok(command)
 }
 
+/// Why YouTube gave no stream, where ytdlp_resolver.py can tell.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ResolverFailure {
+    Connection,
+    Age,
+    Bot,
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum ResolverResponse {
@@ -234,10 +243,7 @@ enum ResolverResponse {
     },
     Stream {
         urls: Option<Vec<String>>,
-        #[serde(default)]
-        connection_failed: bool,
-        #[serde(default)]
-        age_restricted: bool,
+        failure: Option<ResolverFailure>,
         // The selected audio format's loudness fields, see ytdlp_resolver.py.
         #[serde(default)]
         loudness: Value,
@@ -360,8 +366,7 @@ impl WarmResolver {
                     }
                     ResolverResponse::Stream {
                         urls,
-                        connection_failed,
-                        age_restricted,
+                        failure,
                         loudness,
                         captions,
                     } if self.ready => {
@@ -375,15 +380,18 @@ impl WarmResolver {
                         }
                         let gain_db =
                             normalization_gain(&loudness["audioConfig"], &loudness["format"]);
-                        return Ok(Some(match urls {
-                            Some(urls) => Ok(native::Selection {
+                        return Ok(Some(match (urls, failure) {
+                            (Some(urls), _) => Ok(native::Selection {
                                 urls,
                                 gain_db,
                                 captions: native::captions(&captions),
                             }),
-                            None if connection_failed => Err(ConnectionFailed.into()),
-                            None if age_restricted => Err(AgeRestricted.into()),
-                            None => Err(anyhow::anyhow!("Could not resolve the stream")),
+                            (None, Some(ResolverFailure::Connection)) => {
+                                Err(ConnectionFailed.into())
+                            }
+                            (None, Some(ResolverFailure::Age)) => Err(AgeRestricted.into()),
+                            (None, Some(ResolverFailure::Bot)) => Err(BotCheck.into()),
+                            (None, None) => Err(anyhow::anyhow!("Could not resolve the stream")),
                         }));
                     }
                     _ => bail!("Invalid resolver response"),

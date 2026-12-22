@@ -1,8 +1,8 @@
 use super::mpv::{MpvConnection, MpvCore, PlaybackState, load_command};
 use super::native;
 use super::stream::{
-    AgeRestricted, ConnectionFailed, NativeResolver, PreparedTarget, ResolvedStream, ResolverLane,
-    StreamKey, StreamResolver, stream_refresh_time,
+    AgeRestricted, BotCheck, ConnectionFailed, NativeResolver, PreparedTarget, ResolvedStream,
+    ResolverLane, StreamKey, StreamResolver, stream_refresh_time,
 };
 use super::ytdlp::{
     ExtractorCredentials, account_credentials, account_playback_supported, write_account_extractor,
@@ -1038,12 +1038,13 @@ fn stream_error(track_id: u64, error: &anyhow::Error, events: &async_channel::Se
         let _ = events.send_blocking(PlayerEvent::AgeRestricted { track_id });
         return;
     }
-    let (message, lookup_failed) = match error.downcast_ref::<ConnectionFailed>() {
-        Some(connection) => (connection.to_string(), false),
-        None => (
+    let (message, lookup_failed) = if error.is::<ConnectionFailed>() || error.is::<BotCheck>() {
+        (error.to_string(), false)
+    } else {
+        (
             "YouTube could not provide this stream. Try another track or update yt-dlp.".into(),
             true,
-        ),
+        )
     };
     let _ = events.send_blocking(PlayerEvent::Error {
         track_id: Some(track_id),
@@ -1074,6 +1075,7 @@ pub(super) mod tests {
         let (events, received) = async_channel::unbounded();
         for (error, failed_lookup) in [
             (anyhow::Error::new(ConnectionFailed), false),
+            (anyhow::Error::new(BotCheck), false),
             (anyhow::anyhow!("Could not resolve the stream"), true),
         ] {
             stream_error(7, &error, &events);

@@ -160,7 +160,7 @@ with contextlib.redirect_stdout(output):
         ydl.format_selector = ydl.build_format_selector(request['format'])
         # A failed download must not poison later requests on this instance.
         ydl._download_retcode = 0
-        connection_failed = age_restricted = False
+        failure = None
         try:
             status = ydl.download([request['url']])
             urls = output.getvalue().splitlines()
@@ -172,18 +172,21 @@ with contextlib.redirect_stdout(output):
             cause = error.exc_info[1] if error.exc_info else None
             if isinstance(cause, ExtractorError):
                 cause = cause.cause
-            connection_failed = isinstance(cause, TransportError)
-            # yt-dlp can't pass a guest through the age check. Only the verdict leaves.
-            age_restricted = not signed_in and 'confirm your age' in str(error).lower()
+            message = str(error).lower()
+            if isinstance(cause, TransportError):
+                failure = 'connection'
+            # yt-dlp can't pass a guest through these checks. Only the verdict leaves.
+            elif not signed_in and 'confirm your age' in message:
+                failure = 'age'
+            elif not signed_in and 'not a bot' in message:
+                failure = 'bot'
         except Exception:
             urls = None
         # Always called, so one request's responses never reach the next.
         details = player_response()
         if urls:
             return {'urls': urls, **details}
-        if connection_failed:
-            return {'urls': None, 'connection_failed': True}
-        return {'urls': None, 'age_restricted': True} if age_restricted else {'urls': None}
+        return {'urls': None, 'failure': failure}
 
     parsed = yt_dlp.parse_options(sys.argv[1:])
     # Each request has one URL. Keep the exception so we can classify its cause.
