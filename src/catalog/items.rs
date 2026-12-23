@@ -594,6 +594,10 @@ pub(super) fn parse_shelves(value: &Value, shelves: &mut Vec<Shelf>) {
                     return;
                 }
             }
+            if let Some(invitation) = map.get("musicTastebuilderShelfRenderer") {
+                shelves.extend(taste_builder(invitation));
+                return;
+            }
             for child in map.values() {
                 parse_shelves(child, shelves);
             }
@@ -625,6 +629,20 @@ pub(super) fn parse_shelves(value: &Value, shelves: &mut Vec<Shelf>) {
         }
         _ => {}
     }
+}
+
+/// Only a guest's, whose button asks them to sign in. The app has no artist picker for an account.
+fn taste_builder(shelf: &Value) -> Option<Shelf> {
+    shelf.pointer("/actionButton/buttonRenderer/navigationEndpoint/modalEndpoint/modal/modalWithTitleAndButtonRenderer/button/buttonRenderer/navigationEndpoint/signInEndpoint")?;
+    let title = text(&shelf["primaryText"]);
+    let url = thumbnail(&shelf["thumbnail"]["musicTastebuilderShelfThumbnailRenderer"])?;
+    (!title.is_empty()).then(|| Shelf {
+        title,
+        strapline: text(&shelf["secondaryText"]),
+        thumbnail: Some(ShelfThumbnail { url, circle: false }),
+        layout: ShelfLayout::TasteBuilder,
+        ..Default::default()
+    })
 }
 
 fn shelf_layout(items: &[Value]) -> ShelfLayout {

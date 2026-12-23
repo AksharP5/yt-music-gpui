@@ -244,6 +244,34 @@ fn home_shelves_keep_their_straplines() {
 }
 
 #[test]
+fn only_a_guest_is_invited_to_name_favorite_artists() {
+    let page = |endpoint: Value| {
+        let response = json!({"contents":[
+            {"musicCarouselShelfRenderer":{"contents":[{"musicTwoRowItemRenderer":{"title":{"simpleText":"Mix"},"navigationEndpoint":{"browseEndpoint":{"browseId":"VLRDmix"}}}}]}},
+            {"musicTastebuilderShelfRenderer":{
+                "thumbnail":{"musicTastebuilderShelfThumbnailRenderer":{"thumbnail":{"thumbnails":[{"url":"https://www.youtube.com/img/music/tastebuilder/US_992_X_304.png","width":992,"height":304}]}}},
+                "primaryText":{"runs":[{"text":"Tell us which artists you like"}]},
+                "secondaryText":{"runs":[{"text":"We'll create an experience just for you"}]},
+                "actionButton":{"buttonRenderer":{"text":{"runs":[{"text":"Let's go"}]},"navigationEndpoint":endpoint}}
+            }}
+        ]});
+        parse_page(&response, "Home").unwrap()
+    };
+    let guest = page(
+        json!({"modalEndpoint":{"modal":{"modalWithTitleAndButtonRenderer":{"button":{"buttonRenderer":{"navigationEndpoint":{"signInEndpoint":{"hack":true}}}}}}}}),
+    );
+    let invitation = &guest.shelves[1];
+    assert_eq!(invitation.layout, ShelfLayout::TasteBuilder);
+    assert_eq!(invitation.title, "Tell us which artists you like");
+    assert_eq!(
+        invitation.strapline,
+        "We'll create an experience just for you"
+    );
+    let account = page(json!({"browseEndpoint":{"browseId":"FEmusic_tastebuilder"}}));
+    assert_eq!(account.shelves.len(), 1);
+}
+
+#[test]
 fn shelf_more_controls_preserve_scoped_labels_and_parameterized_destinations() {
     let mut response = json!({"contents":[
         {"musicShelfRenderer":{

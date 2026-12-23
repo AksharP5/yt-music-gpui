@@ -36,6 +36,8 @@ pub(in crate::app) enum SignInPrompt {
     SaveToLibrary,
     Dislike,
     Subscribe,
+    FavoriteArtists,
+    Report,
 }
 
 impl SignInPrompt {
@@ -56,6 +58,14 @@ impl SignInPrompt {
             Self::Subscribe => (
                 "Subscribe to this artist",
                 "Sign in to subscribe to this artist and never miss a beat",
+            ),
+            Self::FavoriteArtists => (
+                "Have a favorite?",
+                "Tell us which artists you like and we'll improve your recommendations",
+            ),
+            Self::Report => (
+                "Need to report the video?",
+                "Sign in to report inappropriate content.",
             ),
         }
     }
@@ -988,6 +998,7 @@ impl Music {
                 "menu-share" => Some("menu-share"),
                 "menu-sleep" => Some("menu-sleep"),
                 "menu-stats" => Some("menu-stats"),
+                "menu-report" => Some("menu-report"),
                 "menu-episode" | "menu-chapters" => Some("description"),
                 _ => None,
             },

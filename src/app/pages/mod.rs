@@ -605,7 +605,8 @@ impl PageLayout {
             ShelfLayout::Cards
             | ShelfLayout::SmallCards
             | ShelfLayout::Featured
-            | ShelfLayout::Grid => self.card_width(),
+            | ShelfLayout::Grid
+            | ShelfLayout::TasteBuilder => self.card_width(),
         }
     }
 

@@ -1587,7 +1587,8 @@ impl Music {
                         ShelfLayout::Cards
                         | ShelfLayout::SmallCards
                         | ShelfLayout::Videos
-                        | ShelfLayout::Grid => true,
+                        | ShelfLayout::Grid
+                        | ShelfLayout::TasteBuilder => true,
                         ShelfLayout::Episodes => !podcast_show,
                         _ => false,
                     };

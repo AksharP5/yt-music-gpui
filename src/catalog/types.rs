@@ -754,6 +754,9 @@ pub enum ShelfLayout {
     /// Square cards or mood buttons the service lays out in rows that wrap,
     /// such as Moods & genres, rather than in a carousel.
     Grid,
+    /// Home's invitation to name favorite artists: a picture, a title with a
+    /// line under it (the shelf's strapline), and no items.
+    TasteBuilder,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
