@@ -4698,6 +4698,41 @@ impl ScreenReaderBus {
         .map(drop)
     }
 
+    /// What the session and accessibility buses report, for a check that never activated.
+    fn describe(&self) -> String {
+        let Ok(session) = std::env::var("DBUS_SESSION_BUS_ADDRESS") else {
+            return "no session bus".into();
+        };
+        let get =
+            |args: &[&str]| busctl(&session, args).unwrap_or_else(|error| format!("{error:#}"));
+        let enabled = get(&[
+            "get-property",
+            "org.a11y.Bus",
+            "/org/a11y/bus",
+            "org.a11y.Status",
+            "IsEnabled",
+        ]);
+        let address = get(&[
+            "call",
+            "org.a11y.Bus",
+            "/org/a11y/bus",
+            "org.a11y.Bus",
+            "GetAddress",
+        ]);
+        let names = address
+            .split('"')
+            .nth(1)
+            .map(|address| {
+                busctl(address, &["list", "--no-legend"])
+                    .unwrap_or_else(|error| format!("{error:#}"))
+            })
+            .unwrap_or_default();
+        format!(
+            "IsEnabled {enabled}; address {address}; names on it:\n{names}; this process {}",
+            std::process::id()
+        )
+    }
+
     /// Presses a node as a screen reader does, through its AT-SPI Action interface.
     fn press(&self, node: u64) -> Result<()> {
         use anyhow::Context as _;
@@ -4829,6 +4864,9 @@ fn a_screen_reader_finds_and_presses_the_main_controls() -> Result<()> {
                     .await;
             }
             let active = ui.update(|_, window, _| window.is_a11y_active());
+            if !active {
+                panic!("Accessibility never activated: {}", bus.describe());
+            }
             let tab = |name: &str| {
                 find(&nodes, "Tab", name).unwrap_or_else(|| {
                     panic!("No {name} tab (accessibility active: {active}) among {nodes:#?}")
