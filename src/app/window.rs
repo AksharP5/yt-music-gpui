@@ -725,16 +725,20 @@ impl Render for Music {
             && self.active_id.is_some()
             && self.playback != Playback::Stopped
             && self.video_error.is_none();
-        if !native_video && let Some(video) = &self.video {
-            video.detach();
+        if !native_video {
+            self.player_page.video_hovered = false;
+            if let Some(video) = &self.video {
+                video.detach();
+            }
         }
-        if self.video_transparent != native_video {
-            window.set_background_appearance(if native_video {
+        let transparent = native_video && crate::video::SHOWS_THROUGH_WINDOW;
+        if self.video_transparent != transparent {
+            window.set_background_appearance(if transparent {
                 WindowBackgroundAppearance::Transparent
             } else {
                 WindowBackgroundAppearance::Opaque
             });
-            self.video_transparent = native_video;
+            self.video_transparent = transparent;
         }
         // music.youtube.com titles its tab after the song only while it plays, not
         // while it loads, buffers or pauses.
@@ -918,29 +922,10 @@ impl Render for Music {
         self.guide_drawer &= width < GUIDE_DRAWER_BELOW;
         let drawer = self.guide_drawer.then(|| self.guide_drawer(cx));
         let overlay = self.render_overlay(window, cx);
-        // A cached page keeps the video where it was, so its clip from then still holds.
-        if overlay.is_none()
-            && let Some(video) = &self.video
-        {
-            video.set_cutouts(&self.player_page.video_clip.borrow(), false, window);
-        }
-        let covers = self.player_page.video_covers.clone();
-        let dimmed = self.player_page.video_dimmed.clone();
-        let view = cx.weak_entity();
+        self.cut_covers_from_video(window, cx);
         let more_menu = self.overlay_kind().is_some_and(Overlay::is_more_menu);
         let overlay = overlay.map(|overlay| {
             div()
-                // Runs once the dialog or menu inside has reported where it covers the video.
-                .on_children_prepainted(move |_, window, cx| {
-                    let mut covers = covers.take();
-                    let dimmed = dimmed.take();
-                    let _ = view.update(cx, |view, _| {
-                        covers.extend(view.player_page.video_clip.borrow().iter().copied());
-                        if let Some(video) = &view.video {
-                            video.set_cutouts(&covers, dimmed, window);
-                        }
-                    });
-                })
                 .id("overlay-focus")
                 .track_focus(&self.overlay_focus)
                 .tab_group()
@@ -975,7 +960,7 @@ impl Render for Music {
         div()
             .size_full()
             .relative()
-            .when(!native_video, |view| view.bg(self.theme.bg))
+            .when(!transparent, |view| view.bg(self.theme.bg))
             .text_color(self.theme.text)
             .text_size(px(14.))
             .font(roboto())

@@ -128,17 +128,23 @@ pub(in crate::app) struct PlayerPage {
     pub(in crate::app) grab: Point<Pixels>,
     pub(in crate::app) autoscrolling: bool,
     pub(in crate::app) video_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    /// The dialogs and menus drawn over the page this frame, collected by `covers_video`.
+    /// The dialogs, menus and tooltips drawn over the page this frame.
     pub(in crate::app) video_covers: Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>,
     /// Whether a dialog's backdrop dims the window this frame, set by `Music::backdrop`.
     pub(in crate::app) video_dimmed: Rc<Cell<bool>>,
+    /// The two above as the last frame left them.
+    pub(in crate::app) video_covered: (Vec<Bounds<Pixels>>, bool),
     /// Below 616px the tabs sit at the bottom of the page until one is chosen, then
     /// slide up as a sheet over the controls.
     pub(in crate::app) sheet_open: bool,
     sheet_slide: Option<Slide>,
     /// The parts of the video the stacked page has scrolled under the header or the
-    /// player bar, as of its last frame.
+    /// player bar, and the control shown on it, as of its last frame.
     pub(in crate::app) video_clip: Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>,
+    /// Where the seek bar shows the time under the pointer, as of the player bar's last frame.
+    pub(in crate::app) seek_preview: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Whether the pointer is over the video, which then shows its controls.
+    pub(in crate::app) video_hovered: bool,
     /// Whether the last frame stacked the media over the tabs, below 936 px.
     pub(in crate::app) stacked: bool,
     /// Whether the last frame of the page drew timed lyrics.
@@ -210,9 +216,12 @@ impl PlayerPage {
             video_bounds: Rc::new(Cell::new(None)),
             video_covers: Rc::default(),
             video_dimmed: Rc::default(),
+            video_covered: Default::default(),
             sheet_open: false,
             sheet_slide: None,
             video_clip: Rc::default(),
+            seek_preview: Rc::default(),
+            video_hovered: false,
             stacked: false,
             lyrics_shown: false,
             page_scroll: ScrollHandle::new(),

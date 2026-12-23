@@ -507,20 +507,10 @@ impl Music {
         width: f32,
         cx: &Context<Self>,
     ) -> Div {
-        let view = cx.weak_entity();
         div()
             .absolute()
             .inset_0()
-            .on_children_prepainted(move |mut bounds, window, cx| {
-                let _ = view.update(cx, |view, _| {
-                    if view.overlay.is_some() {
-                        view.player_page.video_covers.borrow_mut().extend(bounds);
-                    } else if let Some(video) = &view.video {
-                        bounds.extend(view.player_page.video_clip.borrow().iter().copied());
-                        video.set_cutouts(&bounds, false, window);
-                    }
-                });
-            })
+            .on_children_prepainted(self.covers_video())
             .child(
                 div()
                     .id("autoplay-notice")

@@ -91,7 +91,7 @@ jobs:
           mkdir -p -m 700 "$TMPDIR"
           bin/test -- --ignored --exact player::tests::idle_player_plays_the_restored_song_from_its_preparation
 
-  # Builds and plays audio on Windows. Video is not supported there yet.
+  # Builds on Windows, plays audio and draws video.
   windows:
     runs-on: windows-2025
     defaults:
@@ -130,6 +130,7 @@ jobs:
         run: >-
           bin/test -- --ignored --exact
           player::tests::plays_with_the_installed_libmpv
+          player::tests::draws_video_with_the_installed_libmpv
           player::tests::mpv_shutdown_wakes_the_player_without_socket_readiness
           player::tests::verifies_https_with_the_installed_libmpv
 

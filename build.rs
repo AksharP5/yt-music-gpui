@@ -40,7 +40,7 @@ fn main() {
     println!("cargo:rustc-env=REVIEWED_YTDLP={version}");
     println!("cargo:rerun-if-changed=src/ytdlp_account.py");
     let target = std::env::var("CARGO_CFG_TARGET_OS");
-    // Windows has no video renderer and loads libmpv-2.dll at runtime.
+    // On Windows the video renderer is Rust, and libmpv-2.dll loads at runtime.
     if target.as_deref() == Ok("windows") {
         #[cfg(windows)]
         embed_resources();

@@ -823,7 +823,7 @@ impl IntoElement for HintPlacement {
 
 impl Element for HintPlacement {
     type RequestLayoutState = LayoutId;
-    type PrepaintState = ();
+    type PrepaintState = Bounds<Pixels>;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -856,7 +856,7 @@ impl Element for HintPlacement {
         child: &mut LayoutId,
         window: &mut Window,
         cx: &mut App,
-    ) {
+    ) -> Bounds<Pixels> {
         let size = window.layout_bounds(*child).size;
         let origin = Self::place(self.anchor, size, window.viewport_size());
         #[cfg(all(test, unix))]
@@ -869,6 +869,7 @@ impl Element for HintPlacement {
         window.with_element_offset(point(offset.x.round(), offset.y.round()), |window| {
             self.child.prepaint(window, cx)
         });
+        Bounds::new(origin, size)
     }
 
     fn paint(
@@ -877,7 +878,7 @@ impl Element for HintPlacement {
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         _: &mut LayoutId,
-        _: &mut (),
+        bounds: &mut Bounds<Pixels>,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -886,6 +887,7 @@ impl Element for HintPlacement {
         // pointer is elsewhere. Off Linux, window hover follows activation instead.
         if !cfg!(target_os = "linux") || window.is_window_hovered() {
             self.child.paint(window, cx);
+            lifecycle::cover_video(*bounds, cx);
         }
     }
 }
@@ -1422,6 +1424,15 @@ pub(in crate::app) fn seek_label(at: f32, duration: f64) -> String {
     clock((f64::from(at) * duration).floor())
 }
 
+/// The time under the pointer, shown above the seek bar.
+pub(in crate::app) struct SeekPreview {
+    /// How far along the bar the pointer is.
+    pub at: f32,
+    pub label: String,
+    /// Filled with where the label shows.
+    pub bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
 /// The player bar's progress line: 2 px at rest, 4 px while hovered, dragged or
 /// focused. The buffered range shows in a lighter grey, and `preview`, set
 /// while the pointer is on the bar, floats the time under it above the bar. Like the
@@ -1429,7 +1440,7 @@ pub(in crate::app) fn seek_label(at: f32, duration: f64) -> String {
 pub(in crate::app) fn seek_bar(
     ratio: f32,
     buffered: f32,
-    preview: Option<(f32, String)>,
+    preview: Option<SeekPreview>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     dragging: bool,
     focus: SliderFocus,
@@ -1488,13 +1499,14 @@ pub(in crate::app) fn seek_bar(
                         .group_hover("player-bar", |knob| knob.visible())
                 }),
         )
-        .when_some(preview, |bar, (at, label)| {
+        .when_some(preview, |bar, SeekPreview { at, label, bounds }| {
             // A zero-width anchor at the pointer centers the label on it. Like the web's, it
             // stays at least 30px inside either edge while the time follows the pointer.
             let center = (at * width).clamp(30., (width - 30.).max(30.));
             bar.child(
                 div()
                     .absolute()
+                    .on_children_prepainted(move |label, _, _| bounds.set(label.first().copied()))
                     .bottom(px(25.))
                     .left(px(center))
                     .w_0()

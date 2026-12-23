@@ -1,84 +1,28 @@
 use crate::os::Waker;
 use anyhow::{Context, Result, ensure};
 use gpui::{Bounds, Pixels, Window};
-use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
-#[cfg(target_os = "linux")]
-use std::ffi::c_ulong;
 use std::{
     ffi::c_void,
-    os::fd::AsRawFd,
-    ptr::NonNull,
     sync::{
         Mutex, PoisonError, TryLockError,
         atomic::{AtomicI32, Ordering},
     },
 };
 
-// native/video.c on Linux, native/video_macos.m on macOS.
-#[cfg(target_os = "linux")]
-unsafe extern "C" {
-    fn video_initialize() -> i32;
-    fn video_create(display: *mut c_void, parent: *mut c_void) -> *mut c_void;
-    fn video_create_x11(parent: c_ulong) -> *mut c_void;
-    fn video_set_cutouts(video: *mut c_void, rects: *const i32, count: i32, dimmed: i32) -> i32;
-}
+#[cfg_attr(unix, path = "video_unix.rs")]
+#[cfg_attr(windows, path = "video_windows.rs")]
+mod renderer;
 
-#[cfg(target_os = "macos")]
-unsafe extern "C" {
-    fn video_create(app_view: *mut c_void) -> *mut c_void;
-    fn video_set_source_size(video: *mut c_void, width: i32, height: i32);
-    #[cfg(test)]
-    fn video_backing_size(
-        pixel_w: i32,
-        pixel_h: i32,
-        logical_w: i32,
-        logical_h: i32,
-        source_w: i32,
-        source_h: i32,
-        out_w: *mut i32,
-        out_h: *mut i32,
-    );
-}
-
-unsafe extern "C" {
-    fn video_set_hidden(video: *mut c_void, hidden: i32);
-    fn video_start(video: *mut c_void, core: *mut c_void, wake: i32) -> i32;
-    fn video_resize(
-        video: *mut c_void,
-        x: i32,
-        y: i32,
-        width: i32,
-        height: i32,
-        pixel_width: i32,
-        pixel_height: i32,
-    ) -> i32;
-    fn video_status(video: *mut c_void) -> i32;
-    fn video_stop(video: *mut c_void);
-    fn video_destroy(video: *mut c_void);
-}
+use renderer::Renderer;
+#[cfg(all(test, windows))]
+pub use renderer::draw_first_frame;
+pub use renderer::initialize;
 
 const STATUS_DETACHED: i32 = -5;
 
-pub const SUPPORTED: bool = true;
-
-/// `VIDEO_CUTOUTS` in native/video.c.
-#[cfg(target_os = "linux")]
-const CUTOUTS: usize = 4;
-
-/// Call before GPUI or libmpv starts: hardware decoders can also use Xlib.
-#[cfg(target_os = "linux")]
-pub fn initialize() -> Result<()> {
-    ensure!(
-        unsafe { video_initialize() } != 0,
-        "Could not initialize native video threading"
-    );
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-pub fn initialize() -> Result<()> {
-    Ok(())
-}
+/// Whether the video can show through a hole in a transparent window. On Windows it
+/// always covers an opaque one, which stays black below the video.
+pub const SHOWS_THROUGH_WINDOW: bool = cfg!(unix);
 
 /// Where the platform puts the video, which decides how it is positioned.
 #[derive(Clone, Copy)]
@@ -94,6 +38,10 @@ enum Placement {
     /// leaves. The app draws over any overlap.
     #[cfg(target_os = "macos")]
     AppKit,
+    /// A picture DirectComposition shows above the app, positioned in physical
+    /// pixels.
+    #[cfg(windows)]
+    Composition,
 }
 
 #[derive(Debug, PartialEq)]
@@ -128,6 +76,8 @@ impl Geometry {
             Placement::X11 => (scale, 1.),
             #[cfg(target_os = "macos")]
             Placement::AppKit => (scale, 1.),
+            #[cfg(windows)]
+            Placement::Composition => (scale, 1.),
         };
         let [left, top, right, bottom] =
             [x, y, x + width, y + height].map(|edge| edge * coordinates);
@@ -136,6 +86,8 @@ impl Geometry {
             Placement::Wayland | Placement::X11 => [left, top, right, bottom].map(f32::round),
             #[cfg(target_os = "macos")]
             Placement::AppKit => [left.floor(), top.floor(), right.ceil(), bottom.ceil()],
+            #[cfg(windows)]
+            Placement::Composition => [left, top, right, bottom].map(f32::round),
         };
         ensure!(
             edges.iter().all(|edge| edge.is_finite()
@@ -170,43 +122,18 @@ impl Geometry {
 }
 
 pub(crate) struct NativeVideo {
-    handle: Mutex<Option<NonNull<c_void>>>,
-    /// Last renderer status observed by the actor (which wakes on every C status transition),
-    /// so UI renders read status lock-free without touching the handle mutex.
+    renderer: Mutex<Option<Renderer>>,
+    /// Last renderer status observed by the actor (which wakes on every renderer status
+    /// transition), so UI renders read status lock-free without touching the renderer mutex.
     status: AtomicI32,
     placement: Placement,
 }
 
-// All calls into this handle are serialized. Only start/stop cross to the actor;
-// creation and geometry use the live window; close/quit fence background cleanup.
-unsafe impl Send for NativeVideo {}
-unsafe impl Sync for NativeVideo {}
-
 impl NativeVideo {
     pub(crate) fn new(bounds: Bounds<Pixels>, window: &Window) -> Result<Self> {
-        let display = HasDisplayHandle::display_handle(window)?.as_raw();
-        let handle = HasWindowHandle::window_handle(window)?.as_raw();
-        let (handle, placement) = match (display, handle) {
-            #[cfg(target_os = "linux")]
-            (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(handle)) => (
-                unsafe { video_create(display.display.as_ptr(), handle.surface.as_ptr()) },
-                Placement::Wayland,
-            ),
-            #[cfg(target_os = "linux")]
-            (RawDisplayHandle::Xcb(_), RawWindowHandle::Xcb(handle)) => (
-                unsafe { video_create_x11(handle.window.get().into()) },
-                Placement::X11,
-            ),
-            #[cfg(target_os = "macos")]
-            (RawDisplayHandle::AppKit(_), RawWindowHandle::AppKit(handle)) => (
-                unsafe { video_create(handle.ns_view.as_ptr()) },
-                Placement::AppKit,
-            ),
-            _ => anyhow::bail!("Native video requires Wayland, X11 or macOS"),
-        };
-        let handle = NonNull::new(handle).context("Could not create the native video surface")?;
+        let (renderer, placement) = Renderer::new(window)?;
         let video = Self {
-            handle: Mutex::new(Some(handle)),
+            renderer: Mutex::new(Some(renderer)),
             status: AtomicI32::new(0),
             placement,
         };
@@ -216,15 +143,15 @@ impl NativeVideo {
     }
 
     pub(crate) fn start(&self, core: *mut c_void, wake: &Waker) -> Result<()> {
-        let handle = self.handle.lock().unwrap_or_else(PoisonError::into_inner);
-        let handle = handle.context("The video surface was detached")?;
+        let mut renderer = self.renderer.lock().unwrap_or_else(PoisonError::into_inner);
+        let renderer = renderer
+            .as_mut()
+            .context("The video surface was detached")?;
         self.status.store(0, Ordering::Release);
-        let started = unsafe { video_start(handle.as_ptr(), core, wake.notify_fd().as_raw_fd()) };
-        if started == 0 {
-            self.status.store(-1, Ordering::Release);
-            anyhow::bail!("Could not attach the video renderer");
-        }
-        Ok(())
+        renderer
+            .start(core, wake)
+            .inspect_err(|_| self.status.store(-1, Ordering::Release))
+            .context("Could not attach the video renderer")
     }
 
     pub(crate) fn ready(&self) -> Result<bool> {
@@ -233,15 +160,11 @@ impl NativeVideo {
 
     pub(crate) fn ready_for_player(&self) -> Result<bool> {
         // The actor must observe the last status notification even during a resize.
-        let handle = self
-            .handle
+        let renderer = self
+            .renderer
             .lock()
             .map_err(|_| anyhow::anyhow!("The video renderer stopped"))?;
-        let Some(handle) = *handle else {
-            self.status.store(STATUS_DETACHED, Ordering::Release);
-            return Self::decode_status(STATUS_DETACHED);
-        };
-        let status = unsafe { video_status(handle.as_ptr()) };
+        let status = renderer.as_ref().map_or(STATUS_DETACHED, Renderer::status);
         self.status.store(status, Ordering::Release);
         Self::decode_status(status)
     }
@@ -261,128 +184,90 @@ impl NativeVideo {
 
     pub(crate) fn set_bounds(&self, bounds: Bounds<Pixels>, scale: f32) -> Result<bool> {
         let geometry = Geometry::new(bounds, scale, self.placement)?;
-        let handle = match self.handle.try_lock() {
-            Ok(handle) => handle,
+        let mut renderer = match self.renderer.try_lock() {
+            Ok(renderer) => renderer,
             Err(TryLockError::WouldBlock) => return Ok(false),
             Err(TryLockError::Poisoned(_)) => {
                 self.status.store(-2, Ordering::Release);
                 anyhow::bail!("The video renderer stopped");
             }
         };
-        let Some(handle) = *handle else {
+        let Some(renderer) = renderer.as_mut() else {
             return Ok(false);
         };
-        ensure!(
-            unsafe {
-                video_resize(
-                    handle.as_ptr(),
-                    geometry.x,
-                    geometry.y,
-                    geometry.width,
-                    geometry.height,
-                    geometry.pixel_width,
-                    geometry.pixel_height,
-                )
-            } != 0,
-            "Could not resize the video surface"
-        );
+        renderer.resize(&geometry)?;
         Ok(true)
     }
 
     pub(crate) fn set_hidden(&self, hidden: bool) {
-        if let Some(handle) = *self.handle.lock().unwrap_or_else(PoisonError::into_inner) {
-            // SAFETY: the handle remains live under the lock and the renderer serializes visibility changes.
-            unsafe { video_set_hidden(handle.as_ptr(), i32::from(hidden)) };
+        let mut renderer = self.renderer.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(renderer) = renderer.as_mut() {
+            renderer.set_hidden(hidden);
         }
     }
 
     #[cfg(target_os = "macos")]
     pub(crate) fn set_source_size(&self, width: i32, height: i32) {
-        if let Some(handle) = *self.handle.lock().unwrap_or_else(PoisonError::into_inner) {
-            // SAFETY: the handle remains live under the lock and the renderer serializes size updates.
-            unsafe { video_set_source_size(handle.as_ptr(), width, height) };
+        let mut renderer = self.renderer.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(renderer) = renderer.as_mut() {
+            renderer.set_source_size(width, height);
         }
     }
 
     pub(crate) fn uses_cutouts(&self) -> bool {
-        #[cfg(target_os = "linux")]
-        {
-            matches!(self.placement, Placement::X11)
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            false
+        match self.placement {
+            #[cfg(target_os = "linux")]
+            Placement::Wayland => false,
+            #[cfg(target_os = "linux")]
+            Placement::X11 => true,
+            #[cfg(target_os = "macos")]
+            Placement::AppKit => false,
+            #[cfg(windows)]
+            Placement::Composition => true,
         }
     }
 
-    /// X11 draws the video window above the app, so it leaves out the given window
+    /// X11 and Windows draw the video above the app, so it leaves out the given window
     /// rectangles, where dialogs and menus cover the video, and darkens the rest while
     /// a dialog's backdrop dims the window. Wayland and macOS place the video below the
     /// window, where they already draw over it.
-    #[cfg(target_os = "macos")]
-    pub(crate) fn set_cutouts(&self, _: &[Bounds<Pixels>], _: bool, _: f32) -> bool {
-        true
-    }
-
-    #[cfg(target_os = "linux")]
     pub(crate) fn set_cutouts(&self, cutouts: &[Bounds<Pixels>], dimmed: bool, scale: f32) -> bool {
-        if !matches!(self.placement, Placement::X11) {
+        if !self.uses_cutouts() {
             return true;
         }
-        let mut rects = [0i32; CUTOUTS * 4];
-        let mut count = 0usize;
-        for cutout in cutouts
+        let cutouts: Vec<_> = cutouts
             .iter()
-            .filter_map(|bounds| Geometry::new(*bounds, scale, Placement::X11).ok())
-            .take(CUTOUTS)
-        {
-            let offset = count * 4;
-            rects[offset] = cutout.x;
-            rects[offset + 1] = cutout.y;
-            rects[offset + 2] = cutout.width;
-            rects[offset + 3] = cutout.height;
-            count += 1;
-        }
-        let handle = match self.handle.try_lock() {
-            Ok(handle) => handle,
+            .filter_map(|bounds| Geometry::new(*bounds, scale, self.placement).ok())
+            .collect();
+        let mut renderer = match self.renderer.try_lock() {
+            Ok(renderer) => renderer,
             Err(TryLockError::WouldBlock) => return false,
             Err(TryLockError::Poisoned(_)) => {
                 self.status.store(-2, Ordering::Release);
                 return false;
             }
         };
-        if let Some(handle) = *handle {
-            unsafe {
-                video_set_cutouts(
-                    handle.as_ptr(),
-                    rects.as_ptr(),
-                    count as i32,
-                    i32::from(dimmed),
-                )
-            };
-            true
-        } else {
-            false
-        }
+        let Some(renderer) = renderer.as_mut() else {
+            return false;
+        };
+        renderer.set_cutouts(&cutouts, dimmed);
+        true
     }
 
     pub(crate) fn stop(&self) {
-        if let Some(handle) = *self.handle.lock().unwrap_or_else(PoisonError::into_inner) {
-            unsafe { video_stop(handle.as_ptr()) };
-            self.status
-                .store(unsafe { video_status(handle.as_ptr()) }, Ordering::Release);
+        let mut renderer = self.renderer.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(renderer) = renderer.as_mut() {
+            renderer.stop();
+            self.status.store(renderer.status(), Ordering::Release);
         }
     }
 
     pub(crate) fn destroy(&self) {
-        if let Some(handle) = self
-            .handle
+        // Dropping the renderer waits for its worker and frees its surface.
+        self.renderer
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
-            unsafe { video_destroy(handle.as_ptr()) };
-        }
+            .take();
         self.status.store(STATUS_DETACHED, Ordering::Release);
     }
 }
@@ -428,47 +313,23 @@ mod tests {
         assert!(Geometry::new(bounds, f32::NAN, Placement::AppKit).is_err());
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn backing_size_caps_oversized_retina_surfaces_without_downscaling_video() {
-        let size = |pw, ph, lw, lh, sw, sh| {
-            let (mut w, mut h) = (0, 0);
-            unsafe { video_backing_size(pw, ph, lw, lh, sw, sh, &mut w, &mut h) };
-            (w, h)
-        };
-        // 720p in 2x Retina fullscreen (2880x1656, logical 1440x828) stays at 1x logical.
-        assert_eq!(size(2880, 1656, 1440, 828, 1280, 720), (1440, 828));
-        // 1080p in 2x Retina fullscreen keeps all 1080p pixels at the view's aspect ratio.
-        assert_eq!(size(2880, 1656, 1440, 828, 1920, 1080), (1920, 1104));
-        // 4K in 2x Retina fullscreen uses the full panel backing resolution.
-        assert_eq!(size(2880, 1656, 1440, 828, 3840, 2160), (2880, 1656));
-        // 720p in a small windowed viewport (973x548) keeps full Retina resolution.
-        assert_eq!(size(973, 548, 487, 274, 1280, 720), (973, 548));
-        // 360p in fullscreen never shrinks below 1x logical so captions stay sharp.
-        assert_eq!(size(2880, 1656, 1440, 828, 640, 360), (1440, 828));
-        // Portrait 720x1280 in fullscreen preserves all 1280 vertical pixels.
-        assert_eq!(size(2880, 1656, 1440, 828, 720, 1280), (2226, 1280));
-        // Unknown source size starts at 1x logical until video-params arrives.
-        assert_eq!(size(2880, 1656, 1440, 828, 0, 0), (1440, 828));
-        // 1x non-Retina displays always match physical pixels.
-        assert_eq!(size(1920, 1080, 1920, 1080, 1280, 720), (1920, 1080));
-    }
-
-    #[test]
-    fn busy_handle_defers_bounds_and_cutouts_without_failing_status() {
+    fn busy_renderer_defers_bounds_and_cutouts_without_failing_status() {
         #[cfg(target_os = "linux")]
         let placement = Placement::X11;
         #[cfg(target_os = "macos")]
         let placement = Placement::AppKit;
+        #[cfg(windows)]
+        let placement = Placement::Composition;
         let video = NativeVideo {
-            handle: Mutex::new(None),
+            renderer: Mutex::new(None),
             status: AtomicI32::new(2),
             placement,
         };
         let bounds = Bounds::new(point(px(10.), px(20.)), size(px(320.), px(180.)));
-        let _guard = video.handle.lock().unwrap();
+        let _guard = video.renderer.lock().unwrap();
         assert!(!video.set_bounds(bounds, 1.).unwrap());
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         assert!(!video.set_cutouts(&[bounds], true, 1.));
         assert!(video.ready().unwrap());
     }

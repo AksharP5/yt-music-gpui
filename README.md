@@ -70,7 +70,7 @@ To upgrade, install the update in-app (see [Updates](#updates)) or replace the a
 
 ### Windows
 
-Requires x86_64 Windows. Everything needed is in the archive. Windows builds support signing in with Firefox, Zen, Chromium or Helium (see [Sign in](#sign-in)), System Media Transport Controls (media keys, a flyout with album art and timeline seeking) and background playback from the notification area.
+Requires x86_64 Windows. Everything needed is in the archive. Windows builds support music videos, signing in with Firefox, Zen, Chromium or Helium (see [Sign in](#sign-in)), System Media Transport Controls (media keys, a flyout with album art and timeline seeking) and background playback from the notification area.
 
 1. Download `yt-music-gpui-*-x86_64-windows.zip` from the [latest release](https://github.com/AksharP5/yt-music-gpui/releases/latest) and extract it to a folder of your choice.
 2. Run `yt-music-gpui.exe` from that folder (keep the other extracted files next to it).

@@ -2,7 +2,7 @@ use crate::auth::PlaybackCredentials;
 use crate::os::Waker;
 use crate::video::NativeVideo;
 use anyhow::{Context, Result, bail, ensure};
-use gpui::{AnyWindowHandle, App, BackgroundExecutor, Bounds, Pixels, Subscription, Window};
+use gpui::{AnyWindowHandle, App, BackgroundExecutor, Bounds, Pixels, Subscription, Window, px};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -753,7 +753,6 @@ enum VideoState {
 }
 
 impl VideoAttachment {
-    #[cfg(not(windows))]
     pub fn set_hidden(&self, hidden: bool) {
         if let VideoState::Attached(binding) = &*self.binding.borrow() {
             binding.video.set_hidden(hidden);
@@ -779,7 +778,9 @@ impl VideoAttachment {
             self.window == window.window_handle(),
             "The video attachment belongs to another window"
         );
-        if self.closing.get() {
+        // A window that is minimized on Windows is laid out without any size.
+        let laid_out = bounds.size.width >= px(1.) && bounds.size.height >= px(1.);
+        if self.closing.get() || !laid_out {
             return Ok(());
         }
         let mut state = self.binding.borrow_mut();
@@ -2267,6 +2268,41 @@ os.kill(os.getpid(), signal.SIGSTOP)
                 }
             }
         }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires libmpv; offline, drawn off screen"]
+    fn draws_video_with_the_installed_libmpv() -> Result<()> {
+        // A libmpv without the Direct3D 11 renderer still plays audio, so without this a
+        // new DLL could take every music video away.
+        let directory = tempfile::tempdir()?;
+        let clip = directory.path().join("red.y4m");
+        let mut file = File::create(&clip)?;
+        writeln!(file, "YUV4MPEG2 W64 H64 F1:1 Ip A1:1 C444")?;
+        file.write_all(b"FRAME\n")?;
+        for level in [81, 90, 240] {
+            file.write_all(&[level; 64 * 64])?;
+        }
+        drop(file);
+
+        let (core, mut socket) = silent_mpv(directory.path())?;
+        let [blue, green, red, _] = crate::video::draw_first_frame(core.handle.as_ptr(), || {
+            for (name, value) in [("vo", "libmpv"), ("vid", "auto")] {
+                socket.request(json!(["set_property", name, value]), |_| {})?;
+            }
+            let options = PlayOptions {
+                paused: true,
+                ..Default::default()
+            };
+            let path = clip.to_str().context("the test path is not Unicode")?;
+            socket.command(load_command(path, "Red", 0., options), None)
+        })?;
+        assert!(
+            red > 200 && green < 60 && blue < 60,
+            "drew {red}, {green}, {blue}"
+        );
         Ok(())
     }
 
