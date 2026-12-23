@@ -7,7 +7,7 @@ use crate::{
     search::{Search, SearchFilter, SearchScope},
 };
 use anyhow::{Result, ensure};
-use gpui::{App, AppContext, AsyncApp, Entity, Task, WindowHandle};
+use gpui::{AnyWindowHandle, App, AppContext, AsyncApp, Entity, Keystroke, Task, WindowHandle};
 use std::{
     cell::Cell,
     collections::HashMap,
@@ -637,4 +637,61 @@ fn a_windowless_app_quits_after_pausing_for_a_while() -> Result<()> {
         paused.elapsed()
     );
     Ok(())
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "requires an isolated native desktop, private D-Bus and libmpv; local streams and null audio"]
+fn the_mini_player_takes_the_windows_place_and_gives_it_back() -> Result<()> {
+    use crate::app::mini_player::MiniPlayer;
+
+    fn press(window: AnyWindowHandle, key: &'static str, cx: &mut AsyncApp) {
+        let key = Keystroke::parse(key).unwrap();
+        cx.update_window(window, |_, window, cx| window.dispatch_keystroke(key, cx))
+            .unwrap();
+    }
+    async fn only_window<V: 'static>(stage: &str, cx: &mut AsyncApp) -> WindowHandle<V> {
+        until(cx, stage, |cx| {
+            cx.update(|cx| matches!(*cx.windows(), [window] if window.downcast::<V>().is_some()))
+        })
+        .await;
+        cx.update(|cx| cx.windows()[0].downcast::<V>()).unwrap()
+    }
+
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().to_owned();
+    expect_quit("Mini player", move |cx, armed| {
+        let window = open(cx, &path);
+        cx.spawn(async move |cx| {
+            let music = window.entity(cx).unwrap();
+            until(cx, "the first song playing", |cx| {
+                playing(&music, cx, SONGS[0])
+            })
+            .await;
+            press(window.into(), "ctrl-shift-m", cx);
+            let mini = only_window::<MiniPlayer>("the mini player alone", cx).await;
+            let position = music.read_with(cx, |view, _| view.position);
+            until(cx, "the song playing on", |cx| {
+                music.read_with(cx, |view, _| view.position > position + 0.5)
+            })
+            .await;
+
+            press(mini.into(), "escape", cx);
+            let window = only_window::<Music>("the window alone", cx).await;
+            assert_eq!(window.entity(cx).unwrap(), music);
+            assert!(playing(&music, cx, SONGS[0]));
+
+            press(window.into(), "ctrl-shift-m", cx);
+            let mini = only_window::<MiniPlayer>("the mini player again", cx).await;
+            press(mini.into(), "space", cx);
+            until(cx, "paused", |cx| {
+                music.read_with(cx, |view, _| view.playback.is_paused())
+            })
+            .await;
+            armed.set(Some(Instant::now()));
+            mini.update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+        })
+    })
+    .map(drop)
 }

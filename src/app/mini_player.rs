@@ -1,0 +1,381 @@
+//! The mini player: a small window kept above the others. It takes the main window's place,
+//! which closes as the mini player opens and opens again as it expands.
+
+#[cfg(windows)]
+use super::lifecycle::keep_size;
+use super::lifecycle::{SavedWindow, close_window, leave_background, read_saved_window, screens};
+use super::player_bar::transport_control;
+use super::*;
+#[cfg(target_os = "linux")]
+use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
+
+const HEIGHT: f32 = 72.;
+const SIZE: Size<Pixels> = size(px(340.), px(HEIGHT));
+/// Between the mini player and the screen's corner, until it is moved.
+const MARGIN: f32 = 16.;
+const PLACE_FILE: &str = "mini-player.json";
+
+pub(super) struct OpenMiniPlayer {
+    pub(super) window: AnyWindowHandle,
+    /// Where it was moved to. Linux keeps windows where the compositor puts them.
+    place: Option<SavedWindow>,
+}
+
+impl OpenMiniPlayer {
+    pub(super) fn save(&self) {
+        if let Some(place) = &self.place {
+            place.save(PLACE_FILE);
+        }
+    }
+}
+
+pub(in crate::app) struct MiniPlayer {
+    music: WeakEntity<Music>,
+    focus: FocusHandle,
+    _subscriptions: [Subscription; 3],
+}
+
+pub(super) fn is_shortcut(event: &KeyDownEvent, cx: &App) -> bool {
+    let modifiers = Modifiers {
+        shift: true,
+        ..Modifiers::secondary_key(cx)
+    };
+    event.keystroke.key == "m" && event.keystroke.modifiers == modifiers
+}
+
+/// Swaps the main window for the mini player, or back.
+pub(super) fn toggle(music: Entity<Music>, cx: &mut App) {
+    // GPUI is inside an update of the window this closes.
+    cx.defer(|cx| {
+        if music.read(cx).mini_player.is_some() {
+            show_window(music, cx);
+            return;
+        }
+        if music.read(cx).library.queue.current().is_none() {
+            return;
+        }
+        if let Err(error) = open(&music, cx) {
+            eprintln!("Could not open the mini player: {error:#}");
+            return;
+        }
+        leave_background(&music, cx);
+        if let Some(window) = music.read(cx).window_handle {
+            let _ = window.update(cx, |_, window, cx| close_window(window, cx));
+        }
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn open(music: &Entity<Music>, cx: &mut App) -> anyhow::Result<()> {
+    if cx.compositor_name() == "Wayland" {
+        // An ordinary Wayland window can't stay above the others. GNOME has no layer shell.
+        let margin = px(MARGIN);
+        let layer = WindowKind::LayerShell(LayerShellOptions {
+            namespace: "yt-music-gpui".into(),
+            layer: Layer::Top,
+            anchor: Anchor::BOTTOM | Anchor::RIGHT,
+            margin: Some((margin, margin, margin, margin)),
+            keyboard_interactivity: KeyboardInteractivity::OnDemand,
+            ..Default::default()
+        });
+        if open_as(layer, music, cx).is_ok() {
+            return Ok(());
+        }
+    }
+    open_as(WindowKind::Normal, music, cx)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn open(music: &Entity<Music>, cx: &mut App) -> anyhow::Result<()> {
+    open_as(WindowKind::Floating, music, cx)
+}
+
+fn open_as(kind: WindowKind, music: &Entity<Music>, cx: &mut App) -> anyhow::Result<()> {
+    let (display_id, origin) = placement(cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, SIZE))),
+        display_id,
+        window_min_size: Some(SIZE),
+        // macOS draws its window buttons over a title bar.
+        titlebar: (!cfg!(target_os = "macos")).then(|| TitlebarOptions {
+            title: Some("YouTube Music".into()),
+            appears_transparent: true,
+            ..Default::default()
+        }),
+        app_id: Some("yt-music-gpui".into()),
+        kind,
+        is_resizable: false,
+        is_minimizable: false,
+        app_owns_titlebar_drag: true,
+        window_decorations: Some(WindowDecorations::Client),
+        ..Default::default()
+    };
+    let window = cx.open_window(options, |window, cx| {
+        #[cfg(windows)]
+        {
+            crate::os::keep_on_top(window);
+            keep_size(window, SIZE, false, cx);
+        }
+        #[cfg(target_os = "macos")]
+        keep_on_top(window);
+        cx.new(|cx| MiniPlayer::new(music, window, cx))
+    })?;
+    music.update(cx, |music, _| {
+        music.mini_player = Some(OpenMiniPlayer {
+            window: window.into(),
+            place: None,
+        });
+    });
+    Ok(())
+}
+
+/// Where it was last moved to, or the bottom right corner. Bounds are relative to their
+/// display on macOS.
+fn placement(cx: &App) -> (Option<DisplayId>, Point<Pixels>) {
+    let screens = screens(cx);
+    let saved = crate::dirs::data()
+        .and_then(|directory| read_saved_window(&directory, PLACE_FILE))
+        .and_then(|saved| {
+            let screen = screens
+                .iter()
+                .find(|screen| saved.display.as_ref() == Some(&screen.uuid))?;
+            let center = Bounds::new(saved.bounds.origin, SIZE).center();
+            screen
+                .bounds
+                .contains(&center)
+                .then_some((Some(screen.id), saved.bounds.origin))
+        });
+    saved.unwrap_or_else(|| {
+        let corner = cx.primary_display().map(|display| {
+            display.visible_bounds().bottom_right()
+                - point(SIZE.width, SIZE.height)
+                - point(px(MARGIN), px(MARGIN))
+        });
+        (None, corner.unwrap_or_default())
+    })
+}
+
+/// Shows the panel over other apps, their full screen spaces included.
+#[cfg(target_os = "macos")]
+fn keep_on_top(window: &Window) {
+    use objc2_app_kit::{NSView, NSWindowCollectionBehavior, NSWindowStyleMask};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: GPUI's live view, on the main thread that opened its window.
+    let view: &NSView = unsafe { handle.ns_view.cast().as_ref() };
+    if let Some(panel) = view.window() {
+        // AppKit hides a panel while its app is in the background.
+        panel.setHidesOnDeactivate(false);
+        // Only a panel that leaves the other app active can join its full screen space.
+        panel.setStyleMask(panel.styleMask() | NSWindowStyleMask::NonactivatingPanel);
+        panel.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary,
+        );
+    }
+}
+
+impl MiniPlayer {
+    fn new(music: &Entity<Music>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        music.update(cx, |music, _| {
+            music.artwork.set_scale(window.scale_factor())
+        });
+        // The player bar hears every change it shows, each second's position included.
+        let player_bar = music.read(cx).player_bar.clone();
+        let changes = cx.observe(&player_bar, |_, _, cx| cx.notify());
+        let moves = cx.observe_window_bounds(window, |view, window, cx| {
+            let place = (!cfg!(target_os = "linux"))
+                .then(|| SavedWindow::new(window, window.window_bounds(), cx));
+            let _ = view.music.update(cx, |music, _| {
+                music.artwork.set_scale(window.scale_factor());
+                if let Some(mini_player) = &mut music.mini_player {
+                    mini_player.place = place;
+                }
+            });
+        });
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        // Play and Pause are separate buttons, so toggling removes the focused one, and
+        // without focus no key reaches the mini player.
+        let focus_lost = cx.on_focus_lost(window, |view, window, cx| window.focus(&view.focus, cx));
+        Self {
+            music: music.downgrade(),
+            focus,
+            _subscriptions: [changes, moves, focus_lost],
+        }
+    }
+}
+
+impl Render for MiniPlayer {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let focus = self.focus.clone();
+        self.music
+            .update(cx, |music, cx| music.mini_player(focus, cx))
+            .unwrap_or_else(|_| div().into_any_element())
+    }
+}
+
+impl Music {
+    fn mini_player(&mut self, focus: FocusHandle, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let transport = self.transport();
+        let playing = transport.status == media_controls::PlaybackStatus::Playing;
+        let progress = if transport.duration > 0. {
+            (self.playback_position() / transport.duration).clamp(0., 1.) as f32
+        } else {
+            0.
+        };
+        let title = self
+            .library
+            .queue
+            .current()
+            .map(|track| track.title.clone())
+            .unwrap_or_default();
+        let text = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .px(px(12.))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(px(4.))
+            .line_height(px(17.))
+            .child(
+                div()
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(gpui::white().opacity(0.7))
+                    .child(self.status_or_artists()),
+            );
+        // The text moves the window.
+        #[cfg(windows)]
+        let text = text.window_control_area(WindowControlArea::Drag);
+        #[cfg(not(windows))]
+        let text = text.on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move());
+        #[cfg(target_os = "linux")]
+        let text = text.on_mouse_down(MouseButton::Right, |event, window, _| {
+            window.show_window_menu(event.position)
+        });
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .items_center()
+            .bg(theme.panel)
+            .text_color(theme.text)
+            .text_size(px(14.))
+            .font(roboto())
+            .key_context("Music")
+            .track_focus(&focus)
+            .capture_key_down(cx.listener(Self::mini_player_key))
+            .child(
+                div()
+                    .id("mini-player-expand")
+                    .size(px(HEIGHT))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .bg(gpui::black())
+                    .cursor_pointer()
+                    .tab_index(0)
+                    // The art covers a ring drawn around it.
+                    .focus_visible(|style| style.p(px(2.)).bg(theme.text))
+                    .child(self.square_art(HEIGHT))
+                    .on_click(cx.listener(|_, _, _, cx| toggle(cx.entity(), cx))),
+            )
+            .child(text)
+            // The window has no room for tooltips.
+            .child(transport_control(
+                "previous",
+                "",
+                transport.can_go_previous,
+                theme,
+                cx,
+                Music::previous,
+            ))
+            .child(transport_control(
+                if playing { "pause" } else { "play" },
+                "",
+                true,
+                theme,
+                cx,
+                Music::toggle_play,
+            ))
+            .child(transport_control(
+                "next",
+                "",
+                transport.can_go_next,
+                theme,
+                cx,
+                Music::skip_next,
+            ))
+            .child(
+                icon_button(
+                    "mini-player-close",
+                    icon("close", 18., theme.muted),
+                    player_bar::hover_fill(),
+                    theme,
+                )
+                .size(px(32.))
+                .mr(px(4.))
+                .on_click(|_, window, _| window.remove_window()),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(2.))
+                    .bg(gpui::white().opacity(0.2))
+                    .child(div().h_full().w(relative(progress)).bg(gpui::white())),
+            )
+            // An edge against dark windows under it.
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .border_1()
+                    .border_color(gpui::white().opacity(0.1)),
+            )
+            .into_any_element()
+    }
+
+    fn mini_player_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let modifiers = event.keystroke.modifiers;
+        let secondary = modifiers == Modifiers::secondary_key(cx);
+        match event.keystroke.key.as_str() {
+            // As in the main window, Space never clicks the focused control.
+            "space" if !modifiers.modified() => {
+                window.prevent_default();
+                self.toggle_play(cx);
+            }
+            "escape" if !modifiers.modified() => toggle(cx.entity(), cx),
+            "tab" if modifiers == Modifiers::shift() => window.focus_prev(cx),
+            "tab" if !modifiers.modified() => window.focus_next(cx),
+            "q" if secondary => cx.quit(),
+            "right" if secondary => self.skip_next(cx),
+            "left" if secondary => self.previous(cx),
+            _ if is_shortcut(event, cx) => toggle(cx.entity(), cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+}

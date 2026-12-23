@@ -2723,7 +2723,7 @@ async fn player_chrome(ui: &mut NativeWindow<'_>) {
         }
         if width == 956. && compact {
             // Open the compact controls with a real pointer event, then dismiss with Escape.
-            ui.click(point(px(878.), px(764.)), gpui::MouseButton::Left);
+            ui.click(point(px(834.), px(764.)), gpui::MouseButton::Left);
             ui.frame().await;
             ui.update(|music, window, cx| {
                 assert!(music.player_bar.read(cx).controls_expanded);

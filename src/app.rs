@@ -50,6 +50,7 @@ mod library_actions;
 mod lifecycle;
 #[cfg(target_os = "macos")]
 mod menu_bar;
+mod mini_player;
 mod navigation;
 mod pages;
 mod playback;
@@ -329,6 +330,8 @@ pub struct Music {
     window_handle: Option<AnyWindowHandle>,
     /// Where the last window was, for the next one.
     window_bounds: Option<WindowBounds>,
+    /// The window shown in place of the main one while it is shrunk to the mini player.
+    mini_player: Option<mini_player::OpenMiniPlayer>,
     /// Quits a windowless app that has stopped playing; see `lifecycle`.
     idle_quit: Option<Task<()>>,
     /// Keeps a windowless player reachable on Windows; see `lifecycle`.

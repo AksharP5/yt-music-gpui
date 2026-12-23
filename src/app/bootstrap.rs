@@ -599,6 +599,7 @@ impl Music {
             rating_bounds: Rc::new(Cell::new(Bounds::default())),
             volume_bounds: Rc::new(Cell::new(Bounds::default())),
             window_handle: None,
+            mini_player: None,
             window_bounds: None,
             idle_quit: None,
             #[cfg(windows)]

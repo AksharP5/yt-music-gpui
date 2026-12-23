@@ -53,9 +53,10 @@ use windows_sys::Win32::{
     UI::{
         HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow},
         WindowsAndMessaging::{
-            FindWindowExW, GetPropW, GetWindowPlacement, IsIconic, MB_ICONERROR, MB_OK,
-            MessageBoxW, RemovePropW, SW_RESTORE, SetForegroundWindow, SetPropW,
-            SetWindowPlacement, ShowWindow, WINDOWPLACEMENT, WS_OVERLAPPEDWINDOW,
+            FindWindowExW, GetPropW, GetWindowPlacement, HWND_TOPMOST, IsIconic, MB_ICONERROR,
+            MB_OK, MessageBoxW, RemovePropW, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            SetForegroundWindow, SetPropW, SetWindowPlacement, SetWindowPos, ShowWindow,
+            WINDOWPLACEMENT, WS_OVERLAPPEDWINDOW,
         },
     },
 };
@@ -505,6 +506,24 @@ pub fn unmark_app_window(window: &impl HasWindowHandle) {
     }
 }
 
+/// Keeps a window above the ones that take focus after it.
+pub fn keep_on_top(window: &impl HasWindowHandle) {
+    let Some(window) = hwnd(window) else {
+        return;
+    };
+    unsafe {
+        SetWindowPos(
+            window,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+    };
+}
+
 /// The app is always dark, but GPUI follows the system's app mode for the title bar,
 /// which in Light mode puts a white bar above the dark window. GPUI sets it again
 /// after the system's mode changes, so call this then too.
@@ -532,7 +551,12 @@ pub fn frame_height() -> f32 {
 }
 
 /// Sizes the window's content, in logical pixels, for whenever it isn't maximized.
-pub fn set_content_size(window: RawWindowHandle, width: f32, height: f32) -> io::Result<()> {
+pub fn set_content_size(
+    window: RawWindowHandle,
+    width: f32,
+    height: f32,
+    title_bar: bool,
+) -> io::Result<()> {
     let RawWindowHandle::Win32(window) = window else {
         return Ok(());
     };
@@ -548,6 +572,10 @@ pub fn set_content_size(window: RawWindowHandle, width: f32, height: f32) -> io:
         || unsafe { GetWindowPlacement(window, &mut placement) } == 0
     {
         return Err(io::Error::last_os_error());
+    }
+    if !title_bar {
+        // GPUI draws the content up to the window's top edge.
+        frame.top = 0;
     }
     let restored = &mut placement.rcNormalPosition;
     let right = restored.left + pixels(width) + frame.right - frame.left;
