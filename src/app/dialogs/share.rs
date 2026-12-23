@@ -34,6 +34,23 @@ impl Share {
     }
 }
 
+/// Each app the dialog can hand a link to: its page for new posts and the field for the link.
+const SHARE_TARGETS: [(&str, &str, &str); 5] = [
+    ("WhatsApp", "https://api.whatsapp.com/send/", "text"),
+    (
+        "Facebook",
+        "https://www.facebook.com/sharer/sharer.php",
+        "u",
+    ),
+    ("X", "https://x.com/intent/post", "url"),
+    ("Email", "mailto:", "body"),
+    ("Reddit", "https://www.reddit.com/submit", "url"),
+];
+
+fn share_target_url(page: &str, field: &str, link: &str) -> Option<reqwest::Url> {
+    reqwest::Url::parse_with_params(page, [(field, link)]).ok()
+}
+
 /// Like the web, a start of 0:00 leaves the link as it is.
 fn start_link(url: &str, seconds: u64) -> String {
     if seconds == 0 {
@@ -192,7 +209,7 @@ impl Music {
         }
     }
 
-    /// music.youtube.com's Share dialog, without its row of other apps.
+    /// music.youtube.com's Share dialog. Its row of other apps shows names, not logos.
     pub(in crate::app) fn share_dialog(
         &self,
         share: &Share,
@@ -204,8 +221,43 @@ impl Music {
         let secondary = rgb(0xaaaaaa);
         let field = rgb(0x0f0f0f);
         let surface = rgb(0x212121);
+        let pill = |id: &'static str, label: &'static str, behind: Rgba| {
+            div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label)
+                .keyboard_control_on(theme, behind)
+                .h(px(36.))
+                .px(px(15.))
+                .flex()
+                .items_center()
+                .rounded_full()
+                .border_1()
+                .border_color(divider)
+                .font_weight(FontWeight::MEDIUM)
+                .cursor_pointer()
+                .hover(|button| button.bg(gpui::white().opacity(0.2)))
+                .active(|button| button.bg(gpui::white().opacity(0.28)))
+                .child(label)
+        };
+        let targets = div()
+            .mt(px(24.))
+            .flex()
+            .flex_wrap()
+            .gap(px(8.))
+            .children(SHARE_TARGETS.map(|(label, page, field)| {
+                pill(label, label, surface).on_click(cx.listener(move |view, _, _, cx| {
+                    let Some(Overlay::Share(share)) = view.overlay_kind_mut() else {
+                        return;
+                    };
+                    share.commit_start(cx);
+                    if let Some(url) = share_target_url(page, field, &share.link()) {
+                        cx.open_url(url.as_str());
+                    }
+                }))
+            }));
         let link = div()
-            .mt(px(40.))
+            .mt(px(24.))
             .h(px(54.))
             .pl(px(16.))
             .pr(px(8.))
@@ -217,43 +269,26 @@ impl Music {
             .border_color(divider)
             .rounded(px(12.))
             .child(div().flex_1().min_w_0().child(share.link.clone()))
-            .child(
-                div()
-                    .id("share-copy")
-                    .role(Role::Button)
-                    .aria_label("Copy")
-                    .keyboard_control_on(theme, field)
-                    .h(px(36.))
-                    .px(px(15.))
-                    .flex()
-                    .items_center()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(divider)
-                    .font_weight(FontWeight::MEDIUM)
-                    .cursor_pointer()
-                    .hover(|button| button.bg(gpui::white().opacity(0.2)))
-                    .active(|button| button.bg(gpui::white().opacity(0.28)))
-                    .child("Copy")
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        let Some(Overlay::Share(share)) = view.overlay_kind_mut() else {
-                            return;
-                        };
-                        // Clicking Copy ends any typing in Start at, as the web's blur does.
-                        share.commit_start(cx);
-                        cx.write_to_clipboard(ClipboardItem::new_string(share.link()));
-                        // The web then selects the link in its field.
-                        let link = share.link.clone();
-                        link.update(cx, |input, cx| input.select_all_text(cx));
-                        window.focus(&link.focus_handle(cx), cx);
-                        view.show_toast_with_shadow(
-                            "Link copied to clipboard".into(),
-                            BoxShadow::new(px(0.), px(0.), gpui::black().opacity(0.1))
-                                .blur_radius(px(12.)),
-                            cx,
-                        );
-                    })),
-            );
+            .child(pill("share-copy", "Copy", field).on_click(cx.listener(
+                |view, _, window, cx| {
+                    let Some(Overlay::Share(share)) = view.overlay_kind_mut() else {
+                        return;
+                    };
+                    // Clicking Copy ends any typing in Start at, as the web's blur does.
+                    share.commit_start(cx);
+                    cx.write_to_clipboard(ClipboardItem::new_string(share.link()));
+                    // The web then selects the link in its field.
+                    let link = share.link.clone();
+                    link.update(cx, |input, cx| input.select_all_text(cx));
+                    window.focus(&link.focus_handle(cx), cx);
+                    view.show_toast_with_shadow(
+                        "Link copied to clipboard".into(),
+                        BoxShadow::new(px(0.), px(0.), gpui::black().opacity(0.1))
+                            .blur_radius(px(12.)),
+                        cx,
+                    );
+                },
+            )));
         let start_at = share.start.as_ref().map(|start| {
             // As on the web, keyboard focus shows as a halo round the checkbox, not a ring over the label.
             let halo = (window.last_input_was_keyboard() && share.start_toggle.is_focused(window))
@@ -373,6 +408,7 @@ impl Music {
                             .size(px(32.)),
                     ),
             )
+            .child(targets)
             .child(link)
             .children(start_at);
         self.backdrop("Share", body.into_any_element(), cx)
@@ -403,7 +439,7 @@ fn collection_share_url(collection: &Collection) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{collection_share_url, parse_start, start_link};
+    use super::{SHARE_TARGETS, collection_share_url, parse_start, share_target_url, start_link};
     use crate::catalog::{Collection, CollectionDetails};
 
     fn collection(id: &str, playlist_id: Option<&str>) -> Collection {
@@ -446,6 +482,24 @@ mod tests {
         ] {
             assert_eq!(parse_start(typed), seconds, "{typed}");
         }
+    }
+
+    #[test]
+    fn share_targets_receive_the_whole_link() {
+        let link = start_link("https://music.youtube.com/watch?v=kTJczUoc26U", 90);
+        let urls = SHARE_TARGETS
+            .map(|(_, page, field)| String::from(share_target_url(page, field, &link).unwrap()));
+        let encoded = "https%3A%2F%2Fmusic.youtube.com%2Fwatch%3Fv%3DkTJczUoc26U%26t%3D90";
+        assert_eq!(
+            urls,
+            [
+                format!("https://api.whatsapp.com/send/?text={encoded}"),
+                format!("https://www.facebook.com/sharer/sharer.php?u={encoded}"),
+                format!("https://x.com/intent/post?url={encoded}"),
+                format!("mailto:?body={encoded}"),
+                format!("https://www.reddit.com/submit?url={encoded}"),
+            ]
+        );
     }
 
     #[test]

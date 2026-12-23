@@ -2,8 +2,8 @@
 
 use super::*;
 
-/// One row of a song menu. The web also lists Download and Report, and Remove
-/// from playlist for a mix; the app can't do those, so it leaves them out.
+/// One row of a song menu. The web also lists Download, and Remove from playlist
+/// for a mix; the app can't do those, so it leaves them out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum SongAction {
     Episode,
@@ -24,6 +24,7 @@ pub(in crate::app) enum SongAction {
     Artist,
     Credits,
     Share,
+    Report,
     SleepTimer,
     StatsForNerds,
 }
@@ -119,6 +120,7 @@ pub(in crate::app) fn song_actions(track: &Track, place: MenuPlace<'_>) -> Vec<S
         playable(artist, Artist),
         (!details.unavailable && track.credits_id().is_some()).then_some(Credits),
         playable(true, Share),
+        (place.current && place.player).then_some(Report),
         place.current.then_some(SleepTimer),
         (place.current && place.player).then_some(StatsForNerds),
     ]
@@ -153,6 +155,7 @@ impl SongAction {
             Self::Artist => ("menu-artist", "Go to artist"),
             Self::Credits => ("menu-credits", "View song credits"),
             Self::Share => ("menu-share", "Share"),
+            Self::Report => ("menu-report", "Report"),
             Self::SleepTimer => ("menu-sleep", "Sleep timer"),
             Self::StatsForNerds => ("menu-stats", "Stats for nerds"),
         }
@@ -293,6 +296,11 @@ impl SongMenu {
                 cx,
             ),
             Share => view.share_track(track, window, cx),
+            Report if view.account.is_none() => {
+                view.open_sign_in_prompt(SignInPrompt::Report, window, cx)
+            }
+            // YouTube takes reports only through its own form.
+            Report => cx.open_url(&format!("https://music.youtube.com/watch?v={}", track.id)),
             SleepTimer => {
                 view.open_overlay(Overlay::Settings, window, cx);
                 view.settings_section = SettingsSection::Playback;
@@ -418,7 +426,7 @@ mod tests {
     }
 
     /// Each expectation is the menu the signed-out web showed for the same
-    /// kind of row, minus Download and Report.
+    /// kind of row, minus Download.
     #[test]
     fn guest_menus_follow_the_webs_order() {
         let mut levitating = song("TUVcZfQe-Kw");
@@ -454,7 +462,7 @@ mod tests {
             },
         );
         assert_eq!(playing.last(), Some(&SleepTimer));
-        // The player bar's menu ends with Stats for nerds, after Share as on the web.
+        // The player bar's menu ends with Report and Stats for nerds, after Share as on the web.
         let player = song_actions(
             &levitating,
             MenuPlace {
@@ -465,8 +473,8 @@ mod tests {
             },
         );
         assert_eq!(
-            player[player.len() - 3..],
-            [Share, SleepTimer, StatsForNerds]
+            player[player.len() - 4..],
+            [Share, Report, SleepTimer, StatsForNerds]
         );
         // A Future Nostalgia track on its album page offers its library toggle instead of Like.
         // Played from there, the bar still offers Like.
