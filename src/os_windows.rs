@@ -51,10 +51,11 @@ use windows_sys::Win32::{
         },
     },
     UI::{
-        HiDpi::AdjustWindowRectExForDpi,
+        HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow},
         WindowsAndMessaging::{
-            FindWindowExW, GetPropW, IsIconic, MB_ICONERROR, MB_OK, MessageBoxW, RemovePropW,
-            SW_RESTORE, SetForegroundWindow, SetPropW, ShowWindow, WS_OVERLAPPEDWINDOW,
+            FindWindowExW, GetPropW, GetWindowPlacement, IsIconic, MB_ICONERROR, MB_OK,
+            MessageBoxW, RemovePropW, SW_RESTORE, SetForegroundWindow, SetPropW,
+            SetWindowPlacement, ShowWindow, WINDOWPLACEMENT, WS_OVERLAPPEDWINDOW,
         },
     },
 };
@@ -523,6 +524,37 @@ pub fn frame_height() -> f32 {
     let mut frame = RECT::default();
     unsafe { AdjustWindowRectExForDpi(&mut frame, WS_OVERLAPPEDWINDOW, FALSE, 0, 96) };
     (frame.bottom - frame.top) as f32
+}
+
+/// Sizes the window's content, in logical pixels, for whenever it isn't maximized.
+pub fn set_content_size(window: RawWindowHandle, width: f32, height: f32) -> io::Result<()> {
+    let RawWindowHandle::Win32(window) = window else {
+        return Ok(());
+    };
+    let window = window.hwnd.get() as HWND;
+    let dpi = unsafe { GetDpiForWindow(window) };
+    let pixels = |logical: f32| (logical * dpi as f32 / 96.).round() as i32;
+    let mut frame = RECT::default();
+    let mut placement = WINDOWPLACEMENT {
+        length: size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    if unsafe { AdjustWindowRectExForDpi(&mut frame, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi) } == 0
+        || unsafe { GetWindowPlacement(window, &mut placement) } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let restored = &mut placement.rcNormalPosition;
+    let right = restored.left + pixels(width) + frame.right - frame.left;
+    let bottom = restored.top + pixels(height) + frame.bottom - frame.top;
+    if (restored.right, restored.bottom) == (right, bottom) {
+        return Ok(());
+    }
+    (restored.right, restored.bottom) = (right, bottom);
+    if unsafe { SetWindowPlacement(window, &placement) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn hwnd(window: &impl HasWindowHandle) -> Option<HWND> {
