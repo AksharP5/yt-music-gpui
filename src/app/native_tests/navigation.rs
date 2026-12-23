@@ -4893,17 +4893,25 @@ fn a_screen_reader_finds_and_presses_the_main_controls() -> Result<()> {
             assert_eq!(like.1["toggled"], "False", "Like says it is off");
 
             bus.press(tab("Home").0).unwrap();
+            let opening_home = |view: &Music| {
+                matches!(
+                    &view.pending_navigation,
+                    Some(PendingNavigation::Opening(Route::Home))
+                )
+            };
             for _ in 0..100 {
                 ui.frame().await;
-                if ui.update(|view, _, _| view.route == Route::Home) {
+                if ui.update(|view, _, _| opening_home(view)) {
                     break;
                 }
             }
-            ui.update(|view, _, _| {
+            ui.update(|view, _, cx| {
                 assert!(
-                    view.route == Route::Home,
+                    opening_home(view),
                     "Pressing the Home tab through AT-SPI opens Home"
-                )
+                );
+                reply(view, page("Home", "home-tail"), cx);
+                assert!(view.route == Route::Home);
             });
             drop(bus);
         })
