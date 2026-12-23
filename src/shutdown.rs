@@ -1,6 +1,18 @@
 #[cfg(unix)]
-use std::{fs::File, io::Read, os::fd::AsRawFd, thread};
-use std::{io, sync::OnceLock};
+use std::{fs::File, io::Read, os::fd::AsRawFd};
+use std::{
+    io,
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+#[cfg(windows)]
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+
+static FINISHED: AtomicBool = AtomicBool::new(false);
 
 // Keep the descriptor alive until process exit, including during stalled cleanup.
 #[cfg(unix)]
@@ -77,13 +89,39 @@ pub fn listen() -> io::Result<async_channel::Receiver<()>> {
     Ok(receiver)
 }
 
+/// Ends the process unless it finishes quitting within `limit`. Teardown waits for the player,
+/// which hangs for as long as the system's audio does: a frozen sound server, or on macOS
+/// another app's unanswered microphone prompt when the output also has a microphone.
+/// Call it once everything worth keeping is saved.
+pub fn limit_quitting(limit: Duration) {
+    thread::spawn(move || {
+        thread::sleep(limit);
+        if !FINISHED.load(Ordering::Relaxed) {
+            eprintln!("Quit without waiting for the player, which stopped responding.");
+            // Exit handlers could wait for the threads that hang.
+            #[cfg(unix)]
+            unsafe {
+                libc::_exit(1)
+            }
+            #[cfg(windows)]
+            unsafe {
+                TerminateProcess(GetCurrentProcess(), 1);
+            }
+        }
+    });
+}
+
+/// Teardown is over. What follows, such as installing an update, may take its time.
+pub fn finished() {
+    FINISHED.store(true, Ordering::Relaxed);
+}
+
 #[cfg(windows)]
 pub use console::listen;
 
 #[cfg(windows)]
 mod console {
-    use super::{OnceLock, io};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use super::{AtomicBool, GetCurrentProcess, OnceLock, Ordering, io};
     use windows_sys::{
         Win32::{
             Foundation::{FALSE, TRUE},
@@ -92,7 +130,7 @@ mod console {
                     CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT,
                     CTRL_SHUTDOWN_EVENT, SetConsoleCtrlHandler,
                 },
-                Threading::{GetCurrentProcess, INFINITE, WaitForSingleObject},
+                Threading::{INFINITE, WaitForSingleObject},
             },
         },
         core::BOOL,
@@ -143,8 +181,6 @@ mod tests {
     use std::{
         io::{BufRead, BufReader},
         process::{Child, Command, Stdio},
-        thread,
-        time::Duration,
     };
     #[cfg(windows)]
     use windows_sys::Win32::{
@@ -176,6 +212,28 @@ mod tests {
     fn send(child: &Child, event: u32) {
         use windows_sys::Win32::System::Console::GenerateConsoleCtrlEvent;
         assert_ne!(unsafe { GenerateConsoleCtrlEvent(event, child.id()) }, 0);
+    }
+
+    #[test]
+    fn a_stuck_player_cannot_keep_the_app_from_quitting() {
+        const CHILD: &str = "YT_MUSIC_STUCK_QUIT_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            limit_quitting(Duration::from_millis(100));
+            thread::sleep(Duration::from_secs(30));
+            return;
+        }
+
+        let mut child = SignalProcess(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "shutdown::tests::a_stuck_player_cannot_keep_the_app_from_quitting",
+                ])
+                .env(CHILD, "1")
+                .spawn()
+                .unwrap(),
+        );
+        assert_eq!(child.0.wait().unwrap().code(), Some(1));
     }
 
     #[cfg(windows)]
