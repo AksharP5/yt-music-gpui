@@ -151,7 +151,7 @@ impl Music {
             page = page
                 .child(self.mobile_top_buttons(width, shift, media.toggle, cx))
                 .child(
-                    self.mobile_controls(width, cx)
+                    self.mobile_controls(width, window, cx)
                         .absolute()
                         .left(px(CONTROLS_INSET))
                         .top(px(height - CONTROLS_FROM_BOTTOM + shift)),
@@ -328,7 +328,7 @@ impl Music {
     }
 
     /// The title, artists, seek bar, times and the five transport buttons.
-    fn mobile_controls(&mut self, width: f32, cx: &mut Context<Self>) -> Div {
+    fn mobile_controls(&mut self, width: f32, window: &Window, cx: &mut Context<Self>) -> Div {
         let theme = self.theme;
         let inner = width - 2. * CONTROLS_INSET;
         // The web's 24px title grows to 28px from 600px.
@@ -368,8 +368,14 @@ impl Music {
                 .bg(fill)
         };
         // A 2px line with a 12px knob, inside a 32px strip that takes the press.
-        let seek = div()
-            .id("mobile-seek")
+        let seek = self
+            .seek_slider(
+                div().id("mobile-seek"),
+                position,
+                transport.duration,
+                window,
+                cx,
+            )
             .absolute()
             .top(px(68.))
             .left_0()
@@ -452,6 +458,7 @@ impl Music {
             .child(
                 div()
                     .id("mobile-play-pause")
+                    .role(Role::Button)
                     .icon_keyboard_control()
                     .w(px(72.))
                     .h(px(72.))
@@ -577,6 +584,8 @@ fn mobile_toggle_button(
 ) -> Stateful<Div> {
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_toggled(active.into())
         .w(px(48.))
         .h(px(48.))
         .min_w_0()
@@ -638,6 +647,7 @@ fn mobile_button(
         ))
         .when(enabled, |button| {
             button
+                .role(Role::Button)
                 .icon_keyboard_control()
                 .cursor_pointer()
                 .hover(|button| button.bg(hover_fill()))

@@ -310,6 +310,8 @@ impl Music {
                 actions = actions.child(
                     div()
                         .id(id)
+                        .role(Role::Button)
+                        .aria_label(label)
                         .keyboard_control(self.theme)
                         .map(|button| {
                             if phone {
@@ -591,6 +593,10 @@ impl Music {
             .child(
                 // Unlike Home and album pages, the web keeps this title at 28px, 24px on phones.
                 div()
+                    .id("artist-name")
+                    .role(Role::Heading)
+                    .aria_level(1)
+                    .aria_label(self.page.title.clone())
                     .text_size(px(if phone { 24. } else { 28. }))
                     .line_height(px(if phone { 32. } else { 38. }))
                     .font_weight(FontWeight::BOLD)
@@ -625,6 +631,8 @@ impl Music {
                 .child(
                     div()
                         .id("artist-description-more")
+                        .role(Role::Button)
+                        .aria_label(if open { "Less" } else { "More" })
                         .keyboard_control(self.theme)
                         .track_focus(&toggle)
                         .self_start()
@@ -662,6 +670,8 @@ impl Music {
         let measured = bounds.clone();
         let subscribe = div()
             .id("artist-subscribe")
+            .role(Role::Button)
+            .aria_label(label.clone())
             .keyboard_control(self.theme)
             .h(px(36.))
             .px(px(15.))
@@ -787,6 +797,7 @@ impl Music {
         .bg(rgb(0xf1f1f1))
         .text_color(ink)
         .font_weight(FontWeight::MEDIUM)
+        .aria_label("Share")
         .child("Share")
         .on_click(cx.listener(move |view, _, window, cx| {
             view.share_collection(&channel, window, cx);
@@ -798,6 +809,10 @@ impl Music {
             .children(self.subscribe_button(header, cx))
             .child(share);
         let title = div()
+            .id("profile-name")
+            .role(Role::Heading)
+            .aria_level(1)
+            .aria_label(self.page.title.clone())
             .min_w_0()
             .truncate()
             .text_size(px(title_size))
@@ -979,6 +994,7 @@ impl Music {
                 .track_focus(&toggle)
                 .keyboard_focus_style(self.theme, |style| style.rounded(px(3.)))
                 .role(Role::Button)
+                .aria_label("Description")
                 .aria_expanded(!collapsed)
                 .cursor_pointer()
                 .when(collapsed, |text| {

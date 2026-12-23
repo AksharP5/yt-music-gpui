@@ -15,6 +15,8 @@ impl Music {
     ) -> impl IntoElement {
         div()
             .id(id)
+            .role(Role::MenuItem)
+            .aria_label(label)
             .keyboard_control_on(self.theme, rgb(MENU_SURFACE))
             .h(px(40.))
             .px(px(16.))
@@ -76,6 +78,8 @@ impl Music {
                                 .child(
                                     div()
                                         .id("manage-google-account")
+                                        .role(Role::Link)
+                                        .aria_label("Manage your Google Account")
                                         .keyboard_control_on(self.theme, rgb(MENU_SURFACE))
                                         .mt(px(8.))
                                         .text_size(px(14.))
@@ -177,6 +181,8 @@ impl Music {
             cx,
         )
         .id("account-focus")
+        .role(Role::Menu)
+        .aria_label("Account")
         .into_any_element()
     }
 
@@ -256,6 +262,8 @@ impl Music {
                     div().mt(px(24.)).flex().justify_end().child(
                         div()
                             .id("check-sign-in")
+                            .role(Role::Button)
+                            .aria_label(action.clone())
                             .keyboard_control(self.theme)
                             .px(px(16.))
                             .h(px(36.))
@@ -272,7 +280,7 @@ impl Music {
                     ),
                 )
             });
-        self.backdrop(body.into_any_element(), cx)
+        self.backdrop(title, body.into_any_element(), cx)
     }
 
     /// Open music.youtube.com's anchored sign-in popover near the clicked control.
@@ -332,6 +340,8 @@ impl Music {
                 div().mt(px(16.)).flex().justify_end().child(
                     div()
                         .id("prompt-sign-in")
+                        .role(Role::Button)
+                        .aria_label("Sign in")
                         .keyboard_control(self.theme)
                         .h(px(36.))
                         .px(px(16.))
@@ -379,6 +389,8 @@ impl Music {
                     ),
                 )
                 .id("dialog-focus")
+                .role(Role::Dialog)
+                .aria_label(title)
                 .into_any_element();
         }
         let ratings = self.rating_bounds.get();
@@ -394,6 +406,8 @@ impl Music {
         };
         self.anchored_menu_from(position, anchor, px(8.), body, Self::close_overlay, cx)
             .id("dialog-focus")
+            .role(Role::Dialog)
+            .aria_label(title)
             .into_any_element()
     }
 }

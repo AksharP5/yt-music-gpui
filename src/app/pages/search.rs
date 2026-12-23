@@ -22,6 +22,8 @@ fn result_action(
     };
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label)
         .keyboard_control(theme)
         .when_some(width, |action, width| action.w(width).pr(px(6.)))
         .when(width.is_none(), |action| {
@@ -122,6 +124,8 @@ impl Music {
             );
             let art = if song {
                 self.song_play_target("song-art", id, art, cx)
+                    .role(Role::Button)
+                    .aria_label(format!("Play {}", item.title()))
                     .into_any_element()
             } else {
                 art
@@ -145,7 +149,10 @@ impl Music {
                 .size(px(36.));
             let row = self
                 .item_row(
-                    div().id(("featured-related", id)).track_focus(&focus),
+                    div()
+                        .id(("featured-related", id))
+                        .aria_label(item.spoken_name())
+                        .track_focus(&focus),
                     "featured-row",
                     id,
                     cx,
@@ -162,7 +169,8 @@ impl Music {
             related.push(if song {
                 self.song_row_click(row, id, cx)
             } else {
-                row.page_link(self.row_route(id), cx)
+                row.role(Role::Link)
+                    .page_link(self.row_route(id), cx)
                     .on_click(cx.listener(move |view, _, _, cx| view.play_item(id, cx)))
             });
         }
@@ -342,6 +350,7 @@ impl Music {
         let end = if matches!(&item, Item::Collection(collection) if collection.details.card.chevron)
         {
             details_chevron(("featured-details", shelf), self.theme)
+                .aria_label(item.title().to_owned())
                 .page_link(self.row_route(index), cx)
                 .on_click(cx.listener(move |view, _, _, cx| {
                     cx.stop_propagation();
@@ -354,7 +363,10 @@ impl Music {
         };
         let card = self
             .item_row(
-                div().id(("featured-result", shelf)),
+                div()
+                    .id(("featured-result", shelf))
+                    .role(item.role())
+                    .aria_label(item.spoken_name()),
                 "featured-result",
                 index,
                 cx,
@@ -488,6 +500,7 @@ impl Music {
 fn details_chevron(id: impl Into<ElementId>, theme: Theme) -> Stateful<Div> {
     div()
         .id(id)
+        .role(Role::Link)
         .keyboard_control(theme)
         .size(px(24.))
         .flex_shrink_0()
@@ -531,6 +544,9 @@ impl Music {
                                 }
                                 div()
                                     .id(("search-scope", index))
+                                    .role(Role::Tab)
+                                    .aria_label(scope.label())
+                                    .aria_selected(scope == search.scope)
                                     .keyboard_control(self.theme)
                                     .pb(px(12.))
                                     .border_b_2()
@@ -706,21 +722,24 @@ impl Music {
                 .text_color(rgb(0xf1f1f1))
                 .child(text)
         };
-        let link = |id: &'static str, text: StyledText, target: Search, color: Hsla| {
-            div()
-                .id(id)
-                .keyboard_control(self.theme)
-                .text_size(px(14.))
-                .line_height(px(20.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(color)
-                .cursor_pointer()
-                .child(text)
-                .page_link(Route::Search(target.clone()), cx)
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.navigate(Route::Search(target.clone()), cx)
-                }))
-        };
+        let link =
+            |id: &'static str, text: StyledText, name: String, target: Search, color: Hsla| {
+                div()
+                    .id(id)
+                    .role(Role::Link)
+                    .aria_label(name)
+                    .keyboard_control(self.theme)
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(color)
+                    .cursor_pointer()
+                    .child(text)
+                    .page_link(Route::Search(target.clone()), cx)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.navigate(Route::Search(target.clone()), cx)
+                    }))
+            };
         let italic = correction.italic.iter().map(|range| {
             (
                 range.clone(),
@@ -733,6 +752,7 @@ impl Music {
         let corrected = link(
             "search-corrected",
             StyledText::new(correction.label.clone()).with_highlights(italic),
+            correction.label,
             correction.corrected,
             gpui::white(),
         );
@@ -747,6 +767,7 @@ impl Music {
                 .child(link(
                     "search-original",
                     StyledText::new(original.query.clone()),
+                    original.query.clone(),
                     original,
                     rgb(0xf1f1f1).into(),
                 )),
@@ -765,6 +786,9 @@ pub(in crate::app) fn search_chip(
 ) -> Stateful<Div> {
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone().unwrap_or_else(|| "Clear filter".into()))
+        .when(label.is_some(), |chip| chip.aria_toggled(selected.into()))
         .keyboard_control(theme)
         .h(px(32.))
         .px(px(if label.is_some() { 12. } else { 4. }))

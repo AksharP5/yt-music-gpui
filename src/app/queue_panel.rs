@@ -260,6 +260,8 @@ impl Music {
                             .child(
                                 div()
                                     .id("retry-queue")
+                                    .role(Role::Button)
+                                    .aria_label("Retry")
                                     .keyboard_control(theme)
                                     .flex_shrink_0()
                                     .px(px(12.))
@@ -358,6 +360,8 @@ impl Music {
                     .child(
                         div()
                             .id("save-queue")
+                            .role(Role::Button)
+                            .aria_label("Save")
                             .keyboard_control(theme)
                             .h(px(32.))
                             .w(px(90.))
@@ -430,6 +434,7 @@ impl Music {
         };
         chip_row(id).children(chips.iter().enumerate().map(|(index, chip)| {
             filter_chip((id, index), chip.label.clone(), chip.selected, self.theme)
+                .aria_toggled(chip.selected.into())
                 .h(px(32.))
                 .when(!chip.selected, |chip| chip.bg(gpui::white().opacity(0.1)))
                 .on_click(
@@ -443,6 +448,10 @@ impl Music {
         let blue = rgb(0x3ea6ff);
         div()
             .id("autoplay-toggle")
+            .role(Role::Switch)
+            .aria_label("Autoplay")
+            .aria_description("Add similar content to the end of the queue")
+            .aria_toggled(on.into())
             .keyboard_control(self.theme)
             .border_0()
             .min_h(px(50.))
@@ -547,6 +556,8 @@ impl Music {
                     .child(
                         div()
                             .id("dismiss-autoplay-notice")
+                            .role(Role::Button)
+                            .aria_label("Got it")
                             .keyboard_control(self.theme)
                             .mt(px(24.))
                             .self_end()
@@ -842,9 +853,18 @@ impl Music {
             "up-next-row"
         };
         // Transparent rather than invisible, so it stays a Tab stop until hovered.
+        let play = Rc::new(play);
+        let assisted = play.clone();
+        let play_label: SharedString = if playing {
+            "Pause".into()
+        } else {
+            format!("Play {}", track.title).into()
+        };
         let play_button = |name: &'static str| {
             overlay(name)
                 .id("play-button")
+                .role(Role::Button)
+                .aria_label(play_label)
                 .track_focus(&focus)
                 .opacity(0.)
                 .group_hover(reveal, |overlay| overlay.opacity(1.))
@@ -855,6 +875,10 @@ impl Music {
                         play(view, cx);
                     }
                 }))
+                .on_a11y_action(
+                    AccessibleAction::Click,
+                    assistive_press(cx, move |view, _, cx| assisted(view, cx)),
+                )
         };
         let duration = track
             .duration
@@ -862,6 +886,8 @@ impl Music {
             .unwrap_or_default();
         div()
             .id(id)
+            .role(Role::ListItem)
+            .aria_label(pages::items::spoken_track_name(track))
             .group("up-next-row")
             .relative()
             .w_full()

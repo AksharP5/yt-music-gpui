@@ -200,6 +200,9 @@ impl Render for PlaylistForm {
                                 let selected = self.privacy == privacy;
                                 div()
                                     .id(id)
+                                    .role(Role::RadioButton)
+                                    .aria_label(label)
+                                    .aria_toggled(selected.into())
                                     .track_focus(&self.privacy_focus[index])
                                     .focus_visible(|style| style.border_color(theme.text))
                                     .flex_1()
@@ -243,6 +246,8 @@ impl Render for PlaylistForm {
                     .child(
                         div()
                             .id("cancel-playlist")
+                            .role(Role::Button)
+                            .aria_label("Cancel")
                             .track_focus(&self.cancel_focus)
                             .px(px(18.))
                             .py(px(10.))
@@ -266,6 +271,8 @@ impl Render for PlaylistForm {
                     .child(
                         div()
                             .id("save-playlist")
+                            .role(Role::Button)
+                            .aria_label("Save")
                             .track_focus(&self.save_focus)
                             .px(px(22.))
                             .py(px(10.))

@@ -340,6 +340,8 @@ impl Music {
         );
         div()
             .id(("suggestion-row", index))
+            .role(Role::ListItem)
+            .aria_label(pages::items::spoken_track_name(&track))
             .group("suggestion-row")
             .w_full()
             .min_w_0()
@@ -351,6 +353,8 @@ impl Music {
             .child(
                 div()
                     .id(("suggestion-play", index))
+                    .role(Role::Button)
+                    .aria_label(format!("Play {}", track.title))
                     .keyboard_control(self.theme)
                     .track_focus(&play_focus)
                     .cursor_pointer()
@@ -444,6 +448,8 @@ impl Music {
                 div().w_full().flex().justify_center().child(
                     div()
                         .id("suggestions-refresh")
+                        .role(Role::Button)
+                        .aria_label(if loading { "Loading…" } else { "Refresh" })
                         .keyboard_control(self.theme)
                         .track_focus(&focus)
                         .px(px(20.))

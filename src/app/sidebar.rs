@@ -22,6 +22,9 @@ impl Music {
                 ));
         div()
             .id(id)
+            .role(Role::Tab)
+            .aria_label(label)
+            .aria_selected(active)
             .guide_keyboard_control(self.theme)
             .h(px(if compact { 65. } else { 48. }))
             .flex_shrink_0()
@@ -204,6 +207,8 @@ impl Music {
                     sidebar.child(
                         div()
                             .id("guide-sign-in")
+                            .role(Role::Button)
+                            .aria_label("Sign in")
                             .keyboard_control(self.theme)
                             .mx(px(-8.))
                             .pt(px(12.))
@@ -249,6 +254,8 @@ impl Music {
                     .child(
                         div()
                             .id("guide-sign-in")
+                            .role(Role::Button)
+                            .aria_label("Sign in")
                             .tab_index(0)
                             .focus_visible(move |button| {
                                 button.bg(background).shadow(vec![
@@ -293,6 +300,8 @@ impl Music {
             sidebar.child(
                 div()
                     .id("sidebar-new-playlist")
+                    .role(Role::Button)
+                    .aria_label("New playlist")
                     .keyboard_control(self.theme)
                     .mx(px(12.))
                     .h(px(36.))
@@ -329,6 +338,8 @@ impl Music {
             sidebar = sidebar.child(
                 div()
                     .id(id)
+                    .role(Role::Link)
+                    .aria_label(title)
                     .guide_keyboard_control(self.theme)
                     .h(px(56.))
                     .px(px(16.))
@@ -356,6 +367,8 @@ impl Music {
             sidebar = sidebar.child(
                 div()
                     .id("saved-episodes-nav")
+                    .role(Role::Link)
+                    .aria_label("Episodes for Later")
                     .guide_keyboard_control(self.theme)
                     .h(px(56.))
                     .px(px(16.))
@@ -413,6 +426,8 @@ impl Music {
                                 == Some(playlist.id.as_str());
                             div()
                                 .id(("sidebar-playlist", index))
+                                .role(Role::Link)
+                                .aria_label(playlist.title.clone())
                                 .guide_keyboard_control(view.theme)
                                 .track_focus(&view.sidebar_focus.handle(index, cx))
                                 .w_full()
@@ -459,6 +474,8 @@ impl Music {
                     .child(
                         div()
                             .id("retry-sidebar")
+                            .role(Role::Button)
+                            .aria_label("Retry playlists")
                             .keyboard_control(self.theme)
                             .mt(px(8.))
                             .text_color(self.theme.text)

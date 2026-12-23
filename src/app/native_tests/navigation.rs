@@ -4649,3 +4649,271 @@ fn delete_playlist_dialog_opens_without_an_earlier_error() -> Result<()> {
         super::render::capture_frame(ui.window, ui.cx, "delete-playlist-dialog");
     })
 }
+
+/// The platform's accessibility bus, switched on as a running screen reader switches it on.
+#[cfg(target_os = "linux")]
+struct ScreenReaderBus(std::process::Child);
+
+#[cfg(target_os = "linux")]
+impl ScreenReaderBus {
+    fn start() -> Result<Self> {
+        use anyhow::Context as _;
+        let launcher = [
+            "/usr/libexec/at-spi-bus-launcher",
+            "/usr/lib/at-spi-bus-launcher",
+            "/usr/lib/at-spi2-core/at-spi-bus-launcher",
+        ]
+        .into_iter()
+        .find(|path| std::path::Path::new(path).exists())
+        .context("Install at-spi2-core for the accessibility bus")?;
+        let bus = Self(
+            std::process::Command::new(launcher)
+                .arg("--launch-immediately")
+                // The private session bus cannot start the dconf service.
+                .env("GSETTINGS_BACKEND", "memory")
+                .spawn()?,
+        );
+        for _ in 0..100 {
+            if bus.set_enabled(false).is_ok() {
+                return Ok(bus);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        anyhow::bail!("The accessibility bus never started")
+    }
+
+    /// Turns the bus on or off, as a screen reader does when it starts or quits.
+    fn set_enabled(&self, enabled: bool) -> Result<()> {
+        let session = std::env::var("DBUS_SESSION_BUS_ADDRESS")?;
+        busctl(
+            &session,
+            &[
+                "set-property",
+                "org.a11y.Bus",
+                "/org/a11y/bus",
+                "org.a11y.Status",
+                "IsEnabled",
+                "b",
+                if enabled { "true" } else { "false" },
+            ],
+        )
+        .map(drop)
+    }
+
+    /// What the session and accessibility buses report, for a check that never activated.
+    fn describe(&self) -> String {
+        let Ok(session) = std::env::var("DBUS_SESSION_BUS_ADDRESS") else {
+            return "no session bus".into();
+        };
+        let get =
+            |args: &[&str]| busctl(&session, args).unwrap_or_else(|error| format!("{error:#}"));
+        let enabled = get(&[
+            "get-property",
+            "org.a11y.Bus",
+            "/org/a11y/bus",
+            "org.a11y.Status",
+            "IsEnabled",
+        ]);
+        let address = get(&[
+            "call",
+            "org.a11y.Bus",
+            "/org/a11y/bus",
+            "org.a11y.Bus",
+            "GetAddress",
+        ]);
+        let names = address
+            .split('"')
+            .nth(1)
+            .map(|address| {
+                busctl(address, &["list", "--no-legend"])
+                    .unwrap_or_else(|error| format!("{error:#}"))
+            })
+            .unwrap_or_default();
+        format!(
+            "IsEnabled {enabled}; address {address}; names on it:\n{names}; this process {}",
+            std::process::id()
+        )
+    }
+
+    /// Presses a node as a screen reader does, through its AT-SPI Action interface.
+    fn press(&self, node: u64) -> Result<()> {
+        use anyhow::Context as _;
+        let session = std::env::var("DBUS_SESSION_BUS_ADDRESS")?;
+        let reply = busctl(
+            &session,
+            &[
+                "call",
+                "org.a11y.Bus",
+                "/org/a11y/bus",
+                "org.a11y.Bus",
+                "GetAddress",
+            ],
+        )?;
+        let address = reply
+            .split('"')
+            .nth(1)
+            .context("GetAddress returned no address")?
+            .to_owned();
+        // This process's own connection to the accessibility bus.
+        let pid = std::process::id().to_string();
+        let names = busctl(&address, &["list", "--no-legend"])?;
+        let name = names
+            .lines()
+            .map(|line| line.split_whitespace().collect::<Vec<_>>())
+            .find(|columns| columns.len() > 1 && columns[0].starts_with(':') && columns[1] == pid)
+            .map(|columns| columns[0].to_owned())
+            .context("The app has no connection to the accessibility bus")?;
+        // AccessKit's path for the first window's node in its root tree.
+        let path = format!("/org/a11y/atspi/accessible/0/{}", u128::from(node) << 64);
+        let pressed = busctl(
+            &address,
+            &[
+                "call",
+                &name,
+                &path,
+                "org.a11y.atspi.Action",
+                "DoAction",
+                "i",
+                "0",
+            ],
+        )?;
+        anyhow::ensure!(pressed.trim() == "b true", "DoAction replied {pressed}");
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for ScreenReaderBus {
+    fn drop(&mut self) {
+        // SIGTERM lets the launcher stop the bus daemon it started.
+        unsafe { libc::kill(self.0.id() as libc::pid_t, libc::SIGTERM) };
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn busctl(address: &str, args: &[&str]) -> Result<String> {
+    let output = std::process::Command::new("busctl")
+        .arg(format!("--address={address}"))
+        .args(args)
+        .output()?;
+    anyhow::ensure!(
+        output.status.success(),
+        "busctl {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(String::from_utf8(output.stdout)?)
+}
+
+/// A screen reader's view of the window: each node's role, name and state by AccessKit id.
+#[cfg(target_os = "linux")]
+fn spoken_nodes(window: &Window) -> Vec<(u64, serde_json::Value)> {
+    let Some(tree) = window.debug_a11y_tree_json() else {
+        return Vec::new();
+    };
+    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+    tree["nodes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|node| {
+            (
+                node["accesskit_id"].as_str().unwrap().parse().unwrap(),
+                node["aria"].clone(),
+            )
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn a_screen_reader_finds_and_presses_the_main_controls() -> Result<()> {
+    super::run_window_test("Screen reader check", Some(Duration::from_secs(60)), |cx| {
+        let bus = ScreenReaderBus::start().unwrap();
+        let window = navigation_window(cx, |view, cx| {
+            view.account = Some(connection(session("screen-reader")));
+            view.clear_account_state(cx);
+            view.navigate(Route::Explore, cx);
+            reply(view, page("Explore", "explore-tail"), cx);
+            view.library
+                .queue
+                .replace(crate::app::sync::tests::page(3, false).tracks(), 0);
+        });
+        cx.spawn(async move |cx| {
+            let mut ui = super::NativeWindow { window, cx };
+            let find = |nodes: &[(u64, serde_json::Value)], role: &str, label: &str| {
+                nodes
+                    .iter()
+                    .find(|(_, node)| node["role"] == role && node["label"] == label)
+                    .cloned()
+            };
+            ui.frame().await;
+            bus.set_enabled(true).unwrap();
+            let mut nodes = Vec::new();
+            for _ in 0..200 {
+                ui.frame().await;
+                nodes = ui.update(|_, window, _| {
+                    window.refresh();
+                    spoken_nodes(window)
+                });
+                if find(&nodes, "Tab", "Home").is_some() {
+                    break;
+                }
+                ui.cx
+                    .background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+            }
+            let active = ui.update(|_, window, _| window.is_a11y_active());
+            if !active {
+                panic!("Accessibility never activated: {}", bus.describe());
+            }
+            let tab = |name: &str| {
+                find(&nodes, "Tab", name).unwrap_or_else(|| {
+                    panic!("No {name} tab (accessibility active: {active}) among {nodes:#?}")
+                })
+            };
+            assert_eq!(tab("Explore").1["selected"], true);
+            assert_eq!(tab("Home").1["selected"], false);
+            tab("Library");
+            for (role, name) in [
+                ("Button", "Play"),
+                ("Button", "Next"),
+                ("Button", "More options"),
+                ("Slider", "Seek"),
+                ("Slider", "Volume"),
+            ] {
+                assert!(
+                    find(&nodes, role, name).is_some(),
+                    "The player bar's {name} is a {role}"
+                );
+            }
+            let like = find(&nodes, "Button", "Like").expect("Like is a button");
+            assert_eq!(like.1["toggled"], "False", "Like says it is off");
+
+            bus.press(tab("Home").0).unwrap();
+            let opening_home = |view: &Music| {
+                matches!(
+                    &view.pending_navigation,
+                    Some(PendingNavigation::Opening(Route::Home))
+                )
+            };
+            for _ in 0..100 {
+                ui.frame().await;
+                if ui.update(|view, _, _| opening_home(view)) {
+                    break;
+                }
+            }
+            ui.update(|view, _, cx| {
+                assert!(
+                    opening_home(view),
+                    "Pressing the Home tab through AT-SPI opens Home"
+                );
+                reply(view, page("Home", "home-tail"), cx);
+                assert!(view.route == Route::Home);
+            });
+            drop(bus);
+        })
+    })
+}

@@ -466,6 +466,62 @@ impl Music {
         self.library.video && self.captions_track.is_some() && self.captions_track == self.active_id
     }
 
+    /// A seek bar as assistive technology meets it: a slider over the song's seconds that
+    /// reads its time and steps as the arrow keys do.
+    pub(in crate::app) fn seek_slider(
+        &self,
+        slider: Stateful<Div>,
+        position: f64,
+        duration: f64,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        slider
+            .role(Role::Slider)
+            .aria_label("Seek")
+            .aria_min_numeric_value(0.)
+            .aria_max_numeric_value(duration)
+            .aria_numeric_value(position)
+            .when(window.is_a11y_active(), |slider| {
+                slider.aria_value(format!(
+                    "{} of {}",
+                    clock(position.floor()),
+                    clock(duration)
+                ))
+            })
+            .on_a11y_action(
+                AccessibleAction::Increment,
+                assistive_press(cx, |view, _, cx| view.seek_key(SliderKey::Step(1.), cx)),
+            )
+            .on_a11y_action(
+                AccessibleAction::Decrement,
+                assistive_press(cx, |view, _, cx| view.seek_key(SliderKey::Step(-1.), cx)),
+            )
+    }
+
+    fn seek_key(&mut self, key: SliderKey, cx: &mut Context<Self>) {
+        let duration = self.transport().duration;
+        match key {
+            SliderKey::Step(seconds) => self.seek_by(seconds, cx),
+            SliderKey::Start => self.seek_current(0., cx),
+            // Like a drag or a step, End needs the song's length, or it would restart the song.
+            SliderKey::End if duration > 0. => self.seek_current(duration, cx),
+            SliderKey::End => {}
+        }
+    }
+
+    fn volume_key(&mut self, key: SliderKey, cx: &mut Context<Self>) {
+        // A muted slider sits at zero, and the keys step from there.
+        let changed = match key {
+            SliderKey::Step(step) => self.set_volume(self.library.effective_volume() + step, cx),
+            SliderKey::Start => self.set_volume(0., cx),
+            SliderKey::End => self.set_volume(100., cx),
+        };
+        if changed {
+            self.save_preferences();
+        }
+    }
+
     pub(in crate::app) fn toggle_mute(&mut self, cx: &mut Context<Self>) {
         if self.library.effective_volume() == 0. {
             self.library.muted = false;
@@ -672,24 +728,32 @@ impl Music {
                                         .absolute()
                                         .inset_0(),
                                     )
-                                    .child(thumb_control(
-                                        "like-current",
-                                        if liked { "thumb-up-filled" } else { "thumb-up" },
-                                        theme,
-                                        cx,
-                                        move |view, _, cx| view.toggle_like(&like_track, cx),
-                                    ))
-                                    .child(thumb_control(
-                                        "dislike-current",
-                                        if disliked {
-                                            "thumb-down-filled"
-                                        } else {
-                                            "thumb-down"
-                                        },
-                                        theme,
-                                        cx,
-                                        |view, window, cx| view.dislike_playing(window, cx),
-                                    )),
+                                    .child(
+                                        thumb_control(
+                                            "like-current",
+                                            if liked { "thumb-up-filled" } else { "thumb-up" },
+                                            theme,
+                                            cx,
+                                            move |view, _, cx| view.toggle_like(&like_track, cx),
+                                        )
+                                        .aria_label("Like")
+                                        .aria_toggled(liked.into()),
+                                    )
+                                    .child(
+                                        thumb_control(
+                                            "dislike-current",
+                                            if disliked {
+                                                "thumb-down-filled"
+                                            } else {
+                                                "thumb-down"
+                                            },
+                                            theme,
+                                            cx,
+                                            |view, window, cx| view.dislike_playing(window, cx),
+                                        )
+                                        .aria_label("Dislike")
+                                        .aria_toggled(disliked.into()),
+                                    ),
                             )
                         })
                         .child(
@@ -726,80 +790,73 @@ impl Music {
                 view.toggle_player_page(cx);
             }))
             .child(
-                div()
-                    .id("seek-track")
-                    .track_focus(&sliders.seek.handle)
-                    .absolute()
-                    .top(px(-15.))
-                    .left_0()
-                    .right_0()
-                    .h(px(32.))
-                    // Like the web's slider, the strip above the bar takes hover from the page under it.
-                    .occlude()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, event: &MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            // A click focuses the slider on the web too, so the arrows then step it.
-                            window.focus(&seek_focus, cx);
-                            view.start_seek_drag(event.position, cx);
-                        }),
-                    )
-                    .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
-                        let Some(key) = SliderKey::parse(event) else {
-                            return;
-                        };
+                self.seek_slider(
+                    div().id("seek-track"),
+                    position,
+                    transport.duration,
+                    window,
+                    cx,
+                )
+                .track_focus(&sliders.seek.handle)
+                .absolute()
+                .top(px(-15.))
+                .left_0()
+                .right_0()
+                .h(px(32.))
+                // Like the web's slider, the strip above the bar takes hover from the page under it.
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |view, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
-                        let duration = view.transport().duration;
-                        match key {
-                            SliderKey::Step(seconds) => view.seek_by(seconds, cx),
-                            SliderKey::Start => view.seek_current(0., cx),
-                            // Like a drag or a step, End needs the song's length, or it would
-                            // restart the song.
-                            SliderKey::End if duration > 0. => view.seek_current(duration, cx),
-                            SliderKey::End => {}
+                        // A click focuses the slider on the web too, so the arrows then step it.
+                        window.focus(&seek_focus, cx);
+                        view.start_seek_drag(event.position, cx);
+                    }),
+                )
+                .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
+                    let Some(key) = SliderKey::parse(event) else {
+                        return;
+                    };
+                    cx.stop_propagation();
+                    view.seek_key(key, cx);
+                }))
+                .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
+                    let bounds = view.seek_bounds.get();
+                    let duration = view.library.queue.current().map_or(0., |track| {
+                        playback::transport::track_duration(track, view.measured_duration.as_ref())
+                    });
+                    let next = SeekHover::at(
+                        f32::from(event.position.x),
+                        f32::from(bounds.left()),
+                        f32::from(bounds.size.width),
+                        duration,
+                    );
+                    view.player_bar.update(cx, |bar, cx| {
+                        if bar.seek_hover.map(SeekHover::bucket) != next.map(SeekHover::bucket) {
+                            bar.seek_hover = next;
+                            cx.notify();
                         }
-                    }))
-                    .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
-                        let bounds = view.seek_bounds.get();
-                        let duration = view.library.queue.current().map_or(0., |track| {
-                            playback::transport::track_duration(
-                                track,
-                                view.measured_duration.as_ref(),
-                            )
-                        });
-                        let next = SeekHover::at(
-                            f32::from(event.position.x),
-                            f32::from(bounds.left()),
-                            f32::from(bounds.size.width),
-                            duration,
-                        );
+                    });
+                }))
+                .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+                    if !hovered {
                         view.player_bar.update(cx, |bar, cx| {
-                            if bar.seek_hover.map(SeekHover::bucket) != next.map(SeekHover::bucket)
-                            {
-                                bar.seek_hover = next;
+                            if bar.seek_hover.take().is_some() {
                                 cx.notify();
                             }
                         });
-                    }))
-                    .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
-                        if !hovered {
-                            view.player_bar.update(cx, |bar, cx| {
-                                if bar.seek_hover.take().is_some() {
-                                    cx.notify();
-                                }
-                            });
-                        }
-                    }))
-                    .child(seek_bar(
-                        progress,
-                        buffered,
-                        preview,
-                        seek_bounds,
-                        seek_position.is_some(),
-                        sliders.seek.focus,
-                        theme,
-                    )),
+                    }
+                }))
+                .child(seek_bar(
+                    progress,
+                    buffered,
+                    preview,
+                    seek_bounds,
+                    seek_position.is_some(),
+                    sliders.seek.focus,
+                    theme,
+                )),
             )
             .child(
                 div()
@@ -825,6 +882,7 @@ impl Music {
                             .child(
                                 div()
                                     .id("play-pause")
+                                    .role(Role::Button)
                                     .icon_keyboard_control()
                                     .size(px(52.))
                                     .flex()
@@ -1071,10 +1129,14 @@ impl Music {
         };
         div()
             .id("player-bar")
+            .when(!sheet, |bar| {
+                bar.role(Role::Button)
+                    .aria_label("Open player page")
+                    .bg(theme.panel)
+            })
             .h(px(64.))
             .flex_shrink_0()
             .relative()
-            .when(!sheet, |bar| bar.bg(theme.panel))
             .cursor_pointer()
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);
@@ -1137,6 +1199,7 @@ impl Music {
                     .child(
                         div()
                             .id("play-pause")
+                            .role(Role::Button)
                             .icon_keyboard_control()
                             .size(px(56.))
                             .flex_shrink_0()
@@ -1202,6 +1265,7 @@ impl Music {
         let volume_bounds = self.volume_bounds.clone();
         let adjusting_volume = self.drag == Some(Drag::Volume);
         let repeat = self.library.repeat;
+        let shuffled = self.shuffle_state().unwrap_or(false);
         let captions = !expanded && self.has_captions();
         div()
             .w(px(if captions { 284. } else { 236. }))
@@ -1228,6 +1292,22 @@ impl Music {
                     .child(
                         div()
                             .id("volume-track")
+                            .role(Role::Slider)
+                            .aria_min_numeric_value(0.)
+                            .aria_max_numeric_value(100.)
+                            .aria_numeric_value(self.library.effective_volume())
+                            .on_a11y_action(
+                                AccessibleAction::Increment,
+                                assistive_press(cx, |view, _, cx| {
+                                    view.volume_key(SliderKey::Step(1.), cx)
+                                }),
+                            )
+                            .on_a11y_action(
+                                AccessibleAction::Decrement,
+                                assistive_press(cx, |view, _, cx| {
+                                    view.volume_key(SliderKey::Step(-1.), cx)
+                                }),
+                            )
                             .track_focus(&sliders.volume.handle)
                             .hint("Volume", theme)
                             .w(px(100.))
@@ -1251,17 +1331,7 @@ impl Music {
                                     return;
                                 };
                                 cx.stop_propagation();
-                                // A muted slider sits at zero, and the keys step from there.
-                                let changed = match key {
-                                    SliderKey::Step(step) => {
-                                        view.set_volume(view.library.effective_volume() + step, cx)
-                                    }
-                                    SliderKey::Start => view.set_volume(0., cx),
-                                    SliderKey::End => view.set_volume(100., cx),
-                                };
-                                if changed {
-                                    view.save_preferences();
-                                }
+                                view.volume_key(key, cx);
                             }))
                             .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
                                 // Like the web, each wheel event steps the volume by 10, whatever its size.
@@ -1328,19 +1398,22 @@ impl Music {
                 cx,
                 |view, _, cx| view.cycle_repeat(cx),
             ))
-            .child(tinted_control(
-                "shuffle",
-                "shuffle",
-                "Shuffle",
-                if self.shuffle_state().unwrap_or(false) {
-                    theme.text
-                } else {
-                    rgb(INACTIVE).into()
-                },
-                theme,
-                cx,
-                |view, _, cx| view.shuffle_queue(cx),
-            ))
+            .child(
+                tinted_control(
+                    "shuffle",
+                    "shuffle",
+                    "Shuffle",
+                    if shuffled {
+                        theme.text
+                    } else {
+                        rgb(INACTIVE).into()
+                    },
+                    theme,
+                    cx,
+                    |view, _, cx| view.shuffle_queue(cx),
+                )
+                .aria_toggled(shuffled.into()),
+            )
     }
 }
 
