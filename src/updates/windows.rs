@@ -17,6 +17,7 @@ use super::release::{
     verify_provenance_native,
 };
 use super::{InstallFailure, Version};
+use crate::os::app_exe;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use flate2::read::DeflateDecoder;
 use serde::Deserialize;
@@ -147,7 +148,7 @@ fn app_folder(exe: &Path) -> Option<PathBuf> {
 }
 
 fn check_can_install() -> std::result::Result<PathBuf, InstallFailure> {
-    let exe = std::env::current_exe().map_err(|error| InstallFailure::Other(error.to_string()))?;
+    let exe = app_exe().map_err(|error| InstallFailure::Other(error.to_string()))?;
     let folder = release_folder(&exe).ok_or_else(|| {
         InstallFailure::Other(
             "YouTube Music isn't running from its release folder. Update from the release page."
@@ -599,7 +600,7 @@ pub fn finish_staged_update() {
 /// what earlier ones left behind. Returns the executable to restart into if it changed.
 /// Call it before using any other file the app ships.
 pub fn resume_staged_update() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
+    let exe = app_exe().ok()?;
     let folder = app_folder(&exe)?;
     let Resumed {
         swapped,

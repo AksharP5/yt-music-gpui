@@ -145,7 +145,7 @@ impl MpvApi {
         use std::env;
 
         const DLL: &str = "libmpv-2.dll";
-        let beside_app = env::current_exe()?.with_file_name(DLL);
+        let beside_app = crate::os::app_exe()?.with_file_name(DLL);
         let path = env::var_os("PATH").unwrap_or_default();
         let dll = std::iter::once(beside_app)
             .chain(

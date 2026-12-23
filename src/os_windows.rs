@@ -114,6 +114,17 @@ pub fn show_startup_error(message: &str) {
     };
 }
 
+/// The running executable, which the app's own files are found from. Windows gives
+/// the path the app was started by, which is a link when an older WinGet installed it.
+pub fn app_exe() -> io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    if exe.is_symlink() {
+        dunce::canonicalize(exe)
+    } else {
+        Ok(exe)
+    }
+}
+
 /// Windows names an unpackaged app in the media flyout from a Start menu shortcut to its
 /// exe; without one the flyout says "Unknown app". The portable archive has no installer
 /// to make it, so the app keeps one pointing at itself, and repoints it when the exe moves.
@@ -131,7 +142,7 @@ fn start_menu_shortcut() -> Result<()> {
         UI::Shell::{FOLDERID_Programs, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
     };
 
-    let exe = std::env::current_exe().context("Could not find the app's executable")?;
+    let exe = app_exe().context("Could not find the app's executable")?;
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
         .ok()
         .context("Could not initialize COM")?;
@@ -990,6 +1001,32 @@ mod tests {
         assert!(
             group.wait().unwrap().success(),
             "the helper had a console window"
+        );
+    }
+
+    #[test]
+    fn a_link_to_the_app_finds_its_real_folder() {
+        const CHILD: &str = "YT_MUSIC_LINKED_START_TEST_CHILD";
+        if let Some(real) = std::env::var_os(CHILD) {
+            assert_eq!(app_exe().unwrap(), PathBuf::from(real));
+            return;
+        }
+        let real = std::env::current_exe().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let link = folder.path().join("yt-music-gpui.exe");
+        std::os::windows::fs::symlink_file(&real, &link).unwrap();
+        let output = Command::new(&link)
+            .args([
+                "--exact",
+                "os::tests::a_link_to_the_app_finds_its_real_folder",
+            ])
+            .env(CHILD, &real)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
         );
     }
 
