@@ -1,6 +1,8 @@
 //! The mini player: a small window kept above the others. It takes the main window's place,
 //! which closes as the mini player opens and opens again as it expands.
 
+#[cfg(windows)]
+use super::lifecycle::keep_size;
 use super::lifecycle::{SavedWindow, close_window, leave_background, read_saved_window, screens};
 use super::player_bar::transport_control;
 use super::*;
@@ -110,7 +112,10 @@ fn open_as(kind: WindowKind, music: &Entity<Music>, cx: &mut App) -> anyhow::Res
     };
     let window = cx.open_window(options, |window, cx| {
         #[cfg(windows)]
-        crate::os::keep_on_top(window);
+        {
+            crate::os::keep_on_top(window);
+            keep_size(window, SIZE, false, cx);
+        }
         #[cfg(target_os = "macos")]
         keep_on_top(window);
         cx.new(|cx| MiniPlayer::new(music, window, cx))

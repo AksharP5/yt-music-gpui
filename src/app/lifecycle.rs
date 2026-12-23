@@ -150,7 +150,7 @@ pub(in crate::app) fn open(
     let (display_id, bounds) = placement(cx);
     let window = cx.open_window(window_options(display_id, bounds), |window, cx| {
         #[cfg(windows)]
-        keep_saved_size(window, bounds, cx);
+        keep_size(window, bounds.get_bounds().size, true, cx);
         cx.new(|cx| {
             let mut music = build(window, cx);
             music.window_bounds = Some(bounds);
@@ -375,18 +375,16 @@ fn window_options(display_id: Option<DisplayId>, bounds: WindowBounds) -> Window
 /// that one. If the two scale differently, Windows scales the size again on the way, so the
 /// window grew or shrank each time it opened.
 #[cfg(windows)]
-fn keep_saved_size(window: &Window, saved: WindowBounds, cx: &App) {
+pub(super) fn keep_size(window: &Window, size: Size<Pixels>, title_bar: bool, cx: &App) {
     let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(window) else {
         return;
     };
     let handle = handle.as_raw();
-    let size = saved.get_bounds().size;
     // Windows reports the new size to GPUI at once, which can't take it while it opens a window.
     cx.spawn(async move |_| {
-        if let Err(error) =
-            crate::os::set_content_size(handle, f32::from(size.width), f32::from(size.height))
-        {
-            eprintln!("Could not restore the window's size: {error}");
+        let (width, height) = (f32::from(size.width), f32::from(size.height));
+        if let Err(error) = crate::os::set_content_size(handle, width, height, title_bar) {
+            eprintln!("Could not keep the window's size: {error}");
         }
     })
     .detach();
@@ -403,7 +401,7 @@ pub(in crate::app) fn show_window(music: Entity<Music>, cx: &mut App) {
     let (display_id, bounds) = placement(cx);
     let opened = cx.open_window(window_options(display_id, bounds), |window, cx| {
         #[cfg(windows)]
-        keep_saved_size(window, bounds, cx);
+        keep_size(window, bounds.get_bounds().size, true, cx);
         music.update(cx, |music, cx| {
             music.window_bounds = Some(bounds);
             music.attach_window(window, cx);

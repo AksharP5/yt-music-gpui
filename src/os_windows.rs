@@ -551,7 +551,12 @@ pub fn frame_height() -> f32 {
 }
 
 /// Sizes the window's content, in logical pixels, for whenever it isn't maximized.
-pub fn set_content_size(window: RawWindowHandle, width: f32, height: f32) -> io::Result<()> {
+pub fn set_content_size(
+    window: RawWindowHandle,
+    width: f32,
+    height: f32,
+    title_bar: bool,
+) -> io::Result<()> {
     let RawWindowHandle::Win32(window) = window else {
         return Ok(());
     };
@@ -567,6 +572,10 @@ pub fn set_content_size(window: RawWindowHandle, width: f32, height: f32) -> io:
         || unsafe { GetWindowPlacement(window, &mut placement) } == 0
     {
         return Err(io::Error::last_os_error());
+    }
+    if !title_bar {
+        // GPUI draws the content up to the window's top edge.
+        frame.top = 0;
     }
     let restored = &mut placement.rcNormalPosition;
     let right = restored.left + pixels(width) + frame.right - frame.left;
