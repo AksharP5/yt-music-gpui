@@ -224,6 +224,9 @@ pub(crate) struct SavedSource {
     loaded: Arc<Vec<String>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     shuffled: bool,
+    /// The page was sorted or filtered, which its saved ID cannot reproduce.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    reordered: bool,
 }
 
 impl SavedSource {
@@ -560,6 +563,7 @@ impl Worker {
                 target: SavedTarget::Browse(id.clone()),
                 loaded: Arc::new(queue.tracks.iter().map(|track| track.id.clone()).collect()),
                 shuffled: false,
+                reordered: page.custom_reload,
             });
         }
         self.set_source(
@@ -594,6 +598,7 @@ impl Worker {
             target: SavedTarget::Watch(target),
             loaded: Arc::new(watch.queue.iter().map(|track| track.id.clone()).collect()),
             shuffled,
+            reordered: false,
         });
         self.set_source(
             queue,
@@ -610,8 +615,10 @@ impl Worker {
     pub fn restore(&mut self, queue: &mut Queue, session: Option<&Arc<Session>>) {
         if self.source.is_none()
             && queue.incomplete
-            && let Some(saved) = queue.source.clone()
+            && let Some(saved) = &mut queue.source
         {
+            saved.shuffled |= saved.reordered;
+            let saved = saved.clone();
             self.set_source(
                 queue,
                 Some(SourceContinuation::Restore(saved)),
@@ -2091,6 +2098,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_sorted_playlist_queue_loads_its_remaining_songs_after_a_restart() {
+        let mut sorted = page(&["d", "a", "c"], Some("sorted-next"));
+        sorted.custom_reload = true;
+        let mut queue = Queue::default();
+        let (mut worker, events) = Worker::spawn(|_| Ok(next_page(&["c", "b"], Some("more"))));
+        worker.replace_queue(
+            &mut queue,
+            &sorted,
+            1,
+            PageRequest::for_page("VLPLsorted"),
+            None,
+        );
+        worker.load(None, false).unwrap();
+        worker.deliver(&events, &mut queue, None).unwrap();
+        assert_eq!(ids(&queue), ["d", "a", "c", "c", "b"]);
+        let saved = serde_json::to_string(&queue).unwrap();
+
+        let mut queue: Queue = serde_json::from_str(&saved).unwrap();
+        let (mut worker, events) = Worker::spawn(|request| {
+            request.read(|next| {
+                Ok(match next {
+                    SourceContinuation::Restore(_) => next_page(&["a", "b", "c"], Some("default")),
+                    _ => next_page(&["c", "d", "e"], None),
+                })
+            })
+        });
+        worker.restore(&mut queue, None);
+        for _ in 0..2 {
+            worker.load(None, false).unwrap();
+            worker.deliver(&events, &mut queue, None).unwrap();
+        }
+        assert_eq!(ids(&queue), ["d", "a", "c", "c", "b", "e"]);
+        assert_eq!(queue.index, Some(1));
+        assert!(!queue.incomplete);
+    }
+
+    #[test]
     fn a_podcast_show_queue_loads_more_episodes_after_a_restart() {
         let (mut worker, _) = Worker::spawn(|_| panic!());
         let mut queue = Queue::default();
@@ -2218,6 +2262,7 @@ pub(crate) mod tests {
                 target: SavedTarget::Browse("VLPLsynthetic".into()),
                 loaded: Arc::new(vec!["a".into(), "a".into(), "b".into()]),
                 shuffled: false,
+                reordered: false,
             };
             let mut queue = Queue::default();
             queue.replace(vec![track("a"), track("manual"), track("b")], 2);
