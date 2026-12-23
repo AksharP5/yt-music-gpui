@@ -9,7 +9,7 @@ mod song_menu;
 
 use super::playback::queue::CollectionTrackSource;
 use super::*;
-use crate::catalog::CreditRun;
+use crate::catalog::{ArtistRecommendations, CreditRun};
 use crate::playlist_choices::{ChoiceList, Destination};
 use share::Share;
 use std::borrow::Borrow;
@@ -500,11 +500,23 @@ impl Music {
         tracks: Vec<Track>,
         cx: &mut Context<Self>,
     ) {
-        let text: SharedString = already_added_text(tracks.len()).into();
+        self.show_action_toast(
+            already_added_text(tracks.len()),
+            ToastAction::AddDuplicate { id, tracks },
+            cx,
+        );
+    }
+
+    pub(in crate::app) fn show_action_toast(
+        &mut self,
+        text: impl Into<SharedString>,
+        action: ToastAction,
+        cx: &mut Context<Self>,
+    ) {
         self.show_toast_with_action(
-            text,
+            text.into(),
             BoxShadow::new(px(0.), px(2.), gpui::black().opacity(0.26)).blur_radius(px(2.5)),
-            Some(ToastAction::AddDuplicate { id, tracks }),
+            Some(action),
             TOAST_ACTION_DURATION,
             cx,
         );
@@ -517,7 +529,7 @@ impl Music {
     }
 
     pub(in crate::app) fn run_toast_action(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(ToastAction::AddDuplicate { id, tracks }) = self
+        let Some(action) = self
             .toast
             .as_ref()
             .filter(|toast| !toast.closing)
@@ -526,14 +538,20 @@ impl Music {
             return false;
         };
         self.error = None;
-        let accepted = self.mutate(
-            Mutation::AddToPlaylist {
-                id,
-                tracks,
-                duplicates: true,
-            },
-            cx,
-        );
+        let accepted = match action {
+            ToastAction::AddDuplicate { id, tracks } => self.mutate(
+                Mutation::AddToPlaylist {
+                    id,
+                    tracks,
+                    duplicates: true,
+                },
+                cx,
+            ),
+            ToastAction::UnhideArtist { artist, toggle } => {
+                self.hide_artist(artist, toggle, false, cx);
+                true
+            }
+        };
         if accepted {
             self.dismiss_toast(cx);
         }
@@ -986,6 +1004,8 @@ impl Music {
                 "menu-artist" | "menu-show" => Some("menu-artist"),
                 "menu-credits" => Some("menu-credits"),
                 "menu-share" => Some("menu-share"),
+                "menu-hide-artist" => Some("menu-eye-off"),
+                "menu-unhide-artist" => Some("menu-eye"),
                 "menu-sleep" => Some("menu-sleep"),
                 "menu-stats" => Some("menu-stats"),
                 "menu-episode" | "menu-chapters" => Some("description"),
@@ -1006,6 +1026,7 @@ impl Music {
             .items_center()
             .cursor_pointer()
             .text_size(px(14.))
+            .line_height(px(20.))
             // The web's menu items light up by a faint 5% white and draw their icons a shade off white.
             .hover(|d| d.bg(gpui::white().opacity(0.05)))
             .children(glyph.map(|glyph| {
@@ -1643,6 +1664,9 @@ impl Music {
                 .cloned()
         };
         let saved = self.is_saved(collection);
+        let recommendations = artist_header
+            .then(|| self.page.header.as_ref()?.recommendations.clone())
+            .flatten();
         let kind = if album { "Album" } else { "Playlist" };
         let local_likes = self.account.is_none() && collection.id == LIKED_MUSIC_ID;
         let items = collection_actions(
@@ -1656,6 +1680,7 @@ impl Music {
                 search_row: matches!(self.route, Route::Search(_)),
                 has_artist: artist.is_some(),
                 saved,
+                recommendations_hidden: recommendations.as_ref().map(|toggle| toggle.hidden),
             },
         );
         items
@@ -1777,6 +1802,18 @@ impl Music {
                             view.share_collection(&shared, window, cx)
                         }),
                     )
+                }
+                CollectionAction::Recommendations { hidden } => {
+                    let toggle = recommendations.clone()?;
+                    let artist = collection.id.clone();
+                    let (id, label) = if hidden {
+                        ("menu-unhide-artist", "Unhide artist recommendations")
+                    } else {
+                        ("menu-hide-artist", "Hide artist recommendations")
+                    };
+                    Some(self.menu_action(id, label, cx, move |view, _, cx| {
+                        view.hide_artist(artist.clone(), toggle.clone(), !hidden, cx)
+                    }))
                 }
             })
             .collect()
@@ -2151,7 +2188,23 @@ impl Music {
 
 #[derive(Clone)]
 pub(in crate::app) enum ToastAction {
-    AddDuplicate { id: String, tracks: Vec<Track> },
+    AddDuplicate {
+        id: String,
+        tracks: Vec<Track>,
+    },
+    UnhideArtist {
+        artist: String,
+        toggle: ArtistRecommendations,
+    },
+}
+
+impl ToastAction {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::AddDuplicate { .. } => "Add anyway",
+            Self::UnhideArtist { .. } => "Undo",
+        }
+    }
 }
 
 pub(in crate::app) struct Toast {
@@ -2182,7 +2235,8 @@ impl Toast {
         } else {
             ("toast", false)
         };
-        let has_action = self.action.is_some();
+        let action = self.action.as_ref().map(ToastAction::label);
+        let has_action = action.is_some();
         let action_music = music.clone();
         let close_music = music.clone();
         let surface: Hsla = rgb(0xf1f1f1).into();
@@ -2213,7 +2267,7 @@ impl Toast {
                     .min_w_0()
                     .child(self.text.clone()),
             )
-            .when(has_action, |toast| {
+            .when_some(action, |toast, action| {
                 toast.child(
                     div()
                         .flex()
@@ -2224,7 +2278,7 @@ impl Toast {
                             div()
                                 .id("toast-action")
                                 .role(Role::Button)
-                                .aria_label("Add anyway")
+                                .aria_label(action)
                                 .when(!closing, |btn| btn.keyboard_control_on(theme, surface))
                                 .px(px(6.))
                                 .py(px(4.))
@@ -2234,7 +2288,7 @@ impl Toast {
                                 .cursor_pointer()
                                 .hover(|btn| btn.bg(gpui::black().opacity(0.06)))
                                 .active(|btn| btn.bg(gpui::black().opacity(0.12)))
-                                .child("Add anyway")
+                                .child(action)
                                 .on_click(move |_, _, cx| {
                                     if closing {
                                         return;
@@ -2463,6 +2517,7 @@ enum CollectionAction {
     SaveToPlaylist,
     GoToArtist,
     Share,
+    Recommendations { hidden: bool },
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -2477,6 +2532,8 @@ struct CollectionMenuPlace {
     search_row: bool,
     has_artist: bool,
     saved: bool,
+    /// Whether the artist on screen is hidden from recommendations, when YouTube offers the choice.
+    recommendations_hidden: Option<bool>,
 }
 
 fn collection_actions(
@@ -2489,7 +2546,14 @@ fn collection_actions(
     }
     if place.artist_header {
         // Shuffle, Mix and Subscribe sit beside the artist header menu.
-        return vec![Share];
+        return [Share]
+            .into_iter()
+            .chain(
+                place
+                    .recommendations_hidden
+                    .map(|hidden| Recommendations { hidden }),
+            )
+            .collect();
     }
     if place.podcast_header {
         return vec![

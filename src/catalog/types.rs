@@ -3,7 +3,7 @@ use super::{
     client::page_visitor,
     credits::{CreditRun, Credits},
     home::valid_chart_country,
-    json::{find, text, thumbnail, valid_browse_id, valid_service_params, valid_video_id},
+    json::{entries, find, text, thumbnail, valid_browse_id, valid_service_params, valid_video_id},
     podcast::PODCAST_EPISODE,
 };
 use crate::auth::Session;
@@ -756,6 +756,63 @@ pub enum ShelfLayout {
     Grid,
 }
 
+/// An artist header's "Hide artist recommendations" toggle. Its feedback tokens act for
+/// the visitor or account that read the page, so each keeps that binding.
+#[derive(Clone)]
+pub struct ArtistRecommendations {
+    pub hidden: bool,
+    hide: String,
+    unhide: String,
+    pub(super) visitor: Option<HeaderValue>,
+    pub(super) session: Option<Arc<Session>>,
+}
+
+impl ArtistRecommendations {
+    pub(super) fn from_menu(menu: &Value) -> Option<Self> {
+        let item = entries(&menu["menuRenderer"]["items"])
+            .filter_map(|item| item.get("toggleMenuServiceItemRenderer"))
+            .find(|item| item["defaultIcon"]["iconType"] == "VISIBILITY_OFF")?;
+        let token = |endpoint: &str| {
+            item.pointer(&format!("/{endpoint}/feedbackEndpoint/feedbackToken"))
+                .and_then(Value::as_str)
+                .filter(|token| !token.is_empty() && valid_service_params(token))
+                .map(str::to_owned)
+        };
+        Some(Self {
+            hidden: item["isToggled"].as_bool().unwrap_or(false),
+            hide: token("defaultServiceEndpoint")?,
+            unhide: token("toggledServiceEndpoint")?,
+            visitor: None,
+            session: None,
+        })
+    }
+
+    pub(super) fn token(&self, hide: bool) -> &str {
+        if hide { &self.hide } else { &self.unhide }
+    }
+
+    fn renew_session(&mut self, expected: &Arc<Session>, next: &Arc<Session>) -> bool {
+        let current = self
+            .session
+            .as_ref()
+            .is_some_and(|session| Arc::ptr_eq(session, expected))
+            && expected.require_same_account(next).is_ok();
+        if current {
+            self.session = Some(next.clone());
+        }
+        current
+    }
+}
+
+impl fmt::Debug for ArtistRecommendations {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ArtistRecommendations")
+            .field("hidden", &self.hidden)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum HeaderArtist {
     Link(BrowseLink),
@@ -788,6 +845,7 @@ pub struct PageHeader {
     pub subscription_label: String,
     pub subscriber_count: String,
     pub about_views: String,
+    pub recommendations: Option<ArtistRecommendations>,
     /// Web links in the page description, as byte ranges of its text.
     pub(crate) description_links: Vec<(std::ops::Range<usize>, reqwest::Url)>,
 }
@@ -1042,6 +1100,13 @@ impl Page {
         if let Some(header) = &mut self.header {
             Continuation::renew_optional(&mut header.suggestions, expected, next);
             Continuation::renew_optional(&mut header.related_playlists, expected, next);
+            if header
+                .recommendations
+                .as_mut()
+                .is_some_and(|toggle| !toggle.renew_session(expected, next))
+            {
+                header.recommendations = None;
+            }
         }
         if let Some(library) = &mut self.library {
             Continuation::renew_optional(&mut library.reload, expected, next);

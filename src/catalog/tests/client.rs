@@ -327,6 +327,47 @@ fn continuation_requires_the_exact_account_snapshot_before_preparing_a_request()
 }
 
 #[test]
+fn hiding_an_artist_acts_for_the_page_reader_and_needs_youtubes_confirmation() {
+    let response = artist_with_recommendations("page-visitor");
+    let guest = Catalog::new().unwrap();
+    let toggle = bind_first_page(&guest, &response, "Artist")
+        .unwrap()
+        .header
+        .unwrap()
+        .recommendations
+        .unwrap();
+    for (hide, token) in [(true, "hide-token_1"), (false, "unhide-token_2")] {
+        let request = guest
+            .hide_artist_request(&toggle, hide)
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(request.url().path(), "/youtubei/v1/feedback");
+        assert_eq!(request.headers()["X-Goog-Visitor-Id"], "page-visitor");
+        assert!(request.headers().get("Cookie").is_none());
+        let body: Value =
+            serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+        assert_eq!(body["feedbackTokens"], json!([token]));
+    }
+    let account = Catalog::with_session(Some(synthetic_session("0", "user||"))).unwrap();
+    let error = account.hide_artist_request(&toggle, true).err().unwrap();
+    assert!(error.to_string().contains("account changed"));
+
+    assert!(confirm_feedback(&json!({"feedbackResponses":[{"isProcessed":true}]})).is_ok());
+    for refused in [
+        json!({}),
+        json!({"feedbackResponses":[]}),
+        json!({"feedbackResponses":[{"isProcessed":false}]}),
+    ] {
+        let error = confirm_feedback(&refused).unwrap_err().to_string();
+        assert!(
+            error.starts_with("YouTube") && !error.contains("library"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn invalid_page_visitors_fail_without_disclosing_the_value() {
     let catalog = Catalog::new().unwrap();
     for visitor in [

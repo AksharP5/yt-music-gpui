@@ -178,6 +178,34 @@ fn artist_header_uses_issued_shuffle_mix_and_subscription_state() {
 }
 
 #[test]
+fn artist_menu_offers_hiding_recommendations_only_with_valid_tokens() {
+    let mut response = artist_with_recommendations("visitor");
+    let toggle = |response: &Value| {
+        parse_page(response, "Artist")
+            .unwrap()
+            .header
+            .unwrap()
+            .recommendations
+    };
+    let shown = toggle(&response).unwrap();
+    assert!(!shown.hidden);
+    let debug = format!("{shown:?}");
+    assert!(!debug.contains("token"), "{debug}");
+
+    let item = &mut response["header"]["musicImmersiveHeaderRenderer"]["menu"]["menuRenderer"]["items"]
+        [1]["toggleMenuServiceItemRenderer"];
+    item["isToggled"] = json!(true);
+    assert!(toggle(&response).unwrap().hidden);
+
+    for token in [json!(""), json!("token with spaces"), json!(7)] {
+        let mut response = response.clone();
+        response["header"]["musicImmersiveHeaderRenderer"]["menu"]["menuRenderer"]["items"][1]["toggleMenuServiceItemRenderer"]
+            ["toggledServiceEndpoint"]["feedbackEndpoint"]["feedbackToken"] = token;
+        assert!(toggle(&response).is_none());
+    }
+}
+
+#[test]
 fn album_header_keeps_explicit_badge_from_its_subtitle() {
     let page = parse_page(
         &json!({

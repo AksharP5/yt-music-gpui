@@ -2,7 +2,7 @@
 
 use super::super::*;
 use super::{PageLayout, Tier};
-use crate::catalog::{CollectionDetails, PageHeader};
+use crate::catalog::{ArtistRecommendations, CollectionDetails, PageHeader};
 use std::ops::Range;
 
 struct ArtistBiography {
@@ -252,6 +252,47 @@ const BIOGRAPHY_LINES: usize = 15;
 const BIOGRAPHY_LINE_CAP: f32 = 19.6;
 
 impl Music {
+    /// Hides the artist from recommendations, or brings it back, for whoever read its
+    /// page. Only YouTube's confirmation changes the menu and shows the toast.
+    pub(in crate::app) fn hide_artist(
+        &mut self,
+        artist: String,
+        toggle: ArtistRecommendations,
+        hide: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let session = self
+            .account
+            .as_ref()
+            .map(|connection| connection.session.clone());
+        let sent = toggle.clone();
+        cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { Catalog::with_session(session)?.hide_artist(&sent, hide) })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                if let Err(error) = result {
+                    view.error = Some(format!("{error:#}"));
+                    cx.notify();
+                    return;
+                }
+                view.patch_artist_recommendations(&artist, hide);
+                if hide {
+                    view.show_action_toast(
+                        "Artist will be hidden from your recommendations",
+                        ToastAction::UnhideArtist { artist, toggle },
+                        cx,
+                    );
+                } else {
+                    view.show_toast("Artist added to your recommendations", cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(in crate::app) fn artist_heading(
         &mut self,
         inset: f32,

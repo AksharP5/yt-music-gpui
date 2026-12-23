@@ -827,6 +827,27 @@ fn finish_playlist_additions(page: &mut Page) -> bool {
 }
 
 impl Music {
+    /// Every loaded copy of an artist's page, so reopening it shows the confirmed choice.
+    pub(super) fn patch_artist_recommendations(&mut self, artist: &str, hidden: bool) {
+        let signed_in = self.account.is_some();
+        let patch = |page: &mut Page, route: &Route| {
+            if route.collection_browse_id(signed_in) == Some(artist)
+                && let Some(toggle) = page
+                    .header
+                    .as_mut()
+                    .and_then(|header| header.recommendations.as_mut())
+            {
+                toggle.hidden = hidden;
+            }
+        };
+        for (page, route) in self.visited_pages_mut() {
+            patch(page, route);
+        }
+        for entry in &mut self.page_cache {
+            patch(Arc::make_mut(&mut entry.page), &entry.route);
+        }
+    }
+
     fn visited_pages_mut(&mut self) -> impl Iterator<Item = (&mut Page, &Route)> {
         std::iter::once((&mut self.page, &self.route)).chain(
             self.back
