@@ -19,6 +19,7 @@ use std::{
 };
 
 pub(crate) const ORIGIN: &str = "https://music.youtube.com";
+pub(crate) const SUGGESTIONS_ENDPOINT: &str = "music/get_search_suggestions";
 pub(super) const CLIENT_VERSION: &str = "1.20261014.01.00";
 pub(super) const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -290,8 +291,11 @@ impl Catalog {
         body: Value,
         continuation: Option<&Continuation>,
     ) -> Result<Value> {
-        let response = self
-            .page_request(endpoint, body, continuation)?
+        self.read(self.page_request(endpoint, body, continuation)?)
+    }
+
+    pub(crate) fn read(&self, request: reqwest::blocking::RequestBuilder) -> Result<Value> {
+        let response = request
             .send()
             .map_err(reqwest::Error::without_url)
             .context("Could not reach YouTube Music. Check your connection and try again.")?
@@ -323,12 +327,24 @@ impl Catalog {
     pub(super) fn page_request(
         &self,
         endpoint: &str,
-        mut body: Value,
+        body: Value,
         continuation: Option<&Continuation>,
     ) -> Result<reqwest::blocking::RequestBuilder> {
         if let Some(continuation) = continuation {
             continuation.require_session(self.session.as_ref())?;
         }
+        let visitor = continuation
+            .and_then(|continuation| continuation.visitor.as_ref())
+            .or_else(|| self.session.is_none().then(guest_visitor).flatten());
+        self.visitor_request(endpoint, body, visitor)
+    }
+
+    pub(crate) fn visitor_request(
+        &self,
+        endpoint: &str,
+        mut body: Value,
+        visitor: Option<&HeaderValue>,
+    ) -> Result<reqwest::blocking::RequestBuilder> {
         // Parsers read English text, so hl stays fixed. Without gl, YouTube
         // picks the country from the IP address, as the website does for guests.
         // Like the web, send the local time zone: Home picks some shelves for the
@@ -363,9 +379,6 @@ impl Catalog {
                     .map_or(CLIENT_VERSION, |s| s.client_version.as_str()),
             )
             .json(&body);
-        let visitor = continuation
-            .and_then(|continuation| continuation.visitor.as_ref())
-            .or_else(|| session.is_none().then(|| GUEST_VISITOR.get()).flatten());
         let request = match visitor {
             Some(visitor) => request.header("X-Goog-Visitor-Id", visitor),
             None => request,
@@ -374,7 +387,7 @@ impl Catalog {
             Some(session) => session.apply(request)?,
             None => request,
         };
-        let request = if endpoint == "music/get_search_suggestions" {
+        let request = if endpoint == SUGGESTIONS_ENDPOINT {
             request.timeout(Duration::from_secs(4))
         } else {
             request
@@ -418,6 +431,10 @@ pub(crate) fn read_response(response: impl Read) -> Result<Value> {
     serde_json::from_slice(&bytes).context("YouTube Music returned an unreadable response")
 }
 
+pub(crate) fn guest_visitor() -> Option<&'static HeaderValue> {
+    GUEST_VISITOR.get()
+}
+
 pub(super) fn remember_guest_visitor(response: &Value) {
     if GUEST_VISITOR.get().is_none()
         && let Ok(Some(visitor)) = page_visitor(response, None)
@@ -426,7 +443,7 @@ pub(super) fn remember_guest_visitor(response: &Value) {
     }
 }
 
-pub(super) fn page_visitor(
+pub(crate) fn page_visitor(
     response: &Value,
     previous: Option<&Continuation>,
 ) -> Result<Option<HeaderValue>> {
