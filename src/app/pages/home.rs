@@ -70,9 +70,8 @@ impl Music {
             Tier::Large | Tier::Huge => 24.,
         };
         let max_columns = if layout.tier == Tier::Narrow { 2 } else { 4 };
-        let columns = self.page.shelves[shelf].items.len().clamp(1, max_columns) as f32;
-        let width = (layout.column - (columns - 1.) * gap) / columns;
-        let tiles = div().flex().flex_wrap().gap(px(gap)).children(
+        let columns = self.page.shelves[shelf].items.len().clamp(1, max_columns) as u16;
+        let tiles = div().grid().grid_cols(columns).gap(px(gap)).children(
             self.page.shelves[shelf]
                 .items
                 .iter()
@@ -102,9 +101,6 @@ impl Music {
                                         .inset(),
                                 ])
                             })
-                            .w(px(width))
-                            .flex_shrink_0()
-                            .min_w_0()
                             .min_h(px(text_size * 5.5))
                             .gap(px(text_size * 0.75))
                             .p(px(text_size))
