@@ -14,6 +14,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
+#include <math.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <stdlib.h>
@@ -251,8 +252,29 @@ static void wake_worker(void *data) {
     pthread_cond_signal(&v->condition);
     pthread_mutex_unlock(&v->mutex);
 }
+/* Before 0.42, mpv leaves the padding in its scaler weight tables uninitialized.
+   A NaN or infinity there can reach the weights beside it through linear
+   filtering, even at zero weight, and turn every frame black. Clear them. */
+static void GL_APIENTRY upload_texture(GLenum target, GLint level, GLint internal_format,
+    GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const void *pixels) {
+    float *weights = NULL;
+    if (type == GL_FLOAT && format == GL_RGBA && pixels) {
+        size_t count = (size_t)width * height * 4;
+        weights = malloc(count * sizeof(*weights));
+        if (weights) {
+            memcpy(weights, pixels, count * sizeof(*weights));
+            /* Half floats turn anything larger into infinity. */
+            for (size_t i = 0; i < count; i++)
+                if (!(fabsf(weights[i]) <= 65504.0f)) weights[i] = 0;
+        }
+    }
+    glTexImage2D(target, level, internal_format, width, height, border, format, type,
+        weights ? weights : pixels);
+    free(weights);
+}
 static void *get_proc_address(void *context, const char *name) {
     (void)context;
+    if (!strcmp(name, "glTexImage2D")) return (void *)upload_texture;
     return (void *)eglGetProcAddress(name);
 }
 static GLuint compile_shader(GLenum type, const char *source) {
