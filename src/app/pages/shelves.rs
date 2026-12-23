@@ -219,6 +219,106 @@ impl Music {
             }))
     }
 
+    /// Home's invitation to name favorite artists, beside its picture or, in a narrow window, below.
+    fn taste_builder(
+        &mut self,
+        shelf: &Shelf,
+        inset: f32,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        const PICTURE_ASPECT: f32 = 992. / 304.;
+        let page = self.page_layout(window);
+        let stacked = page.tier == Tier::Narrow;
+        let margin = match page.tier {
+            _ if page.window < 616. => 64.,
+            Tier::Narrow => 56.,
+            _ => 72.,
+        };
+        let (title_size, title_line) = if page.tier >= Tier::Wide {
+            (24., 28.8)
+        } else {
+            (20., 24.)
+        };
+        let width = page.column * if stacked { 1. } else { 0.5 };
+        let picture = size(px(width), px(width / PICTURE_ASPECT));
+        let image = shelf
+            .thumbnail
+            .as_ref()
+            .and_then(|thumbnail| self.artwork.get(&thumbnail.url, picture));
+        let bounds = HintAnchor::default();
+        let measured = bounds.clone();
+        let button = div()
+            .id("taste-builder")
+            .role(Role::Button)
+            .aria_label("Let's go")
+            .keyboard_control(self.theme)
+            .relative()
+            .mt(px(24.))
+            .h(px(36.))
+            .px(px(16.))
+            .flex()
+            .items_center()
+            .rounded_full()
+            .bg(rgb(0xf1f1f1))
+            .hover(|button| button.bg(rgb(0xd9d9d9)))
+            .text_color(rgb(0x0f0f0f))
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .child(
+                canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            )
+            .child("Let's go")
+            .child(PressFeedback::OnLight)
+            .on_click(cx.listener(move |view, _, window, cx| {
+                view.open_sign_in_prompt(SignInPrompt::FavoriteArtists, window, cx);
+                if let Some(overlay) = &mut view.overlay {
+                    overlay.placement = Some(OverlayPlacement::Button(bounds.get()));
+                }
+            }));
+        div()
+            .mx(px(inset))
+            .py(px(margin))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(if stacked { 24. } else { 48. }))
+            .when(stacked, |shelf| shelf.flex_col())
+            .child(
+                div()
+                    .w(picture.width)
+                    .h(picture.height)
+                    .flex_shrink_0()
+                    .children(image.map(|image| img(image).size_full())),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .when(stacked, |words| words.items_center())
+                    .when(!stacked, |words| words.items_start())
+                    .text_size(px(14.))
+                    .line_height(px(19.6))
+                    .child(
+                        div()
+                            .text_size(px(title_size))
+                            .line_height(px(title_line))
+                            .font_weight(FontWeight::BOLD)
+                            .child(shelf.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .mt(px(8.))
+                            .text_color(self.theme.muted)
+                            .child(shelf.strapline.clone()),
+                    )
+                    .child(button),
+            )
+            .into_any_element()
+    }
+
     pub(in crate::app) fn shelf(
         &mut self,
         index: usize,
@@ -233,6 +333,10 @@ impl Music {
         };
         if shelf.layout == ShelfLayout::Grid {
             return self.grid_shelf(index, inset, window, cx);
+        }
+        if shelf.layout == ShelfLayout::TasteBuilder {
+            let shelf = shelf.clone();
+            return self.taste_builder(&shelf, inset, window, cx);
         }
         let strapline = shelf.strapline.clone();
         let title = shelf.title.clone();
@@ -1189,12 +1293,14 @@ impl Music {
         } else {
             title.into_any_element()
         };
-        let show = episode
-            .and_then(|episode| episode.show_link.clone())
-            .map_or_else(
-                || crate::catalog::CreditRun::Plain(track.artist.clone()),
-                crate::catalog::CreditRun::Link,
-            );
+        // A channel's own episodes leave their show out, as the web does.
+        let show =
+            episode
+                .filter(|episode| episode.show_id.is_some())
+                .map(|episode| match &episode.show_link {
+                    Some(link) => crate::catalog::CreditRun::Link(link.clone()),
+                    None => crate::catalog::CreditRun::Plain(track.artist.clone()),
+                });
         div()
             .id(("episode-row", id))
             .relative()
@@ -1225,11 +1331,11 @@ impl Music {
                     .line_height(relative(1.2))
                     .child(stats)
                     .child(title)
-                    .child(
+                    .children(show.map(|show| {
                         div()
                             .text_color(self.theme.muted)
-                            .child(self.linked_text(vec![show], cx)),
-                    ),
+                            .child(self.linked_text(vec![show], cx))
+                    })),
             )
             .child(self.episode_menu("episode-row-menu", id, "episode-row", cx))
             .into_any_element()

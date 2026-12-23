@@ -1434,9 +1434,10 @@ fn song_menu_tracks_the_player_bar_and_stays_usable_when_it_folds() -> anyhow::R
             assert!(menu.size.height >= px(300.) && menu.bottom() <= px(480.));
         });
         ui.key("end").await;
-        // Stats for nerds is the last item, below Sleep timer and Share.
-        ui.key("up").await;
-        ui.key("up").await;
+        // Stats for nerds is the last item, below Sleep timer, Report and Share.
+        for _ in 0..3 {
+            ui.key("up").await;
+        }
         ui.key("enter").await;
         ui.update(|view, _, cx| {
             let Some(Overlay::Share(share)) = view.overlay_kind() else {

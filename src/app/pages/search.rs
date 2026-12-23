@@ -658,6 +658,32 @@ impl Music {
             if let Some(correction) = self.page.correction.clone() {
                 content = content.child(self.spelling_correction(correction, inset, cx));
             }
+            if let Some(notice) = self.page.results_notice.clone() {
+                content = content.child(
+                    div().mx(px(inset)).py(px(8.)).flex().child(
+                        div()
+                            .id("results-notice")
+                            .role(Role::Link)
+                            .aria_label(notice.label.clone())
+                            .keyboard_control(self.theme)
+                            .h(px(36.))
+                            .pl(px(16.))
+                            .pr(px(10.))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .rounded_full()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(0xf1f1f1))
+                            .cursor_pointer()
+                            .hover(|link| link.bg(gpui::white().opacity(0.2)))
+                            .child(notice.label)
+                            .child(icon("info", 24., rgb(0xf1f1f1).into()))
+                            .on_click(move |_, _, cx| cx.open_url(notice.url.as_str())),
+                    ),
+                );
+            }
         }
         content
     }

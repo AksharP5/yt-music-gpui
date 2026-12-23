@@ -308,6 +308,7 @@ impl CachedPageData {
             country_divider: self.10,
             search_filters: Vec::new(),
             correction: None,
+            results_notice: None,
             search_empty: None,
             library: self.11.map(CachedLibraryFilters::into_filters),
             playlist_sort: Vec::new(),

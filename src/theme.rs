@@ -23,7 +23,7 @@ impl Theme {
             muted: rgb(0xb3b3b3).into(),
             border: rgb(0x292929).into(),
             accent: rgb(0xff0033).into(),
-            selection: rgb(0x1d1d1d).into(),
+            selection: gpui::white().opacity(0.1),
             text_selection: rgb(0x264f78).into(),
         }
     }

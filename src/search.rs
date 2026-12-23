@@ -1,8 +1,8 @@
 use crate::{
     auth::{RejectedSession, session_was_rejected},
     catalog::{
-        Catalog, Continuation, Item, Page, SUGGESTIONS_ENDPOINT, entries, guest_visitor,
-        page_visitor, parse_item, parse_page,
+        Catalog, Continuation, Item, Page, SUGGESTIONS_ENDPOINT, entries, external_url,
+        guest_visitor, page_visitor, parse_item, parse_page,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -283,6 +283,13 @@ pub struct Correction {
     pub original: Option<Search>,
 }
 
+/// The link some countries require beside search results, such as "About these results".
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResultsNotice {
+    pub label: String,
+    pub url: reqwest::Url,
+}
+
 impl Catalog {
     #[cfg(test)]
     pub fn search_filtered(
@@ -488,17 +495,26 @@ fn parse_search_page(response: &Value, search: &Search) -> Result<Page> {
         .filter_map(|section| section.pointer("/itemSectionRenderer/contents")?.as_array())
         .flatten()
         .find_map(|item| parse_correction(item, search));
-    page.search_empty = entries(&list["contents"])
-        .filter_map(|section| section.pointer("/itemSectionRenderer/contents")?.as_array())
-        .flatten()
-        .find_map(|item| item.get("messageRenderer"))
+    let messages = || {
+        entries(&list["contents"])
+            .filter_map(|section| section.pointer("/itemSectionRenderer/contents")?.as_array())
+            .flatten()
+            .filter_map(|item| item.get("messageRenderer"))
+    };
+    page.results_notice = messages().find_map(|message| {
+        let button = message.pointer("/button/buttonRenderer")?;
+        let label = crate::catalog::text(&button["text"]);
+        let url = external_url(button.pointer("/navigationEndpoint/urlEndpoint/url")?)?;
+        (!label.is_empty()).then_some(ResultsNotice { label, url })
+    });
+    page.search_empty = messages()
         .map(|message| {
             (
                 crate::catalog::text(&message["text"]),
                 crate::catalog::text(&message["subtext"]["messageSubtextRenderer"]["text"]),
             )
         })
-        .filter(|(title, detail)| !title.is_empty() || !detail.is_empty());
+        .find(|(title, detail)| !title.is_empty() || !detail.is_empty());
     Ok(page)
 }
 
@@ -1261,6 +1277,36 @@ mod tests {
             ))
         );
         assert_eq!(page.correction.unwrap().label, "zxcvbnm");
+    }
+
+    #[test]
+    fn a_results_notice_does_not_hide_the_empty_message() {
+        let search = |url: &str| {
+            let response = serde_json::json!({"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{
+                "tabIdentifier":"music_search_catalog",
+                "selected":true,
+                "content":{"sectionListRenderer":{"contents":[{"itemSectionRenderer":{"contents":[
+                    {"messageRenderer":{"button":{"buttonRenderer":{
+                        "text":{"simpleText":"About these results"},
+                        "navigationEndpoint":{"urlEndpoint":{"url":url}}
+                    }}}},
+                    {"messageRenderer":{"text":{"runs":[{"text":"No results"}]}}}
+                ]}}]}}
+            }}]}}});
+            parse_search_page(&response, "zqxjk", SearchFilter::All, SearchScope::Catalog).unwrap()
+        };
+        let page = search("https://www.youtube.com/howyoutubeworks/product-features/search/");
+        let notice = page.results_notice.unwrap();
+        assert_eq!(notice.label, "About these results");
+        assert_eq!(
+            notice.url.as_str(),
+            "https://www.youtube.com/howyoutubeworks/product-features/search/"
+        );
+        assert_eq!(
+            page.search_empty,
+            Some(("No results".into(), String::new()))
+        );
+        assert_eq!(search("file:///etc/passwd").results_notice, None);
     }
 
     #[test]

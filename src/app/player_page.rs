@@ -1978,7 +1978,7 @@ impl Music {
         let artist =
             matches!(item, Item::Collection(collection) if collection.id.starts_with("UC"));
         let card_id = id.0 * 1000 + id.1;
-        let radius = if artist { RELATED_CARD / 2. } else { 4. };
+        let radius = if artist { RELATED_CARD / 2. } else { 8. };
         let play = match item {
             Item::Collection(collection) => {
                 PlaybackQuery::collection(collection, PlaybackOrder::Original)
