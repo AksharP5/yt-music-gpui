@@ -932,6 +932,7 @@ async fn scrolled_artist_survives_tab(ui: &mut NativeWindow<'_>, bounds_changes:
             thumbnail: Some(covers[0].clone()),
             wide_thumbnail: false,
             profile: false,
+            banner: None,
             artist: None,
             artist_thumbnail: None,
             owner: String::new(),

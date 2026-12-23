@@ -174,10 +174,11 @@ pub(super) fn parse_browse_page(data: &Value, fallback_title: &str, append: bool
                     });
                 details
             },
-            thumbnail: thumbnail(&header["thumbnail"])
-                .or_else(|| thumbnail(&header["foregroundThumbnail"])),
+            thumbnail: thumbnail(&header["foregroundThumbnail"])
+                .or_else(|| thumbnail(&header["thumbnail"])),
             wide_thumbnail: wide_thumbnail(&header["thumbnail"]),
             profile: profile_header.is_some(),
+            banner: profile_header.and_then(|header| thumbnail(&header["thumbnail"])),
             artist: {
                 let artist = text(&header["straplineTextOne"]);
                 (!artist.is_empty()).then(|| {

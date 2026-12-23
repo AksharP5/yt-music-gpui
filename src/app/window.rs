@@ -255,6 +255,7 @@ fn shelf_contains_artwork(shelf: &Shelf, url: &str) -> bool {
 pub(in crate::app) fn page_contains_artwork(page: &Page, url: &str) -> bool {
     page.header.as_ref().is_some_and(|header| {
         header.thumbnail.as_deref() == Some(url)
+            || header.banner.as_deref() == Some(url)
             || header.artist_thumbnail.as_deref() == Some(url)
             || header.owner_thumbnail.as_deref() == Some(url)
     }) || page
@@ -348,17 +349,8 @@ impl Music {
             }
             return background_in_view(scrolled, viewport_height * 0.49, viewport_height > 0.);
         }
-        let matches_header = self
-            .page
-            .header
-            .as_ref()
-            .and_then(|header| header.thumbnail.as_deref())
-            == Some(url);
-        if !matches_header {
-            return false;
-        }
         if self.route.is_artist() {
-            if is_wash {
+            if is_wash || self.artist_hero() != Some(url) {
                 return false;
             }
             let Some(heading) = self.detail_list.state.bounds_for_item(0) else {
@@ -374,7 +366,8 @@ impl Music {
         }
         // The remaining immersive_header() branch is a collection/episode wash,
         // which draws only the blurred Resolution::Wash texture.
-        if !is_wash {
+        let header = self.page.header.as_ref();
+        if !is_wash || header.and_then(|header| header.thumbnail.as_deref()) != Some(url) {
             return false;
         }
         background_in_view(

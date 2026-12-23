@@ -362,7 +362,7 @@ fn artist_subscription_uses_its_header_channel_and_current_state() {
 #[test]
 fn profile_header_keeps_its_photo_and_subscription() {
     let channel_id = "UCSlnsQUBikORRV_P0W9pf2A";
-    let response = json!({"header":{"musicVisualHeaderRenderer":{
+    let mut response = json!({"header":{"musicVisualHeaderRenderer":{
         "title":{"runs":[{"text":"taylor swift lyrics"}]},
         "foregroundThumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[
             {"url":"https://yt3.googleusercontent.com/photo=w226","width":226,"height":226}
@@ -384,8 +384,23 @@ fn profile_header_keeps_its_photo_and_subscription() {
     );
     assert_eq!(header.subscribed, Some(false));
     assert_eq!(header.subscriber_count, "21");
+    assert_eq!(header.banner, None);
     let subscription = ArtistSubscription::from_response(&response).unwrap();
     assert_eq!(subscription.channel_id, channel_id);
+
+    // A podcaster's channel also has a banner, which must not replace the photo.
+    response["header"]["musicVisualHeaderRenderer"]["thumbnail"] = json!({"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[
+        {"url":"https://yt3.googleusercontent.com/banner=w540-h225","width":540,"height":225}
+    ]}}});
+    let header = parse_page(&response, "").unwrap().header.unwrap();
+    assert_eq!(
+        header.thumbnail.as_deref(),
+        Some("https://yt3.googleusercontent.com/photo=w226")
+    );
+    assert_eq!(
+        header.banner.as_deref(),
+        Some("https://yt3.googleusercontent.com/banner=w540-h225")
+    );
 }
 
 #[test]

@@ -771,6 +771,8 @@ pub struct PageHeader {
     /// A user's channel rather than an artist's: its photo sits beside the
     /// name instead of behind it.
     pub profile: bool,
+    /// The picture a user's channel can have across the top, as an artist's photo is.
+    pub banner: Option<String>,
     pub artist: Option<HeaderArtist>,
     pub artist_thumbnail: Option<String>,
     /// The playlist owner the web prints under the title, such as "YouTube Music".
