@@ -754,6 +754,9 @@ pub enum ShelfLayout {
     /// Square cards or mood buttons the service lays out in rows that wrap,
     /// such as Moods & genres, rather than in a carousel.
     Grid,
+    /// Home's invitation to name favorite artists: a picture, a title with a
+    /// line under it (the shelf's strapline), and no items.
+    TasteBuilder,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -963,6 +966,7 @@ pub struct Page {
     pub country_divider: Option<usize>,
     pub search_filters: Vec<crate::search::FilterChip>,
     pub correction: Option<crate::search::Correction>,
+    pub results_notice: Option<crate::search::ResultsNotice>,
     /// The service's title and explanation for an empty search page.
     pub search_empty: Option<(String, String)>,
     pub library: Option<LibraryFilters>,

@@ -913,15 +913,13 @@ impl Music {
             };
             // Unlike the menu beside it, the web's button doesn't lighten on hover.
             let fill = self.theme.panel;
-            let button = tinted_button_with_hover(
+            let button = icon_button(
                 "episode-save",
-                glyph,
-                label,
-                self.theme.text,
+                icon(glyph, 20., self.theme.text),
                 fill,
                 self.theme,
             )
-            .aria_label(label)
+            .hint(label, self.theme)
             .size(px(36.))
             .bg(fill);
             let button = if signed_in {

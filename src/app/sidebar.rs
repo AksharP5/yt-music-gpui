@@ -32,7 +32,7 @@ impl Music {
             .flex()
             .items_center()
             .when(compact, |d| d.flex_col().justify_center())
-            .gap(px(if compact { 5. } else { 20. }))
+            .gap(px(if compact { 4. } else { 20. }))
             .rounded(px(8.))
             .text_size(px(if compact { 10. } else { 16. }))
             .when(compact, |d| d.line_height(px(12.)))

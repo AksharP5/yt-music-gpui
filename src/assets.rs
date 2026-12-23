@@ -121,6 +121,7 @@ impl AssetSource for Assets {
             "exit-fullscreen" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/exit-fullscreen.svg"
             ))),
+            "info" => Some(Cow::Borrowed(include_bytes!("../assets/icons/info.svg"))),
             "help" => Some(Cow::Borrowed(include_bytes!("../assets/icons/help.svg"))),
             "premium" => Some(Cow::Borrowed(include_bytes!("../assets/icons/premium.svg"))),
             "policy" => Some(Cow::Borrowed(include_bytes!("../assets/icons/policy.svg"))),
@@ -198,6 +199,9 @@ impl AssetSource for Assets {
             ))),
             "menu-sleep" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/menu-sleep.svg"
+            ))),
+            "menu-report" => Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/menu-report.svg"
             ))),
             "menu-stats" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/menu-stats.svg"
