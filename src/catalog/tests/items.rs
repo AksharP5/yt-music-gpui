@@ -249,7 +249,7 @@ fn only_a_guest_is_invited_to_name_favorite_artists() {
         let response = json!({"contents":[
             {"musicCarouselShelfRenderer":{"contents":[{"musicTwoRowItemRenderer":{"title":{"simpleText":"Mix"},"navigationEndpoint":{"browseEndpoint":{"browseId":"VLRDmix"}}}}]}},
             {"musicTastebuilderShelfRenderer":{
-                "thumbnail":{"musicTastebuilderShelfThumbnailRenderer":{"thumbnail":{"thumbnails":[{"url":"https://www.youtube.com/img/music/tastebuilder/US_992_X_304.png","width":992,"height":304}]}}},
+                "thumbnail":{"musicTastebuilderShelfThumbnailRenderer":{"thumbnail":{"thumbnails":[{"url":"https://www.youtube.com/img/music/tastebuilder/US_372_X_114.png","width":372,"height":114},{"url":"https://www.youtube.com/img/music/tastebuilder/US_992_X_304.png","width":992,"height":304}]}}},
                 "primaryText":{"runs":[{"text":"Tell us which artists you like"}]},
                 "secondaryText":{"runs":[{"text":"We'll create an experience just for you"}]},
                 "actionButton":{"buttonRenderer":{"text":{"runs":[{"text":"Let's go"}]},"navigationEndpoint":endpoint}}
@@ -263,6 +263,10 @@ fn only_a_guest_is_invited_to_name_favorite_artists() {
     let invitation = &guest.shelves[1];
     assert_eq!(invitation.layout, ShelfLayout::TasteBuilder);
     assert_eq!(invitation.title, "Tell us which artists you like");
+    assert_eq!(
+        invitation.thumbnail.as_ref().unwrap().url,
+        "https://www.youtube.com/img/music/tastebuilder/US_992_X_304.png"
+    );
     assert_eq!(
         invitation.strapline,
         "We'll create an experience just for you"

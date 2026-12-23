@@ -635,7 +635,10 @@ pub(super) fn parse_shelves(value: &Value, shelves: &mut Vec<Shelf>) {
 fn taste_builder(shelf: &Value) -> Option<Shelf> {
     shelf.pointer("/actionButton/buttonRenderer/navigationEndpoint/modalEndpoint/modal/modalWithTitleAndButtonRenderer/button/buttonRenderer/navigationEndpoint/signInEndpoint")?;
     let title = text(&shelf["primaryText"]);
-    let url = thumbnail(&shelf["thumbnail"]["musicTastebuilderShelfThumbnailRenderer"])?;
+    let sizes = shelf
+        .pointer("/thumbnail/musicTastebuilderShelfThumbnailRenderer/thumbnail/thumbnails")?
+        .as_array()?;
+    let url = sizes.last()?["url"].as_str()?.to_owned();
     (!title.is_empty()).then(|| Shelf {
         title,
         strapline: text(&shelf["secondaryText"]),
