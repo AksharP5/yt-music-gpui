@@ -1,4 +1,4 @@
-//! Cookie-free VISIONOS player lookup, reviewed against yt-dlp 2026.11.23.
+//! Cookie-free VISIONOS player lookup, reviewed against yt-dlp 2026.12.12.
 use super::stream::{AgeRestricted, normalization_gain};
 use super::{AudioQuality, VideoQuality};
 use anyhow::{Context, Result, bail, ensure};

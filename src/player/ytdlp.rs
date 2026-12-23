@@ -950,7 +950,7 @@ pub(super) mod tests {
         let message = notice
             .take()
             .expect("fallback notice must wait for playback");
-        assert!(message.contains("2026.11.23"));
+        assert!(message.contains("2026.12.12"));
         assert!(message.contains("guest"));
         assert!(!message.contains("update yt-dlp"));
         assert!(
