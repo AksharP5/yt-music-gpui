@@ -572,6 +572,11 @@ impl Actor<'_> {
                 Some(json!(track_id)),
             );
         }
+        if options.full_lookup
+            && let Some(native) = &self.resolver.native
+        {
+            native.lookup.replace_visitor();
+        }
         let target = PreparedTarget {
             lane: if options.full_lookup {
                 ResolverLane::Full
