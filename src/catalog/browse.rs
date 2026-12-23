@@ -5,8 +5,9 @@ use super::{
     playlist::{playlist_header_playback, playlist_sort},
     podcast::podcast_controls,
     types::{
-        ArtistSubscription, BrowseChoice, BrowseLink, Continuation, DescriptionSection,
-        HeaderArtist, Item, LibraryFilters, Page, PageHeader, PlaylistTarget, SortChoice,
+        ArtistRecommendations, ArtistSubscription, BrowseChoice, BrowseLink, Continuation,
+        DescriptionSection, HeaderArtist, Item, LibraryFilters, Page, PageHeader, PlaylistTarget,
+        SortChoice,
     },
 };
 use anyhow::{Result, bail};
@@ -244,6 +245,8 @@ pub(super) fn parse_browse_page(data: &Value, fallback_title: &str, append: bool
                 .and(description_shelf)
                 .map(|shelf| text(&shelf["subheader"]))
                 .unwrap_or_default(),
+            recommendations: artist_header
+                .and_then(|header| ArtistRecommendations::from_menu(&header["menu"])),
             description_links: description_value.map(description_links).unwrap_or_default(),
         }),
         shelves,

@@ -387,6 +387,7 @@ impl CachedPageHeader {
             subscription_label: self.10,
             subscriber_count: self.11,
             about_views: self.12,
+            recommendations: None,
             description_links: Vec::new(),
         }
     }
@@ -1975,6 +1976,7 @@ mod tests {
                 subscription_label: String::new(),
                 subscriber_count: String::new(),
                 about_views: String::new(),
+                recommendations: None,
                 description_links: Vec::new(),
             }),
             shelves: vec![Shelf {

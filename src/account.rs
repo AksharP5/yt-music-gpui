@@ -1504,13 +1504,7 @@ fn duplicate_response(response: &Value) -> bool {
 
 fn confirm_mutation(endpoint: &str, response: &Value, playlist_id: Option<&str>) -> Result<()> {
     if endpoint == "feedback" {
-        let feedback = response["feedbackResponses"]
-            .as_array()
-            .context("YouTube did not confirm the library change. Refresh and try again.")?;
-        ensure!(
-            !feedback.is_empty() && feedback.iter().all(|v| v["isProcessed"] == true),
-            "YouTube rejected the library change. Refresh and try again."
-        );
+        crate::catalog::confirm_feedback(response)?;
     }
     if endpoint == "browse/edit_playlist" {
         ensure!(

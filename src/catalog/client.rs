@@ -5,7 +5,9 @@ use super::{
     json::{entries, secondary_sections},
     playlist::{parse_playlist_suggestions, playlist_metadata_visible, playlist_order_visible},
     podcast::{apply_episode_page, associate_show},
-    types::{Account, BrowseLink, Continuation, Page, PlaylistSuggestions, Track},
+    types::{
+        Account, ArtistRecommendations, BrowseLink, Continuation, Page, PlaylistSuggestions, Track,
+    },
 };
 use crate::auth::{self, Session};
 use anyhow::{Context, Result, bail, ensure};
@@ -254,6 +256,13 @@ impl Catalog {
                 continuation.visitor = visitor.clone();
             }
         }
+        if let Some(header) = page.header.as_mut() {
+            header.recommendations = header.recommendations.take().and_then(|mut toggle| {
+                toggle.visitor = page_visitor(response, previous).ok()?;
+                toggle.session = self.session.clone();
+                Some(toggle)
+            });
+        }
         if let Some(header) = page.header.as_mut()
             && let Some(sections) = secondary_sections(response)
             && (page.editable
@@ -279,6 +288,29 @@ impl Catalog {
             associate_show(&mut page, id, title);
         }
         Ok(page)
+    }
+
+    /// Hides an artist from this visitor's or account's recommendations, or brings it
+    /// back, once YouTube confirms the change.
+    pub fn hide_artist(&self, toggle: &ArtistRecommendations, hide: bool) -> Result<()> {
+        confirm_feedback(&self.read(self.hide_artist_request(toggle, hide)?)?)
+    }
+
+    pub(super) fn hide_artist_request(
+        &self,
+        toggle: &ArtistRecommendations,
+        hide: bool,
+    ) -> Result<reqwest::blocking::RequestBuilder> {
+        ensure!(
+            match (toggle.session.as_ref(), self.session.as_ref()) {
+                (None, None) => true,
+                (Some(page), Some(current)) => Arc::ptr_eq(page, current),
+                _ => false,
+            },
+            "The account changed. Open the artist again."
+        );
+        let body = json!({"feedbackTokens": [toggle.token(hide)]});
+        self.visitor_request("feedback", body, toggle.visitor.as_ref())
     }
 
     pub fn request(&self, endpoint: &str, body: Value) -> Result<Value> {
@@ -429,6 +461,18 @@ pub(crate) fn read_response(response: impl Read) -> Result<Value> {
         "YouTube Music returned an oversized response"
     );
     serde_json::from_slice(&bytes).context("YouTube Music returned an unreadable response")
+}
+
+/// Whether YouTube processed every feedback token it was sent.
+pub(crate) fn confirm_feedback(response: &Value) -> Result<()> {
+    let feedback = response["feedbackResponses"]
+        .as_array()
+        .context("YouTube did not confirm the change. Refresh and try again.")?;
+    ensure!(
+        !feedback.is_empty() && feedback.iter().all(|v| v["isProcessed"] == true),
+        "YouTube rejected the change. Refresh and try again."
+    );
+    Ok(())
 }
 
 pub(crate) fn guest_visitor() -> Option<&'static HeaderValue> {

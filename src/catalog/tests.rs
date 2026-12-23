@@ -132,6 +132,28 @@ pub(super) fn synthetic_session(authuser: &str, data_sync_id: &str) -> Arc<Sessi
     Arc::new(serde_json::from_value(data).unwrap())
 }
 
+/// An artist page whose menu offers Share and "Hide artist recommendations", as the web's does.
+pub(super) fn artist_with_recommendations(visitor: &str) -> Value {
+    json!({
+        "responseContext":{"visitorData":visitor},
+        "header":{"musicImmersiveHeaderRenderer":{
+            "title":{"runs":[{"text":"Artist"}]},
+            "menu":{"menuRenderer":{"items":[
+                {"menuNavigationItemRenderer":{"text":{"runs":[{"text":"Share"}]},"icon":{"iconType":"SHARE"}}},
+                {"toggleMenuServiceItemRenderer":{
+                    "defaultText":{"runs":[{"text":"Hide artist recommendations"}]},
+                    "defaultIcon":{"iconType":"VISIBILITY_OFF"},
+                    "defaultServiceEndpoint":{"feedbackEndpoint":{"feedbackToken":"hide-token_1"}},
+                    "toggledText":{"runs":[{"text":"Unhide artist recommendations"}]},
+                    "toggledIcon":{"iconType":"VISIBILITY"},
+                    "toggledServiceEndpoint":{"feedbackEndpoint":{"feedbackToken":"unhide-token_2"}}
+                }}
+            ]}}
+        }},
+        "contents":[]
+    })
+}
+
 pub(super) fn continued_page(visitor: Value, token: &str) -> Value {
     json!({
         "responseContext":{"visitorData":visitor},
