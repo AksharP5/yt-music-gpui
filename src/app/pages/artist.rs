@@ -252,8 +252,8 @@ const BIOGRAPHY_LINES: usize = 15;
 const BIOGRAPHY_LINE_CAP: f32 = 19.6;
 
 impl Music {
-    /// Hides the artist from recommendations, or brings it back, for whoever read its
-    /// page. Only YouTube's confirmation changes the menu and shows the toast.
+    /// Hides the artist from the account's recommendations, or brings it back.
+    /// Only YouTube's confirmation changes the menu and shows the toast.
     pub(in crate::app) fn hide_artist(
         &mut self,
         artist: String,

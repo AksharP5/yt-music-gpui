@@ -1811,7 +1811,12 @@ impl Music {
                     } else {
                         ("menu-hide-artist", "Hide artist recommendations")
                     };
-                    Some(self.menu_action(id, label, cx, move |view, _, cx| {
+                    Some(self.menu_action(id, label, cx, move |view, window, cx| {
+                        // YouTube refuses this for guests, though its website shows them the toast.
+                        if view.account.is_none() {
+                            view.open_sign_in_prompt(SignInPrompt::Dislike, window, cx);
+                            return;
+                        }
                         view.hide_artist(artist.clone(), toggle.clone(), !hidden, cx)
                     }))
                 }
