@@ -650,7 +650,10 @@ fn artwork_url(url: &str) -> anyhow::Result<reqwest::Url> {
                 // Collages the service draws without cookies: a radio's, and
                 // generated mix covers such as New releases' New Release Mix.
                 || (h == "music.youtube.com"
-                    && matches!(parsed.path(), "/image/radioart" | "/image/mixart"))),
+                    && matches!(parsed.path(), "/image/radioart" | "/image/mixart"))
+                // The faces beside Home's invitation to pick favorite artists.
+                || (h == "www.youtube.com"
+                    && parsed.path().starts_with("/img/music/tastebuilder/"))),
         "Unsupported artwork host"
     );
     Ok(parsed)
@@ -1966,14 +1969,17 @@ mod tests {
     }
 
     #[test]
-    fn music_youtube_serves_only_generated_covers() {
+    fn youtube_serves_only_generated_covers_and_the_artist_invitation() {
         for allowed in [
+            "https://www.youtube.com/img/music/tastebuilder/shelf_thumbnail/v6/US_992_X_304.png",
             "https://music.youtube.com/image/mixart?r=EMgBGMgB",
             "https://music.youtube.com/image/radioart?r=EMgBGMgB",
         ] {
             assert!(artwork_url(allowed).is_ok(), "{allowed}");
         }
         for refused in [
+            "https://www.youtube.com/watch?v=abcdefghijk",
+            "https://www.youtube.com/img/music/tastebuilder/../../../watch",
             "https://music.youtube.com/youtubei/v1/browse",
             "https://music.youtube.com/image/mixart/../../watch",
             "http://music.youtube.com/image/mixart?r=EMgBGMgB",
