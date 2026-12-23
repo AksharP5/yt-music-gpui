@@ -748,7 +748,24 @@ impl Music {
             *queue_entry = Some(dialogs::QueueMenuEntry {
                 index,
                 tracks: Arc::downgrade(&self.library.queue.tracks),
+                player: false,
             });
+        }
+    }
+
+    /// The playing song's menu in the player bar or on the player page.
+    pub(in crate::app) fn open_player_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(playing) = self.library.queue.index else {
+            return;
+        };
+        self.open_queue_menu(playing, window, cx);
+        if let Some(overlay) = &mut self.overlay
+            && let Overlay::Track {
+                queue_entry: Some(entry),
+                ..
+            } = &mut overlay.kind
+        {
+            entry.player = true;
         }
     }
 

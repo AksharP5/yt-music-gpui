@@ -25,6 +25,7 @@ pub(crate) use mpv::check_libmpv;
 pub(crate) const NO_AUDIO_OUTPUT: &str =
     "No audio output is available. Check your sound settings, then press Play.";
 mod native;
+mod stats;
 mod stream;
 mod ytdlp;
 
@@ -33,6 +34,7 @@ use actor::run;
 pub(crate) use actor::tests::check_restored_video_seek;
 pub use equalizer::Equalizer;
 use mpv::SeekRequest;
+pub use stats::PlaybackStats;
 pub(crate) use stream::CONNECTION_FAILED;
 use stream::{PreparedTarget, ResolverLane, StreamKey};
 #[cfg(all(test, unix))]
@@ -328,6 +330,8 @@ pub enum PlayerEvent {
     Speed(PlaybackSpeed),
     /// The outputs to choose from, now and whenever one comes or goes.
     AudioDevices(Vec<AudioDevice>),
+    /// A reading for Stats for nerds, once a second while it is open.
+    Stats(Box<PlaybackStats>),
 }
 
 enum PlayerCommand {
@@ -343,6 +347,7 @@ enum PlayerCommand {
     Pause(bool),
     Captions(bool),
     SetHighResPosition(bool),
+    Stats(bool),
     Seek(SeekRequest),
     Json(Value),
     Credentials {
@@ -644,6 +649,10 @@ impl Player {
         }
         Ok(())
     }
+    /// Read Stats for nerds from mpv once a second, or stop reading them.
+    pub fn set_stats(&self, open: bool) -> Result<()> {
+        self.send(PlayerCommand::Stats(open))
+    }
     pub fn set_speed(&self, speed: PlaybackSpeed) -> Result<()> {
         self.command(json!(["set_property", "speed", f64::from(speed)]))
     }
@@ -757,6 +766,11 @@ impl VideoAttachment {
         if let VideoState::Attached(binding) = &*self.binding.borrow() {
             binding.video.set_hidden(hidden);
         }
+    }
+
+    /// Whether the video draws above the window, with what covers it cut out of it.
+    pub fn uses_cutouts(&self) -> bool {
+        matches!(&*self.binding.borrow(), VideoState::Attached(binding) if binding.video.uses_cutouts())
     }
 
     pub fn status(&self) -> VideoStatus {

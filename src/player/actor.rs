@@ -1,5 +1,6 @@
 use super::mpv::{MpvConnection, MpvCore, PlaybackState, load_command};
 use super::native;
+use super::stats::PlaybackStats;
 use super::stream::{
     AgeRestricted, BotCheck, ConnectionFailed, NativeResolver, PreparedTarget, ResolvedStream,
     ResolverLane, StreamKey, StreamResolver, stream_refresh_time,
@@ -289,6 +290,7 @@ pub(super) fn run(
         video: None,
         paused_stream: None,
         current_stream: None,
+        stats: None,
         next: NextTrack::None,
         pending_play: None,
         resolver,
@@ -325,6 +327,12 @@ pub(super) fn run(
                 Ok(PlayerCommand::SetHighResPosition(enabled)) => {
                     actor.state.high_res_position = enabled;
                 }
+                Ok(PlayerCommand::Stats(open)) => {
+                    actor.stats = open.then(|| StatsPoll {
+                        due: Instant::now(),
+                        track: None,
+                    });
+                }
                 Ok(PlayerCommand::Seek(request)) => actor.state.queue_seek(request, events),
                 Ok(PlayerCommand::Json(command)) => actor.connection.command(command, None)?,
                 Ok(PlayerCommand::Credentials { next, reply }) => {
@@ -356,12 +364,14 @@ pub(super) fn run(
         actor.state.write_seek(&mut actor.connection)?;
         actor.stop_after_failure()?;
         actor.state.sync_loaded_file(&mut actor.connection)?;
+        actor.read_stats();
         let deadline = actor
             .resolver
             .deadline()
             .into_iter()
             .chain(actor.expiry())
             .chain(actor.opens_at())
+            .chain(actor.stats.as_ref().map(|poll| poll.due))
             .min();
         if actor.connection.has_message() {
             if actor.state.read_messages(&mut actor.connection, events)? {
@@ -378,6 +388,14 @@ pub(super) fn run(
     }
 }
 
+/// When Stats for nerds next reads mpv, and which track it last read.
+struct StatsPoll {
+    due: Instant,
+    track: Option<u64>,
+}
+
+const STATS_INTERVAL: Duration = Duration::from_secs(1);
+
 /// What the actor loop keeps between iterations. Fields drop in declaration
 /// order: the renderer before the resolver, and the resolver, which may hold
 /// the account in a running extractor, before the credentials. `run` owns
@@ -391,6 +409,8 @@ struct Actor<'a> {
     paused_stream: Option<(u64, Option<SystemTime>)>,
     // Retained stream for the active/loading track so seeks during loading reuse it.
     current_stream: Option<ResolvedStream>,
+    // Only while Stats for nerds is open.
+    stats: Option<StatsPoll>,
     next: NextTrack,
     pending_play: Option<PendingPlay>,
     // Cancel/reap the resolver before credentials or the core can drop.
@@ -1015,6 +1035,30 @@ impl Actor<'_> {
                     .send_blocking(PlayerEvent::StreamExpiring { track_id });
             }
         }
+    }
+
+    /// Reads Stats for nerds once a second, and at once when another track loads, so
+    /// the panel never shows the last song's values for long.
+    fn read_stats(&mut self) {
+        let Some(poll) = &mut self.stats else { return };
+        let track = self.state.loaded_track();
+        let now = Instant::now();
+        if now < poll.due && track == poll.track {
+            return;
+        }
+        poll.due = now + STATS_INTERVAL;
+        poll.track = track;
+        let Some(track_id) = track else { return };
+        let stats = PlaybackStats::read(track_id, |name| {
+            self.connection
+                .request(json!(["get_property", name]), |value| {
+                    self.state.message(value, self.events)
+                })
+                .ok()
+        });
+        let _ = self
+            .events
+            .send_blocking(PlayerEvent::Stats(Box::new(stats)));
     }
 
     /// When a prepared or paused stream next needs a fresh URL. Expiry is
@@ -1656,6 +1700,7 @@ pub(super) mod tests {
             video: None,
             paused_stream: None,
             current_stream: None,
+            stats: None,
             next: NextTrack::None,
             pending_play: None,
             resolver,
@@ -1670,6 +1715,69 @@ pub(super) mod tests {
             events,
             ytdlp,
         }
+    }
+
+    #[test]
+    fn stats_read_mpv_only_while_open_and_again_as_soon_as_the_track_changes() {
+        let (client, mut mpv) = IpcStream::pair().unwrap();
+        let (commands, _received) = command_channel().unwrap();
+        let (events, received) = async_channel::unbounded();
+        let resolver = StreamResolver::new(Path::new("unused"), None, None);
+        let mut actor = test_actor(
+            MpvConnection::new(client),
+            resolver,
+            &commands.wake,
+            &events,
+            Path::new("unused"),
+        );
+        let load = |actor: &mut Actor, track| {
+            actor.state.current = Some(track);
+            actor.state.desired = Some(track);
+            actor.state.loaded = true;
+        };
+        load(&mut actor, 1);
+        actor.read_stats();
+        assert!(drain_socket_commands(&mut mpv).is_empty());
+
+        actor.stats = Some(StatsPoll {
+            due: Instant::now(),
+            track: None,
+        });
+        thread::scope(|scope| {
+            let responder = scope.spawn(|| {
+                for codec in ["opus", "aac"] {
+                    for _ in 0..11 {
+                        let message = socket_message(&mut mpv);
+                        let response = if message["command"] == json!(["get_property", "audio-codec-name"]) {
+                            json!({"request_id": message["request_id"], "error": "success", "data": codec})
+                        } else {
+                            json!({"request_id": message["request_id"], "error": "property unavailable"})
+                        };
+                        writeln!(mpv, "{response}").unwrap();
+                    }
+                }
+            });
+            actor.read_stats();
+            // Not due again for a second while the same track plays.
+            actor.read_stats();
+            load(&mut actor, 2);
+            actor.read_stats();
+            responder.join().unwrap();
+        });
+        assert!(drain_socket_commands(&mut mpv).is_empty());
+        let readings: Vec<_> = std::iter::from_fn(|| received.try_recv().ok())
+            .map(|event| match event {
+                PlayerEvent::Stats(stats) => (stats.track_id, stats.rows()),
+                event => panic!("unexpected event {event:?}"),
+            })
+            .collect();
+        assert_eq!(
+            readings,
+            [
+                (1, vec![("Audio codec", "opus".to_owned())]),
+                (2, vec![("Audio codec", "aac".to_owned())]),
+            ]
+        );
     }
 
     #[test]

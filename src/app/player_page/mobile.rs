@@ -214,6 +214,7 @@ impl Music {
                 ),
                 None => art.child(icon("music", (edge / 4.).min(64.), self.theme.muted)),
             })
+            .children(self.stats_picture())
             .into_any_element()
     }
 
@@ -294,9 +295,7 @@ impl Music {
         }));
         let menu = self
             .menu_trigger("player-page-menu", hover_fill(), cx, |view, window, cx| {
-                if let Some(playing) = view.library.queue.index {
-                    view.open_queue_menu(playing, window, cx);
-                }
+                view.open_player_menu(window, cx)
             })
             .absolute()
             .top(px(8.))
