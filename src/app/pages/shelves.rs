@@ -1189,12 +1189,14 @@ impl Music {
         } else {
             title.into_any_element()
         };
-        let show = episode
-            .and_then(|episode| episode.show_link.clone())
-            .map_or_else(
-                || crate::catalog::CreditRun::Plain(track.artist.clone()),
-                crate::catalog::CreditRun::Link,
-            );
+        // A channel's own episodes leave their show out, as the web does.
+        let show =
+            episode
+                .filter(|episode| episode.show_id.is_some())
+                .map(|episode| match &episode.show_link {
+                    Some(link) => crate::catalog::CreditRun::Link(link.clone()),
+                    None => crate::catalog::CreditRun::Plain(track.artist.clone()),
+                });
         div()
             .id(("episode-row", id))
             .relative()
@@ -1225,11 +1227,11 @@ impl Music {
                     .line_height(relative(1.2))
                     .child(stats)
                     .child(title)
-                    .child(
+                    .children(show.map(|show| {
                         div()
                             .text_color(self.theme.muted)
-                            .child(self.linked_text(vec![show], cx)),
-                    ),
+                            .child(self.linked_text(vec![show], cx))
+                    })),
             )
             .child(self.episode_menu("episode-row-menu", id, "episode-row", cx))
             .into_any_element()

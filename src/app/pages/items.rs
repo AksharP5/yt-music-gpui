@@ -1342,12 +1342,12 @@ impl Music {
             .relative()
             .w(px(width))
             .h(px(height))
-            .rounded(px(4.))
+            .rounded(px(8.))
             .when(artist, |d| d.rounded_full())
             .overflow_hidden()
             .bg(self.theme.raised);
         // GPUI clips children to rectangles, so the image carries its own corners.
-        let radius = if artist { width / 2. } else { 4. };
+        let radius = if artist { width / 2. } else { 8. };
         art = if let Some(image) = image {
             art.child(
                 img(image)
@@ -2170,7 +2170,7 @@ impl Music {
                         .items_center()
                         .pr(px(8.))
                         .bg(if active {
-                            self.theme.selection
+                            self.theme.bg.blend(self.theme.selection)
                         } else {
                             self.theme.bg
                         })
