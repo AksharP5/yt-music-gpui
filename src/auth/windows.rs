@@ -1,26 +1,43 @@
-//! The saved account on Windows: one file, encrypted with the user's DPAPI key.
-//! Credential Manager would be the natural home, but it caps an item at 2560
-//! bytes and a YouTube session is larger.
+//! The Windows side of sign-in: keeping a copied cookie database private, and the
+//! saved account.
+//!
+//! The account is one file, encrypted with the user's DPAPI key. Credential Manager
+//! would be the natural home, but it caps an item at 2560 bytes and a YouTube
+//! session is larger.
 
 use super::{SESSION_FILE, Session, remove_if_present};
 use anyhow::{Context, Result, ensure};
 use std::{
+    ffi::OsStr,
     fs::{self, File, OpenOptions},
     io::{self, ErrorKind, Read, Write},
     ops::Deref,
-    os::windows::fs::{MetadataExt, OpenOptionsExt},
+    os::windows::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
     path::Path,
     ptr::{null, null_mut},
 };
 use windows_sys::Win32::{
-    Foundation::LocalFree,
-    Security::Cryptography::{
-        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
+    Foundation::{FALSE, LocalFree},
+    Security::{
+        Authorization::{
+            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            SDDL_REVISION_1,
+        },
+        Cryptography::{
+            CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
+        },
+        DACL_SECURITY_INFORMATION, GetTokenInformation, PROTECTED_DACL_SECURITY_INFORMATION,
+        SetFileSecurityW, TOKEN_QUERY, TOKEN_USER, TokenUser,
     },
     Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
         FILE_SHARE_READ, FILE_SHARE_WRITE,
     },
+    System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
 
 /// Another program that asks DPAPI to decrypt every blob it finds gets nothing
@@ -129,6 +146,76 @@ fn open_directory(directory: &Path) -> Result<File> {
 /// Junctions and symbolic links are both reparse points.
 fn is_link(metadata: &fs::Metadata) -> bool {
     metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+/// Leaves this Windows user as the only one with access to an empty folder and to
+/// whatever is created in it, even where the folders above it are shared.
+pub(super) fn restrict_to_user(directory: &Path) -> io::Result<()> {
+    let user = current_user()?;
+    let rules = wide(format!("D:P(A;OICI;FA;;;{user})").as_ref());
+    let mut descriptor = null_mut();
+    let parsed = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            rules.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            null_mut(),
+        )
+    };
+    if parsed == FALSE {
+        return Err(io::Error::last_os_error());
+    }
+    let restricted = match unsafe {
+        SetFileSecurityW(
+            wide(directory.as_os_str()).as_ptr(),
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            descriptor,
+        )
+    } {
+        FALSE => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    };
+    unsafe { LocalFree(descriptor) };
+    restricted
+}
+
+/// The security identifier of the user this process runs as, like `S-1-5-21-...`.
+fn current_user() -> io::Result<String> {
+    let mut token = null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == FALSE {
+        return Err(io::Error::last_os_error());
+    }
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    // A TOKEN_USER followed by the identifier it points to, which is at most 68 bytes.
+    let mut user = [0_usize; 32];
+    let mut length = 0;
+    let read = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            user.as_mut_ptr().cast(),
+            size_of_val(&user) as u32,
+            &mut length,
+        )
+    };
+    if read == FALSE {
+        return Err(io::Error::last_os_error());
+    }
+    let sid = unsafe { (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+    let mut text = null_mut();
+    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == FALSE {
+        return Err(io::Error::last_os_error());
+    }
+    let length = (0..)
+        .take_while(|&at| unsafe { *text.add(at) } != 0)
+        .count();
+    let user = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, length) });
+    unsafe { LocalFree(text.cast()) };
+    Ok(user)
+}
+
+fn wide(text: &OsStr) -> Vec<u16> {
+    text.encode_wide().chain(Some(0)).collect()
 }
 
 /// Memory DPAPI allocated, wiped before it is freed because it can hold the session.
@@ -266,6 +353,23 @@ mod tests {
         // Signing in again replaces the damaged file.
         write_session_file(&path, &saved("SAPISID=again")).unwrap();
         assert!(read_session_file(&path).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_copied_cookie_database_is_open_to_this_user_only() {
+        let directory = tempfile::tempdir().unwrap();
+        restrict_to_user(directory.path()).unwrap();
+        let copy = directory.path().join("Cookies");
+        fs::write(&copy, "synthetic").unwrap();
+        assert_eq!(fs::read(&copy).unwrap(), b"synthetic");
+        for path in [directory.path(), &copy] {
+            let listed = Command::new("icacls").arg(path).output().unwrap();
+            let listed = String::from_utf8_lossy(&listed.stdout);
+            // One line for each user or group with access, then a blank line and a summary.
+            let access: Vec<_> = listed.lines().take_while(|line| !line.is_empty()).collect();
+            assert_eq!(access.len(), 1, "{listed}");
+            assert!(access[0].ends_with("(F)"), "{listed}");
+        }
     }
 
     #[test]

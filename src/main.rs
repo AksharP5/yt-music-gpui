@@ -211,6 +211,10 @@ fn main() {
         Ok(lock) => lock,
         Err(error) => exit_on_startup_error(&error),
     });
+    #[cfg(windows)]
+    if let Err(error) = auth::remove_abandoned_snapshots() {
+        eprintln!("Could not remove an interrupted sign-in's files: {error:#}");
+    }
     // Overlap guest Home or signed-in keyring/Home/sidebar prefetch with GPUI window creation.
     let home = app::HomePrefetch::start(startup);
     let application = gpui_platform::application().with_assets(assets::Assets);

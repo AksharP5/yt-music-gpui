@@ -39,7 +39,7 @@ use stream::{PreparedTarget, ResolverLane, StreamKey};
 pub(crate) use tests::{record_mpv_commands, record_play_requests};
 #[cfg(all(test, unix))]
 pub(crate) use ytdlp::TEST_YTDLP;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) use ytdlp::app_python;
 pub(crate) use ytdlp::{find_deno, find_ytdlp};
 

@@ -185,26 +185,36 @@ impl Music {
         error: Option<&str>,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let (title, description, action) = match &self.account_operation {
-            Some(AccountOperation::Connecting(_, BrowserConnection::Opening { .. })) => (
-                "Sign in to YouTube Music",
-                Some("Opening your browser…"),
-                None,
-            ),
-            Some(AccountOperation::Connecting(_, BrowserConnection::Ready(_))) => (
-                "Sign in to YouTube Music",
-                Some("Finish signing in in your browser, then return to Music."),
-                Some(if error.is_some() {
-                    "Try again"
-                } else {
-                    "Check sign-in"
-                }),
-            ),
-            Some(AccountOperation::Connecting(_, BrowserConnection::Reading(_))) => {
-                ("Signing in…", Some("Checking your account."), None)
-            }
-            _ => ("Sign in to YouTube Music", None, error.map(|_| "Try again")),
-        };
+        let (title, description, action): (_, Option<SharedString>, Option<SharedString>) =
+            match &self.account_operation {
+                Some(AccountOperation::Connecting(_, BrowserConnection::Opening { .. })) => (
+                    "Sign in to YouTube Music",
+                    Some("Opening your browser…".into()),
+                    None,
+                ),
+                Some(AccountOperation::Connecting(_, BrowserConnection::Offered(offer))) => (
+                    "Sign in to YouTube Music",
+                    Some(offer.reason.clone().into()),
+                    Some(format!("Use {}", offer.browser).into()),
+                ),
+                Some(AccountOperation::Connecting(_, BrowserConnection::Ready(_))) => (
+                    "Sign in to YouTube Music",
+                    Some("Finish signing in in your browser, then return to Music.".into()),
+                    Some(if error.is_some() {
+                        "Try again".into()
+                    } else {
+                        "Check sign-in".into()
+                    }),
+                ),
+                Some(AccountOperation::Connecting(_, BrowserConnection::Reading(_))) => {
+                    ("Signing in…", Some("Checking your account.".into()), None)
+                }
+                _ => (
+                    "Sign in to YouTube Music",
+                    None,
+                    error.map(|_| "Try again".into()),
+                ),
+            };
         let body = overlay_surface()
             .w(px(480.))
             .max_w(relative(0.9))

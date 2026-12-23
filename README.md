@@ -70,12 +70,12 @@ To upgrade, install the update in-app (see [Updates](#updates)) or replace the a
 
 ### Windows
 
-Requires x86_64 Windows. Everything needed is in the archive. Windows builds currently support signed-out playback, System Media Transport Controls (media keys, a flyout with album art and timeline seeking) and background playback from the notification area.
+Requires x86_64 Windows. Everything needed is in the archive. Windows builds support signing in with Firefox, Zen, Chromium or Helium (see [Sign in](#sign-in)), System Media Transport Controls (media keys, a flyout with album art and timeline seeking) and background playback from the notification area.
 
 1. Download `yt-music-gpui-*-x86_64-windows.zip` from the [latest release](https://github.com/AksharP5/yt-music-gpui/releases/latest) and extract it to a folder of your choice.
 2. Run `yt-music-gpui.exe` from that folder (keep the other extracted files next to it).
 
-To upgrade, install the update in-app (see [Updates](#updates)) or extract a newer `.zip` over the folder. Your queue and settings stay in `%LOCALAPPDATA%\yt-music-gpui`.
+To upgrade, install the update in-app (see [Updates](#updates)) or extract a newer `.zip` over the folder. Your queue, settings and saved account stay in `%LOCALAPPDATA%\yt-music-gpui`.
 
 ### Updates
 
@@ -89,7 +89,7 @@ On Windows, the app also installs verified updates. The new files take the place
 
 ## Sign in
 
-Sign-in reads your YouTube session from a supported default browser: Zen, Firefox, Chromium, Google Chrome, Brave, Helium, or Ardia (Safari, private windows and browser containers are not supported).
+Sign-in reads your YouTube session from a supported default browser: Zen, Firefox, Chromium, Google Chrome, Brave, Helium, or Ardia (Safari, private windows and browser containers are not supported). On Windows, Chrome, Edge and Brave don't let other apps read their sign-in, so use Firefox or Zen there.
 
 1. Choose **Sign in**.
 2. Sign in to YouTube Music in your browser.
@@ -101,6 +101,7 @@ If your default browser isn't supported for sign-in, close the dialog to keep li
 
 - **Linux:** saves the session in a Secret Service keyring (GNOME Keyring or KWallet; Chromium-family browsers on KDE also use `kwallet-query`). Without a keyring, you can keep the session in memory or save it unencrypted in a user-only file. Firefox needs an existing default profile; source builds also need system Python PyGObject/GIO packages.
 - **macOS:** saves the session in Keychain. Chromium-family browsers prompt once for their Safe Storage key (**Allow**), and macOS prompts once for your login password after each app update (**Always Allow**).
+- **Windows:** saves the session in a file only your Windows account can decrypt. If your default browser can't be read, the app offers an installed one that can. Chromium and Helium lock their sign-in while open, so close their windows before returning to the app.
 
 ## Discord Rich Presence
 
