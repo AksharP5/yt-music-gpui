@@ -1378,9 +1378,9 @@ fn subscription_text(header: &PageHeader, subscribed: bool) -> String {
 
 /// The web's two-line biography preview collapses each run of spaces and line
 /// breaks to one space, as CSS does by default; opened, the biography keeps
-/// them. Here a run with a line break keeps one break instead: GPUI wraps at
-/// `/`, so running a link onto the line before splits the URL where the web
-/// moves it whole to the next line. Link ranges move with the text they cover.
+/// them. A break before a link stays: GPUI wraps at `/`, so running a link onto
+/// the line before splits the URL where the web moves it whole to the next line.
+/// Link ranges move with the text they cover.
 fn collapse_spaces<T>(
     text: &str,
     links: Vec<(std::ops::Range<usize>, T)>,
@@ -1399,7 +1399,8 @@ fn collapse_spaces<T>(
             continue;
         }
         if let Some(gap) = gap.take() {
-            out.push(gap);
+            let before_link = links.iter().any(|(range, _)| range.start == index);
+            out.push(if before_link { gap } else { ' ' });
             moved[index] = out.len();
         }
         out.push(ch);
@@ -1436,7 +1437,7 @@ mod tests {
 
     #[test]
     fn biography_preview_collapses_spaces_and_keeps_links_on_their_words() {
-        let text = "Out October 3  ❤️‍🔥 \n\nhttps://example.com  Tour\tdates ";
+        let text = "Out\nOctober 3  ❤️‍🔥 \n\nhttps://example.com  Tour\tdates ";
         let link = text.find("https").unwrap();
         let (preview, links) =
             collapse_spaces(text, vec![(link..link + "https://example.com".len(), ())]);
