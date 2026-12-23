@@ -11,11 +11,14 @@ use super::{
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
 use std::{
     ffi::{CString, OsStr},
+    os::unix::ffi::OsStrExt,
+};
+use std::{
     fs,
     io::Read,
-    os::unix::ffi::OsStrExt,
     path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -44,7 +47,7 @@ const DOWNLOAD_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 /// Pauses before each retry of a download that failed on a network error,
 /// HTTP 408, 429 or 5xx. Each attempt keeps the request timeout and size cap.
 const DOWNLOAD_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64")))]
 pub(super) const SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(super) const BINARY_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -67,14 +70,18 @@ fn is_git_sha_hex(value: &str) -> bool {
 }
 
 pub(super) fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for byte in digest {
+    hex(&Sha256::digest(bytes))
+}
+
+pub(super) fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
         let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{byte:02x}"));
     }
     out
 }
 
+#[cfg(unix)]
 pub(super) fn path_to_cstr(os: &OsStr) -> Result<CString> {
     CString::new(os.as_bytes()).map_err(|_| anyhow!("Path contains an embedded NUL byte"))
 }

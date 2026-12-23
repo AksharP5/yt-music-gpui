@@ -32,11 +32,11 @@ enum SettingChoice {
 
 const DIALOG_SURFACE: u32 = 0x333333;
 /// Shown after a restart for a release whose earlier install found helpers only the installer upgrades.
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 const INSTALLER_REQUIRED_REASON: &str =
     "This release updates its bundled helpers. Run the installer from the release page.";
-/// On macOS a release is remembered only when its copy couldn't replace the app at quit.
-#[cfg(target_os = "macos")]
+/// On macOS and Windows a release is remembered only when its copy couldn't replace the app.
+#[cfg(not(target_os = "linux"))]
 const INSTALLER_REQUIRED_REASON: &str =
     "The new version couldn't replace this app, which is unchanged. Update from the release page.";
 
@@ -375,7 +375,7 @@ impl Music {
         cx.restart();
         #[cfg(not(target_os = "macos"))]
         {
-            let Some(binary) = updates::home_install_binary() else {
+            let Some(binary) = updates::restart_binary() else {
                 return;
             };
             updates::request_relaunch(binary);

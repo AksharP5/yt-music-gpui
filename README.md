@@ -73,17 +73,19 @@ To upgrade, install the update in-app (see [Updates](#updates)) or replace the a
 Requires x86_64 Windows. Everything needed is in the archive. Windows builds currently support signed-out playback, System Media Transport Controls (media keys, a flyout with album art and timeline seeking) and background playback from the notification area.
 
 1. Download `yt-music-gpui-*-x86_64-windows.zip` from the [latest release](https://github.com/AksharP5/yt-music-gpui/releases/latest) and extract it to a folder of your choice.
-2. Run `yt-music-gpui.exe` from that folder (keep `libmpv-2.dll` and the `helpers` folder next to it).
+2. Run `yt-music-gpui.exe` from that folder (keep the other extracted files next to it).
 
-Your queue and settings stay in `%LOCALAPPDATA%\yt-music-gpui`.
+To upgrade, install the update in-app (see [Updates](#updates)) or extract a newer `.zip` over the folder. Your queue and settings stay in `%LOCALAPPDATA%\yt-music-gpui`.
 
 ### Updates
 
 Installed builds check GitHub Releases for newer stable versions and show a banner when one is available (configurable in **Settings > About**). Version 0.2.53 and earlier can't check, so upgrade from them once the way you installed them. On a Mac, 0.2.55 and earlier can't install updates, so replace the app from a newer `.dmg` once. Version 0.2.59 and earlier needed `gh` 2.68.0 or newer; starting in 0.2.60, build provenance is verified natively in Rust with no external tools.
 
-On x86_64 Linux home-folder installs created with `install.sh`, you can install verified updates in-app (automatic installs are opt-in and off by default). Updates verify both SHA-256 and signed Sigstore SLSA v1 build provenance directly in Rust, with no checksum-only fallback. If verification fails or a release changes helpers or system libraries, your install stays untouched and **Open release** appears; run `install.sh` again to upgrade. The app remembers a release that changes helpers and keeps offering **Open release** for it. The new version starts when you click **Restart to update** or next open the app. Windows and Linux system packages are notify-only. See [SECURITY.md](SECURITY.md) for details.
+On x86_64 Linux home-folder installs created with `install.sh`, you can install verified updates in-app (automatic installs are opt-in and off by default). Updates verify both SHA-256 and signed Sigstore SLSA v1 build provenance directly in Rust, with no checksum-only fallback. If verification fails or a release changes helpers or system libraries, your install stays untouched and **Open release** appears; run `install.sh` again to upgrade. The app remembers a release that changes helpers and keeps offering **Open release** for it. The new version starts when you click **Restart to update** or next open the app. Linux system packages are notify-only. See [SECURITY.md](SECURITY.md) for details.
 
 On Apple silicon Macs, the app installs verified updates the same way with no external tools. If the app's folder isn't writable, the app offers **Open release** instead of **Install update** and says why in **Settings > About**. The new version is copied beside the app and takes its place when you click **Restart to update** or quit. If macOS doesn't let it replace the app, the previous version keeps running, the next launch offers **Open release** for that version, and automatic installs skip it. Replace the app from the release's `.dmg` instead. After an update, macOS may ask for your login password before the new version can read your saved sign-in (see [Sign in](#sign-in)).
+
+On Windows, the app also installs verified updates. The new files take the place of the old ones when you click **Restart to update** or quit, and if that was interrupted, at the next start. Files you added to the app's folder stay. If your account can't change that folder, its disk can't replace a running app (FAT and exFAT can't) or files from the release are missing, the app offers **Open release** instead. Version 0.2.66 and earlier can't install updates, so download the newer `.zip` once.
 
 ## Sign in
 

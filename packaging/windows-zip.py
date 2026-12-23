@@ -9,12 +9,15 @@ Bundles yt-music-gpui.exe next to the exact pinned LGPL libmpv-2.dll from
 licenses. `helpers` holds the reviewed yt-dlp zipapp, Deno, a Python to run
 yt-dlp with and the root certificates Python and libmpv need. Fails if a download
 does not match its pinned SHA-256 or if libmpv-2.dll was not built as LGPL.
+release-files.json lists every other file for the in-app updater, which refuses
+an archive that differs from it (src/updates/windows.rs).
 Downloads are kept in target/windows-downloads.
 """
 
 import argparse
 import ast
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -230,6 +233,15 @@ def main() -> None:
     for notice in ["LICENSE-DENO", "LICENSE-V8", "NOTICE-DENO", "LICENSE-YT-DLP"]:
         shutil.copy2(root / "packaging" / notice, stage / notice)
     shutil.copy2(stage / "helpers/python/LICENSE.txt", stage / "LICENSE-PYTHON")
+
+    hashes = {
+        path.relative_to(stage).as_posix(): sha256_file(path)
+        for path in stage.rglob("*")
+        if path.is_file()
+    }
+    (stage / "release-files.json").write_text(
+        json.dumps({"files": hashes}, indent=1, sort_keys=True) + "\n", encoding="utf-8"
+    )
 
     zip_name = f"yt-music-gpui-{version}-x86_64-windows.zip"
     zip_path = dist / zip_name
