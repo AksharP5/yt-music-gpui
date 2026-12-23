@@ -25,7 +25,7 @@ fn result_action(
         .role(Role::Button)
         .aria_label(label)
         .keyboard_control(theme)
-        .when_some(width, |action, width| action.w(width))
+        .when_some(width, |action, width| action.w(width).pr(px(6.)))
         .when(width.is_none(), |action| {
             action.px(px(if filled { 16. } else { 15. }))
         })
