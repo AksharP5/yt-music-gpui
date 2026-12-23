@@ -14,6 +14,7 @@ pub(in crate::app) enum SettingMenu {
     Speed,
     AudioDevice,
     AudioQuality,
+    Equalizer,
     VideoQuality,
     SleepTimer,
 }
@@ -24,6 +25,7 @@ enum SettingChoice {
     /// `None` follows the system's default output.
     AudioDevice(Option<AudioDevice>),
     AudioQuality(AudioQuality),
+    Equalizer(Equalizer),
     VideoQuality(VideoQuality),
     SleepTimer(SleepChoice),
 }
@@ -136,6 +138,7 @@ impl Music {
             SettingMenu::AudioQuality => {
                 AudioQuality::ALL.map(SettingChoice::AudioQuality).to_vec()
             }
+            SettingMenu::Equalizer => Equalizer::ALL.map(SettingChoice::Equalizer).to_vec(),
             SettingMenu::VideoQuality => {
                 VideoQuality::ALL.map(SettingChoice::VideoQuality).to_vec()
             }
@@ -150,6 +153,7 @@ impl Music {
                 SettingChoice::AudioDevice(self.library.audio_device.clone())
             }
             SettingMenu::AudioQuality => SettingChoice::AudioQuality(self.library.quality),
+            SettingMenu::Equalizer => SettingChoice::Equalizer(self.library.equalizer),
             SettingMenu::VideoQuality => SettingChoice::VideoQuality(self.library.video_quality),
             SettingMenu::SleepTimer => SettingChoice::SleepTimer(self.sleep_choice()),
         }
@@ -168,6 +172,7 @@ impl Music {
                 format!("{} (disconnected)", device.description)
             }
             SettingChoice::AudioQuality(quality) => quality.label().into(),
+            SettingChoice::Equalizer(equalizer) => equalizer.label().into(),
             SettingChoice::VideoQuality(quality) => quality.label().into(),
             SettingChoice::SleepTimer(choice) => choice.label(),
         }
@@ -178,6 +183,7 @@ impl Music {
             SettingChoice::Speed(speed) => self.set_playback_speed(speed, cx),
             SettingChoice::AudioDevice(device) => self.set_audio_device(device, cx),
             SettingChoice::AudioQuality(quality) => self.set_audio_quality(quality, cx),
+            SettingChoice::Equalizer(equalizer) => self.set_equalizer(equalizer, cx),
             SettingChoice::VideoQuality(quality) => self.set_video_quality(quality, cx),
             SettingChoice::SleepTimer(choice) => self.set_sleep_timer(choice, cx),
         }
@@ -679,6 +685,7 @@ impl Music {
                 content = content
                     .child(self.setting_row("Audio output", SettingMenu::AudioDevice, cx))
                     .child(self.setting_row("Audio quality", SettingMenu::AudioQuality, cx))
+                    .child(self.setting_row("Equalizer", SettingMenu::Equalizer, cx))
                     .child(self.setting_row("Video quality", SettingMenu::VideoQuality, cx))
                     .child(self.setting_row("Playback speed", SettingMenu::Speed, cx))
                     .child(self.setting_row("Sleep timer", SettingMenu::SleepTimer, cx));

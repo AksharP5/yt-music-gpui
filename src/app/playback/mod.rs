@@ -839,6 +839,16 @@ impl Music {
         cx.notify();
     }
 
+    pub(in crate::app) fn set_equalizer(&mut self, equalizer: Equalizer, cx: &mut Context<Self>) {
+        if self.library.equalizer == equalizer {
+            return;
+        }
+        self.library.equalizer = equalizer;
+        self.player_command(|player| player.set_equalizer(equalizer));
+        self.save_preferences();
+        cx.notify();
+    }
+
     pub(in crate::app) fn audio_device_connected(&self, device: &AudioDevice) -> bool {
         self.audio_devices
             .iter()

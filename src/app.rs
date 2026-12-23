@@ -14,8 +14,8 @@ use crate::{
     media_controls,
     page_cache::{self, CacheKey, CacheScope, CachedSidebar, PageCache},
     player::{
-        AudioDevice, AudioQuality, PlayOptions, PlaybackSpeed, Player, PlayerEvent, PlayerOptions,
-        VideoAttachment, VideoQuality, VideoStatus,
+        AudioDevice, AudioQuality, Equalizer, PlayOptions, PlaybackSpeed, Player, PlayerEvent,
+        PlayerOptions, VideoAttachment, VideoQuality, VideoStatus,
     },
     playlist_form::{PlaylistForm, PlaylistFormEvent},
     queue_source::{self, PageRequest, PlaybackOrder},

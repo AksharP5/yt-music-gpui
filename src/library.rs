@@ -1,5 +1,5 @@
 use crate::catalog::{Collection, Track};
-use crate::player::{AudioDevice, AudioQuality, PlaybackSpeed, VideoQuality};
+use crate::player::{AudioDevice, AudioQuality, Equalizer, PlaybackSpeed, VideoQuality};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -48,6 +48,7 @@ pub struct Library {
     pub volume: f64,
     pub muted: bool,
     pub speed: PlaybackSpeed,
+    pub equalizer: Equalizer,
     /// The sound output to play to while it is connected, instead of the system's default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_device: Option<AudioDevice>,
@@ -84,6 +85,7 @@ impl Default for Library {
             volume: 0.,
             muted: false,
             speed: PlaybackSpeed::default(),
+            equalizer: Equalizer::default(),
             audio_device: None,
             quality: AudioQuality::default(),
             video: false,
@@ -521,6 +523,7 @@ struct Preferences {
     volume: f64,
     muted: bool,
     speed: PlaybackSpeed,
+    equalizer: Equalizer,
     audio_device: Option<AudioDevice>,
     quality: AudioQuality,
     video: bool,
@@ -542,6 +545,7 @@ impl From<&Library> for Preferences {
             volume: library.volume,
             muted: library.muted,
             speed: library.speed,
+            equalizer: library.equalizer,
             audio_device: library.audio_device.clone(),
             quality: library.quality,
             video: library.video,
@@ -564,6 +568,7 @@ impl Preferences {
         library.volume = self.volume;
         library.muted = self.muted;
         library.speed = self.speed;
+        library.equalizer = self.equalizer;
         library.audio_device = self.audio_device;
         library.quality = self.quality;
         library.video = self.video;

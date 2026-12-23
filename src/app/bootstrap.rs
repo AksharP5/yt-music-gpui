@@ -207,6 +207,7 @@ impl Music {
                 .then_some(library.video_quality),
             volume: library.effective_volume(),
             speed: library.speed,
+            equalizer: library.equalizer,
             audio_device: active_audio_device.clone(),
             captions: library.captions,
             ..Default::default()

@@ -5,6 +5,7 @@ use super::render::{key, wait_for_presented_frame};
 use crate::app::{Overlay, PendingNavigation, Route};
 use crate::catalog::{BrowseChoice, BrowseLink};
 use crate::media_controls;
+use crate::player::Equalizer;
 use gpui::{AppContext, MouseMoveEvent, PlatformInput, point};
 
 /// Where the app is going: a navigation from a page on screen waits for its read, so
@@ -334,26 +335,32 @@ fn settings_dropdown_arrows_start_at_the_selected_option() -> anyhow::Result<()>
 
     type SelectedIndex = fn(&Music) -> usize;
     check_cache_window(async |mut ui| {
-        let choices: [(_, _, _, _, SelectedIndex); 4] = [
+        let choices: [(_, _, _, _, SelectedIndex); 5] = [
             ("Audio quality", 4, 1, 2, |view| {
                 AudioQuality::ALL
                     .iter()
                     .position(|choice| *choice == view.library.quality)
                     .unwrap()
             }),
-            ("Video quality", 5, 4, 7, |view| {
+            ("Equalizer", 5, 0, 9, |view| {
+                Equalizer::ALL
+                    .iter()
+                    .position(|choice| *choice == view.library.equalizer)
+                    .unwrap()
+            }),
+            ("Video quality", 6, 4, 7, |view| {
                 VideoQuality::ALL
                     .iter()
                     .position(|choice| *choice == view.library.video_quality)
                     .unwrap()
             }),
-            ("Playback speed", 6, 3, 7, |view| {
+            ("Playback speed", 7, 3, 7, |view| {
                 PlaybackSpeed::ALL
                     .iter()
                     .position(|choice| *choice == view.library.speed)
                     .unwrap()
             }),
-            ("Sleep timer", 7, 0, 7, |view| {
+            ("Sleep timer", 8, 0, 7, |view| {
                 SleepChoice::ALL
                     .iter()
                     .position(|choice| *choice == view.sleep_choice())
@@ -418,7 +425,7 @@ fn open_playback_choices_follow_the_field_on_resize() -> anyhow::Result<()> {
             view.settings_section = SettingsSection::Playback;
         });
         ui.frame().await;
-        for _ in 0..6 {
+        for _ in 0..7 {
             ui.key("tab").await;
         }
         ui.key("enter").await;
