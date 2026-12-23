@@ -307,7 +307,7 @@ pub struct Music {
     /// Below 616px Settings opens on its list of sections, as on the web, until one is picked.
     settings_listed: bool,
     /// One handle per section in the category list, which is a single Tab stop.
-    settings_categories: [FocusHandle; 3],
+    settings_categories: [FocusHandle; dialogs::settings::SECTIONS.len()],
     /// The category Up or Down last moved focus to. Shift+Tab from the section returns
     /// there, as on the web; Tab into the list lands on the selected section.
     settings_category_stop: Option<SettingsSection>,

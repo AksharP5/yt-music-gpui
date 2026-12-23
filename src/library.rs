@@ -68,6 +68,8 @@ pub struct Library {
         deserialize_with = "known_location"
     )]
     pub location: Option<Location>,
+    /// Plays stay out of the guest History and out of the account's YouTube history.
+    pub pause_history: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub discord_application_id: Option<std::num::NonZeroU64>,
     /// Whether the app checks GitHub Releases for newer stable versions in the background.
@@ -104,6 +106,7 @@ impl Default for Library {
             discord_presence: false,
             restricted_mode: false,
             location: None,
+            pause_history: false,
             discord_application_id: None,
             check_updates: true,
             auto_install_updates: false,
@@ -566,6 +569,7 @@ struct Preferences {
     discord_presence: bool,
     restricted_mode: bool,
     location: Option<Location>,
+    pause_history: bool,
     discord_application_id: Option<std::num::NonZeroU64>,
     check_updates: bool,
     auto_install_updates: bool,
@@ -590,6 +594,7 @@ impl From<&Library> for Preferences {
             discord_presence: library.discord_presence,
             restricted_mode: library.restricted_mode,
             location: library.location,
+            pause_history: library.pause_history,
             discord_application_id: library.discord_application_id,
             check_updates: library.check_updates,
             auto_install_updates: library.auto_install_updates,
@@ -615,6 +620,7 @@ impl Preferences {
         library.discord_presence = self.discord_presence;
         library.restricted_mode = self.restricted_mode;
         library.location = self.location;
+        library.pause_history = self.pause_history;
         library.discord_application_id = self.discord_application_id;
         library.check_updates = self.check_updates;
         library.auto_install_updates = self.auto_install_updates;
@@ -1888,13 +1894,15 @@ mod tests {
     }
 
     #[test]
-    fn content_settings_default_off_and_persist_through_preferences() {
+    fn settings_default_off_and_persist_through_preferences() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("library.json");
         fs::write(&path, "{}").unwrap();
         let (store, mut library) = Store::open(path.clone()).unwrap();
         assert_eq!(library.content_settings(), ContentSettings::default());
+        assert!(!library.pause_history);
         library.restricted_mode = true;
+        library.pause_history = true;
         library.location = Location::from_code("JP");
         let (writer, _) = LibraryWriter::new(store);
         writer.save_preferences(&library);
@@ -1906,6 +1914,7 @@ mod tests {
         );
         let (_, saved) = Store::open(path.clone()).unwrap();
         assert!(saved.content_settings().restricted);
+        assert!(saved.pause_history);
         assert_eq!(saved.location.map(|location| location.name), Some("Japan"));
 
         fs::write(&path, r#"{"location":"XX"}"#).unwrap();

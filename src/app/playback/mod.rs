@@ -1255,7 +1255,9 @@ impl Music {
                     }
                 } else if let Some(track) = current {
                     self.history_track = Some(track_id);
-                    let history = if let Some(connection) = &self.account {
+                    let history = if self.library.pause_history {
+                        None
+                    } else if let Some(connection) = &self.account {
                         let session = connection.session.clone();
                         if self
                             .account_commands
