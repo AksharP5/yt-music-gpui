@@ -4276,7 +4276,9 @@ fn read_more_wraps_the_whole_comment() -> Result<()> {
                 list.clone()
             });
             ui.frame().await;
-            ui.key("shift-tab").await;
+            for _stop in ["Reply", "Dislike", "Like", "Read more"] {
+                ui.key("shift-tab").await;
+            }
             let height = || list.bounds_for_item(1).unwrap().size.height;
             let collapsed = height();
             ui.key("enter").await;
