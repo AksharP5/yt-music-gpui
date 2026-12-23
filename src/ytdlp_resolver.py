@@ -144,6 +144,40 @@ def report_player_response(ydl):
     return details
 
 
+SESSION_RETRIES = 2
+
+
+def refuses(ydl, urls):
+    """Whether YouTube serves this guest session only the start of the stream.
+
+    It does so for some sessions and most songs, so ask for the last byte.
+    """
+    from urllib.parse import parse_qs, urlsplit
+
+    from yt_dlp.networking import Request
+    from yt_dlp.networking.exceptions import HTTPError
+
+    for url in urls:
+        length = parse_qs(urlsplit(url).query).get('clen')
+        if not length:
+            continue
+        try:
+            last = int(length[0]) - 1
+            ydl.urlopen(Request(url, headers={'Range': f'bytes={last}-{last}'}, extensions={'timeout': 1})).close()
+        except HTTPError as error:
+            return error.status == 403
+        except Exception:
+            pass  # Any other failure is the player's to report.
+        return False
+    return False
+
+
+def replace_guest_session(ydl):
+    ydl.cookiejar.clear()
+    for extractor in ydl._ies_instances.values():
+        extractor._ready = False  # Sets its consent and language cookies again.
+
+
 protocol = sys.stdout
 output = io.StringIO()
 with contextlib.redirect_stdout(output):
@@ -210,6 +244,11 @@ with contextlib.redirect_stdout(output):
             try:
                 request = json.loads(line)
                 response = extract(ydl, player_response, request, signed_in)
+                for _ in range(SESSION_RETRIES):
+                    if signed_in or not response['urls'] or not refuses(ydl, response['urls']):
+                        break
+                    replace_guest_session(ydl)
+                    response = extract(ydl, player_response, request, signed_in)
             except Exception:
                 response = {'urls': None}
             protocol.write(json.dumps(response) + '\n')

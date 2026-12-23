@@ -424,6 +424,49 @@ exec(sys.argv.pop(1))
         self.assertNotEqual(server.returncode, 0)
         self.assertEqual(stdout, '')
 
+    def test_warm_server_replaces_a_guest_session_youtube_refuses_streams_to(self):
+        code = r"""
+import io, itertools, sys
+if zipapp := sys.argv.pop(1):
+    sys.path.insert(0, zipapp)
+import yt_dlp
+from yt_dlp.extractor.youtube import YoutubeIE
+from yt_dlp.networking.common import Response
+from yt_dlp.networking.exceptions import HTTPError
+
+visitors = itertools.count(1)
+
+def extract(self, url):
+    cookies = self._get_cookies('https://www.youtube.com')
+    assert 'SOCS' in cookies, 'a new session lost its consent cookie'
+    if 'VISITOR_INFO1_LIVE' not in cookies:
+        self._set_cookie('.youtube.com', 'VISITOR_INFO1_LIVE', str(next(visitors)))
+    visitor = self._get_cookies('https://www.youtube.com')['VISITOR_INFO1_LIVE'].value
+    return {'id': 'abcdefghijk', 'title': 'Synthetic', 'formats': [
+        {'format_id': '251', 'url': f'https://rr1.googlevideo.com/audio?clen=100&visitor={visitor}',
+         'ext': 'webm', 'vcodec': 'none', 'acodec': 'opus'}]}
+
+def urlopen(self, request):
+    assert request.headers['Range'] == 'bytes=99-99'
+    refused = request.url.endswith('visitor=1')
+    response = Response(io.BytesIO(b'0'), request.url, {}, status=403 if refused else 206)
+    if refused:
+        raise HTTPError(response)
+    return response
+
+YoutubeIE._real_extract = extract
+yt_dlp.YoutubeDL.urlopen = urlopen
+exec(sys.argv.pop(1))
+"""
+        request = json.dumps({'url': 'https://music.youtube.com/watch?v=abcdefghijk', 'format': 'bestaudio'}) + '\n'
+        server = subprocess.run([sys.executable, '-I', '-B', '-u', '-c', code, zipapp or '', server_script,
+                                 zipapp or 'unused-script', '--ignore-config', '--get-url', '--no-cache-dir',
+                                 '--quiet', '--no-warnings', '--no-playlist', '--no-plugin-dirs'],
+                                input=request * 2, capture_output=True, text=True, timeout=15)
+        self.assertEqual(server.returncode, 0, server.stderr)
+        self.assertEqual([json.loads(line).get('urls') for line in server.stdout.splitlines()], [
+            None, *[['https://rr1.googlevideo.com/audio?clen=100&visitor=2']] * 2])
+
     def test_one_shot_cli_reads_the_same_credentials(self):
         server = self.server(one_shot=True)
         stdout, stderr = server.communicate(self.ACCOUNT, timeout=15)
