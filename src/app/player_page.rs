@@ -249,6 +249,14 @@ impl PlayerPage {
     }
 
     /// Drop Lyrics, Comments and Related loaded or loading for an account that is no longer current.
+    /// Like `reset_account`, for a renewed session of the same account: the comment being
+    /// written stays.
+    pub(in crate::app) fn renew_account(&mut self, session: &Arc<Session>, cx: &App) {
+        let comments = self.comments.renewed(session, cx);
+        self.reset_account();
+        self.comments = comments;
+    }
+
     pub(in crate::app) fn reset_account(&mut self) {
         self.worker.cancel();
         self.comments = comments::State::new();

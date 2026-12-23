@@ -2,9 +2,11 @@
 
 use super::*;
 use crate::app::player_bar::hover_fill;
+use crate::comments::MaybePosted;
 use crate::comments::{
     Comment, CommentAction, CommentImage, CommentLink, Composer, Page, Sort, Thread, Vote,
 };
+use crate::input::{InputEvent, SearchInput};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Load {
@@ -12,6 +14,14 @@ enum Load {
     Sort(usize),
     More,
     Replies(usize),
+}
+
+/// What a comment box writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Target {
+    Video,
+    /// A reply to the comment at this entry.
+    Reply(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -23,6 +33,9 @@ enum Control {
     Like(usize),
     Dislike(usize),
     Reply(usize),
+    Write(Target),
+    Cancel(Target),
+    Post(Target),
     Toggle(usize),
     More,
     Replies(usize),
@@ -134,6 +147,16 @@ struct Pending {
     load: Load,
 }
 
+/// An open comment box. Its params came with this list, so it goes with the list when the
+/// song or account changes.
+struct Draft {
+    input: Entity<SearchInput>,
+    params: String,
+    posting: bool,
+    error: Option<String>,
+    _events: Subscription,
+}
+
 struct Entry {
     thread: Thread,
     expanded: bool,
@@ -195,6 +218,10 @@ fn diff_rows(
     Some((prefix..old_end, new_end - prefix))
 }
 
+fn draft_controls(row: usize, target: Target) -> [(usize, Control); 3] {
+    [Control::Write, Control::Cancel, Control::Post].map(|control| (row, control(target)))
+}
+
 fn prune_focus<V>(focus: &mut HashMap<Control, V>, controls: &[(usize, Control)]) {
     if focus.is_empty() {
         return;
@@ -246,6 +273,7 @@ pub(super) struct State {
     sorting: Option<usize>,
     count: String,
     composer: Option<Composer>,
+    drafts: HashMap<Target, Draft>,
     sorts: Vec<Sort>,
     sort_bounds: Rc<Cell<Bounds<Pixels>>>,
     image_timer_fired: Rc<Cell<bool>>,
@@ -277,6 +305,7 @@ impl State {
             sorting: None,
             count: "Comments".into(),
             composer: None,
+            drafts: HashMap::new(),
             sorts: Vec::new(),
             sort_bounds: Rc::new(Cell::new(Bounds::default())),
             image_timer_fired: Rc::new(Cell::new(false)),
@@ -318,11 +347,9 @@ impl State {
                     if !self.sorts.is_empty() {
                         self.controls.push((row, Control::Sort));
                     }
-                    if self
-                        .composer
-                        .as_ref()
-                        .is_some_and(|composer| composer.submit == CommentAction::SignIn)
-                    {
+                    if self.drafts.contains_key(&Target::Video) {
+                        self.controls.extend(draft_controls(row, Target::Video));
+                    } else if self.composer.is_some() {
                         self.controls.push((row, Control::Compose));
                     }
                 }
@@ -338,8 +365,12 @@ impl State {
                     if toolbar.dislike.is_some() {
                         self.controls.push((row, Control::Dislike(index)));
                     }
-                    if toolbar.reply == Some(CommentAction::SignIn) {
+                    if toolbar.reply.is_some() {
                         self.controls.push((row, Control::Reply(index)));
+                    }
+                    if self.drafts.contains_key(&Target::Reply(index)) {
+                        self.controls
+                            .extend(draft_controls(row, Target::Reply(index)));
                     }
                     if !entry.replies_open && entry.has_replies() {
                         self.controls.push((row, Control::Toggle(index)));
@@ -355,6 +386,26 @@ impl State {
             }
         }
         prune_focus(&mut self.focus, &self.controls);
+    }
+
+    /// The row a comment box sits in, once the list knows it.
+    fn draft_row(&self, target: Target) -> Option<usize> {
+        match target {
+            Target::Video => Some(0),
+            Target::Reply(index) => self.rows.iter().position(|row| *row == Row::Comment(index)),
+        }
+        .filter(|row| *row < self.list.item_count())
+    }
+
+    fn remeasure_draft(&self, target: Target) {
+        if let Some(row) = self.draft_row(target) {
+            self.list.remeasure_items(row..row + 1);
+        }
+    }
+
+    /// Reply boxes belong to the comments they answer, which a new sort replaces.
+    fn drop_reply_drafts(&mut self) {
+        self.drafts.retain(|target, _| *target == Target::Video);
     }
 
     fn rebuild_with(&mut self, reset: bool, header_changed: bool, dirty_row: impl Fn(Row) -> bool) {
@@ -638,6 +689,42 @@ impl State {
         Some(event.session_rejected)
     }
 
+    /// The list for a renewed session of the same account. It loads again, but the comment
+    /// being written stays, since YouTube's params for it belong to the account.
+    pub(super) fn renewed(&mut self, session: &Arc<Session>, cx: &App) -> Self {
+        let mut state = Self::new();
+        state.track = std::mem::take(&mut self.track);
+        state.session = Some(session.clone());
+        if let Some(mut draft) = self.drafts.remove(&Target::Video) {
+            // Its answer went to the old session and will never arrive.
+            if std::mem::take(&mut draft.posting) {
+                draft.error = Some(MaybePosted.to_string());
+            }
+            state
+                .focus
+                .insert(Control::Write(Target::Video), draft.input.focus_handle(cx));
+            state.drafts.insert(Target::Video, draft);
+        }
+        state
+    }
+
+    /// Shows a comment YouTube just posted: a new one first, a reply first under its parent.
+    fn add_posted(&mut self, thread: Thread, target: Target) {
+        match target {
+            Target::Video => {
+                let root = self.insert(thread, None);
+                self.roots.insert(0, root);
+                self.rebuild_with(false, true, |_| false);
+            }
+            Target::Reply(parent) => {
+                let reply = self.insert(thread, Some(parent));
+                self.entries[parent].replies.insert(0, reply);
+                self.entries[parent].replies_open = true;
+                self.rebuild_with(false, false, |row| row == Row::Comment(parent));
+            }
+        }
+    }
+
     /// Every copy of the comment shows `vote`, while the list still belongs to `video_id`.
     fn set_vote(&mut self, video_id: &str, comment_id: &str, vote: Vote) {
         if self.track != video_id {
@@ -705,6 +792,7 @@ impl State {
         );
         if load == Load::Initial {
             self.generation = Rc::new(());
+            self.drop_reply_drafts();
             self.entries.clear();
             self.measured_count = 0;
             self.roots.clear();
@@ -980,6 +1068,205 @@ impl Music {
         cx.notify();
     }
 
+    /// The "Add a comment..." row or a Reply button: guests go to sign-in, an account gets
+    /// a box to write in, with the params YouTube sent for it.
+    fn open_comment_draft(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        let state = &self.player_page.comments;
+        if state.drafts.contains_key(&target) {
+            return self
+                .player_page
+                .comments
+                .focus_control(Control::Write(target), window, cx);
+        }
+        let (action, placeholder) = match target {
+            Target::Video => match &state.composer {
+                Some(composer) => (&composer.submit, composer.placeholder.clone()),
+                None => return,
+            },
+            Target::Reply(index) => match state
+                .entries
+                .get(index)
+                .and_then(|entry| entry.thread.comment.toolbar.reply.as_ref())
+            {
+                Some(action) => (action, "Add a reply...".into()),
+                None => return,
+            },
+        };
+        let session = self.account.as_ref().map(|account| &account.session);
+        let params = match action {
+            CommentAction::SignIn if session.is_none() => return self.connect_account(window, cx),
+            CommentAction::Send(params)
+                if session.is_some() && same_session(state.session.as_ref(), session) =>
+            {
+                params.clone()
+            }
+            // The list belongs to another account and reloads for this one.
+            _ => return,
+        };
+        let input = cx.new(|cx| {
+            let mut input = SearchInput::new(cx);
+            input.set_multiline();
+            input.set_placeholder(placeholder, cx);
+            input.set_text_size(px(14.));
+            input.set_line_height(px(20.));
+            input.set_color(rgb(0xf1f1f1));
+            input.set_placeholder_color(rgb(0xaaaaaa));
+            input
+        });
+        let events = cx.subscribe_in(
+            &input,
+            window,
+            move |view, _, event, window, cx| match event {
+                InputEvent::Submit => view.post_comment(target, cx),
+                InputEvent::Blur => view.close_comment_draft(target, window, cx),
+                InputEvent::Changed => {
+                    view.player_page.comments.remeasure_draft(target);
+                    cx.notify();
+                }
+            },
+        );
+        let state = &mut self.player_page.comments;
+        state
+            .focus
+            .insert(Control::Write(target), input.focus_handle(cx));
+        state.drafts.insert(
+            target,
+            Draft {
+                input,
+                params,
+                posting: false,
+                error: None,
+                _events: events,
+            },
+        );
+        state.rebuild_controls();
+        state.remeasure_draft(target);
+        state.focus_control(Control::Write(target), window, cx);
+        cx.notify();
+    }
+
+    /// Cancel or Escape. A box that is posting stays until YouTube answers.
+    fn close_comment_draft(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        let state = &mut self.player_page.comments;
+        if state.drafts.get(&target).is_none_or(|draft| draft.posting) {
+            return;
+        }
+        state.drafts.remove(&target);
+        state.rebuild_controls();
+        state.remeasure_draft(target);
+        let opener = match target {
+            Target::Video => Control::Compose,
+            Target::Reply(index) => Control::Reply(index),
+        };
+        state.focus_control(opener, window, cx);
+        cx.notify();
+    }
+
+    /// Sends the draft once. Nothing sends it again: another try takes another press.
+    fn post_comment(&mut self, target: Target, cx: &mut Context<Self>) {
+        let state = &self.player_page.comments;
+        let Some(draft) = state.drafts.get(&target) else {
+            return;
+        };
+        let text = draft.input.read(cx).value().trim().to_owned();
+        if text.is_empty() || draft.posting {
+            return;
+        }
+        let parent = match target {
+            Target::Video => None,
+            Target::Reply(index) => Some(state.entries[index].thread.comment.id.clone()),
+        };
+        let mutation = Mutation::PostComment {
+            video_id: state.track.clone(),
+            params: draft.params.clone(),
+            text,
+            parent,
+        };
+        // A box reopened after a new sort must not queue behind the post still on its way.
+        let sent =
+            !self.pending_mutations.contains_key(&mutation.key()) && self.mutate(mutation, cx);
+        if let Some(draft) = self.player_page.comments.drafts.get_mut(&target) {
+            draft.posting = sent;
+            draft.error = (!sent).then(|| {
+                self.error
+                    .take()
+                    .unwrap_or_else(|| "Your last comment here is still being posted.".into())
+            });
+        }
+        cx.notify();
+    }
+
+    /// YouTube's answer to a post. Only a comment YouTube returned goes in the list; on
+    /// any failure the draft stays, with the reason.
+    pub(in crate::app) fn comment_post_applied(
+        &mut self,
+        mutation: Mutation,
+        result: Result<Effect, String>,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_mutations.remove(&mutation.key());
+        let Mutation::PostComment {
+            video_id, parent, ..
+        } = mutation
+        else {
+            return;
+        };
+        let state = &mut self.player_page.comments;
+        let sent_from = |target: &Target| match (target, &parent) {
+            (Target::Video, None) => true,
+            (Target::Reply(index), Some(parent)) => {
+                state.entries[*index].thread.comment.id == *parent
+            }
+            _ => false,
+        };
+        let target = state
+            .drafts
+            .iter()
+            .find(|(target, draft)| draft.posting && sent_from(target))
+            .map(|(target, _)| *target)
+            .filter(|_| state.track == video_id);
+        let Some(target) = target else {
+            // The box went with its list, so the toast is all that can say what happened.
+            match result {
+                Ok(_) => self.show_toast("Comment posted", cx),
+                Err(error) => self.show_toast(error, cx),
+            }
+            return;
+        };
+        match result {
+            Ok(Effect::CommentPosted(thread)) => {
+                let had_focus = window.as_deref().is_some_and(|window| {
+                    [Control::Write, Control::Cancel, Control::Post]
+                        .iter()
+                        .any(|control| {
+                            state
+                                .focus
+                                .get(&control(target))
+                                .is_some_and(|focus| focus.is_focused(window))
+                        })
+                });
+                state.drafts.remove(&target);
+                state.add_posted(*thread, target);
+                if let Some(window) = window.filter(|_| had_focus) {
+                    let opener = match target {
+                        Target::Video => Control::Compose,
+                        Target::Reply(index) => Control::Reply(index),
+                    };
+                    state.focus_control(opener, window, cx);
+                }
+            }
+            result => {
+                if let Some(draft) = state.drafts.get_mut(&target) {
+                    draft.posting = false;
+                    draft.error = Some(result.err().unwrap_or_else(|| MaybePosted.to_string()));
+                }
+                state.remeasure_draft(target);
+            }
+        }
+        cx.notify();
+    }
+
     pub(super) fn load_comments(&mut self, cx: &mut Context<Self>) {
         let Some(current) = self.library.queue.current() else {
             return;
@@ -1024,6 +1311,7 @@ impl Music {
         *state.load_error(load) = None;
         if let Load::Sort(index) = load {
             state.generation = Rc::new(());
+            state.drop_reply_drafts();
             state.sorting = Some(index);
             state.entries.clear();
             state.measured_count = 0;
@@ -1280,7 +1568,7 @@ impl Music {
     }
 
     /// The first row holds the count, sort button and any message in place of comments.
-    fn comments_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn comments_header(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let state = &self.player_page.comments;
         let count = state.count.clone();
         let sortable = !state.sorts.is_empty();
@@ -1291,9 +1579,20 @@ impl Music {
         let composer = state
             .composer
             .clone()
-            .filter(|composer| composer.submit == CommentAction::SignIn);
+            .filter(|_| !state.drafts.contains_key(&Target::Video));
         let sort_focus = self.player_page.comments.handle(Control::Sort, cx);
-        let composer = composer.map(|composer| self.comment_composer(composer, cx));
+        let composer = match composer {
+            Some(composer) => Some(self.comment_composer(composer, cx)),
+            None => self
+                .comment_editor(Target::Video, window, cx)
+                .map(|editor| {
+                    div()
+                        .mb(px(32.))
+                        .mr(px(COMMENT_END))
+                        .child(editor)
+                        .into_any_element()
+                }),
+        };
         div()
             .child(
                 div()
@@ -1366,12 +1665,12 @@ impl Music {
             .into_any_element()
     }
 
-    /// The web's "Add a comment..." row. A guest's opens sign-in.
+    /// The web's "Add a comment..." row. A guest's opens sign-in, an account's a box.
     fn comment_composer(&mut self, composer: Composer, cx: &mut Context<Self>) -> AnyElement {
         let focus = self.player_page.comments.handle(Control::Compose, cx);
         let avatar = self.art(composer.avatar.as_deref(), 24., ArtworkShape::Circle);
-        let sign_in = |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            view.connect_account(window, cx)
+        let open = |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            view.open_comment_draft(Target::Video, window, cx)
         };
         div()
             .id("comment-composer")
@@ -1397,9 +1696,163 @@ impl Music {
                     .text_color(rgb(0xaaaaaa))
                     .child(composer.placeholder),
             )
-            .on_click(cx.listener(move |view, _, window, cx| sign_in(view, window, cx)))
-            .on_a11y_action(AccessibleAction::Click, assistive_press(cx, sign_in))
+            .on_click(cx.listener(move |view, _, window, cx| open(view, window, cx)))
+            .on_a11y_action(AccessibleAction::Click, assistive_press(cx, open))
             .into_any_element()
+    }
+
+    /// An open box: the account's avatar, the text above a line, then Cancel and Comment
+    /// (Reply for a reply), which stays off while the text is empty or posting.
+    fn comment_editor(
+        &mut self,
+        target: Target,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let state = &mut self.player_page.comments;
+        let draft = state.drafts.get(&target)?;
+        let input = draft.input.clone();
+        let posting = draft.posting;
+        let error = draft.error.clone();
+        let ready = !posting && !input.read(cx).value().trim().is_empty();
+        let focused = input.focus_handle(cx).is_focused(window);
+        let avatar = state
+            .composer
+            .as_ref()
+            .and_then(|composer| composer.avatar.clone());
+        let cancel_focus = state.handle(Control::Cancel(target), cx);
+        let post_focus = state.handle(Control::Post(target), cx);
+        let generation = state.generation.clone();
+        let avatar = self.art(avatar.as_deref(), 24., ArtworkShape::Circle);
+        let theme = self.theme;
+        let slot = match target {
+            Target::Video => 0,
+            Target::Reply(index) => index + 1,
+        };
+        let current = move |view: &Self| {
+            target == Target::Video
+                || Rc::ptr_eq(&view.player_page.comments.generation, &generation)
+        };
+        let cancel = {
+            let current = current.clone();
+            move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                if current(view) {
+                    view.close_comment_draft(target, window, cx);
+                }
+            }
+        };
+        let post = move |view: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            if current(view) {
+                view.post_comment(target, cx);
+            }
+        };
+        let pill = |id: &'static str, label: &'static str, focus: &FocusHandle| {
+            div()
+                .id((id, slot))
+                .role(Role::Button)
+                .aria_label(label)
+                .track_focus(focus)
+                .keyboard_control(theme)
+                .h(px(36.))
+                .px(px(16.))
+                .flex()
+                .items_center()
+                .rounded_full()
+                .text_size(px(14.))
+                .font_weight(FontWeight::MEDIUM)
+                .child(label)
+        };
+        let submit_label = match target {
+            Target::Video => "Comment",
+            Target::Reply(_) => "Reply",
+        };
+        Some(
+            div()
+                .flex()
+                .gap(px(12.))
+                .child(avatar)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .pb(px(4.))
+                                .border_b_1()
+                                .border_color(if focused {
+                                    rgb(0xf1f1f1).into()
+                                } else {
+                                    gpui::white().opacity(0.2)
+                                })
+                                .child(input),
+                        )
+                        .when_some(error, |editor, error| {
+                            editor.child(
+                                div()
+                                    .mt(px(8.))
+                                    .text_size(px(12.))
+                                    .line_height(px(18.))
+                                    .text_color(rgb(0xf1a6ae))
+                                    .child(error),
+                            )
+                        })
+                        .child(
+                            div()
+                                .mt(px(8.))
+                                .flex()
+                                .justify_end()
+                                .gap(px(8.))
+                                .child(
+                                    pill("comment-cancel", "Cancel", &cancel_focus)
+                                        .text_color(if posting {
+                                            rgb(0x717171)
+                                        } else {
+                                            rgb(0xf1f1f1)
+                                        })
+                                        .when(!posting, |button| {
+                                            button
+                                                .cursor_pointer()
+                                                .hover(|style| style.bg(gpui::white().opacity(0.1)))
+                                        })
+                                        .on_click(cx.listener({
+                                            let cancel = cancel.clone();
+                                            move |view, _, window, cx| cancel(view, window, cx)
+                                        }))
+                                        .on_a11y_action(
+                                            AccessibleAction::Click,
+                                            assistive_press(cx, cancel),
+                                        ),
+                                )
+                                .child(
+                                    pill("comment-post", submit_label, &post_focus)
+                                        .map(|button| {
+                                            if ready {
+                                                button
+                                                    .bg(rgb(0x3ea6ff))
+                                                    .text_color(rgb(0x0f0f0f))
+                                                    .cursor_pointer()
+                                                    .hover(|style| style.bg(rgb(0x65b8ff)))
+                                            } else {
+                                                button
+                                                    .bg(gpui::white().opacity(0.1))
+                                                    .text_color(rgb(0x717171))
+                                            }
+                                        })
+                                        .on_click(cx.listener({
+                                            let post = post.clone();
+                                            move |view, _, window, cx| post(view, window, cx)
+                                        }))
+                                        .on_a11y_action(
+                                            AccessibleAction::Click,
+                                            assistive_press(cx, post),
+                                        ),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     fn comment_list_row(
@@ -1415,7 +1868,7 @@ impl Music {
             return div().into_any_element();
         };
         match row {
-            Row::Header => self.comments_header(cx),
+            Row::Header => self.comments_header(window, cx),
             Row::Comment(index) => self.comment_row(index, animation, window, cx),
             Row::Toggle(index) => {
                 let indent = comment_indent(self.player_page.comments.entries[index].depth);
@@ -1754,6 +2207,9 @@ impl Music {
                 })
         });
         let toolbar = self.comment_toolbar(index, &comment, cx);
+        let editor = self
+            .comment_editor(Target::Reply(index), window, cx)
+            .map(|editor| div().mt(px(8.)).child(editor));
         let guides = self.comment_guides(Row::Comment(index));
         let text = self.comment_text(index, comment.text, comment.links, window, cx);
         let art = self.art(
@@ -1850,6 +2306,7 @@ impl Music {
                     })
                     .children(image)
                     .child(toolbar)
+                    .children(editor)
                     .children(toggle),
             )
             .into_any_element()
@@ -1875,7 +2332,9 @@ impl Music {
                 vote == Vote::Dislike,
             )
         });
-        let reply = (toolbar.reply == Some(CommentAction::SignIn))
+        let reply = toolbar
+            .reply
+            .is_some()
             .then(|| state.handle(Control::Reply(index), cx));
         let generation = state.generation.clone();
         let theme = self.theme;
@@ -1924,8 +2383,10 @@ impl Music {
             })
             .children(dislike.map(|(focus, active)| thumb(false, focus, active)))
             .children(reply.map(|focus| {
-                let sign_in = |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                    view.connect_account(window, cx)
+                let open = move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    if Rc::ptr_eq(&view.player_page.comments.generation, &generation) {
+                        view.open_comment_draft(Target::Reply(index), window, cx);
+                    }
                 };
                 div()
                     .id(("comment-reply", index))
@@ -1944,8 +2405,8 @@ impl Music {
                     .cursor_pointer()
                     .hover(|style| style.bg(hover_fill()))
                     .child("Reply")
-                    .on_click(cx.listener(move |view, _, window, cx| sign_in(view, window, cx)))
-                    .on_a11y_action(AccessibleAction::Click, assistive_press(cx, sign_in))
+                    .on_a11y_action(AccessibleAction::Click, assistive_press(cx, open.clone()))
+                    .on_click(cx.listener(move |view, _, window, cx| open(view, window, cx)))
             }))
     }
 
@@ -2766,6 +3227,200 @@ mod tests {
                             .as_deref()
                             .is_some_and(|error| error.contains("vote"))
                     );
+                })
+                .unwrap();
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires isolated X11 desktop/private D-Bus; set YT_MUSIC_NATIVE_TESTS=1"]
+    fn native_account_comments_post_once_and_keep_the_draft_until_youtube_shows_it() -> Result<()> {
+        use super::{Music, Target};
+        use crate::account::{Command, Effect, Event, Mutation};
+        use crate::comments::{CommentAction, Composer, MaybePosted};
+        use gpui::{Context, Focusable, Window};
+        check_comment_window(async |window, cx| {
+            let (sender, commands) = async_channel::unbounded();
+            let account = session("writer");
+            window
+                .update(cx, |music, window, cx| {
+                    music.account = Some(crate::account::Connection {
+                        account: crate::catalog::Account {
+                            name: "Synthetic account".into(),
+                            handle: String::new(),
+                            thumbnail: None,
+                        },
+                        session: account.clone(),
+                    });
+                    music.account_commands = sender;
+                    music.seed_comments_for_render();
+                    music.select_player_tab(PlayerTab::Comments, cx);
+                    let state = &mut music.player_page.comments;
+                    state.session = Some(account.clone());
+                    state.composer = Some(Composer {
+                        avatar: None,
+                        placeholder: "Add a comment...".into(),
+                        submit: CommentAction::Send("comment-params".into()),
+                    });
+                    for entry in &mut state.entries {
+                        entry.thread.comment.toolbar.reply =
+                            Some(CommentAction::Send("reply-params".into()));
+                    }
+                    state.rebuild(true);
+                    state.focus_control(Control::Compose, window, cx);
+                })
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+            key(window, cx, "enter").await;
+            wait_for_presented_frame(window, cx).await;
+            key(window, cx, "ctrl-enter").await;
+            let sent = |commands: &async_channel::Receiver<Command>| {
+                let mut posts = Vec::new();
+                while let Ok(Command::Apply { mutation, session }) = commands.try_recv() {
+                    posts.push((mutation, session));
+                }
+                posts
+            };
+            window
+                .update(cx, |music, window, cx| {
+                    let state = &music.player_page.comments;
+                    let draft = &state.drafts[&Target::Video];
+                    assert!(draft.input.focus_handle(cx).is_focused(window));
+                    assert!(sent(&commands).is_empty(), "an empty comment is not sent");
+                    capture_panel(music, window, "account-composer");
+                    draft
+                        .input
+                        .update(cx, |input, cx| input.set_value("Great song".into(), cx));
+                })
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+            key(window, cx, "ctrl-enter").await;
+            key(window, cx, "ctrl-enter").await;
+            let post = |commands: &async_channel::Receiver<Command>| {
+                let mut posts = sent(commands);
+                assert_eq!(posts.len(), 1, "one press sends one post");
+                posts.pop().unwrap()
+            };
+            let (mutation, sent_with) = post(&commands);
+            assert!(
+                matches!(&*mutation, Mutation::PostComment { video_id, params, text, parent: None }
+                if video_id == "aaaaaaaaaaa" && params == "comment-params" && text == "Great song")
+            );
+            let answer = |music: &mut Music,
+                          mutation: Box<Mutation>,
+                          result: Result<Effect, String>,
+                          window: &mut Window,
+                          cx: &mut Context<Music>| {
+                music.account_event(
+                    Event::Applied {
+                        session: sent_with.clone(),
+                        mutation,
+                        result,
+                        session_rejected: false,
+                    },
+                    Some(window),
+                    cx,
+                )
+            };
+            window
+                .update(cx, |music, window, cx| {
+                    answer(music, mutation, Err(MaybePosted.to_string()), window, cx);
+                    let draft = &music.player_page.comments.drafts[&Target::Video];
+                    assert_eq!(draft.input.read(cx).value(), "Great song");
+                    assert_eq!(
+                        draft.error.as_deref(),
+                        Some(MaybePosted.to_string().as_str())
+                    );
+                })
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+            window
+                .update(cx, |music, window, _| {
+                    capture_panel(music, window, "account-maybe-posted")
+                })
+                .unwrap();
+            key(window, cx, "ctrl-enter").await;
+            let (mutation, _) = post(&commands);
+            window
+                .update(cx, |music, window, cx| {
+                    let mut thread = music.player_page.comments.entries[1].thread.clone();
+                    thread.comment.id = "Ugposted".into();
+                    thread.comment.text = "Shown by YouTube".into();
+                    answer(
+                        music,
+                        mutation,
+                        Ok(Effect::CommentPosted(Box::new(thread))),
+                        window,
+                        cx,
+                    );
+                    let state = &mut music.player_page.comments;
+                    assert!(state.drafts.is_empty());
+                    let first = &state.entries[state.roots[0]].thread.comment;
+                    assert_eq!(
+                        first.text, "Shown by YouTube",
+                        "the list shows YouTube's copy"
+                    );
+                    assert!(state.focus[&Control::Compose].is_focused(window));
+                    let reply = state.roots[1];
+                    state.focus_control(Control::Reply(reply), window, cx);
+                })
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+            key(window, cx, "enter").await;
+            wait_for_presented_frame(window, cx).await;
+            window
+                .update(cx, |music, _, cx| {
+                    let state = &music.player_page.comments;
+                    let (target, draft) = state.drafts.iter().next().unwrap();
+                    assert!(matches!(target, Target::Reply(_)));
+                    draft
+                        .input
+                        .update(cx, |input, cx| input.set_value("Same".into(), cx));
+                })
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+            window
+                .update(cx, |music, window, _| {
+                    capture_panel(music, window, "account-reply")
+                })
+                .unwrap();
+            key(window, cx, "ctrl-enter").await;
+            let (mutation, _) = post(&commands);
+            assert!(
+                matches!(&*mutation, Mutation::PostComment { params, text, parent: Some(_), .. }
+                if params == "reply-params" && text == "Same")
+            );
+            window
+                .update(cx, |music, window, cx| {
+                    music.player_page.comments.drafts.clear();
+                    music.player_page.comments.rebuild_controls();
+                    music
+                        .player_page
+                        .comments
+                        .focus_control(Control::Compose, window, cx);
+                })
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+            key(window, cx, "enter").await;
+            key(window, cx, "escape").await;
+            window
+                .update(cx, |music, window, cx| {
+                    let state = &mut music.player_page.comments;
+                    assert!(state.drafts.is_empty(), "Escape closes an idle box");
+                    assert!(state.focus[&Control::Compose].is_focused(window));
+                    music.open_comment_draft(Target::Video, window, cx);
+                    music.player_page.renew_account(&session("writer"), cx);
+                    assert!(
+                        music
+                            .player_page
+                            .comments
+                            .drafts
+                            .contains_key(&Target::Video),
+                        "a renewed session keeps the comment being written"
+                    );
+                    music.player_page.reset_account();
+                    assert!(music.player_page.comments.drafts.is_empty());
                 })
                 .unwrap();
         })
