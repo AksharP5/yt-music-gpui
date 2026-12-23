@@ -4,7 +4,7 @@ use crate::{
         Account, ArtistSubscription, Catalog, Collection, Continuation, Page, Rating, Track, find,
         parse_page, valid_video_id,
     },
-    comments::Vote,
+    comments::{MaybePosted, Thread, Vote, posted_comment},
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -191,6 +191,13 @@ pub enum Mutation {
         /// The vote the comment showed before, for when YouTube refuses this one.
         previous: Vote,
     },
+    /// A new comment on the video, or with `parent` a reply to that comment.
+    PostComment {
+        video_id: String,
+        params: String,
+        text: String,
+        parent: Option<String>,
+    },
 }
 impl Mutation {
     pub fn key(&self) -> String {
@@ -207,6 +214,9 @@ impl Mutation {
             | Self::MoveInPlaylist { id, .. } => playlist_id(id).to_owned(),
             Self::RemoveHistory { token } | Self::RemoveSearchHistory { token } => token.clone(),
             Self::VoteComment { comment_id, .. } => format!("comment:{comment_id}"),
+            Self::PostComment {
+                video_id, parent, ..
+            } => format!("post:{video_id}:{}", parent.as_deref().unwrap_or_default()),
         }
     }
 }
@@ -226,6 +236,8 @@ pub enum Effect {
         toast: Option<String>,
     },
     AlreadyAdded,
+    /// The comment as YouTube shows it back.
+    CommentPosted(Box<Thread>),
 }
 #[derive(Clone)]
 pub struct Connection {
@@ -1102,6 +1114,18 @@ impl Catalog {
             .session
             .as_ref()
             .context("Connect your Google account first")?;
+        if let Mutation::PostComment { parent, .. } = mutation {
+            let thread = send_post(
+                current,
+                expected,
+                || self.mutation_request(mutation),
+                |endpoint, body| self.request(endpoint, body),
+                parent.is_some(),
+            )?;
+            return Ok(MutationOutcome::Ready(Effect::CommentPosted(Box::new(
+                thread,
+            ))));
+        }
         let response = send_current_mutation(
             current,
             expected,
@@ -1366,6 +1390,24 @@ impl Catalog {
                 "comment/perform_comment_action",
                 json!({"actions":[action]}),
             ),
+            Mutation::PostComment {
+                params,
+                text,
+                parent: None,
+                ..
+            } => (
+                "comment/create_comment",
+                json!({"createCommentParams":params,"commentText":text}),
+            ),
+            Mutation::PostComment {
+                params,
+                text,
+                parent: Some(_),
+                ..
+            } => (
+                "comment/create_comment_reply",
+                json!({"createReplyParams":params,"commentText":text}),
+            ),
         })
     }
 }
@@ -1587,6 +1629,39 @@ fn send_current_mutation(
     }
     confirm_mutation(endpoint, &response, playlist_id.as_deref())?;
     Ok(response)
+}
+
+/// Sends a comment or reply once, never again on its own. Only YouTube showing the new
+/// comment back is success. Past the send, a failure that is not a plain refusal, such as
+/// a timeout or a server error, may still have posted it, and says so.
+fn send_post(
+    current: &SharedSession,
+    expected: &Arc<Session>,
+    prepare: impl FnOnce() -> Result<(&'static str, Value)>,
+    send: impl FnOnce(&str, Value) -> Result<Value>,
+    reply: bool,
+) -> Result<Thread> {
+    require_current_session(current, expected)?;
+    let (endpoint, body) = prepare()?;
+    let response = send(endpoint, body).map_err(|error| {
+        let refused = auth::session_was_rejected(&error)
+            || error.chain().any(|cause| {
+                cause.downcast_ref::<reqwest::Error>().is_some_and(|error| {
+                    error.is_connect()
+                        || error.is_builder()
+                        || error
+                            .status()
+                            .is_some_and(|status| status.is_client_error())
+                })
+            });
+        if refused {
+            error.context("It was not posted")
+        } else {
+            MaybePosted.into()
+        }
+    })?;
+    require_current_session(current, expected).map_err(|_| MaybePosted)?;
+    posted_comment(&response, reply)
 }
 
 fn playlist_id(id: &str) -> &str {
@@ -1928,6 +2003,92 @@ mod tests {
             json!({"actionResults":[{"status":"STATUS_FAILED"}]}),
         ] {
             assert!(send(unconfirmed).is_err());
+        }
+    }
+
+    #[test]
+    fn a_post_is_sent_once_and_counts_only_when_youtube_shows_the_comment_back() {
+        let shared = auth::shared(Some(synthetic_session()));
+        let expected = shared.read().unwrap().clone().unwrap();
+        let catalog = Catalog::new().unwrap().for_session(Some(expected.clone()));
+        let shown = |action: &str, contents: Value| {
+            json!({
+                "actionResults": [{"status": "STATUS_SUCCEEDED"}],
+                "actions": [{action: {"contents": contents}}],
+                "frameworkUpdates": {"entityBatchUpdate": {"mutations": [{
+                    "entityKey": "posted",
+                    "payload": {"commentEntityPayload": {
+                        "properties": {"commentId": "Ugposted", "content": {"content": "Shown by YouTube"}}
+                    }}
+                }]}}
+            })
+        };
+        let view = json!({"commentViewModel": {"commentKey": "posted"}});
+        let comment = shown(
+            "createCommentAction",
+            json!({"commentThreadRenderer": {"commentViewModel": view}}),
+        );
+        let reply = shown("createCommentReplyAction", view.clone());
+        let post = |parent: Option<&str>, answer: Result<Value>| {
+            let mutation = Mutation::PostComment {
+                video_id: "abcdefghijk".into(),
+                params: "params".into(),
+                text: "Great song".into(),
+                parent: parent.map(str::to_owned),
+            };
+            let sends = std::cell::Cell::new(0);
+            let result = send_post(
+                &shared,
+                &expected,
+                || catalog.mutation_request(&mutation),
+                |endpoint, body| {
+                    sends.set(sends.get() + 1);
+                    match parent {
+                        None => {
+                            assert_eq!(endpoint, "comment/create_comment");
+                            assert_eq!(
+                                body,
+                                json!({"createCommentParams":"params","commentText":"Great song"})
+                            );
+                        }
+                        Some(_) => {
+                            assert_eq!(endpoint, "comment/create_comment_reply");
+                            assert_eq!(
+                                body,
+                                json!({"createReplyParams":"params","commentText":"Great song"})
+                            );
+                        }
+                    }
+                    answer
+                },
+                parent.is_some(),
+            );
+            assert_eq!(sends.get(), 1, "a post is never sent twice");
+            result
+        };
+        for (parent, answer) in [(None, comment.clone()), (Some("Ugparent"), reply)] {
+            let thread = post(parent, Ok(answer)).unwrap();
+            assert_eq!(thread.comment.id, "Ugposted");
+            assert_eq!(thread.comment.text, "Shown by YouTube");
+        }
+        let maybe = |result: Result<Thread>| result.unwrap_err().is::<MaybePosted>();
+        assert!(maybe(post(
+            None,
+            Err(anyhow::anyhow!("operation timed out"))
+        )));
+        assert!(maybe(post(None, Ok(json!({})))));
+        assert!(maybe(post(Some("Ugparent"), Ok(comment))));
+        let mut failed = shown("createCommentAction", json!({}));
+        failed["actionResults"][0]["status"] = json!("STATUS_FAILED");
+        let refused = post(None, Ok(failed)).unwrap_err();
+        assert!(!refused.is::<MaybePosted>() && refused.to_string().contains("did not post"));
+        let unsent = reqwest::blocking::Client::new()
+            .get("not a url")
+            .send()
+            .unwrap_err();
+        for refusal in [anyhow::Error::new(auth::RejectedSession), unsent.into()] {
+            let error = post(None, Err(refusal)).unwrap_err();
+            assert_eq!(error.to_string(), "It was not posted");
         }
     }
 

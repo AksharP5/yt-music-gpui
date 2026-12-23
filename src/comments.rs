@@ -120,6 +120,50 @@ pub struct Page {
     pub message: Option<String>,
 }
 
+/// A post YouTube may have taken without showing it back, so trying again could post it twice.
+#[derive(Debug)]
+pub struct MaybePosted;
+
+impl std::fmt::Display for MaybePosted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("This may have been posted. Check before you try again.")
+    }
+}
+
+impl std::error::Error for MaybePosted {}
+
+/// The comment YouTube's answer to a new comment or reply shows: only that proves it was posted.
+pub(crate) fn posted_comment(response: &Value, reply: bool) -> Result<Thread> {
+    let statuses = entries(&response["actionResults"])
+        .chain([&response["actionResult"]])
+        .filter_map(|result| result["status"].as_str());
+    for status in statuses {
+        ensure!(
+            status == "STATUS_SUCCEEDED",
+            "YouTube did not post it ({status})"
+        );
+    }
+    let action = if reply {
+        "createCommentReplyAction"
+    } else {
+        "createCommentAction"
+    };
+    let contents = entries(&response["actions"])
+        .find_map(|item| item[action].get("contents"))
+        .ok_or(MaybePosted)?;
+    let entities = entities(response);
+    let mut page = Page::default();
+    parse_items(
+        std::slice::from_ref(contents),
+        response,
+        &None,
+        &entities,
+        &mut page,
+    )
+    .map_err(|_| MaybePosted)?;
+    Ok(page.comments.into_iter().next().ok_or(MaybePosted)?)
+}
+
 pub(crate) fn watch_comments(
     response: &Value,
     session: Option<Arc<Session>>,
@@ -170,13 +214,16 @@ fn continuation(
         .transpose()
 }
 
+fn entities(response: &Value) -> HashMap<&str, &Value> {
+    entries(&response["frameworkUpdates"]["entityBatchUpdate"]["mutations"])
+        .filter_map(|mutation| Some((mutation["entityKey"].as_str()?, &mutation["payload"])))
+        .collect()
+}
+
 /// Join modern entity payloads to ordered thread renderers. Older guest responses may
 /// still carry commentRenderer inline, without commands.
 pub(crate) fn parse_page(response: &Value, session: Option<Arc<Session>>) -> Result<Page> {
-    let entities: HashMap<_, _> =
-        entries(&response["frameworkUpdates"]["entityBatchUpdate"]["mutations"])
-            .filter_map(|mutation| Some((mutation["entityKey"].as_str()?, &mutation["payload"])))
-            .collect();
+    let entities = entities(response);
     let mut page = Page::default();
     let mut recognized = false;
     let actions = ["onResponseReceivedEndpoints", "onResponseReceivedActions"]

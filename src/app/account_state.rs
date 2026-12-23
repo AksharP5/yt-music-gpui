@@ -1115,7 +1115,14 @@ impl Music {
                                             view.track_state.cancel();
                                             view.track_state_pending = None;
                                             view.song_text.cancel();
-                                            view.player_page.reset_account();
+                                            if previous_session
+                                                .as_ref()
+                                                .is_some_and(|prev| prev.resume_scope() == session.resume_scope())
+                                            {
+                                                view.player_page.renew_account(&session, cx);
+                                            } else {
+                                                view.player_page.reset_account();
+                                            }
                                             view.now_playing = None;
                                             view.media_pair = None;
                                             for (id, edit) in std::mem::take(&mut view.sync.rating_edits) {
@@ -1214,10 +1221,15 @@ impl Music {
                 if session_rejected {
                     self.refresh_session(true, cx);
                 }
-                // A vote changes nothing outside the comments, so saved pages stay usable.
-                if matches!(*mutation, Mutation::VoteComment { .. }) {
-                    self.comment_vote_applied(*mutation, result, cx);
-                    return;
+                // Comments change nothing outside their list, so saved pages stay usable.
+                match *mutation {
+                    Mutation::VoteComment { .. } => {
+                        return self.comment_vote_applied(*mutation, result, cx);
+                    }
+                    Mutation::PostComment { .. } => {
+                        return self.comment_post_applied(*mutation, result, window, cx);
+                    }
+                    _ => {}
                 }
                 let disk_usable = self.disk_cache_usable();
                 self.account_generation = self.account_generation.wrapping_add(1);
@@ -1292,6 +1304,7 @@ impl Music {
                                     self.navigate_with_page(route, Some(*page), cx);
                                 }
                             }
+                            Effect::CommentPosted(_) => {}
                             Effect::AlreadyAdded => {
                                 if let Mutation::AddToPlaylist { id, tracks, .. } = mutation {
                                     self.show_duplicate_toast(id, tracks, cx);

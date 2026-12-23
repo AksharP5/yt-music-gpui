@@ -1660,7 +1660,8 @@ fn mutation_cache_targets(mutation: &Mutation) -> MutationCacheTargets {
         }
         Mutation::CreatePlaylist { .. }
         | Mutation::RemoveSearchHistory { .. }
-        | Mutation::VoteComment { .. } => {}
+        | Mutation::VoteComment { .. }
+        | Mutation::PostComment { .. } => {}
     }
     MutationCacheTargets {
         sections,
