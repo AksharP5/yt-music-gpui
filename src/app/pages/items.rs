@@ -23,6 +23,13 @@ impl Item {
         }
     }
 
+    /// The width a card's subtitle leaves to the pin and explicit marks before it.
+    pub(super) fn badge_width(&self) -> f32 {
+        let pin = if self.pinned() { 18. } else { 0. };
+        let explicit = if self.explicit() { 20. } else { 0. };
+        pin + explicit
+    }
+
     pub(super) fn pinned(&self) -> bool {
         match self {
             Self::Collection(collection) => collection.details.pinned,
@@ -41,7 +48,30 @@ impl Item {
 #[derive(IntoElement)]
 struct CardSubtitle {
     runs: Vec<CreditRun>,
+    width: Pixels,
     view: WeakEntity<Music>,
+}
+
+/// The web moves a link to the next line whole, and breaks inside it only when it is wider
+/// than a line, which it then starts.
+fn unbroken_link(label: &str, starts_text: bool, width: Pixels, window: &Window) -> String {
+    let style = window.text_style();
+    let label_width = window
+        .text_system()
+        .layout_line(
+            label,
+            style.font_size.to_pixels(window.rem_size()),
+            &[style.to_run(label.len())],
+            None,
+        )
+        .width;
+    if label_width <= width {
+        label.replace(' ', "\u{a0}")
+    } else if starts_text {
+        label.to_owned()
+    } else {
+        format!("\n{label}")
+    }
 }
 
 impl RenderOnce for CardSubtitle {
@@ -55,10 +85,13 @@ impl RenderOnce for CardSubtitle {
         let mut links = Vec::new();
         for run in self.runs {
             let start = text.len();
-            text.push_str(run.label());
-            if let CreditRun::Link(link) = run {
-                ranges.push(start..text.len());
-                links.push(link);
+            match run {
+                CreditRun::Plain(label) => text.push_str(&label),
+                CreditRun::Link(link) => {
+                    text.push_str(&unbroken_link(&link.title, start == 0, self.width, window));
+                    ranges.push(start..text.len());
+                    links.push(link);
+                }
             }
         }
         let focus =
@@ -116,7 +149,7 @@ impl RenderOnce for CardSubtitle {
         #[cfg(all(test, unix))]
         {
             let handles = handles.clone();
-            crate::app::native_tests::layout::observe_card_subtitle(&handles, cx);
+            crate::app::native_tests::layout::observe_card_subtitle(&handles, text.layout(), cx);
         }
         let update_hover = hover.clone();
         div()
@@ -1187,6 +1220,7 @@ impl Music {
             Item::Collection(collection) if !collection.details.subtitle_runs.is_empty() => {
                 CardSubtitle {
                     runs: collection.details.subtitle_runs.clone(),
+                    width: px((width - item.badge_width()).max(1.)),
                     view: cx.weak_entity(),
                 }
                 .into_any_element()
