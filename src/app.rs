@@ -6,8 +6,8 @@ use crate::{
     assets::roboto,
     auth::{self, Operation, Session, SharedSession},
     catalog::{
-        BrowseLink, Catalog, Collection, Continuation, HeaderArtist, Item, Page, PlaylistTarget,
-        Rating, Shelf, ShelfLayout, ShelfMore, Track, WatchTarget,
+        BrowseLink, Catalog, Collection, Continuation, HeaderArtist, Item, Page, PastedLink,
+        PlaylistTarget, Rating, Shelf, ShelfLayout, ShelfMore, Track, WatchTarget,
     },
     country_picker::{CountryPicker, CountryPickerEvent, PICKER_WIDTH},
     library::{LastPosition, Library, LibraryWriter, Queue, Repeat, Store},
@@ -211,6 +211,8 @@ pub struct Music {
     forward_page: Option<ForwardPage>,
     /// A route waiting for its first read while the previous page stays on screen.
     pending_navigation: Option<PendingNavigation>,
+    /// Finds the page behind a pasted link; going anywhere else drops it.
+    opening_link: Option<Task<()>>,
     list_id: usize,
     error: Option<String>,
     notice: Option<String>,

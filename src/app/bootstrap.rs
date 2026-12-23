@@ -507,6 +507,7 @@ impl Music {
             startup_cache,
             forward_page: Some(ForwardPage::new(0, 0, 0)),
             pending_navigation: None,
+            opening_link: None,
             list_id: 0,
             error,
             notice: None,
@@ -724,15 +725,13 @@ impl Music {
                 |view, _, event, window, cx| match event {
                     SearchBoxEvent::Submit(query) => {
                         if !query.is_empty() {
-                            // Like the web, a new query shows every category again.
-                            let scope = match &view.route {
-                                Route::Search(search) => search.scope,
-                                _ => SearchScope::Catalog,
-                            };
                             // The web's keyboard use starts only with Tab, not typing, so
                             // the results of a typed search leave focus on the window.
                             view.keyboard_in_use = false;
-                            view.navigate(Route::Search(Search::new(query.clone(), scope)), cx);
+                            match PastedLink::parse(query) {
+                                Some(link) => view.open_link(link, query.clone(), cx),
+                                None => view.search_for(query.clone(), cx),
+                            }
                             window.focus(&view.focus, cx);
                         }
                     }
