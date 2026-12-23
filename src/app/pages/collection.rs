@@ -845,14 +845,17 @@ impl Music {
                 };
                 actions =
                     actions.child(
-                        tinted_button_with_hover(
+                        icon_button(
                             "save-collection",
-                            if saved { "bookmark-filled" } else { "bookmark" },
-                            if podcast { label } else { "" },
-                            foreground,
+                            icon(
+                                if saved { "bookmark-filled" } else { "bookmark" },
+                                if podcast { 24. } else { 20. },
+                                foreground,
+                            ),
                             hover,
                             self.theme,
                         )
+                        .when(podcast, |button| button.hint(label, self.theme))
                         .aria_label(label)
                         .bg(background)
                         .text_color(foreground)
