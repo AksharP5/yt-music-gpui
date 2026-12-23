@@ -773,7 +773,7 @@ fn linux_home_self_update_ui_states_and_fallback() -> anyhow::Result<()> {
         // 1b. A runtime pin only the installer can upgrade is remembered for this release,
         // and a later check of it, including after a restart, offers Open release, not Install
         let pin_reason =
-            "This release updates yt-dlp to 2026.11.23. Run the installer from the release page.";
+            "This release updates yt-dlp to 2026.12.12. Run the installer from the release page.";
         let pin_release = release.clone();
         ui.update(|view, _, cx| {
             view.install_update_with(
