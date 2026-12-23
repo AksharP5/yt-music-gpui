@@ -317,7 +317,7 @@ impl Music {
                             if phone {
                                 button.min_w(px(88.)).pl(px(10.)).pr(px(16.)).gap(px(6.))
                             } else {
-                                button.w(px(136.)).gap(px(8.))
+                                button.w(px(136.)).pr(px(6.)).gap(px(6.))
                             }
                         })
                         .h(px(36.))
@@ -360,10 +360,10 @@ impl Music {
                 .child(subscribe.w(px(if phone { 204. } else { 288. })).mb(px(18.)))
                 .child(actions.child(menu)),
             Some(subscribe) => div()
-                .mt(px(24.))
+                .mt(px(26.))
                 .child(actions.child(subscribe).child(menu)),
             None => div()
-                .mt(px(if narrow { 16. } else { 24. }))
+                .mt(px(if narrow { 16. } else { 26. }))
                 .child(actions.child(menu)),
         };
         let open = biography.read(cx).open;
@@ -606,13 +606,7 @@ impl Music {
                 d.child(
                     div()
                         .text_size(px(14.))
-                        .map(|line| {
-                            if phone {
-                                line.line_height(px(20.))
-                            } else {
-                                line.line_height(relative(1.2))
-                            }
-                        })
+                        .line_height(px(20.))
                         .text_color(self.theme.muted)
                         .child(header.subtitle),
                 )
@@ -1348,11 +1342,11 @@ pub(super) fn soft_edges(bg: Hsla, fade: f32) -> [Div; 3] {
 /// far its title sits below the header, by window tier.
 fn hero_lines(tier: Tier) -> (f32, f32) {
     match tier {
-        Tier::Narrow => (128., 102.),
-        Tier::Medium => (168., 152.),
-        Tier::Wide => (228., 228.),
-        Tier::Large => (288., 303.),
-        Tier::Huge => (368., 405.),
+        Tier::Narrow => (128., 98.),
+        Tier::Medium => (168., 148.),
+        Tier::Wide => (228., 224.),
+        Tier::Large => (288., 299.),
+        Tier::Huge => (368., 401.),
     }
 }
 

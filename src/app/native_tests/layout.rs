@@ -11,13 +11,16 @@ use crate::library::Repeat;
 use crate::theme::Theme;
 use gpui::{
     App, AsyncApp, Bounds, FocusHandle, Global, MouseButton, Pixels, PlatformInput, Point,
-    ScrollDelta, ScrollEvent, ScrollHandle, SharedString, TextRun, Window, WindowHandle, font,
-    point, px, size,
+    ScrollDelta, ScrollEvent, ScrollHandle, SharedString, TextLayout, TextRun, Window,
+    WindowHandle, font, point, px, size,
 };
 
 #[derive(Default)]
-struct CardSubtitleFocus(Vec<FocusHandle>);
-impl Global for CardSubtitleFocus {}
+struct CardSubtitles {
+    last_focus: Vec<FocusHandle>,
+    layouts: Vec<TextLayout>,
+}
+impl Global for CardSubtitles {}
 
 /// The text of the last tooltip drawn, recorded only while a test asks.
 #[derive(Default)]
@@ -45,9 +48,15 @@ pub(in crate::app) fn observe_hint_bounds(
     }
 }
 
-pub(in crate::app) fn observe_card_subtitle(handles: &[FocusHandle], cx: &mut App) {
-    if cx.has_global::<CardSubtitleFocus>() {
-        cx.global_mut::<CardSubtitleFocus>().0 = handles.to_vec();
+pub(in crate::app) fn observe_card_subtitle(
+    handles: &[FocusHandle],
+    layout: &TextLayout,
+    cx: &mut App,
+) {
+    if cx.has_global::<CardSubtitles>() {
+        let subtitles = cx.global_mut::<CardSubtitles>();
+        subtitles.last_focus = handles.to_vec();
+        subtitles.layouts.push(layout.clone());
     }
 }
 
@@ -149,7 +158,7 @@ fn tab_and_enter_follow_each_linked_card_subtitle_run() -> anyhow::Result<()> {
         let mut creator = BrowseLink::new("UCfixture-creator", "Second Artist");
         creator.params = Some("issued-creator-params".into());
         ui.update(|view, win, cx| {
-            cx.set_global(CardSubtitleFocus::default());
+            cx.set_global(CardSubtitles::default());
             view.route = Route::Home;
             view.page = page(1, false);
             let shelf = &mut view.page.shelves[0];
@@ -174,7 +183,7 @@ fn tab_and_enter_follow_each_linked_card_subtitle_run() -> anyhow::Result<()> {
             cx.notify();
         });
         ui.frame().await;
-        let handles = ui.update(|_, _, cx| cx.global::<CardSubtitleFocus>().0.clone());
+        let handles = ui.update(|_, _, cx| cx.global::<CardSubtitles>().last_focus.clone());
         assert_eq!(handles.len(), 2);
         let focused = |cx: &mut AsyncApp, index: usize| {
             window
@@ -194,6 +203,60 @@ fn tab_and_enter_follow_each_linked_card_subtitle_run() -> anyhow::Result<()> {
         ui.update(|view, _, _| {
             assert!(matches!(destination(view), Route::Browse(link) if link == &creator));
         });
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn a_card_subtitle_breaks_before_a_linked_name_not_inside_it() -> anyhow::Result<()> {
+    use crate::catalog::{Collection, CollectionDetails, CreditRun, Item};
+
+    let artist = |name: &str| {
+        Item::Collection(Collection {
+            id: "MPREfixture".into(),
+            title: "An album".into(),
+            subtitle: format!("Album • {name}"),
+            thumbnail: None,
+            details: CollectionDetails {
+                subtitle_runs: vec![
+                    CreditRun::Plain("Album • ".into()),
+                    CreditRun::Link(BrowseLink::new("UCfixture-artist", name)),
+                ],
+                ..Default::default()
+            },
+        })
+    };
+    check_cache_window(async move |mut ui| {
+        ui.update(|view, win, cx| {
+            win.resize(size(px(1440.), px(900.)));
+            cx.set_global(CardSubtitles::default());
+            view.route = Route::Home;
+            view.page = page(1, false);
+            let shelf = &mut view.page.shelves[0];
+            shelf.layout = ShelfLayout::Cards;
+            shelf.items = vec![
+                artist("Al Bo"),
+                artist("Maestro Blinkers"),
+                artist("The Longest Name Any Band Has Ever Had"),
+            ];
+            view.rebuild_rows();
+            cx.notify();
+        });
+        ui.frame().await;
+        let drawn = ui.update(|_, _, cx| {
+            let layouts = &cx.global::<CardSubtitles>().layouts;
+            layouts[layouts.len() - 3..]
+                .iter()
+                .map(|layout| layout.wrapped_text().replace('\u{a0}', " "))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(drawn[0], "Album • Al Bo");
+        assert_eq!(drawn[1], "Album • \nMaestro Blinkers");
+        assert!(
+            drawn[2].starts_with("Album • \nThe Longest"),
+            "a name wider than the card starts its own line: {:?}",
+            drawn[2]
+        );
     })
 }
 
