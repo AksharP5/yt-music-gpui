@@ -4671,19 +4671,31 @@ impl ScreenReaderBus {
                 .arg("--launch-immediately")
                 .spawn()?,
         );
-        let session = std::env::var("DBUS_SESSION_BUS_ADDRESS")?;
         for _ in 0..100 {
-            let enabled = std::process::Command::new("busctl")
-                .arg(format!("--address={session}"))
-                .args(["set-property", "org.a11y.Bus", "/org/a11y/bus"])
-                .args(["org.a11y.Status", "IsEnabled", "b", "true"])
-                .output()?;
-            if enabled.status.success() {
+            if bus.set_enabled(false).is_ok() {
                 return Ok(bus);
             }
             std::thread::sleep(Duration::from_millis(50));
         }
         anyhow::bail!("The accessibility bus never started")
+    }
+
+    /// Turns the bus on or off, as a screen reader does when it starts or quits.
+    fn set_enabled(&self, enabled: bool) -> Result<()> {
+        let session = std::env::var("DBUS_SESSION_BUS_ADDRESS")?;
+        busctl(
+            &session,
+            &[
+                "set-property",
+                "org.a11y.Bus",
+                "/org/a11y/bus",
+                "org.a11y.Status",
+                "IsEnabled",
+                "b",
+                if enabled { "true" } else { "false" },
+            ],
+        )
+        .map(drop)
     }
 
     /// Presses a node as a screen reader does, through its AT-SPI Action interface.
@@ -4799,6 +4811,8 @@ fn a_screen_reader_finds_and_presses_the_main_controls() -> Result<()> {
                     .find(|(_, node)| node["role"] == role && node["label"] == label)
                     .cloned()
             };
+            ui.frame().await;
+            bus.set_enabled(true).unwrap();
             let mut nodes = Vec::new();
             for _ in 0..200 {
                 ui.frame().await;
@@ -4814,9 +4828,11 @@ fn a_screen_reader_finds_and_presses_the_main_controls() -> Result<()> {
                     .timer(Duration::from_millis(50))
                     .await;
             }
+            let active = ui.update(|_, window, _| window.is_a11y_active());
             let tab = |name: &str| {
-                find(&nodes, "Tab", name)
-                    .unwrap_or_else(|| panic!("No {name} tab among {nodes:#?}"))
+                find(&nodes, "Tab", name).unwrap_or_else(|| {
+                    panic!("No {name} tab (accessibility active: {active}) among {nodes:#?}")
+                })
             };
             assert_eq!(tab("Explore").1["selected"], true);
             assert_eq!(tab("Home").1["selected"], false);
