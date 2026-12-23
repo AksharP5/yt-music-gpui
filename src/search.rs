@@ -1,8 +1,12 @@
 use crate::{
     auth::{RejectedSession, session_was_rejected},
-    catalog::{Catalog, Continuation, Item, Page, entries, parse_item, parse_page},
+    catalog::{
+        Catalog, Continuation, Item, Page, SUGGESTIONS_ENDPOINT, entries, guest_visitor,
+        page_visitor, parse_item, parse_page,
+    },
 };
 use anyhow::{Context, Result, ensure};
+use reqwest::header::HeaderValue;
 use serde_json::{Value, json};
 use std::ops::Range;
 use std::sync::OnceLock;
@@ -334,12 +338,45 @@ impl Catalog {
     }
 
     pub fn suggestions(&self, query: &str) -> Result<Vec<Suggestion>> {
-        let response = self.request(
-            "music/get_search_suggestions",
-            json!({"input": query.trim()}),
-        )?;
-        parse_suggestions(&response)
+        let body = json!({"input": query.trim()});
+        if self.session.is_some() {
+            return parse_suggestions(&self.request(SUGGESTIONS_ENDPOINT, body)?);
+        }
+        guest_suggestions(&SUGGESTIONS_VISITOR, guest_visitor(), |visitor| {
+            self.read(self.visitor_request(SUGGESTIONS_ENDPOINT, body.clone(), visitor)?)
+        })
     }
+}
+
+/// The first guest visitor YouTube sent suggestions to.
+static SUGGESTIONS_VISITOR: OnceLock<HeaderValue> = OnceLock::new();
+
+/// YouTube never sends suggestions to some guest visitors, so an empty reply is asked
+/// again as a new one.
+fn guest_suggestions(
+    suggested: &OnceLock<HeaderValue>,
+    guest: Option<&HeaderValue>,
+    read: impl Fn(Option<&HeaderValue>) -> Result<Value>,
+) -> Result<Vec<Suggestion>> {
+    if let Some(visitor) = suggested.get() {
+        return parse_suggestions(&read(Some(visitor))?);
+    }
+    for visitor in [guest, None] {
+        let response = read(visitor)?;
+        let suggestions = parse_suggestions(&response)?;
+        if suggestions.is_empty() {
+            continue;
+        }
+        let visitor = match visitor {
+            Some(visitor) => Some(visitor.clone()),
+            None => page_visitor(&response, None)?,
+        };
+        if let Some(visitor) = visitor {
+            let _ = suggested.set(visitor);
+        }
+        return Ok(suggestions);
+    }
+    Ok(Vec::new())
 }
 
 fn search_request(
@@ -1036,6 +1073,33 @@ mod tests {
                     .is_err()
             );
         }
+    }
+
+    #[test]
+    fn a_guest_youtube_sends_no_suggestions_asks_as_a_new_visitor_and_stays_one() {
+        let reply = |visitor: Option<&HeaderValue>| {
+            Ok(match visitor.map(|visitor| visitor.to_str().unwrap()) {
+                Some("unlucky") => json!({"contents":[{"searchSuggestionsSectionRenderer":{}}]}),
+                visitor => json!({
+                    "responseContext":{"visitorData":"lucky"},
+                    "contents":[{"searchSuggestionsSectionRenderer":{"contents":[{
+                        "searchSuggestionRenderer":{"navigationEndpoint":{"searchEndpoint":{
+                            "query":visitor.unwrap_or("new visitor")
+                        }}}
+                    }]}}]
+                }),
+            })
+        };
+        let query = |suggestions: Vec<Suggestion>| match suggestions.as_slice() {
+            [Suggestion::Query { query, .. }] => query.clone(),
+            other => panic!("Expected one query, got {} rows", other.len()),
+        };
+        let unlucky = HeaderValue::from_static("unlucky");
+        let suggested = OnceLock::new();
+        let first = guest_suggestions(&suggested, Some(&unlucky), reply).unwrap();
+        assert_eq!(query(first), "new visitor");
+        let next = guest_suggestions(&suggested, Some(&unlucky), reply).unwrap();
+        assert_eq!(query(next), "lucky");
     }
 
     #[test]
