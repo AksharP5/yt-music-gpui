@@ -5,6 +5,7 @@ mod home;
 mod items;
 mod json;
 mod links;
+mod locations;
 mod playlist;
 mod podcast;
 #[cfg(test)]
@@ -27,6 +28,7 @@ pub(crate) use json::{
 };
 pub use json::{find, text};
 pub use links::PastedLink;
+pub(crate) use locations::{LOCATIONS, Location};
 // Keep super:: imports for catalog/credits.rs intact without touching it.
 use json::{valid_artist_id, valid_show_id};
 pub(crate) use playlist::{

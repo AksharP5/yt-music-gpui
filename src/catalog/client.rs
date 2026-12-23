@@ -1,4 +1,5 @@
 use super::{
+    Location,
     browse::{parse_browse_page, parse_page},
     home::{chart_choices, parse_home},
     items::owned_continuation,
@@ -48,10 +49,14 @@ static GUEST_VISITOR: OnceLock<HeaderValue> = OnceLock::new();
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ContentSettings {
     pub(crate) restricted: bool,
+    /// The country YouTube lists music for, instead of the account's or the IP address's.
+    pub(crate) location: Option<Location>,
 }
 
-static CONTENT_SETTINGS: RwLock<ContentSettings> =
-    RwLock::new(ContentSettings { restricted: false });
+static CONTENT_SETTINGS: RwLock<ContentSettings> = RwLock::new(ContentSettings {
+    restricted: false,
+    location: None,
+});
 
 /// Applies to catalogs made from now on. The caller drops pages read with the old settings.
 pub(crate) fn set_content_settings(settings: ContentSettings) {
@@ -407,8 +412,9 @@ impl Catalog {
         mut body: Value,
         visitor: Option<&HeaderValue>,
     ) -> Result<reqwest::blocking::RequestBuilder> {
-        // Parsers read English text, so hl stays fixed. Without gl, YouTube
-        // picks the country from the IP address, as the website does for guests.
+        // Parsers read English text, so hl stays fixed. Without a chosen location or an
+        // account's country, YouTube picks the country from the IP address, as the website
+        // does for guests.
         // Like the web, send the local time zone: Home picks some shelves for the
         // listener's time of day.
         body["context"] = json!({"client": {
@@ -419,11 +425,17 @@ impl Catalog {
             body["context"]["client"]["timeZone"] = json!(zone);
         }
         let session = &self.session;
+        let country = match self.content.location {
+            Some(location) => Some(location.code),
+            None => session
+                .as_ref()
+                .and_then(|session| session.country.as_deref()),
+        };
+        if let Some(country) = country {
+            body["context"]["client"]["gl"] = json!(country);
+        }
         if let Some(session) = session.as_ref() {
             body["context"]["client"]["clientVersion"] = json!(session.client_version);
-            if let Some(country) = &session.country {
-                body["context"]["client"]["gl"] = json!(country);
-            }
             if let Some(delegated) = &session.delegated_session_id {
                 body["context"]["user"]["onBehalfOfUser"] = json!(delegated);
             }
