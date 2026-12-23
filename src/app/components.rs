@@ -1255,7 +1255,8 @@ impl Music {
                 }
             }
         });
-        let assisted = press.clone();
+        let clicked = press.clone();
+        let expanded = press.clone();
         shape_button(id, icon("more", 24., dots), hover, self.theme)
             .aria_label("More options")
             .aria_expanded(menu_open)
@@ -1280,11 +1281,20 @@ impl Music {
                 cx.stop_propagation();
                 press(view, !matches!(event, ClickEvent::Keyboard(_)), window, cx);
             }))
+            // Windows offers a button that opens a menu as Expand and Collapse, not Invoke.
             .on_a11y_action(
                 AccessibleAction::Click,
+                assistive_press(cx, move |view, window, cx| clicked(view, false, window, cx)),
+            )
+            .on_a11y_action(
+                AccessibleAction::Expand,
                 assistive_press(cx, move |view, window, cx| {
-                    assisted(view, false, window, cx)
+                    expanded(view, false, window, cx)
                 }),
+            )
+            .on_a11y_action(
+                AccessibleAction::Collapse,
+                assistive_press(cx, Self::close_overlay),
             )
     }
 }

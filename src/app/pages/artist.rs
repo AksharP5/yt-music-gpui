@@ -639,7 +639,6 @@ impl Music {
                         .id("artist-description-more")
                         .role(Role::Button)
                         .aria_label(if open { "Less" } else { "More" })
-                        .aria_expanded(open)
                         .keyboard_control(self.theme)
                         .track_focus(&toggle)
                         .self_start()

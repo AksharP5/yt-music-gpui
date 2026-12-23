@@ -517,6 +517,25 @@ impl Music {
             SettingMenu::SleepTimer => self.sleep_label(),
             _ => self.setting_label(&self.current_setting(kind)),
         };
+        let open_choices = Rc::new(
+            move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                if let Some(overlay) = &mut view.overlay {
+                    overlay.kind =
+                        Overlay::SettingChoices(kind, window.focused(cx), field_bounds.clone());
+                }
+                view.menu_scroll = ScrollHandle::new();
+                if kind == SettingMenu::AudioDevice {
+                    view.player_command(Player::watch_audio_devices);
+                }
+                if let Some(index) = view.setting_index(kind) {
+                    view.menu_scroll.scroll_to_item(index);
+                    window.focus(&view.settings_selection_focus, cx);
+                } else {
+                    window.focus(&view.settings_focus, cx);
+                }
+                cx.notify();
+            },
+        );
         settings_row()
             .flex()
             .items_center()
@@ -571,26 +590,19 @@ impl Music {
                     .child(icon("back", 18., self.theme.muted).with_transformation(
                         Transformation::rotate(Radians(-std::f32::consts::FRAC_PI_2)),
                     ))
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        if let Some(overlay) = &mut view.overlay {
-                            overlay.kind = Overlay::SettingChoices(
-                                kind,
-                                window.focused(cx),
-                                field_bounds.clone(),
-                            );
-                        }
-                        view.menu_scroll = ScrollHandle::new();
-                        if kind == SettingMenu::AudioDevice {
-                            view.player_command(Player::watch_audio_devices);
-                        }
-                        if let Some(index) = view.setting_index(kind) {
-                            view.menu_scroll.scroll_to_item(index);
-                            window.focus(&view.settings_selection_focus, cx);
-                        } else {
-                            window.focus(&view.settings_focus, cx);
-                        }
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener({
+                        let open = open_choices.clone();
+                        move |view, _, window, cx| open(view, window, cx)
+                    }))
+                    // Windows offers a list box's button as Expand and Collapse, not Invoke.
+                    .on_a11y_action(
+                        AccessibleAction::Expand,
+                        assistive_press(cx, move |view, window, cx| open_choices(view, window, cx)),
+                    )
+                    .on_a11y_action(
+                        AccessibleAction::Collapse,
+                        assistive_press(cx, Self::close_settings_menu),
+                    ),
             )
             .into_any_element()
     }

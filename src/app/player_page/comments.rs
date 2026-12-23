@@ -1446,7 +1446,6 @@ impl Music {
         let focus = self.player_page.comments.handle(Control::Toggle(index), cx);
         let generation = self.player_page.comments.generation.clone();
         self.comment_reply_button(("comment-replies", index), &focus, label, expanded)
-            .aria_expanded(expanded)
             .on_click(cx.listener(move |view, _, _, cx| {
                 let state = &mut view.player_page.comments;
                 if Rc::ptr_eq(&state.generation, &generation) {
@@ -1662,7 +1661,6 @@ impl Music {
                                 .id(("comment-expand", index))
                                 .role(Role::Button)
                                 .aria_label(if expanded { "Show less" } else { "Read more" })
-                                .aria_expanded(expanded)
                                 .when_some(read_focus, |body, focus| body.track_focus(&focus))
                                 .keyboard_control(self.theme)
                                 .cursor_pointer()
