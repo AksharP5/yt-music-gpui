@@ -110,12 +110,10 @@ fn measure_shelf_height_with(
         if size.art_height + 19. + title + subtitle_ceiling <= best + 1e-3 {
             continue;
         }
-        let badge_width =
-            if item.pinned() { 18. } else { 0. } + if item.explicit() { 20. } else { 0. };
         let subtitle = text_height(
             &mut item_widths.subtitle,
             item.card_subtitle(),
-            (size.width - badge_width).max(1.),
+            (size.width - item.badge_width()).max(1.),
             FontWeight::NORMAL,
             size.subtitle_lines,
         );
