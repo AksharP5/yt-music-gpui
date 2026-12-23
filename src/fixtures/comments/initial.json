@@ -39,6 +39,35 @@
                     }
                   ]
                 }
+              },
+              "createRenderer": {
+                "commentSimpleboxRenderer": {
+                  "authorThumbnail": {
+                    "thumbnails": [
+                      {
+                        "url": "https://yt3.ggpht.com/a/default-user=s48-c-k-c0x00ffffff-no-rj",
+                        "width": 48,
+                        "height": 48
+                      }
+                    ]
+                  },
+                  "placeholderText": {
+                    "runs": [
+                      {
+                        "text": "Add a comment..."
+                      }
+                    ]
+                  },
+                  "prepareAccountEndpoint": {
+                    "signInEndpoint": {
+                      "nextEndpoint": {
+                        "watchEndpoint": {
+                          "videoId": "video-id"
+                        }
+                      }
+                    }
+                  }
+                }
               }
             }
           }
@@ -55,7 +84,8 @@
                 "commentViewModel": {
                   "commentKey": "top-comment-key",
                   "commentId": "top-comment",
-                  "pinnedText": "Pinned by @artist"
+                  "pinnedText": "Pinned by @artist",
+                  "toolbarSurfaceKey": "guest-toolbar"
                 }
               },
               "replies": {
@@ -92,7 +122,8 @@
               "commentViewModel": {
                 "commentViewModel": {
                   "commentKey": "second-comment-key",
-                  "commentId": "second-comment"
+                  "commentId": "second-comment",
+                  "toolbarSurfaceKey": "guest-toolbar"
                 }
               }
             }
@@ -175,6 +206,58 @@
           "payload": {
             "engagementToolbarStateEntityPayload": {
               "likeState": "TOOLBAR_LIKE_STATE_LIKED"
+            }
+          }
+        },
+        {
+          "entityKey": "guest-toolbar",
+          "type": "ENTITY_MUTATION_TYPE_REPLACE",
+          "payload": {
+            "engagementToolbarSurfaceEntityPayload": {
+              "key": "guest-toolbar",
+              "prepareAccountCommand": {
+                "innertubeCommand": {
+                  "signInEndpoint": {
+                    "nextEndpoint": {
+                      "watchEndpoint": {
+                        "videoId": "video-id"
+                      }
+                    }
+                  }
+                }
+              },
+              "likeCommand": {
+                "innertubeCommand": {
+                  "clickTrackingParams": "guest"
+                }
+              },
+              "unlikeCommand": {
+                "innertubeCommand": {
+                  "clickTrackingParams": "guest"
+                }
+              },
+              "dislikeCommand": {
+                "innertubeCommand": {
+                  "clickTrackingParams": "guest"
+                }
+              },
+              "undislikeCommand": {
+                "innertubeCommand": {
+                  "clickTrackingParams": "guest"
+                }
+              },
+              "replyCommand": {
+                "innertubeCommand": {
+                  "signInEndpoint": {
+                    "nextEndpoint": {
+                      "watchEndpoint": {
+                        "videoId": "video-id"
+                      }
+                    }
+                  }
+                }
+              },
+              "isEngagementToolbar": true
             }
           }
         }

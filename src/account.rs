@@ -4,6 +4,7 @@ use crate::{
         Account, ArtistSubscription, Catalog, Collection, Continuation, Page, Rating, Track, find,
         parse_page, valid_video_id,
     },
+    comments::Vote,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -182,6 +183,14 @@ pub enum Mutation {
     RemoveSearchHistory {
         token: String,
     },
+    /// A like or dislike on a comment, or taking one back.
+    VoteComment {
+        video_id: String,
+        comment_id: String,
+        action: String,
+        /// The vote the comment showed before, for when YouTube refuses this one.
+        previous: Vote,
+    },
 }
 impl Mutation {
     pub fn key(&self) -> String {
@@ -197,6 +206,7 @@ impl Mutation {
             | Self::RemoveFromPlaylist { id, .. }
             | Self::MoveInPlaylist { id, .. } => playlist_id(id).to_owned(),
             Self::RemoveHistory { token } | Self::RemoveSearchHistory { token } => token.clone(),
+            Self::VoteComment { comment_id, .. } => format!("comment:{comment_id}"),
         }
     }
 }
@@ -1352,6 +1362,10 @@ impl Catalog {
             Mutation::RemoveHistory { token } | Mutation::RemoveSearchHistory { token } => {
                 ("feedback", json!({"feedbackTokens":[token]}))
             }
+            Mutation::VoteComment { action, .. } => (
+                "comment/perform_comment_action",
+                json!({"actions":[action]}),
+            ),
         })
     }
 }
@@ -1505,6 +1519,17 @@ fn duplicate_response(response: &Value) -> bool {
 fn confirm_mutation(endpoint: &str, response: &Value, playlist_id: Option<&str>) -> Result<()> {
     if endpoint == "feedback" {
         crate::catalog::confirm_feedback(response)?;
+    }
+    if endpoint == "comment/perform_comment_action" {
+        let results = response["actionResults"]
+            .as_array()
+            .filter(|results| !results.is_empty());
+        ensure!(
+            results.is_some_and(|results| results
+                .iter()
+                .all(|result| result["status"] == "STATUS_SUCCEEDED")),
+            "YouTube did not confirm your vote on the comment"
+        );
     }
     if endpoint == "browse/edit_playlist" {
         ensure!(
@@ -1871,6 +1896,39 @@ mod tests {
                 })
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_comment_vote_sends_its_action_and_succeeds_only_when_youtube_confirms() {
+        let shared = auth::shared(Some(synthetic_session()));
+        let expected = shared.read().unwrap().clone().unwrap();
+        let catalog = Catalog::new().unwrap().for_session(Some(expected.clone()));
+        let vote = Mutation::VoteComment {
+            video_id: "abcdefghijk".into(),
+            comment_id: "Ugcomment".into(),
+            action: "like-token".into(),
+            previous: Vote::None,
+        };
+        let send = |response: Value| {
+            send_current_mutation(
+                &shared,
+                &expected,
+                || catalog.mutation_request(&vote),
+                |endpoint, body| {
+                    assert_eq!(endpoint, "comment/perform_comment_action");
+                    assert_eq!(body, json!({"actions":["like-token"]}));
+                    Ok(response)
+                },
+            )
+        };
+        assert!(send(json!({"actionResults":[{"status":"STATUS_SUCCEEDED"}]})).is_ok());
+        for unconfirmed in [
+            json!({}),
+            json!({"actionResults":[]}),
+            json!({"actionResults":[{"status":"STATUS_FAILED"}]}),
+        ] {
+            assert!(send(unconfirmed).is_err());
+        }
     }
 
     #[test]

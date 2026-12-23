@@ -1,4 +1,5 @@
-//! Read-only comment continuations. Mutation endpoints and commands never leave this boundary.
+//! Comment continuations, and the commands YouTube attaches to each comment and to the
+//! comment box: votes, replies and new comments, or sign-in for guests.
 
 use crate::{
     auth::Session,
@@ -18,6 +19,53 @@ pub enum CommentLink {
     },
 }
 
+/// Where a comment control leads. YouTube sends guests to sign in, and an account a token
+/// for the request: a vote's action, or the params of a new comment or reply.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CommentAction {
+    SignIn,
+    Send(String),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Vote {
+    #[default]
+    None,
+    Like,
+    Dislike,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Toolbar {
+    pub like: Option<CommentAction>,
+    pub unlike: Option<CommentAction>,
+    pub dislike: Option<CommentAction>,
+    pub undislike: Option<CommentAction>,
+    pub reply: Option<CommentAction>,
+}
+
+impl Toolbar {
+    /// What pressing Like (or Dislike, with `like` false) sends from `current`, and the
+    /// vote it leaves.
+    pub fn press(&self, like: bool, current: Vote) -> Option<(&CommentAction, Vote)> {
+        let (action, vote) = match (like, current) {
+            (true, Vote::Like) => (&self.unlike, Vote::None),
+            (true, _) => (&self.like, Vote::Like),
+            (false, Vote::Dislike) => (&self.undislike, Vote::None),
+            (false, _) => (&self.dislike, Vote::Dislike),
+        };
+        Some((action.as_ref()?, vote))
+    }
+}
+
+/// The "Add a comment..." row above the comments.
+#[derive(Clone, Debug)]
+pub struct Composer {
+    pub avatar: Option<String>,
+    pub placeholder: String,
+    pub submit: CommentAction,
+}
+
 #[derive(Clone, Debug)]
 pub struct Comment {
     pub id: String,
@@ -28,8 +76,11 @@ pub struct Comment {
     pub image: Option<CommentImage>,
     /// Byte ranges of `text` that open a web page or seek the song.
     pub links: Vec<(Range<usize>, CommentLink)>,
+    /// The like count while the viewer does not like the comment, and while they do.
     pub likes: String,
-    pub liked: bool,
+    pub likes_liked: String,
+    pub vote: Vote,
+    pub toolbar: Toolbar,
     pub creator: bool,
     pub verified: bool,
     pub pinned: Option<String>,
@@ -61,6 +112,7 @@ pub struct Sort {
 #[derive(Clone, Debug, Default)]
 pub struct Page {
     pub count: Option<String>,
+    pub composer: Option<Composer>,
     pub sorts: Vec<Sort>,
     pub comments: Vec<Thread>,
     pub continuation: Option<Continuation>,
@@ -119,7 +171,7 @@ fn continuation(
 }
 
 /// Join modern entity payloads to ordered thread renderers. Older guest responses may
-/// still carry commentRenderer inline; both produce the same read-only values.
+/// still carry commentRenderer inline, without commands.
 pub(crate) fn parse_page(response: &Value, session: Option<Arc<Session>>) -> Result<Page> {
     let entities: HashMap<_, _> =
         entries(&response["frameworkUpdates"]["entityBatchUpdate"]["mutations"])
@@ -174,6 +226,7 @@ fn parse_items(
             if !count.is_empty() {
                 page.count = Some(count);
             }
+            page.composer = composer(&header["createRenderer"]["commentSimpleboxRenderer"]);
             for sort in entries(&header["sortMenu"]["sortFilterSubMenuRenderer"]["subMenuItems"]) {
                 if let Some(token) = continuation(&sort["continuation"], response, session.clone())?
                 {
@@ -244,7 +297,13 @@ fn parse_comment(value: &Value, entities: &HashMap<&str, &Value>) -> Result<Comm
             image: None,
             links: run_links(&old["contentText"]),
             likes: text(&old["voteCount"]),
-            liked: old["isLiked"] == true,
+            likes_liked: text(&old["voteCount"]),
+            vote: if old["isLiked"] == true {
+                Vote::Like
+            } else {
+                Vote::None
+            },
+            toolbar: Toolbar::default(),
             creator: old["authorIsChannelOwner"] == true,
             verified: old.get("authorCommentBadge").is_some(),
             pinned: old
@@ -265,7 +324,6 @@ fn parse_comment(value: &Value, entities: &HashMap<&str, &Value>) -> Result<Comm
         .context("YouTube Music omitted a comment entity")?;
     let properties = &entity["properties"];
     let author = &entity["author"];
-    let toolbar = &entity["toolbar"];
     let state = properties["toolbarStateKey"]
         .as_str()
         .and_then(|key| entities.get(key))
@@ -277,7 +335,24 @@ fn parse_comment(value: &Value, entities: &HashMap<&str, &Value>) -> Result<Comm
         .or_else(|| find(model, "pinnedCommentBadgeRenderer").map(|badge| text(&badge["label"])))
         .filter(|text| !text.is_empty())
         .or_else(|| (properties["isPinned"] == true).then(|| "Pinned".to_owned()));
-    let liked = state.is_some_and(|state| state["likeState"] == "TOOLBAR_LIKE_STATE_LIKED");
+    let vote = match state.and_then(|state| state["likeState"].as_str()) {
+        Some("TOOLBAR_LIKE_STATE_LIKED") => Vote::Like,
+        Some("TOOLBAR_LIKE_STATE_DISLIKED") => Vote::Dislike,
+        _ => Vote::None,
+    };
+    let surface = model["toolbarSurfaceKey"]
+        .as_str()
+        .and_then(|key| entities.get(key))
+        .map(|payload| &payload["engagementToolbarSurfaceEntityPayload"]);
+    let toolbar = surface.map_or_else(Toolbar::default, toolbar);
+    // A comment nobody likes has a space for its count.
+    let count = |key: &str| {
+        entity["toolbar"][key]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    };
     Ok(Comment {
         id: properties["commentId"]
             .as_str()
@@ -317,18 +392,64 @@ fn parse_comment(value: &Value, entities: &HashMap<&str, &Value>) -> Result<Comm
                 })
             }),
         links: command_links(&properties["content"]),
-        likes: toolbar[if liked {
-            "likeCountLiked"
-        } else {
-            "likeCountNotliked"
-        }]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned(),
-        liked,
+        likes: count("likeCountNotliked"),
+        likes_liked: count("likeCountLiked"),
+        vote,
+        toolbar,
         creator: author["isCreator"] == true,
         verified: author["isVerified"] == true,
         pinned,
+    })
+}
+
+/// A guest's toolbar holds empty commands beside one sign-in command for all of them.
+fn toolbar(surface: &Value) -> Toolbar {
+    let sign_in = surface
+        .pointer("/prepareAccountCommand/innertubeCommand/signInEndpoint")
+        .is_some();
+    let action = |key: &str, endpoint: &str, token: &str| {
+        let command = surface.get(key)?.get("innertubeCommand")?;
+        if let Some(token) = find(command, endpoint).and_then(|endpoint| endpoint[token].as_str()) {
+            return Some(CommentAction::Send(token.to_owned()));
+        }
+        (sign_in || command.get("signInEndpoint").is_some()).then_some(CommentAction::SignIn)
+    };
+    let vote = |key| action(key, "performCommentActionEndpoint", "action");
+    Toolbar {
+        like: vote("likeCommand"),
+        unlike: vote("unlikeCommand"),
+        dislike: vote("dislikeCommand"),
+        undislike: vote("undislikeCommand"),
+        reply: action(
+            "replyCommand",
+            "createCommentReplyEndpoint",
+            "createReplyParams",
+        ),
+    }
+}
+
+fn composer(simplebox: &Value) -> Option<Composer> {
+    let submit = if let Some(params) = find(&simplebox["submitButton"], "createCommentEndpoint")
+        .and_then(|endpoint| endpoint["createCommentParams"].as_str())
+    {
+        CommentAction::Send(params.to_owned())
+    } else if simplebox
+        .pointer("/prepareAccountEndpoint/signInEndpoint")
+        .is_some()
+    {
+        CommentAction::SignIn
+    } else {
+        return None;
+    };
+    let placeholder = text(&simplebox["placeholderText"]);
+    Some(Composer {
+        avatar: thumbnail(&simplebox["authorThumbnail"]),
+        placeholder: if placeholder.is_empty() {
+            "Add a comment...".into()
+        } else {
+            placeholder
+        },
+        submit,
     })
 }
 
@@ -447,7 +568,7 @@ mod tests {
     }
 
     #[test]
-    fn comments_join_entities_in_thread_order_and_keep_only_read_data() {
+    fn comments_join_entities_in_thread_order() {
         let page = parse_page(&fixture("initial"), None).unwrap();
         assert_eq!(page.count.as_deref(), Some("1,234 Comments"));
         assert_eq!(
@@ -465,7 +586,8 @@ mod tests {
                 .text
                 .starts_with("A song for everyone.\nThanks")
         );
-        assert!(first.comment.liked && first.comment.creator && first.comment.verified);
+        assert_eq!(first.comment.vote, Vote::Like);
+        assert!(first.comment.creator && first.comment.verified);
         assert_eq!(first.comment.pinned.as_deref(), Some("Pinned by @artist"));
         assert_eq!(first.comment.likes, "1.2K");
         assert_eq!(first.replies_label, "2 replies");
@@ -527,6 +649,82 @@ mod tests {
         assert_eq!(
             labeled(&legacy.comments[0].comment),
             [("0:00".to_owned(), moment(0))]
+        );
+    }
+
+    #[test]
+    fn guests_get_sign_in_and_accounts_get_the_tokens_youtube_sent() {
+        let guest = parse_page(&fixture("initial"), None).unwrap();
+        let composer = guest.composer.unwrap();
+        assert_eq!(composer.submit, CommentAction::SignIn);
+        assert_eq!(composer.placeholder, "Add a comment...");
+        let toolbar = &guest.comments[1].comment.toolbar;
+        for action in [&toolbar.like, &toolbar.dislike, &toolbar.reply] {
+            assert_eq!(action.as_ref(), Some(&CommentAction::SignIn));
+        }
+
+        let mut response = fixture("initial");
+        response["onResponseReceivedEndpoints"][0]["reloadContinuationItemsCommand"]["continuationItems"]
+            [0]["commentsHeaderRenderer"]["createRenderer"] = json!({
+            "commentSimpleboxRenderer": {"submitButton": {"buttonRenderer": {"serviceEndpoint": {
+                "createCommentEndpoint": {"createCommentParams": "new-comment-params"}
+            }}}}
+        });
+        let perform = |action: &str| json!({"innertubeCommand": {"performCommentActionEndpoint": {"action": action}}});
+        response["frameworkUpdates"]["entityBatchUpdate"]["mutations"][3]["payload"] = json!({
+            "engagementToolbarSurfaceEntityPayload": {
+                "likeCommand": perform("like-token"),
+                "unlikeCommand": {"innertubeCommand": {"commandExecutorCommand": {"commands": [
+                    {"performCommentActionEndpoint": {"action": "unlike-token"}}
+                ]}}},
+                "dislikeCommand": perform("dislike-token"),
+                "undislikeCommand": perform("undislike-token"),
+                "replyCommand": {"innertubeCommand": {"createCommentReplyDialogEndpoint": {"dialog": {
+                    "commentReplyDialogRenderer": {"replyButton": {"buttonRenderer": {"serviceEndpoint": {
+                        "createCommentReplyEndpoint": {"createReplyParams": "reply-params"}
+                    }}}}
+                }}}}
+            }
+        });
+        response["frameworkUpdates"]["entityBatchUpdate"]["mutations"][1]["payload"]["commentEntityPayload"]
+            ["toolbar"] = json!({"likeCountNotliked": " ", "likeCountLiked": "1"});
+        let account = parse_page(&response, None).unwrap();
+        let send = |token: &str| CommentAction::Send(token.into());
+        assert_eq!(account.composer.unwrap().submit, send("new-comment-params"));
+        let liked = &account.comments[0].comment;
+        let plain = &account.comments[1].comment;
+        assert_eq!(plain.toolbar.reply, Some(send("reply-params")));
+        assert_eq!(
+            (plain.likes.as_str(), plain.likes_liked.as_str()),
+            ("", "1")
+        );
+        let press = |comment: &Comment, like| {
+            comment
+                .toolbar
+                .press(like, comment.vote)
+                .map(|(action, vote)| (action.clone(), vote))
+        };
+        assert_eq!(press(liked, true), Some((send("unlike-token"), Vote::None)));
+        assert_eq!(
+            press(liked, false),
+            Some((send("dislike-token"), Vote::Dislike))
+        );
+        assert_eq!(press(plain, true), Some((send("like-token"), Vote::Like)));
+        let mut disliked = plain.clone();
+        disliked.vote = Vote::Dislike;
+        assert_eq!(
+            press(&disliked, false),
+            Some((send("undislike-token"), Vote::None))
+        );
+
+        let bare = parse_page(&fixture("continuation"), None).unwrap();
+        let toolbar = &bare.comments[0].comment.toolbar;
+        assert!(toolbar.like.is_none() && toolbar.reply.is_none());
+        assert!(
+            parse_page(&fixture("disabled"), None)
+                .unwrap()
+                .composer
+                .is_none()
         );
     }
 
