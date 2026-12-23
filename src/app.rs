@@ -313,7 +313,7 @@ pub struct Music {
     settings_category_stop: Option<SettingsSection>,
     /// About's update action, its two toggles and Project website, so Tab can bring the
     /// focused one into view.
-    about_controls: [FocusHandle; 4],
+    about_controls: [FocusHandle; 6],
     overlay_focus: FocusHandle,
     menu_scroll: ScrollHandle,
     /// The open dialog's scrolling body.

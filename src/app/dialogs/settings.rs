@@ -82,12 +82,16 @@ fn described_toggle(label: &'static str, description: &'static str, toggle: Stat
         .child(summary(description))
 }
 
+fn title_text(title: &'static str) -> Div {
+    div().text_size(px(16.)).line_height(px(19.)).child(title)
+}
+
 fn about_row(title: &'static str, text: impl Into<SharedString>) -> Div {
     settings_row()
         .flex()
         .flex_col()
         .gap(px(2.))
-        .child(div().text_size(px(16.)).line_height(px(19.)).child(title))
+        .child(title_text(title))
         .child(summary(text))
 }
 
@@ -473,10 +477,11 @@ impl Music {
         else {
             return;
         };
-        // Rows: version, Updates, the two toggles, Project website. The install toggle shows
-        // only where the app can install updates itself.
+        // Rows: version, Updates, the two toggles, then the links: Project website, Terms of
+        // Service and Privacy Policy. The install toggle shows only where the app can install
+        // updates itself.
         let self_update = self.update_install_kind.supports_self_update();
-        let row = control + 1 - usize::from(control == 3 && !self_update);
+        let row = control + 1 - usize::from(control >= 3 && !self_update);
         let scroll = &self.overlay_scroll;
         let Some(bounds) = scroll.bounds_for_item(row) else {
             return;
@@ -496,6 +501,23 @@ impl Music {
             offset.x,
             (offset.y + shift).clamp(-scroll.max_offset().y, px(0.)),
         ));
+    }
+
+    /// An About row that opens `url` in the browser, the `control`th About tab stop.
+    fn link_row(
+        &self,
+        row: Div,
+        label: &'static str,
+        url: &'static str,
+        control: usize,
+    ) -> Stateful<Div> {
+        row.id(label)
+            .role(Role::Link)
+            .aria_label(label)
+            .track_focus(&self.about_controls[control])
+            .keyboard_control_on(self.theme, rgb(DIALOG_SURFACE))
+            .cursor_pointer()
+            .on_click(move |_, _, cx| cx.open_url(url))
     }
 
     /// Up and Down move focus round the category list without selecting, as on the web.
@@ -1040,18 +1062,24 @@ impl Music {
                             )),
                         )
                     })
-                    .child(
-                        about_row("Project website", "github.com/AksharP5/yt-music-gpui")
-                            .id("music-project")
-                            .role(Role::Link)
-                            .aria_label("Project website")
-                            .track_focus(&self.about_controls[3])
-                            .keyboard_control_on(self.theme, rgb(DIALOG_SURFACE))
-                            .cursor_pointer()
-                            .on_click(|_, _, cx| {
-                                cx.open_url("https://github.com/AksharP5/yt-music-gpui")
-                            }),
-                    );
+                    .child(self.link_row(
+                        about_row("Project website", "github.com/AksharP5/yt-music-gpui"),
+                        "Project website",
+                        "https://github.com/AksharP5/yt-music-gpui",
+                        3,
+                    ))
+                    .child(self.link_row(
+                        settings_row().child(title_text("YouTube Terms of Service")),
+                        "YouTube Terms of Service",
+                        "https://www.youtube.com/t/terms",
+                        4,
+                    ))
+                    .child(self.link_row(
+                        settings_row().child(title_text("Google Privacy Policy")),
+                        "Google Privacy Policy",
+                        "https://policies.google.com/privacy",
+                        5,
+                    ));
             }
         }
         let viewport = window.viewport_size();
