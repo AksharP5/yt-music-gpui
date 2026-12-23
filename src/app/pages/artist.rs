@@ -728,7 +728,7 @@ impl Music {
     }
 
     /// A user's channel: their round photo beside the name, Subscribe and
-    /// Share, where an artist has a hero. Below 616px the buttons move under
+    /// Share, below any banner. Below 616px the buttons move under
     /// the name, and the photo shrinks to leave them their width.
     fn profile_heading(
         &mut self,
@@ -847,10 +847,16 @@ impl Music {
             .as_deref()
             .and_then(|url| self.artwork.get(url, size(px(photo), px(photo))));
         let edge = if phone { 16. } else { 24. };
+        let top = match layout.tier {
+            _ if header.banner.is_none() => edge,
+            _ if phone => 8.,
+            Tier::Narrow => 64.,
+            _ => 104.,
+        };
         div()
             .w_full()
             .px(px(inset))
-            .pt(px(edge))
+            .pt(px(top))
             .pb(px(edge))
             .flex()
             .items_center()
@@ -1138,20 +1144,21 @@ impl Music {
         self.page.header.as_ref()?.thumbnail.clone()
     }
 
-    /// An artist's page, whose photo spans the header; a user's channel has none.
-    fn artist_hero(&self) -> bool {
-        self.route.is_artist()
-            && self
-                .page
-                .header
-                .as_ref()
-                .is_some_and(|header| !header.profile)
+    /// The picture across the top of a channel: an artist's photo, or a user's banner if any.
+    pub(in crate::app) fn artist_hero(&self) -> Option<&str> {
+        let header = self.page.header.as_ref()?;
+        let hero = if header.profile {
+            &header.banner
+        } else {
+            &header.thumbnail
+        };
+        hero.as_deref().filter(|_| self.route.is_artist())
     }
 
     /// Artwork-backed pages draw behind a transparent header.
     pub(in crate::app) fn immersive_header(&self) -> bool {
         !self.player_open
-            && (self.artist_hero()
+            && (self.artist_hero().is_some()
                 || self.wash_url().is_some()
                 || (self.route.is_home() && self.page.background.is_some()))
     }
@@ -1256,13 +1263,11 @@ impl Music {
                     ))),
             );
         }
-        if !self.artist_hero() {
-            return None;
-        }
+        let url = self.artist_hero()?.to_owned();
+        let profile = self.page.header.as_ref()?.profile;
         // List row 0 includes the gap before Top songs, outside the web's hero.
         let heading = self.detail_list.state.bounds_for_item(0);
         self.hero_heading = heading.map(|heading| heading.size.height);
-        let url = self.page.header.as_ref()?.thumbnail.clone()?;
         let Some(heading) = heading else {
             // Cached artwork has no completion event to redraw the content
             // after the new list measures its heading in this frame.
@@ -1284,7 +1289,13 @@ impl Music {
         // Keep the photo's position while revealing it behind the mini guide.
         let size = image.size(0);
         let natural = width * size.height.0 as f32 / size.width.0.max(1) as f32;
-        let (fade, _) = hero_lines(PageLayout::new(width, width - left).tier);
+        // A banner spans the window from its left edge, and fades over its whole height.
+        let (offset, fade, dark) = if profile {
+            (-left, 0., 1.)
+        } else {
+            let (fade, _) = hero_lines(PageLayout::new(width, width - left).tier);
+            (-72., fade, 0.91)
+        };
         Some(
             div()
                 .absolute()
@@ -1297,7 +1308,7 @@ impl Music {
                     img(image)
                         .absolute()
                         .top_0()
-                        .left(px(if compact { 0. } else { -72. }))
+                        .left(px(if compact { 0. } else { offset }))
                         .w(px(width))
                         .h(px(natural.max(hero)))
                         .object_fit(ObjectFit::Cover),
@@ -1313,7 +1324,7 @@ impl Music {
                         .bg(linear_gradient(
                             180.,
                             linear_color_stop(rgba(0x03030300), 0.),
-                            linear_color_stop(self.theme.bg, 0.91),
+                            linear_color_stop(self.theme.bg, dark),
                         )),
                 ),
         )
